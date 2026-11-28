@@ -300,7 +300,21 @@ namespace JueMingR.TerrariaHost.World
             (title == null || title.Trim() == old.Title) && (note == null || note == old.Note) &&
             (!reported.HasValue || old.Reported && reported.Value == old.Point) &&
             (evidence == null || !old.Invalid && !old.Reported && evidence.Point == old.Point && evidence.Category == old.Category &&
-                (evidence.ShimmerPool == null || ReferenceEquals(evidence.ShimmerPool, old.ShimmerPool)));
+                (!evidence.Footing.HasValue || evidence.Footing == old.Footing) &&
+                (evidence.ShimmerPool == null || evidence.ShimmerPool.SameCells(old.ShimmerPool)));
+
+        // The game has arrived and checked the source tile before this call.
+        // The usual archive queue owns durability and handles changed records.
+        internal CompanionTaskOutcome SaveSurveyPlace(string category, Point source, Point footing)
+        {
+            if (!Ready || !WorldTileKnowledge.CellKnown(footing.X, footing.Y))
+                return WorldResult("failed", "暂不能完整记录这个地点。");
+            var fact = category == "shimmer" ? ObserveShimmer(source, false, surveyed: true) : ObservePlace(category, source);
+            if (fact == null) return WorldResult("failed", "暂不能完整记录这个地点。");
+            fact.Footing = footing;
+            TryGetPlace(fact.Reference, out var existing);
+            return SavePlace(existing?.Reference, existing?.Revision ?? 0, null, null, category, null, fact);
+        }
 
         internal string Receipt(Place place)
         {

@@ -29,6 +29,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal uint FishStarted;
             internal string LastFailure, Finish;
             internal long MemoryEpoch;
+            internal bool SurveyDeparted, SurveyRefreshed;
+            internal TaskJob SurveyJob;
+            internal HashSet<string> SurveyChanges;
         }
 
         private CompanionTaskOutcome TaskInvestigateSite(TaskExecution execution)
@@ -46,13 +49,14 @@ namespace JueMingR.TerrariaHost.Companions
                 if (witness != null) spec = witness.Spec;
                 else if (!TrySiteSpec(actor, execution.Anchor, execution.Text("biome"), execution.Text("liquid"),
                     execution.Text("purpose", finish == "fish" ? "fish" : "observe"), execution.Text("relative_to"),
-                    execution.Text("reference"), execution.Number("radius"), out spec))
+                    execution.Text("reference"), execution.Number("radius"), out spec, execution.Number("ore_type", -1)))
                     return TaskOutcome("failed", "地点条件或参照点当前不可核实。");
                 if (finish == "observe") return QuerySiteEvidence(actor, spec, 4);
                 if (finish == "fish" && (spec.Purpose != "fish" || spec.Liquid < 0 || spec.Liquid == 3))
                     return TaskOutcome("failed", "此地点未以实际钓鱼用途查询。");
                 if (finish == "fish" && !SiteFishingReady(actor, spec.Liquid, out string equipment)) return TaskOutcome("failed", equipment);
-                work = new SiteWork { Spec = spec, Finish = finish, MemoryEpoch = SharedWorldMemory?.Epoch ?? 0 };
+                work = new SiteWork { Spec = spec, Finish = finish, MemoryEpoch = SharedWorldMemory?.Epoch ?? 0,
+                    SurveyJob = finish == "survey" ? execution.Job : null };
                 if (witness == null || execution.Operation == "investigate_site")
                 {
                     var candidates = ReadSiteCandidates(actor, spec);
@@ -61,7 +65,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (witness != null) candidates = new[] { witness.Candidate }.Concat(candidates).ToArray();
                     foreach (var candidate in RankSiteCandidates(candidates, spec).GroupBy(site => site.Point).Take(6))
                         work.Choices.Enqueue(candidate.First());
-                    work.Choices.Enqueue(new SiteCandidate { Point = spec.Center, Clue = spec.Liquid >= 0,
+                    work.Choices.Enqueue(new SiteCandidate { Point = spec.Center, Clue = spec.NeedsResource,
                         Name = "参照点附近", Evidence = "请求的调查中心" });
                     int reach = spec.Radius == 0 ? 32 : Math.Min(32, spec.Radius);
                     if (reach >= 12)
@@ -72,7 +76,7 @@ namespace JueMingR.TerrariaHost.Companions
                         {
                             var point = new Point(spec.Center.X + offset.X, spec.Center.Y + offset.Y);
                             if (WorldGen.InWorld(point.X, point.Y, 12))
-                                work.Choices.Enqueue(new SiteCandidate { Point = point, Clue = spec.Liquid >= 0, Name = "参照点周边" });
+                                work.Choices.Enqueue(new SiteCandidate { Point = point, Clue = spec.NeedsResource, Name = "参照点周边" });
                         }
                     }
                 }
@@ -89,6 +93,12 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskOutcome("failed", work.LastFailure ?? "调查已达到这次可执行的范围，还未找到可确认地点。");
             if (work.Chosen == null)
             {
+                if (finish == "survey" && work.Choices.Count == 0 && !work.SurveyRefreshed)
+                {
+                    work.SurveyRefreshed = true;
+                    foreach (var candidate in RankSiteCandidates(ReadSiteCandidates(actor, work.Spec), work.Spec)
+                        .Where(candidate => !work.Tried.Contains(candidate.Point)).Take(6)) work.Choices.Enqueue(candidate);
+                }
                 while (work.Choices.Count != 0 && work.Chosen == null)
                 {
                     var next = work.Choices.Dequeue();
@@ -102,20 +112,22 @@ namespace JueMingR.TerrariaHost.Companions
 
             var chosen = work.Chosen;
             bool fishing = finish == "fish";
-            bool needsWater = work.Spec.Liquid >= 0;
-            if (needsWater && !chosen.Clue && !ActualSiteLiquid(chosen.Point, work.Spec.Liquid, fishing))
+            bool needsResource = work.Spec.NeedsResource;
+            if (needsResource && !chosen.Clue && !ActualSiteResource(chosen.Point, work.Spec, fishing))
             {
                 if (WorldTileKnowledge.CellKnown(chosen.Point.X, chosen.Point.Y))
-                    return RejectSiteCandidate(actor, work, "先前看到的液体已变化，正在核对其他候选。");
+                    return RejectSiteCandidate(actor, work, work.Spec.Ore >= 0 ? "先前看到的矿物已变化，正在核对其他候选。" :
+                        "先前看到的液体已变化，正在核对其他候选。");
                 chosen = work.Chosen = new SiteCandidate { Point = chosen.Point, Name = chosen.Name, Clue = true,
-                    ProbeBounds = chosen.ProbeBounds };
+                    ProbeBounds = chosen.ProbeBounds, Memory = chosen.Memory };
             }
-            if (chosen.Clue && needsWater && SiteDistance(chosen.Point, CompanionNativeContact.Feet(actor.Body).ToTileCoordinates()) <= 18 * 18)
+            if (chosen.Clue && needsResource && SiteDistance(chosen.Point, CompanionNativeContact.Feet(actor.Body).ToTileCoordinates()) <= 18 * 18)
                 return ReconnoiterSite(actor, work, fishing);
 
             if (work.Arrival == null)
                 work.Arrival = new ArrivalSearch { X = chosen.Point.X, Y = chosen.Point.Y, HorizontalRadius = fishing ? 12 : 8,
-                    VerticalRadius = fishing ? 10 : 12, Name = chosen.Name, SiteWater = needsWater && !chosen.Clue ? (Point?)chosen.Point : null };
+                    VerticalRadius = fishing ? 10 : 12, Name = chosen.Name,
+                    SiteWater = work.Spec.Liquid >= 0 && !chosen.Clue ? (Point?)chosen.Point : null };
             if (actor.TaskTravel == null)
             {
                 if (!FindTaskFooting(actor, work.Arrival, out var feet, out bool exhausted))
@@ -125,6 +137,12 @@ namespace JueMingR.TerrariaHost.Companions
                     return TaskOutcome("waiting", work.Arrival.Awaiting.HasValue ? "正在等待目标附近的原版地形。" : "正在核对落脚点。");
                 }
                 SetTaskTravel(actor, new TaskTravel { Feet = feet, Name = chosen.Name });
+                if (finish == "survey" && !work.SurveyDeparted)
+                {
+                    work.SurveyDeparted = true;
+                    PublishChatTaskFact(execution.Job.Identity.OwnerId, execution.Job.Identity.ProfileId,
+                        execution.Job.Title + " · 正在前往" + chosen.Name + "核查。");
+                }
             }
             if (actor.TaskTravel.Temporary) return TaskOutcome("waiting", "队友暂时避险，保留正在调查的地点。");
             if (!actor.TaskTravel.Arrived)
@@ -133,13 +151,14 @@ namespace JueMingR.TerrariaHost.Companions
                     return RejectSiteCandidate(actor, work, "没有在已知地形中找到通往这一处的路线。");
                 return TaskOutcome("running", "正在前往" + chosen.Name + "核实。");
             }
-            if (chosen.Clue && needsWater) return ReconnoiterSite(actor, work, fishing);
+            if (chosen.Clue && needsResource) return ReconnoiterSite(actor, work, fishing);
             if (!OriginalSiteBiome(actor.Body, work.Spec.Biome))
                 return RejectSiteCandidate(actor, work, "到场后原版没有判定为" + SiteBiomeName(work.Spec.Biome) + "，正在换一个候选。");
             if (!fishing)
             {
                 Vector2 actual = CompanionNativeContact.Feet(actor.Body);
                 actor.TaskLastFeet = actual;
+                if (finish == "survey") return SettleSiteSurvey(execution, work, actual.ToTileCoordinates());
                 if (finish == "stay")
                 {
                     SetTaskTravel(actor, new TaskTravel { Feet = actual, Arrived = true, Name = chosen.Name });
@@ -203,7 +222,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (work.Spec.Radius > 0 && SiteDistance(work.Spec.Center, point) > (long)work.Spec.Radius * work.Spec.Radius) continue;
                     if (!WorldTileKnowledge.CellKnown(point.X, point.Y))
                     { if (!work.Awaiting.HasValue) work.Awaiting = point; continue; }
-                    if (!ActualSiteLiquid(point, work.Spec.Liquid, surface) || work.Tried.Contains(point) ||
+                    if (!ActualSiteResource(point, work.Spec, surface) || work.Tried.Contains(point) ||
                         work.RejectedPonds.Any(pond => pond.Contains(point.X, point.Y))) continue;
                     work.ProbeWater = point;
                     break;
@@ -220,26 +239,47 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskOutcome("running", "收到新的地形，继续调查。");
             }
             if (!work.ProbeWater.HasValue)
-                return work.ProbeOffset < count ? TaskOutcome("running", "正在这片区域分批核查实际液体。") :
-                    RejectSiteCandidate(actor, work, "已调查这处附近的已知地形，未找到符合条件的液体。");
+                return work.ProbeOffset < count ? TaskOutcome("running", "正在这片区域分批核查实际资源。") :
+                    RejectSiteCandidate(actor, work, "已调查这处附近的已知地形，未找到符合条件的资源。");
 
             var wet = work.ProbeWater.Value;
             work.Tried.Add(wet);
             work.Scout = work.Chosen;
             work.ScoutOffset = work.ProbeOffset + 1;
             work.Chosen = new SiteCandidate { Point = wet, Surface = true,
-                Name = SiteBiomeName(work.Spec.Biome) + SiteLiquidName(work.Spec.Liquid) };
+                Name = SiteBiomeName(work.Spec.Biome) + (work.Spec.Ore >= 0 ? "矿点" : SiteLiquidName(work.Spec.Liquid)),
+                Memory = work.Scout.Memory };
             work.Arrival = null;
             work.ProbeOffset = 0;
             work.ProbeWater = null;
             work.Awaiting = null;
             work.CandidateStarted = Main.GameUpdateCount;
             SetTaskTravel(actor, null);
-            return TaskOutcome("running", "已核实液体，正在寻找实际可站立的池边。");
+            return TaskOutcome("running", "已核实资源，正在寻找实际可站立的位置。");
+        }
+
+        private CompanionTaskOutcome SettleSiteSurvey(TaskExecution execution, SiteWork work, Point footing)
+        {
+            Point source = work.Chosen.Point;
+            if (work.Spec.NeedsResource && !ActualSiteResource(source, work.Spec, false))
+                return RejectSiteCandidate(execution.Actor, work, "到场时资源已变化，正在核对其他候选。");
+            var record = SharedWorldMemory?.SaveSurveyPlace(work.Spec.Ore >= 0 ? "ore" : work.Spec.Liquid == 3 ? "shimmer" : "place",
+                source, footing);
+            execution.Job.SurveyOre = work.Spec.Ore;
+            execution.Job.SurveyPoint = source;
+            execution.Job.SurveyPlace = record?.Value;
+            execution.Job.SurveyObservedAt = Main.GameUpdateCount;
+            string detail = "已到场核实" + work.Chosen.Name + "在图格（" + source.X + "，" + source.Y + "）。";
+            if (record != null) detail += record.State == "succeeded" ? "已记入此世界。" : record.Value != null ?
+                "已交给世界记录保存。" : "这次还没有保存地点记录。";
+            return TaskOutcome("succeeded", detail, 1, record?.Value);
         }
 
         private CompanionTaskOutcome RejectSiteCandidate(Actor actor, SiteWork work, string reason)
         {
+            if (work.Finish == "survey" && work.Spec.Liquid == 3 && work.Chosen?.Memory != null &&
+                SharedWorldMemory?.TryGetPlace(work.Chosen.Memory, out var recorded) == true && !recorded.Invalid)
+                SharedWorldMemory.RecheckShimmer(recorded, actor.Body.Center, out _, out _);
             if (work.Fish != null && ReferenceEquals(actor.Fishing, work.Fish.Activity)) EndFishingActivity(actor);
             work.Fish = null;
             work.Pond = null;
@@ -251,6 +291,8 @@ namespace JueMingR.TerrariaHost.Companions
             work.Awaiting = null;
             if (work.Chosen != null) work.CandidateStarted = Main.GameUpdateCount;
             work.LastFailure = reason;
+            if (work.SurveyJob != null && (work.SurveyChanges ?? (work.SurveyChanges = new HashSet<string>())).Add(reason))
+                PublishChatTaskFact(work.SurveyJob.Identity.OwnerId, work.SurveyJob.Identity.ProfileId, work.SurveyJob.Title + " · " + reason);
             SetTaskTravel(actor, null);
             return TaskOutcome("running", reason);
         }

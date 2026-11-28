@@ -29,22 +29,23 @@ namespace JueMingR.TerrariaHost.World
             }
         }
 
-        internal IReadOnlyList<SiteSeed> SiteSeeds(Point origin, int radius, int liquid, string biome)
+        internal IReadOnlyList<SiteSeed> SiteSeeds(Point origin, int radius, int liquid, string biome, int ore = -1)
         {
             if (!Ready || !live.IndexLoaded) return Array.Empty<SiteSeed>();
             var session = live;
             long maxDistance = radius == 0 ? Int64.MaxValue : (long)radius * radius;
-            int material = LiquidBase + liquid;
+            int material = ore >= 0 ? ore : LiquidBase + liquid;
+            bool needsMaterial = liquid >= 0 || ore >= 0;
             var seeds = new List<SiteSeed>();
             foreach (var page in session.Pages.Values)
             {
                 var bounds = Bounds(session, page.Id);
                 if (DistanceSquared(NearestInside(origin, bounds), origin) > maxDistance) continue;
                 bool biomeHint = IndexSuggestsBiome(page, biome);
-                if (liquid >= 0 && !page.Counts.ContainsKey(material) || liquid < 0 && !biomeHint) continue;
+                if (needsMaterial ? !page.Counts.ContainsKey(material) : !biomeHint) continue;
                 Point sample = bounds.Center;
                 Point water = default;
-                bool hasSample = liquid >= 0 && page.Samples.TryGetValue(material, out water);
+                bool hasSample = needsMaterial && page.Samples.TryGetValue(material, out water);
                 if (hasSample) sample = water;
                 // A chunk center is a navigation clue only. Old or unreceived
                 // terrain can't donate an active liquid or biome predicate.

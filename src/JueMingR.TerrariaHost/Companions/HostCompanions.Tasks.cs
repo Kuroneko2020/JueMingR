@@ -55,6 +55,10 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal sealed class TaskJob
         {
+            internal Microsoft.Xna.Framework.Point? SurveyPoint;
+            internal int SurveyOre = -1;
+            internal string SurveyPlace;
+            internal uint SurveyObservedAt;
             internal Guid Id = Guid.NewGuid();
             internal Guid Command;
             internal CompanionTaskIdentity Identity;

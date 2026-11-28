@@ -36,7 +36,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const string ModelChatContract = "你是 Terraria 队友。用玩家的语言回答，只陈述游戏回执证实的结果。" +
             "问候直接聊天；概括能力用 find_game 的 capabilities；追问进度、为什么、要求解释用 interpret_goal 的 status，查同一件事，勿开启新行动。" +
             "找地点或委托前往一处找东西、观察、待命、普通钓鱼时，先用 interpret_goal 提取最新原话、地点条件、参照和收尾，再用 find_game 的 sites 找实际地点。" +
-            "只问位置用 locate。明确行动用 commission；调整当前目标用 revise。可以同批先登记后查询。" +
+            "只问位置用 locate。明确行动用 commission；玩家紧接地点查询明确叫你亲自查，可用 investigate 承接刚才的对象，无需重说。调整任务用 revise，明确叫返回用 return。可以同批先登记后查询。" +
             "有明确行动委托后，用 start_local_task 交给游戏继续找、走和做；地点证据不足时允许游戏按已登记的条件调查。" +
             "玩家明确叫停时，用 start_local_task 的 stop_task 或 stop_activity。" +
             "其他能力用 find_game 的 details 按名称查参数，用 kind=tool 查询知识、背包、存档等，用 start_local_task 的 operation 和 arguments 提交已授权的动作。" +
@@ -70,6 +70,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal string HistoryNotice;
             internal ChatRun Current;
             internal ChatGoal Goal;
+            internal ChatGoal PendingGoal;
+            internal ChatSiteProposal Proposal;
             internal Task<LlmChatArchive> Loading;
             internal Task Clearing;
             internal ChatHistoryWriter Writer;
@@ -153,11 +155,15 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal ChatSession Conversation;
             internal long HistoryEpoch, StayEpoch;
+            internal long StartingControlEpoch;
             internal long UsageEpoch;
             internal Guid Id = Guid.NewGuid();
+            internal Guid SurveyTaskAtSend;
             internal FishingAnchor Anchor;
             internal ChatAuthority Authority;
             internal ChatGoal Goal;
+            internal ChatSiteProposal Proposal;
+            internal bool SurveySubmitAttempted;
             internal GoalIntent? Intent;
             internal string OfficialProgress;
             internal LlmConnectionSnapshot Connection;
@@ -315,9 +321,12 @@ namespace JueMingR.TerrariaHost.Companions
             string actorFacts = "当前队友：" + profile.Name + "。状态：" + presence.Label + "。" +
                 (boundary.CanAct ? "需要现场资料时按目标查询。" : actionReason + "当前无法观察实时状态或执行游戏行动。");
             var authority = new ChatAuthority(text);
+            var proposal = chat.Proposal?.OfferedIn == chat.LatestRun && ChatProposalCurrent(chat.Proposal, boundary) ? chat.Proposal : null;
             var anchor = boundary.CanAct && owner.active && !owner.dead ? CaptureChatTaskAnchor(owner, boundary.Profile) : default(FishingAnchor);
             if (anchor.Valid) CaptureChatWorldAuthority(authority, anchor);
             string instructions = ModelChatContract + "\n" + actorFacts;
+            if (proposal != null && !authority.IsSocial)
+                instructions += "\n刚才实际查过「" + proposal.Goal.Subject + "」。这是可供当前明确委托使用的调查对象。";
             IReadOnlyList<LlmToolDefinition> offered = boundary.CanAct && !authority.IsSocial ? GoalChatTools :
                 Array.Empty<LlmToolDefinition>();
             long envelope = CompanionChat.MeasureEnvelope(instructions, offered);
@@ -370,11 +379,16 @@ namespace JueMingR.TerrariaHost.Companions
             var run = new ChatRun
             {
                 Conversation = chat, Boundary = boundary, ToolsEnabled = offered.Count != 0,
-                Authority = authority,
+                Authority = authority, Proposal = proposal, StartingControlEpoch = chat.ControlEpoch,
+                SurveyTaskAtSend = chat.Goal?.Action == "survey" && chat.Goal.Boundary.Equals(boundary) ? chat.Goal.TaskId : Guid.Empty,
                 Anchor = anchor,
                 HistoryEpoch = chat.HistoryEpoch, UsageEpoch = chat.UsageEpoch, Connection = connection, Wire = wire,
                 Stop = CancellationTokenSource.CreateLinkedTokenSource(chatLifetime.Token)
             };
+            chat.Proposal = null;
+            if (authority.RequestsSurvey)
+                run.OfficialProgress = proposal == null ? "这次没有能确认的调查对象，队友还没出发。" :
+                    "刚才只查到了「" + proposal.Goal.Subject + "」的线索，队友这次还没出发。";
             chat.LatestRun = run.Id;
             chat.Usage = new LlmChatUsage(chat.Usage.TrackingStartedAt ?? DateTimeOffset.UtcNow,
                 new LlmConnectionUsage(connection.Id, connection.DisplayName, connection.Model, run.Usage),
@@ -448,6 +462,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (chat.Loading != null || chat.Clearing != null) return false;
             StopChat(chat, "已开始新的模型上下文。", keepNotice: false);
             chat.Goal = null;
+            chat.PendingGoal = null;
+            chat.Proposal = null;
             chat.Wire.Clear();
             chat.WireSize = 0;
             chat.SkipSummary = true;
@@ -531,6 +547,8 @@ namespace JueMingR.TerrariaHost.Companions
                 chat.Wire.Clear();
                 chat.WireSize = 0;
                 chat.Goal = null;
+                chat.PendingGoal = null;
+                chat.Proposal = null;
             }
             // Native callbacks retain the original session object for late settlement.
         }
@@ -685,12 +703,24 @@ namespace JueMingR.TerrariaHost.Companions
         private void FinishChat(ChatRun run)
         {
             var chat = run.Conversation;
-            chat.Current = null;
             chat.Progress = Volatile.Read(ref run.Progress) ?? chat.Progress;
             if (run.Task.Status == TaskStatus.RanToCompletion)
             {
                 var turn = run.Task.GetAwaiter().GetResult();
-                if (!String.IsNullOrWhiteSpace(turn.Text)) AddChatEntry(chat, "assistant", PlayerChatFact(turn.Text));
+                string finalText = turn.Text;
+                if (chat.Progress?.SuppressedToolMarkup == true)
+                {
+                    // An interrupted model can omit the last tool request. A
+                    // grounded survey may still use one remaining local slot.
+                    // Neither its raw markup nor a previously accepted task is replayed.
+                    bool recovered = RecoverSurveyAdmission(run);
+                    if (run.Goal?.TaskId != null && run.Goal.TaskId != Guid.Empty)
+                        finalText = ExplainChatGoal(run, run.Goal);
+                    else if (recovered || run.Authority.RequestsSurvey)
+                        finalText = Volatile.Read(ref run.OfficialProgress) ?? "队友这次还没出发。";
+                }
+                chat.Current = null;
+                if (!String.IsNullOrWhiteSpace(finalText)) AddChatEntry(chat, "assistant", PlayerChatFact(finalText));
                 chat.Status = turn.LocalNotice ?? "模型回复已结束。";
                 if (turn.LocalNotice != null) AddChatEntry(chat, "status", turn.LocalNotice);
                 chat.WireBoundary = run.Boundary;
@@ -701,6 +731,7 @@ namespace JueMingR.TerrariaHost.Companions
                 chat.Wire = chat.WireSize > run.Connection.InputBudget ? new List<LlmMessage>() : run.Wire;
                 return;
             }
+            chat.Current = null;
             SaveInterruptedChat(run);
             var error = run.Task.Exception?.GetBaseException();
             if (run.Task.IsCanceled && run.StayEpoch != 0 && chat.ControlEpoch == run.StayEpoch) chat.ControlEpoch++;
@@ -708,6 +739,26 @@ namespace JueMingR.TerrariaHost.Companions
                 error is LlmException || error is InvalidOperationException ? error.Message : "模型回复失败。";
             RecoverChatFacts(run);
             AddChatEntry(chat, "status", chat.Status);
+        }
+
+        private bool RecoverSurveyAdmission(ChatRun run)
+        {
+            var progress = run.Conversation.Progress;
+            if (run.Intent != GoalIntent.Investigate || run.SurveySubmitAttempted || run.Goal == null || run.Goal.Cancelled ||
+                run.Goal.TaskId != Guid.Empty || run.Conversation.ControlEpoch != run.StartingControlEpoch ||
+                run.Stop.IsCancellationRequested || progress == null || progress.ToolCalls >= progress.ToolCallLimit ||
+                !ChatIdentityCurrent(run) || !ChatConnectionCurrent(run) ||
+                !ChatProposalCurrent(run.Proposal, run.Boundary) || !TryFishingActor(run.Boundary.Owner, run.Boundary.Profile, out var actor)) return false;
+            var command = new ChatCommand
+            {
+                Run = run, Call = new LlmToolCall("local-survey-recovery", "start_local_task", "{}", NoOperationArguments),
+                Cancellation = run.Stop.Token
+            };
+            DispatchChatTool(command);
+            run.Conversation.Progress = new LlmChatProgress(progress.EstimatedInput, progress.InputLimit, progress.ModelTurns,
+                progress.ModelTurnLimit, progress.ToolCalls + 1, progress.ToolCallLimit, progress.Compactions, progress.LastInputTokens,
+                progress.ContextWindowTokens, progress.SuppressedToolMarkup);
+            return true;
         }
 
         private void SaveInterruptedChat(ChatRun run)

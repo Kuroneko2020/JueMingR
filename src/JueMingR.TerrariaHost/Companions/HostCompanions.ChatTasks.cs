@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
 
@@ -113,6 +114,13 @@ namespace JueMingR.TerrariaHost.Companions
                     {
                         if (!run.Authority.Stop) { RejectChatTool(command, ChatAuthority.Denied); return true; }
                         CancelUnstartedGoal(run.Conversation, "玩家已停止这次委托，队友还没出发。");
+                        if (!taskId.HasValue && run.Proposal != null && run.Authority.DeclinesDeparture)
+                        {
+                            const string cancelled = "这次调查已取消，队友还没出发。";
+                            Volatile.Write(ref run.OfficialProgress, cancelled);
+                            CompleteChatQuery(command, cancelled);
+                            return true;
+                        }
                         var stopped = StopTask(run.Boundary.Owner, run.Boundary.Profile, taskId);
                         if (stopped != null && stopped.State != "rejected") run.Conversation.ControlEpoch++;
                         CompleteChatQuery(command, FormatTask(stopped), FormatTaskPublic(stopped), error: stopped == null || stopped.State == "rejected");
@@ -226,6 +234,8 @@ namespace JueMingR.TerrariaHost.Companions
                 run.Authority.Commit(cost);
                 run.Conversation.ControlEpoch++;
                 run.Conversation.Goal = null;
+                run.Conversation.PendingGoal = null;
+                run.Conversation.Proposal = null;
             }
             string receipt = FormatTask(result);
             CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result == null || result.State == "rejected", privateFact: receipt);

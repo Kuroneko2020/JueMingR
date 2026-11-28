@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using JueMingR.Features.MapMarkers;
 using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
 
@@ -69,6 +70,21 @@ namespace JueMingR.TerrariaHost.Companions
             var site=run.Authority.WorldSite;
             if (site==null)
             {
+                var mining = steps.FirstOrDefault(step => step.Operation == "mine_area");
+                if (mining != null && run.SurveyTaskAtSend != Guid.Empty && taskLedger.TryGetValue(run.SurveyTaskAtSend, out var survey) &&
+                    survey.SurveyOre >= 0 && survey.SurveyPoint is Point surveyed && survey.State == "succeeded" &&
+                    Main.GameUpdateCount - survey.SurveyObservedAt <= 7200 &&
+                    taskLatest.TryGetValue((run.Boundary.Owner, run.Boundary.Profile), out Guid latest) && latest == survey.Id)
+                {
+                    if (mining.Each.Count != 0 || StepText(mining.Arguments,"destination") != "companion" ||
+                        !mining.Arguments.TryGetValue("tile_type", out var requested) || !Equals(requested, survey.SurveyOre) ||
+                        !WorldTileKnowledge.CellKnown(surveyed.X, surveyed.Y) || Main.tile[surveyed.X, surveyed.Y]?.active() != true ||
+                        Main.tile[surveyed.X, surveyed.Y].type != survey.SurveyOre)
+                    { cost.Denial = "刚确认的矿点已变化，或与本条要挖的矿不同。"; return false; }
+                    // A fresh live survey can pin the local mining center even
+                    // while its shared document is still being saved.
+                    anchor = new FishingAnchor(anchor, survey.SurveyPlace, surveyed);
+                }
                 if (!steps.Any(step=>step.Operation=="mine_area" && (step.Each.Count!=0 ||
                     StepText(step.Arguments,"destination")!="here" && StepText(step.Arguments,"destination")!="companion"))) return true;
                 cost.Denial="本条消息没有明确指定远处矿点。请指定已保存的地点或从当前位置查找。";

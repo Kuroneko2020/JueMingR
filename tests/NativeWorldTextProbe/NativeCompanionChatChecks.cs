@@ -691,6 +691,8 @@ namespace NativeWorldTextProbe
             var ownerItems = human.inventory.ToArray();
             var previousHuman = human.position;
             int life = body.statLife, cap = body.statLifeMax, delay = body.potionDelay;
+            var previousRegenCount = body.lifeRegenCount;
+            var previousRegenTime = body.lifeRegenTime;
             var buffTypes = body.buffType.ToArray();
             var buffTimes = body.buffTime.ToArray();
             var feet = body.Bottom.ToTileCoordinates();
@@ -779,6 +781,10 @@ namespace NativeWorldTextProbe
                     "conditional advice and negated fishing do not retire the existing itinerary");
 
                 body.statLife = 1;
+                // Do not carry a nearly complete natural regeneration tick
+                // into the pause probe when imposing this new injury.
+                body.lifeRegenCount = 0;
+                body.lifeRegenTime = 0;
                 // A prior real use carries the native Potion Sickness buff,
                 // which restores potionDelay during Player.Update.
                 body.ClearBuff(BuffID.PotionSickness);
@@ -828,6 +834,8 @@ namespace NativeWorldTextProbe
                 body.statLife = life;
                 body.statLifeMax = cap;
                 body.potionDelay = delay;
+                body.lifeRegenCount = previousRegenCount;
+                body.lifeRegenTime = previousRegenTime;
                 Array.Copy(buffTypes, body.buffType, buffTypes.Length);
                 Array.Copy(buffTimes, body.buffTime, buffTimes.Length);
             }

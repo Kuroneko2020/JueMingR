@@ -5,6 +5,7 @@ using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
@@ -16,10 +17,11 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly struct SiteSpec
         {
             internal readonly string Biome, Purpose, Around, Reference;
-            internal readonly int Liquid, Radius;
+            internal readonly int Liquid, Radius, Ore;
+            internal bool NeedsResource => Liquid >= 0 || Ore >= 0;
             internal readonly Point Center;
-            internal SiteSpec(string biome, string purpose, string around, string reference, int liquid, int radius, Point center)
-            { Biome = biome; Purpose = purpose; Around = around; Reference = reference; Liquid = liquid; Radius = radius; Center = center; }
+            internal SiteSpec(string biome, string purpose, string around, string reference, int liquid, int radius, Point center, int ore)
+            { Biome = biome; Purpose = purpose; Around = around; Reference = reference; Liquid = liquid; Radius = radius; Center = center; Ore = ore; }
         }
 
         private sealed class SiteCandidate
@@ -29,6 +31,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Surface, Clue, BiomeClue;
             internal long ObservedAt;
             internal string Name, Evidence;
+            internal string Memory;
         }
 
         private sealed class SiteWitness
@@ -48,7 +51,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 new TaskField("biome", max: 24), new TaskField("liquid", max: 16), new TaskField("purpose", max: 12),
                 new TaskField("relative_to", max: 16), new TaskField("reference", max: 100),
-                new TaskField("radius", "integer", min: 0, max: 8400)
+                new TaskField("radius", "integer", min: 0, max: 8400), new TaskField("ore_type", "integer", min: 0, max: TileID.Count - 1)
             };
             RegisterTaskObservation("query_sites", "Find actual liquid and site evidence in known terrain, with coverage and distances. " +
                 "relative_to is companion, here, selected or reference. A pylon is an area clue.",
@@ -56,19 +59,20 @@ namespace JueMingR.TerrariaHost.Companions
             RegisterTaskOperation("investigate_site", "Investigate a described site using game-side scouting and optional arrival, waiting or fishing. " +
                 "With finish=observe, read evidence without travelling.",
                 TaskInvestigateSite, CancelSiteTask, fields.Concat(new[] { new TaskField("site", max: 64),
-                    new TaskField("finish", "string", true, 1, 10, "arrive", "stay", "fish", "observe"),
+                    new TaskField("finish", "string", true, 1, 10, "arrive", "stay", "fish", "observe", "survey"),
                     new TaskField("quantity", "integer", min: 0, max: 100) }).ToArray());
         }
 
         private bool TrySiteSpec(Actor actor, FishingAnchor anchor, string biome, string liquid, string purpose, string relative,
-            string reference, int radius, out SiteSpec spec)
+            string reference, int radius, out SiteSpec spec, int ore = -1)
         {
             spec = default;
             string area = NormalizeSiteBiome(biome);
             int water = NormalizeSiteLiquid(liquid);
             string around = String.IsNullOrWhiteSpace(relative) ? "companion" : relative;
             purpose = String.IsNullOrWhiteSpace(purpose) ? "observe" : purpose;
-            if (area == "unknown" || water == -2 || radius < 0 || radius > 8400 ||
+            if (area == "unknown" || water == -2 || radius < 0 || radius > 8400 || ore >= TileID.Count ||
+                ore >= 0 && (water >= 0 || purpose == "fish" || !TileID.Sets.Ore[ore]) ||
                 purpose != "observe" && purpose != "stand" && purpose != "fish") return false;
             if (purpose == "fish" && water < 0) water = 0;
             if (purpose == "fish" && water == 3) return false;
@@ -78,7 +82,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!TryWorldMaterialOrigin(actor, anchor, around, out center, out _)) return false;
             }
             else if (around != "reference" || !TrySiteCenterReference(actor, anchor, reference, out center)) return false;
-            spec = new SiteSpec(area, purpose, around, reference, water, radius, center);
+            spec = new SiteSpec(area, purpose, around, reference, water, radius, center, ore);
             return true;
         }
 
@@ -143,7 +147,7 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskOutcome QueryTaskSites(TaskExecution execution)
         {
             if (!TrySiteSpec(execution.Actor, execution.Anchor, execution.Text("biome"), execution.Text("liquid"), execution.Text("purpose"),
-                execution.Text("relative_to"), execution.Text("reference"), execution.Number("radius"), out var spec))
+                execution.Text("relative_to"), execution.Text("reference"), execution.Number("radius"), out var spec, execution.Number("ore_type", -1)))
                 return TaskOutcome("failed", "地点条件或参照点当前不可核实。");
             return QuerySiteEvidence(execution.Actor, spec, execution.Number("limit", 4));
         }
@@ -154,7 +158,7 @@ namespace JueMingR.TerrariaHost.Companions
             string origin = spec.Around == "companion" ? "队友" : spec.Around == "here" ? "发话时玩家位置" : "指定参照点";
             string first = "以" + origin + "为参照，当前已知范围内" +
                 (candidates.Length == 0 ? "还没有核实到符合条件的地点。" :
-                    candidates[0].Surface ? "已见到液体，落脚和行动条件待现场复核。" :
+                    candidates[0].Surface ? (spec.Ore >= 0 ? "已见到矿物，落脚和行动条件待现场复核。" : "已见到液体，落脚和行动条件待现场复核。") :
                     "有可调查的地点线索，尚未核实行动条件。");
             string details = SharedWorldMemory?.SiteCoverage ?? "只读取当前已经知道的地形。";
             var rows = new List<string>();
@@ -195,7 +199,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var results = new Dictionary<Point, SiteCandidate>();
             Point actual = CompanionNativeContact.Feet(actor.Body).ToTileCoordinates();
-            if (spec.Liquid >= 0)
+            if (spec.NeedsResource)
             {
                 // This bounded local read also serves first entry, before
                 // the shared index has published any pages.
@@ -203,22 +207,34 @@ namespace JueMingR.TerrariaHost.Companions
                     for (int x = spec.Center.X - 8; x <= spec.Center.X + 8; x++)
                     {
                         var point = new Point(x, y);
-                        if (ActualSiteLiquid(point, spec.Liquid, spec.Purpose == "fish"))
-                            Add(point, true, false, WithinKnownBiome(point), "当前已知地形实际有液体，池界和落脚待核实");
+                        if (ActualSiteResource(point, spec, spec.Purpose == "fish"))
+                            Add(point, true, false, WithinKnownBiome(point), spec.Ore >= 0 ? "当前已知地形实际有矿物，落脚待核实" :
+                                "当前已知地形实际有液体，池界和落脚待核实");
                     }
             }
             else if (OriginalSiteBiome(actor.Body, spec.Biome))
                 Add(actual, false, false, true, "队友刚站在这里，原版角色群系已确认");
 
             if (SharedWorldMemory != null)
-                foreach (var seed in SharedWorldMemory.SiteSeeds(spec.Center, spec.Radius, spec.Liquid, spec.Biome))
+            {
+                if (spec.Liquid == 3 || spec.Ore >= 0)
+                    foreach (var place in SharedWorldMemory.FindPlaces(null, spec.Liquid == 3 ? "shimmer" : "ore", spec.Center, 8))
+                        if (place.Revision > 0 && !place.Reported && (spec.Liquid == 3 || place.OreTileType == spec.Ore))
+                        {
+                            bool verified = !place.Invalid && ActualSiteResource(place.Point, spec, false);
+                            Add(place.Point, verified, !verified, WithinKnownBiome(place.Point), verified ? "共享世界记录，当前可见图格与现场观察一致" :
+                                "共享世界记录，仍需到场复核", place.ConfirmedUtc, place.ShimmerPool?.Bounds, place.Reference);
+                        }
+                foreach (var seed in SharedWorldMemory.SiteSeeds(spec.Center, spec.Radius, spec.Liquid, spec.Biome, spec.Ore))
                 {
-                    bool wet = seed.Current && seed.HasSample && spec.Liquid >= 0 &&
-                        ActualSiteLiquid(seed.Point, spec.Liquid, spec.Purpose == "fish");
+                    bool wet = seed.Current && seed.HasSample && spec.NeedsResource &&
+                        ActualSiteResource(seed.Point, spec, spec.Purpose == "fish");
                     Add(seed.Point, wet, !wet, seed.BiomeHint || WithinKnownBiome(seed.Point),
-                        wet ? "索引与当前地形确认液体，仍需到场" : seed.Current ? "当前区域索引线索，需核实实际地点" : "历史索引线索，当前地形未核实",
+                        wet ? (spec.Ore >= 0 ? "索引与当前地形确认矿物，仍需到场" : "索引与当前地形确认液体，仍需到场") :
+                            seed.Current ? "当前区域索引线索，需核实实际地点" : "历史索引线索，当前地形未核实",
                         seed.ObservedAt, wet ? (Rectangle?)null : seed.Bounds);
                 }
+            }
             string pylonBiome = spec.Biome ?? (spec.Liquid == 3 ? "shimmer" : null);
             if (pylonBiome != null && Main.PylonSystem?.Pylons != null)
                 foreach (var pylon in Main.PylonSystem.Pylons)
@@ -235,14 +251,15 @@ namespace JueMingR.TerrariaHost.Companions
             return unique;
 
             bool WithinKnownBiome(Point point) => spec.Biome == null || SiteDistance(point, actual) <= 12 * 12 && OriginalSiteBiome(actor.Body, spec.Biome);
-            void Add(Point point, bool surface, bool clue, bool biome, string evidence, long time = 0, Rectangle? bounds = null)
+            void Add(Point point, bool surface, bool clue, bool biome, string evidence, long time = 0, Rectangle? bounds = null, string memory = null)
             {
                 if (!WorldGen.InWorld(point.X, point.Y, 4) || spec.Radius > 0 && SiteDistance(spec.Center, point) > (long)spec.Radius * spec.Radius)
                     return;
-                if (results.TryGetValue(point, out var existing) && (!existing.Clue || clue && existing.BiomeClue)) return;
+                if (results.TryGetValue(point, out var existing) && (!existing.Clue || clue && existing.BiomeClue))
+                { if (memory != null) existing.Memory = memory; return; }
                 results[point] = new SiteCandidate { Point = point, Surface = surface, Clue = clue, BiomeClue = biome, Evidence = evidence,
-                    Name = SiteBiomeName(spec.Biome) + (surface ? SiteLiquidName(spec.Liquid) : "调查区域"), ObservedAt = time,
-                    ProbeBounds = bounds };
+                    Name = SiteBiomeName(spec.Biome) + (surface ? spec.Ore >= 0 ? "矿点" : SiteLiquidName(spec.Liquid) : "调查区域"), ObservedAt = time,
+                    ProbeBounds = bounds, Memory = memory };
             }
         }
 
@@ -262,6 +279,11 @@ namespace JueMingR.TerrariaHost.Companions
             return WorldTileKnowledge.CellKnown(point.X, point.Y - 1) &&
                 !CompanionFishingWater.MeasureTile(Main.tile[point.X, point.Y - 1]);
         }
+
+        private static bool ActualSiteResource(Point point, SiteSpec spec, bool surface) => spec.Ore >= 0
+            ? WorldTileKnowledge.CellKnown(point.X, point.Y) && Main.tile[point.X, point.Y]?.active() == true &&
+                Main.tile[point.X, point.Y].type == spec.Ore
+            : ActualSiteLiquid(point, spec.Liquid, surface);
 
         private string RememberSite(Actor actor, SiteSpec spec, SiteCandidate candidate)
         {
@@ -297,17 +319,17 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private bool TryChatSite(string reference, Actor actor, FishingAnchor anchor, string biome, string liquid, string purpose,
-            string relativeTo, string relativeReference, int radius)
+            string relativeTo, string relativeReference, int radius, int ore = -1)
         {
             if (!TryResolveSite(reference, actor, out var site) ||
-                !TrySiteSpec(actor, anchor, biome, liquid, purpose, relativeTo, relativeReference, radius, out var expected)) return false;
+                !TrySiteSpec(actor, anchor, biome, liquid, purpose, relativeTo, relativeReference, radius, out var expected, ore)) return false;
             var saved = site.Spec;
             // Companion position intentionally freezes at query time.
             return SameSiteSpec(saved, expected, saved.Around == "companion");
         }
 
         private static bool SameSiteSpec(SiteSpec left, SiteSpec right, bool frozenCompanionCenter) =>
-            left.Biome == right.Biome && left.Liquid == right.Liquid && left.Around == right.Around &&
+            left.Biome == right.Biome && left.Liquid == right.Liquid && left.Ore == right.Ore && left.Around == right.Around &&
             left.Reference == right.Reference && left.Purpose == right.Purpose && left.Radius == right.Radius &&
             (frozenCompanionCenter || left.Center == right.Center);
     }

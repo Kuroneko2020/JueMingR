@@ -1,0 +1,439 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using JueMingR.Features.Llm;
+using JueMingR.Infrastructure.Llm;
+using JueMingR.Platform.Companions;
+using JueMingR.Platform.Llm;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
+using Terraria;
+using Terraria.GameContent;
+using Terraria.ID;
+using static NativeWorldTextProbe.NativeInformationChecks;
+
+namespace NativeWorldTextProbe
+{
+    internal static class NativeCompanionContinuityChecks
+    {
+        internal static void Shimmer(object context, object host, Player human, Player body, Player sibling, Action step, Rectangle pool)
+        {
+            const string where = "你知道微光在哪么", go = "你去找找";
+            Guid finishedTask;
+            CompanionProfile first;
+            (string Reference, Point Anchor) sharedPool;
+            using (var chat = new PhysicalChat(context, host, body))
+            {
+                first = chat.Profile;
+                var previous = chat.Task?.TaskId;
+                var acceptedBefore = chat.TaskIds();
+                var origin = body.Bottom;
+                void Ask(bool testStart = false) => chat.Send(where, (_, round) => round != 1 ? Reply("有待查线索。要我现在去那边实地看看吗？") :
+                    testStart ? Tools(Locate("微光", "shimmer"), Sites(), Start("where-cannot-start")) : Tools(Locate("微光", "shimmer"), Sites()));
+                Ask(testStart: true);
+                Require(chat.Result("sites").Output.Contains("微光") && chat.Result("where-cannot-start").IsError &&
+                    chat.Task?.TaskId == previous && body.Bottom == origin && chat.NewTasks(acceptedBefore) == 0,
+                    "an exact screenshot question observes original Shimmer without admitting work");
+
+                chat.Send(go, (_, round) => Malformed());
+                Require(chat.Task?.TaskId == previous && chat.NewTasks(acceptedBefore) == 0 && chat.Requests.Count <= 4 &&
+                    chat.Text.Contains("还没出发") && !chat.Text.Contains("DSML"),
+                    "body-only markup before admission leaves the adjacent proposal visible and reports that the actor has not left: " + chat.Text);
+
+                chat.SetLimits(2);
+                Ask();
+                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Sites()) : Malformed());
+                Require(chat.NewTasks(acceptedBefore) == 0 && chat.Task?.TaskId == previous && chat.Requests.Count == 2 &&
+                    chat.Requests.Last().TextOnly && chat.Text.Contains("还没出发"),
+                    "an interpretation with no remaining tool budget cannot trigger the local recovery submit: " + chat.Text);
+                // The last model turn may only answer in text. Local recovery
+                // spends the remaining tool slot without sending another turn.
+                chat.SetLimits(8, modelTurns: 2);
+                Ask();
+
+                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找")) : Malformed());
+                var accepted = chat.Task;
+                Require(accepted?.State == "accepted" && accepted.TaskId != previous && chat.NewTasks(acceptedBefore) == 1 &&
+                    chat.Requests.Count == 2 && chat.Requests.Last().TextOnly && chat.Text.Contains("已接单") && !chat.Text.Contains("DSML"),
+                    "only the grounded local submit recovers after the malformed body, exactly once with no extra model request: " + chat.Text);
+                chat.Close();
+                var arrived = Finish(chat, step, 620);
+                Require(arrived.TaskId == accepted.TaskId && arrived.State == "succeeded" && Math.Abs(body.Bottom.X - origin.X) >= 16 &&
+                    Math.Abs(body.Center.X / 16f - pool.Left) < 11 && Main.tile[pool.X, pool.Y].shimmer() &&
+                    chat.ActionContains("微光") && chat.Text.Contains("已到"),
+                    "closed chat leaves actual investigation running to an original dry bank and a visible on-site fact: " + Details(arrived) + " / " + chat.Text);
+                finishedTask = arrived.TaskId;
+                chat.Open();
+                chat.Send("找到了吗？", (request, round) => round == 1 ? Tools(Tool("interpret_goal", "status", ("intent", "status"))) :
+                    Reply("根据现场回执，" + request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults)
+                        .Results.Single(result => result.Id == "status").Output));
+                var follow = chat.Result("status");
+                Require(!follow.IsError && follow.Output.Contains("微光") && chat.Task?.TaskId == arrived.TaskId &&
+                    chat.AssistantContains(follow.Output) && chat.NewTasks(acceptedBefore) == 1 &&
+                    (int)Call(host, "EffectiveFollow", chat.Profile) == (chat.Profile.Behavior.Follow ? 1 : 0),
+                    "follow-up reads the same checked liquid and footing receipt and ordinary completion restores original Follow: " + follow.Output);
+
+                Ask();
+                Require((bool)Call(host, "SetManualFollow", first.OwnerId, first.Id, first.Behavior.Follow),
+                    "the original manual owner can take back a proposed investigation even if the selected Follow setting is unchanged");
+                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
+                Require(chat.NewTasks(acceptedBefore) == 1 && chat.Task?.TaskId == finishedTask && chat.Result("start").IsError,
+                    "stale chat consent cannot reopen a proposal retired by the original manual control path");
+
+                Ask();
+                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
+                var original = chat.Task;
+                Require(original?.State == "accepted" && original.TaskId != finishedTask, "a fresh observation and instruction can start another investigation");
+                const string revise = "把半径改成四格内。";
+                LlmToolCall Radius(string id, int tiles) => Tool("interpret_goal", id, ("intent", "revise"), ("evidence", revise),
+                    ("action_evidence", "改成"), ("radius", tiles));
+                chat.Send(revise, (_, round) => round == 1 ? Tools(Radius("too-wide", 40), Radius("four-tiles", 4), Start()) : Reply());
+                var corrected = chat.Task;
+                Require(chat.Result("too-wide").IsError && !chat.Result("four-tiles").IsError && corrected?.State == "accepted" &&
+                    corrected.TaskId != original.TaskId && chat.TaskById(original.TaskId)?.State == "cancelled",
+                    "F5 correction can replace only the anchored current investigation and rejects a model-expanded radius: " + chat.Text);
+
+                chat.Send("回来", (_, round) => round == 1 ? Tools(Tool("interpret_goal", "return", ("intent", "return")), Start()) : Reply());
+                Require(chat.Task?.State == "accepted" && chat.Task.TaskId != corrected.TaskId && chat.TaskById(corrected.TaskId)?.State == "cancelled",
+                    "explicit return replaces the corrected in-flight task through the real same-conversation scope: " + chat.Text);
+                var returned = Finish(chat, step, 480);
+                Require(returned.State == "succeeded" && Math.Abs(body.Center.X - human.Center.X) < 16 * 5,
+                    "the real body returns to the owner, with its own return receipt: " + Details(returned));
+                sharedPool = CheckChangedPool(host, chat, step, pool, arrived.Attempts.Last().Value, () => Ask(), go);
+                Console.WriteLine("PASS continuation exact Shimmer F5: pure query, malformed before/after grounding, tool limit, one accepted job after close and status: " + follow.Output);
+                Console.WriteLine("PASS continuation on the same actor: manual withdrawal, exact four-tile revision replacing prior task, and native return: " + Details(returned));
+            }
+
+            using (var chat = new PhysicalChat(context, host, sibling))
+            {
+                var before = chat.Task?.TaskId;
+                chat.Send("这世界记过哪个微光池？", (_, round) => round == 1 ? Tools(Tool("find_game", "shared",
+                    ("kind", "tool"), ("operation", "find_world_memory"),
+                    ("arguments", new Dictionary<string, object> { ["kind"] = "shimmer" }))) : Reply());
+                var shared = chat.Result("shared");
+                var ownerTask = (CompanionTaskSnapshot)Call(host, "GetTask", first.OwnerId, first.Id, finishedTask);
+                Require(!shared.IsError && shared.Output.Contains(sharedPool.Reference) &&
+                    shared.Output.Contains("(" + sharedPool.Anchor.X + ", " + sharedPool.Anchor.Y + ")") &&
+                    chat.Task?.TaskId == before && ownerTask?.State == "succeeded",
+                    "another actor can read the newly verified shared Shimmer position without borrowing the first actor's task: " + shared.Output);
+                Console.WriteLine("PASS checked original Shimmer pool is subsequently readable by a second actor without its own task starting.");
+            }
+        }
+
+        private static (string Reference, Point Anchor) CheckChangedPool(object host, PhysicalChat chat, Action step,
+            Rectangle pool, string reference, Action ask, string go)
+        {
+            var memory = Get(host, "SharedWorldMemory");
+            ulong tick = Main.GameUpdateCount;
+            Point Anchor()
+            {
+                object[] args = { reference, null };
+                Require((bool)Call(memory, "TryGetPlace", args), "the actual survey supplied a shared native memory reference: " + reference);
+                return (Point)Get(args[1], "Point");
+            }
+            CompanionTaskOutcome Read() => (CompanionTaskOutcome)Call(host, "ReadWorldMemory", reference);
+            void Pump(Func<bool> ready) => NativeQuickItemChecks.Until(() => { Call(memory, "Update", ++tick); return ready(); });
+
+            Require(!String.IsNullOrWhiteSpace(reference), "completed original Shimmer survey has a durable place reference");
+            Pump(() => Read().State == "succeeded");
+            int oldRevision = Read().Completed;
+            var original = Anchor();
+            Require(pool.Contains(original), "the shared version is anchored in the original connected pool");
+
+            var changed = new Rectangle(original.X, pool.Top, 1, pool.Height);
+            var cells = Enumerable.Range(pool.Top, pool.Height).Select(y => Main.tile[original.X, y]).ToArray();
+            var amounts = cells.Select(tile => tile.liquid).ToArray();
+            try
+            {
+                // Drain the recorded wet column while retaining the rest of
+                // its connected footprint. The next actual visit must reuse
+                // the record and adopt a currently wet reference tile.
+                foreach (var tile in cells) tile.liquid = 0;
+                Call(memory, "Mark", changed, true);
+                int totalCells = Main.maxTilesX * Main.maxTilesY;
+                Pump(() => ((string)Get(memory, "SiteCoverage")).Contains(totalCells + "/" + totalCells));
+                chat.Close(); chat.Open(); ask();
+                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
+                Require(!chat.Result("start").IsError && chat.Task?.State == "accepted", "actual changed pool is received for fresh native survey: " + chat.Text);
+                chat.Close();
+                var revised = Finish(chat, step, 740);
+                Require(revised?.State == "succeeded" && revised.Attempts.Last().Value == reference,
+                    "one overlapping pool retains its durable ID after a new original survey: " + Details(revised));
+                Pump(() => Read().State == "succeeded" && Read().Completed > oldRevision);
+                var updated = Anchor();
+                Require(updated.X != original.X && pool.Contains(updated) && Main.tile[updated.X, updated.Y].liquid > 0 && Main.tile[updated.X, updated.Y].shimmer(),
+                    "revised shared reference names real connected wet terrain after the old anchor column dries: " + Read().Detail);
+                Console.WriteLine("PASS continuation Shimmer shared record updates in place after its original wet column dries: " + Read().Detail);
+                return (reference, updated);
+            }
+            finally
+            {
+                for (int i = 0; i < cells.Length; i++) cells[i].liquid = amounts[i];
+                Call(memory, "Mark", changed, true);
+            }
+        }
+
+        internal static void Material(object context, object host, Player human, Player body, Action step)
+        {
+            const string where = "Any cobalt ore close by?", ambiguous = "Go look at that one.", go = "Go and take a look at the closest one.";
+            const int x = 96, otherX = 105, y = 81;
+            var nearTile = Main.tile[x, y]; var farTile = Main.tile[otherX, y];
+            var inventory = body.inventory.ToArray();
+            var drops = new HashSet<WorldItem>(Main.item.Where(item => item?.active == true));
+            var memory = Get(host, "SharedWorldMemory");
+            var dirt = new Rectangle(x, y, otherX - x + 1, 1);
+            ulong tick = Main.GameUpdateCount;
+            void Index() => Call(memory, "Update", ++tick);
+            void WorldTick()
+            {
+                step();
+                for (int i = 0; i < Main.maxItems; i++) if (Main.item[i]?.active == true && !drops.Contains(Main.item[i])) Main.item[i].UpdateItem(i);
+                Index();
+            }
+            int Ore() => body.inventory.Where(item => item?.type == ItemID.CobaltOre).Sum(item => item.stack);
+            try
+            {
+                Main.tile[x, y] = OreTile(); Main.tile[otherX, y] = OreTile();
+                body.inventory[1] = new Item(ItemID.MoltenPickaxe);
+                Call(memory, "Mark", dirt, true);
+                int cells = Main.maxTilesX * Main.maxTilesY;
+                NativeQuickItemChecks.Until(() => { Index(); return ((string)Get(memory, "SiteCoverage")).Contains(cells + "/" + cells); });
+                int beforeOre = Ore();
+                Vector2 origin = body.Bottom;
+                using (var chat = new PhysicalChat(context, host, body))
+                {
+                    var before = chat.TaskIds();
+                    void Ask() => chat.Send(where, (_, round) => round == 1 ? Tools(Locate("cobalt ore", material: "Cobalt Ore"), Sites()) : Reply());
+                    Ask();
+                    Require(chat.Result("sites").Output.Contains("(" + x + "," + y + ")") &&
+                        chat.Result("sites").Output.Contains("(" + otherX + "," + y + ")"),
+                        "normal F5 lookup uses the two actual mineral coordinates: " + chat.Result("sites").Output);
+                    chat.Send("先别去", (_, round) => round == 1 ? Tools(Tool("start_local_task", "stop", ("operation", "stop_task"))) : Reply());
+                    Require(!chat.Result("stop").IsError && chat.Result("stop").Output.Contains("调查已取消"),
+                        "the owner gets an actual withdrawal acknowledgement before departure: " + chat.Text);
+                    chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "Go", "nearest"), Start()) : Reply());
+                    Require(chat.NewTasks(before) == 0 && chat.Result("start").IsError && body.Bottom == origin,
+                        "explicit stop retires the unstarted proposal and late objectless approval cannot revive it");
+
+                    Ask();
+                    chat.Send(ambiguous, (request, round) => round == 1 ? Tools(Investigate(ambiguous, "Go"), Start()) :
+                        Reply(request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results
+                            .Single(result => result.Id == "investigate").Output.Substring("rejected：".Length)));
+                    Require(chat.NewTasks(before) == 0 && body.Bottom == origin && chat.Result("start").IsError && chat.AssistantContains("你是指哪一处"),
+                        "two live mineral sites require a specific visible clarification before starting: " + chat.Text);
+                    chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "Go", "nearest"), Start(), Start("repeat-admission")) : Malformed());
+                    Require(chat.Task?.State == "accepted" && chat.NewTasks(before) == 1 && chat.Requests.Count == 2 &&
+                        !chat.Result("start").IsError && chat.Result("repeat-admission").Repeated && chat.Text.Contains("已接单") && !chat.Text.Contains("DSML"),
+                        "after ordinary admission a repeated call and malformed body cause no second job or request: " + chat.Text);
+                    chat.Close();
+                    var visited = Finish(chat, WorldTick, 850);
+                    Require(visited?.State == "succeeded" && chat.NewTasks(before) == 1 &&
+                        Math.Abs(body.Center.X / 16f - x) < Math.Abs(body.Center.X / 16f - otherX) && Math.Abs(body.Bottom.X - origin.X) >= 16 &&
+                        Main.tile[x, y].active() && Main.tile[otherX, y].active() && Ore() == beforeOre &&
+                        chat.ActionContains("（" + x + "，" + y + "）"),
+                        "the new phrasing visits the nearer live mineral before any tile or inventory changes: " + Details(visited) + " / " + body.Bottom + " / " + chat.Text);
+
+                    // Give the later request a different nearest tile from its
+                    // current body position. Only the checked visit may supply
+                    // the location meant by the new, explicit mining order.
+                    body.Bottom = new Vector2((otherX - 3) * 16 + 8, (y + 1) * 16);
+                    body.velocity = Vector2.Zero;
+                    Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
+                    chat.Open();
+                    const string mine = "挖一块钴矿石（Cobalt Ore），挖完回来。";
+                    var mining = Node("mine_area", ("destination", "companion"), ("tile_type", (int)TileID.Cobalt),
+                        ("product_type", (int)ItemID.CobaltOre), ("amount", 1), ("mode", "collect"));
+                    var returning = Node("move_to", ("destination", "owner"));
+                    chat.Send(mine, (_, round) => round == 1 ? Tools(Tool("start_local_task", "mine",
+                        ("operation", "submit_task"), ("arguments", new Dictionary<string, object>
+                        { ["title"] = "采一块钴矿石后回来", ["steps"] = Array.AsReadOnly<object>(new object[] { mining, returning }) }))) : Reply());
+                    Require(!chat.Result("mine").IsError && chat.Task?.State == "accepted" && chat.Task.TaskId != visited.TaskId,
+                        "the ordinary explicit mining order is admitted after the real visit: " + chat.Result("mine").Output);
+                    var done = Finish(chat, WorldTick, 1000);
+                    Require(done?.State == "succeeded" && done.TaskId != visited.TaskId && !Main.tile[x, y].active() && Main.tile[otherX, y].active() &&
+                        Ore() == beforeOre + 1 && done.Attempts.Any(receipt => receipt.Operation == "mine_area" && receipt.Completed == 1) &&
+                        done.Attempts.Any(receipt => receipt.Operation == "move_to" && receipt.State == "succeeded") &&
+                        Math.Abs(body.Center.X - human.Center.X) < 16 * 5,
+                        "only the later explicit work breaks and picks up exactly one original tile and returns to the real owner: " + Details(done) + " / " + chat.Text);
+                    Console.WriteLine("PASS continuation held-out Cobalt F5: ambiguity and withdraw, nearest actual visit preserving two tiles: " + Details(visited));
+                    Console.WriteLine("PASS continuation separate explicit Cobalt world edit: one native collected ore, distant tile untouched, native owner return: " + Details(done));
+                }
+            }
+            finally
+            {
+                Main.tile[x, y] = nearTile; Main.tile[otherX, y] = farTile;
+                Array.Copy(inventory, body.inventory, inventory.Length);
+                Call(memory, "Mark", dirt, true);
+                foreach (var item in Main.item) if (item?.active == true && !drops.Contains(item)) item.TurnToAir();
+            }
+            Tile OreTile() { var tile = new Tile { type = TileID.Cobalt }; tile.active(true); return tile; }
+        }
+
+        private static CompanionTaskSnapshot Finish(PhysicalChat chat, Action step, int frames)
+        {
+            for (int frame = 0; frame < frames && chat.Task?.IsActive == true; frame++) step();
+            return chat.Task;
+        }
+
+        private static string Details(CompanionTaskSnapshot task) => task == null ? "(no task)" : task.State + " / " + task.Detail + " / " +
+            String.Join(" | ", task.Attempts.Select(attempt => attempt.Detail));
+        private static LlmToolCall Locate(string subject, string liquid = null, string material = null) => Tool("interpret_goal", "locate",
+            ("intent", "locate"), ("subject", subject), ("liquid", liquid), ("material", material));
+        private static LlmToolCall Investigate(string evidence, string action, string selection = null) => Tool("interpret_goal", "investigate",
+            ("intent", "investigate"), ("evidence", evidence), ("action_evidence", action), ("selection", selection));
+        private static LlmToolCall Sites() => Tool("find_game", "sites", ("kind", "sites"));
+        private static LlmToolCall Start(string id = "start") => Tool("start_local_task", id);
+        private static Dictionary<string, object> Node(string operation, params (string Key, object Value)[] args) =>
+            new Dictionary<string, object> { ["operation"] = operation, ["arguments"] = args.ToDictionary(field => field.Key, field => field.Value) };
+        private static LlmToolCall Tool(string name, string id, params (string Key, object Value)[] args) =>
+            new LlmToolCall(id, name, "{}", args.Where(field => field.Value != null).ToDictionary(field => field.Key, field => field.Value));
+        private static LlmTurn Tools(params LlmToolCall[] tools) => new LlmTurn("", tools, "{}");
+        private static LlmTurn Reply(string text = "我看到了游戏回执。") => new LlmTurn(text, Array.Empty<LlmToolCall>(), "{}");
+
+        private static LlmTurn Malformed()
+        {
+            var infrastructure = typeof(LlmHttpTransport).Assembly;
+            var protocol = Activator.CreateInstance(infrastructure.GetType("JueMingR.Infrastructure.Llm.ChatCompletionsProtocol", true), new object[] { false });
+            const string body = "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"<｜DSML｜function_calls><｜DSML｜invoke name=\\\"start_local_task\\\"></｜DSML｜invoke></｜DSML｜function_calls>\"},\"finish_reason\":\"stop\"}]}";
+            var json = infrastructure.GetType("JueMingR.Infrastructure.Llm.LlmJson", true);
+            var filtered = (LlmTurn)Call(protocol, "Decode", json.GetMethod("Parse").Invoke(null, new object[] { body }));
+            Require(filtered.SuppressedToolMarkup && filtered.ToolCalls.Count == 0 && String.IsNullOrWhiteSpace(filtered.Text),
+                "actual Chat Completions decoding never treats a body tag as a tool call");
+            return filtered;
+        }
+
+        private sealed class PhysicalChat : IDisposable
+        {
+            private readonly object host, window, renderer, input, state;
+            private readonly object nativeText, originalIme, key, previousSession, draftKey, previousDraft;
+            private readonly FieldInfo imeField;
+            private readonly ReLogic.Content.Asset<ReLogic.Graphics.DynamicSpriteFont> originalFont;
+            private readonly IDictionary sessions, drafts;
+            private readonly (NativeCompanionChatChecks.Transport Remote, NativeCompanionChatChecks.Store Store, Action Restore) fixture;
+            private readonly Vector2 screen = new Vector2(960, 640);
+            private readonly List<LlmToolResult> results = new List<LlmToolResult>();
+            internal readonly List<LlmRequest> Requests = new List<LlmRequest>();
+            internal CompanionProfile Profile { get; }
+
+            internal PhysicalChat(object context, object host, Player body)
+            {
+                this.host = host;
+                Profile = (CompanionProfile)Get(Call(host, "Owned", body), "Profile");
+                sessions = (IDictionary)Get(host, "chats");
+                key = (Profile.OwnerId, Profile.Id);
+                previousSession = sessions[key];
+                sessions.Remove(key);
+                fixture = NativeCompanionChatChecks.Attach(host);
+                var shell = Get(context, "Shell");
+                state = Get(shell, "State"); window = Get(shell, "CompanionUi"); renderer = Get(shell, "renderer");
+                Close();
+                // An earlier native UI case deliberately leaves a draft. The
+                // continuity replay owns a fresh editor, then gives it back.
+                drafts = (IDictionary)Get(window, "chatDrafts");
+                draftKey = Tuple.Create(Profile.OwnerId, Profile.Id);
+                previousDraft = drafts[draftKey];
+                drafts.Remove(draftKey);
+                input = Get(context, "Input");
+                nativeText = Get(Get(window, "aiInput"), "input");
+                imeField = nativeText.GetType().GetField("ime", BindingFlags.Instance | BindingFlags.NonPublic);
+                originalIme = imeField.GetValue(nativeText);
+                originalFont = FontAssets.MouseText;
+                if (originalFont?.Value == null) FiniteCostChecks.SetCpuFont(8);
+                Call(renderer, "RefreshResources"); Call(renderer, "Prepare", state, screen.X, screen.Y, 1f);
+                imeField.SetValue(nativeText, new NativeCompanionUiChecks.InputIme(imeField.FieldType).GetTransparentProxy());
+                Open();
+            }
+
+            private object View => Call(host, "GetChat", Profile.OwnerId, Profile.Id);
+            internal HashSet<Guid> TaskIds() => new HashSet<Guid>(((IDictionary)Get(host, "taskLedger")).Keys.Cast<Guid>());
+            internal int NewTasks(HashSet<Guid> before) => TaskIds().Count(id => !before.Contains(id));
+            internal CompanionTaskSnapshot TaskById(Guid id) => (CompanionTaskSnapshot)Call(host, "GetTask", Profile.OwnerId, Profile.Id, id);
+            internal CompanionTaskSnapshot Task => (CompanionTaskSnapshot)Call(host, "GetTask", Profile.OwnerId, Profile.Id, null);
+            private IReadOnlyList<LlmHistoryEntry> Entries => (IReadOnlyList<LlmHistoryEntry>)Get(View, "Entries");
+            private IEnumerable<LlmHistoryEntry> Latest => Entries.Reverse().TakeWhile(entry => entry.Kind != "user");
+            internal string Text => String.Join(" | ", Latest.Reverse().Select(entry => entry.Text));
+            internal bool ActionContains(string value) => Latest.Any(entry => entry.Kind == "action" && entry.Text.Contains(value));
+            internal bool AssistantContains(string value) => Latest.Any(entry => entry.Kind == "assistant" && entry.Text.Contains(value));
+            internal LlmToolResult Result(string id) => results.LastOrDefault(value => value.Id == id) ??
+                throw new InvalidOperationException("No result for " + id + ": " + Text);
+
+            internal void SetLimits(int tools, int? modelTurns = null)
+            {
+                var owner = (LlmConnections)Get(host, "ChatConnections");
+                var draft = owner.Edit(owner.DefaultId);
+                draft.MaxToolCalls = tools;
+                if (modelTurns.HasValue) draft.MaxModelTurns = modelTurns.Value;
+                owner.SaveAsync(draft).GetAwaiter().GetResult();
+            }
+
+            internal void Send(string raw, Func<LlmRequest, int, LlmTurn> replay)
+            {
+                results.Clear(); Requests.Clear();
+                var observed = new HashSet<LlmToolResult>();
+                fixture.Remote.Reply = request =>
+                {
+                    Requests.Add(request);
+                    results.AddRange(request.Messages.Where(message => message.Kind == LlmMessageKind.ToolResults)
+                        .SelectMany(message => message.Results).Where(observed.Add));
+                    return System.Threading.Tasks.Task.FromResult(replay(request, Requests.Count));
+                };
+                Pump(() => (bool)Get(View, "CanSend"));
+                Prepare();
+                var draft = Click("chat-draft");
+                int capacity = Math.Min(Main.keyInt.Length, Main.keyString.Length);
+                for (int i = 0; i < raw.Length; i += capacity) Sample(draft, text: raw.Substring(i, Math.Min(capacity, raw.Length - i)));
+                Require((string)Get(Get(Get(window, "aiInput"), "Editor"), "Text") == raw, "native F5 draft preserves the exact player text");
+                Click("chat-send");
+                Pump(() => !(bool)Get(View, "IsRunning"));
+                Require(Requests.Count > 0 && Requests.All(request => request.PlayerText == raw) &&
+                    Entries.Last(entry => entry.Kind == "user").Text == raw,
+                    "physical F5 send reached ordinary Host with the original player's words: " + raw);
+            }
+
+            internal void Open()
+            {
+                NativeToolsUiChecks.Mouse(Vector2.Zero, false);
+                Call(window, "Toggle", Get(Get(state, "Layout"), "Viewport"));
+                Prepare(); Click("profile:" + Profile.Id); Click("chat");
+            }
+
+            internal void Close() => Call(window, "Close");
+            private void Prepare() => Call(window, "PrepareLayout", Matrix.Identity, screen);
+            private void Pump(Func<bool> ready) => NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return ready(); });
+
+            private void Sample(Vector2 point, bool left = false, string text = "")
+            {
+                NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
+                NativeToolsUiChecks.Mouse(point, left); Call(window, "BeforeInput", true);
+                Main.keyCount = text.Length;
+                for (int i = 0; i < text.Length; i++) { Main.keyInt[i] = text[i]; Main.keyString[i] = text[i].ToString(); }
+                Call(window, "ProcessLayoutInput", true, new KeyboardState(), point, Matrix.Identity, screen, true, 0);
+            }
+
+            private Vector2 Click(string key)
+            {
+                var hit = ((IEnumerable)Get(window, "controls")).Cast<object>().SingleOrDefault(control =>
+                    ((string)Get(control, "Key")).StartsWith(key + "/", StringComparison.Ordinal));
+                Require(hit != null, "actual F5 control exists: " + key);
+                var point = NativeToolsUiChecks.Point(Get(hit, "Rect"));
+                Sample(point); Sample(point, true); Sample(point);
+                return point;
+            }
+
+            public void Dispose()
+            {
+                Close(); Call(host, "StopChatReply", Profile.OwnerId, Profile.Id);
+                Call(host, "StopTask", Profile.OwnerId, Profile.Id, null); Call(host, "PumpChat");
+                imeField.SetValue(nativeText, originalIme); Main.clrInput(); NativeToolsUiChecks.Mouse(Vector2.Zero, false);
+                FontAssets.MouseText = originalFont; Call(renderer, "RefreshResources");
+                sessions.Remove(key);
+                if (previousSession != null) sessions.Add(key, previousSession);
+                drafts.Remove(draftKey);
+                if (previousDraft != null) drafts.Add(draftKey, previousDraft);
+                fixture.Restore();
+            }
+        }
+    }
+}

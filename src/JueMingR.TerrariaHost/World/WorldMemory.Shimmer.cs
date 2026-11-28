@@ -33,6 +33,8 @@ namespace JueMingR.TerrariaHost.World
                     }
                 return false;
             }
+            internal bool SameCells(ShimmerExtent other) => other != null && Bounds == other.Bounds &&
+                System.Linq.Enumerable.SequenceEqual(mask, other.mask);
             internal void Encode(System.IO.BinaryWriter writer)
             {
                 writer.Write(Bounds.X); writer.Write(Bounds.Y); writer.Write(Bounds.Width); writer.Write(Bounds.Height);
@@ -102,7 +104,7 @@ namespace JueMingR.TerrariaHost.World
             return tile?.liquid > 0 && tile.shimmer();
         }
 
-        private Place ObserveShimmer(Point observed, bool automatic)
+        private Place ObserveShimmer(Point observed, bool automatic, bool surveyed = false)
         {
             if (!ScanShimmer(observed, automatic ? AutomaticPoolCells : RequestedPoolCells, out var anchor, out var extent)) return null;
             Place prior = null;
@@ -117,9 +119,12 @@ namespace JueMingR.TerrariaHost.World
                     if (prior != null) return null;
                     prior = place;
                 }
-            var result = NewPlace(live, "shimmer", prior?.Point ?? anchor, "实测原版连通微光液体及池界。");
+            // Only an actual on-site survey may update a known pool's wet
+            // footprint. Keep the durable ID for one unambiguous overlap.
+            Point reference = prior != null && (!surveyed || extent.Contains(prior.Point)) ? prior.Point : anchor;
+            var result = NewPlace(live, "shimmer", reference, "实测原版连通微光液体及池界。");
             if (prior != null) result.Id = prior.Id;
-            result.ShimmerPool = prior?.ShimmerPool ?? extent;
+            result.ShimmerPool = !surveyed && prior?.ShimmerPool != null ? prior.ShimmerPool : extent;
             WitnessPlace(result);
             return result;
         }

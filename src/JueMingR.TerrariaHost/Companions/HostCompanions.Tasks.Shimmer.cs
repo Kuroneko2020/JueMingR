@@ -29,6 +29,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Point RememberedPoint;
             internal Point? RememberedFooting;
             internal long MemoryEpoch;
+            internal WorldMemory.ShimmerExtent RememberedExtent;
             internal ArrivalSearch Arrival;
             internal Item Item;
             internal int Slot, Type, Batch, ResultType, ResultStack, Confirmed;
@@ -68,7 +69,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 execution.State = work = new TaskShimmerDrop { Execution = execution, Pool = pool, Type = type,
                     MemoryReference = remembered ? target : null, RememberedPoint = remembered ? memory.Point : pool.Point,
-                    RememberedFooting = memory?.Footing, MemoryEpoch = remembered ? SharedWorldMemory.Epoch : 0 };
+                    RememberedFooting = memory?.Footing, RememberedExtent = memory?.ShimmerPool,
+                    MemoryEpoch = remembered ? SharedWorldMemory.Epoch : 0 };
             }
             if (work.Converted)
             {
@@ -227,8 +229,11 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskOutcome RefreshTaskShimmerMemory(TaskExecution execution, TaskShimmerDrop work)
         {
             string failure = work.Confirmed > 0 ? "partial" : "failed";
+            // Another actor's fresh survey may correct the shared record while
+            // this conversion is en route. Keep the original wet extent bound.
             if (SharedWorldMemory?.Epoch != work.MemoryEpoch || SharedWorldMemory.TryGetPlace(work.MemoryReference, out var place) != true ||
-                place.Point != work.RememberedPoint)
+                place.Point != work.RememberedPoint || work.RememberedExtent != null &&
+                !ReferenceEquals(work.RememberedExtent, place.ShimmerPool) && !work.RememberedExtent.SameCells(place.ShimmerPool))
                 return TaskShimmerResult(work, failure, "任务中的原微光地标已变化，未改用别处投放。");
             var actor = execution.Actor;
             bool reachedBank = work.Arrival != null && actor.TaskTravel?.Arrived == true && !actor.TaskTravel.Temporary;

@@ -15,7 +15,7 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionFieldSiteChecks
     {
-        internal static void Run(object host, Player human, Player body, Player sibling, Action step)
+        internal static void Run(object context, object host, Player human, Player body, Player sibling, Action step)
         {
             const int width = 300, height = 170, floor = 82;
             var actor = Call(host, "Owned", body);
@@ -25,6 +25,8 @@ namespace NativeWorldTextProbe
                 (long)Get(actor, "Generation"), profile.DataEpoch);
             var tiles = Main.tile;
             var map = Main.Map;
+            var world = Main.ActiveWorldFileData;
+            Guid oldWorldId = world.UniqueId;
             int oldWidth = Main.maxTilesX, oldHeight = Main.maxTilesY;
             float right = Main.rightWorld, bottom = Main.bottomWorld;
             var feet = new[] { human.Bottom, body.Bottom, sibling.Bottom };
@@ -85,7 +87,8 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(() =>
                 {
                     Call(memory, "Update", (ulong)++memoryTick);
-                    return ((string)Get(memory, "SiteCoverage")).Contains(width * height + "/" + width * height);
+                    return (bool)Get(memory, "DocumentsLoaded") &&
+                        ((string)Get(memory, "SiteCoverage")).Contains(width * height + "/" + width * height);
                 });
             }
             string TokenAt(CompanionTaskOutcome outcome, int minX, int maxX)
@@ -101,6 +104,10 @@ namespace NativeWorldTextProbe
             try
             {
                 ClearTask();
+                // The field specimen has its own dimensions, tiles and durable
+                // observations. Reusing an earlier world ID would load an
+                // unrelated terrain document into this new geometry.
+                world.UniqueId = Guid.NewGuid();
                 Main.maxTilesX = width; Main.maxTilesY = height;
                 Main.rightWorld = width * 16; Main.bottomWorld = height * 16;
                 Main.tile = new Tile[width, height];
@@ -137,6 +144,9 @@ namespace NativeWorldTextProbe
                 ClearTask();
                 NativeCompanionFieldChatChecks.CheckMissingBait(host, body, step);
 
+                PutBody(body, actor, 72);
+                NativeCompanionContinuityChecks.Material(context, host, human, body, step);
+
                 var shimmer = new Rectangle(82, 79, 5, 3);
                 Fill(shimmer, 3);
                 PutBody(body, actor, 75);
@@ -161,6 +171,8 @@ namespace NativeWorldTextProbe
                     "the original body remains on the dry bank after completing the stand action");
                 Console.WriteLine("PASS field site Shimmer liquid: current unregistered witness to actual persistent dry bank standby at " + body.Bottom);
                 ClearTask();
+                PutBody(body, actor, 75);
+                NativeCompanionContinuityChecks.Shimmer(context, host, human, body, sibling, step, shimmer);
                 PutBody(body, actor, 75);
                 NativeCompanionFieldChatChecks.CheckShimmer(host, body, step, shimmer);
 
@@ -302,6 +314,7 @@ namespace NativeWorldTextProbe
             finally
             {
                 ClearTask();
+                world.UniqueId = oldWorldId;
                 Main.tile = tiles; Main.Map = map;
                 Main.maxTilesX = oldWidth; Main.maxTilesY = oldHeight; Main.rightWorld = right; Main.bottomWorld = bottom;
                 Main.PylonSystem = pylonSystem;

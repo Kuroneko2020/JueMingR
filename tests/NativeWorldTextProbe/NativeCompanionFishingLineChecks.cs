@@ -214,7 +214,7 @@ namespace NativeWorldTextProbe
                 NativeCompanionChatBudgetChecks.Run(host, first, a, () => Step(context, input, first, second));
                 NativeCompanionWorldMemoryRuntimeChecks.Run(host,human,first,a,() => Step(context,input,first,second));
                 NativeCompanionCommandSemanticsChecks.Run(host,human,first,a,() => Step(context,input,first,second));
-                NativeCompanionFieldSiteChecks.Run(host, human, first, second, () => Step(context, input, first, second));
+                NativeCompanionFieldSiteChecks.Run(context, host, human, first, second, () => Step(context, input, first, second));
             }
             finally
             {

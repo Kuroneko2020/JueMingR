@@ -115,6 +115,21 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex StandDown = new Regex(
                 @"^\s*(?:(?:请|你|先)\s*)*(?:别去|别动|别钓|不要去|不要动|不要钓|do not go|don't go|don't move|don't fish)[。.!！\s]*$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex SurveyDirective = new Regex(
+                @"^\s*(?:(?:你|请|先|现在|然后|劳驾|麻烦|拜托|替我|帮我)\s*)*" +
+                @"(?:去|过去|前往|到(?:那边|那里|那儿))\s*(?:(?:最近(?:的|那处|那个)?|那(?:边|里|儿|一处|处|一个|个)|这(?:边|里|儿|一处|处|一个|个))\s*)?" +
+                @"(?:找找?看?|看看?|瞧瞧|查看|调查|探查|核实|确认|实地看一看)" +
+                @"(?:\s*(?:一下|看看|看|最近(?:的|那处|那个)?|那(?:边|里|儿|一处|处|一个|个)|这(?:边|里|儿|一处|处|一个|个)))*[。！!.\s]*$|" +
+                @"^\s*(?:(?:please|you|then|kindly)\b\s*)*(?:go|head over|walk over)(?:\s+to\s+(?:the\s+)?(?:closest|nearest)(?:\s+(?:one|spot|site))?)?(?:\s+and)?\s+" +
+                @"(?:look|take a look|check|inspect|investigate|scout|see)(?:\s+(?:at|over|out))?" +
+                @"(?:\s+(?:the\s+)?(?:closest|nearest)(?:\s+(?:one|spot|site))?|\s+(?:that|this)(?:\s+(?:one|spot|site))?|\s+there)?[.!\s]*$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex SurveyNearest = new Regex(@"最近|\b(?:nearest|closest)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex SurveyPointsAtOne = new Regex(@"那个|那一个|那处|那一处|这个|这一个|这处|这一处|\b(?:that|this)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex ReturnDirective = new Regex(
+                @"^\s*(?:(?:你|请|先|现在|劳驾|麻烦)\s*)*(?:回来|回到我(?:身边|这里|这儿)|回我(?:身边|这里|这儿)|(?:please\s+)?(?:come|head|return|go)\s+back(?:\s+to\s+me)?)[。！!.\s]*$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex Social = new Regex(
                 @"^(?:\s|[。！!,.，])*?(?:你好(?:呀|啊|哦)?|早上好|晚上好|嗨|哈喽|您好|谢了|谢谢|hi|hello|hey|thanks)(?:\s|[。！!,.，])*$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -142,6 +157,9 @@ namespace JueMingR.TerrariaHost.Companions
                 LocalRadiusNumber + @"\s*(?:图格|格)\s*(?:以内|之内|内)|\bwithin\s+(?:(?:a )?radius of\s+)?" + LocalRadiusNumber + @"\s+tiles?\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex WorkCount = new Regex(@"(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:块|格|面|棵|根|件)",RegexOptions.CultureInvariant);
+            private static readonly Regex WorkReturnClause = new Regex(
+                @"(?:^\s*(?:(?:完成|结束|挖完|采完|开采完|做完|完事)(?:后|之后|以后)?|然后|再)?|然后|之后)\s*(?:回来(?:跟我|跟着我|找我)?|回到我身边)\s*[。！!]*$|(?:^\s*|\b(?:then|afterwards|after that|once done)\s+)(?:come back|return)\s+to\s+me\s*[.!]*$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex CatchCount = new Regex(@"(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:条鱼?|(?:pieces of )?fish\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex SpatialWork = new Regex(
@@ -262,6 +280,19 @@ namespace JueMingR.TerrariaHost.Companions
 
             internal bool IsSocial => Social.IsMatch(raw);
 
+            internal bool RequestsSurvey => CanInterpretLocalAction && SurveyDirective.IsMatch(raw);
+            internal bool RequestsNearestSurvey => SurveyNearest.IsMatch(raw);
+            internal bool PointsAtSurveyCandidate => SurveyPointsAtOne.IsMatch(raw);
+            internal bool RequestsReturn => CanInterpretLocalAction && ReturnDirective.IsMatch(raw);
+            internal bool DeclinesDeparture => StandDown.IsMatch(raw);
+
+            internal bool GroundsSurvey(string evidence, string cue)
+            {
+                if (!RequestsSurvey || !ContainsRaw(evidence) || String.IsNullOrWhiteSpace(cue)) return false;
+                int index = evidence.IndexOf(cue, StringComparison.OrdinalIgnoreCase);
+                return index >= 0 && !IsQuoted(raw.IndexOf(evidence, StringComparison.Ordinal) + index);
+            }
+
             private bool CanInterpretLocalAction => clauses.Length != 0 && !Advisory.IsMatch(gameRequestText) && !Narration.IsMatch(gameRequestText) && !IsSocial &&
                 gameRequestText.IndexOf('?') < 0 && gameRequestText.IndexOf('？') < 0 && !Question.IsMatch(gameRequestText) && !Negative.IsMatch(gameRequestText);
 
@@ -329,7 +360,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool ReferencesHeld => Contains("这件物品", "这件东西", "手里这件", "手上这件", "this item");
             internal bool NamesActorHand => Contains("你手里", "你手上", "你拿着", "you are holding");
             internal bool ReferencesLastShimmer => Contains("上次那个微光", "上次的微光", "之前那个微光", "last shimmer");
-            internal bool ReturnsToOwner => Contains("回来跟我","回来跟着我","完成后回来","挖完回来");
+            internal bool ReturnsToOwner => Contains("回来跟我","回来跟着我","完成后回来","挖完回来","come back to me","return to me");
+            private bool ReturnsAfterWork => CanInterpretLocalAction && clauses.Any(clause => WorkReturnClause.IsMatch(clause));
             internal ChatWorldSite WorldSite;
             internal string PriorShimmer;
             internal Microsoft.Xna.Framework.Point? PriorShimmerPoint;
@@ -458,17 +490,26 @@ namespace JueMingR.TerrariaHost.Companions
                     cost.Denial = "本条委托限定了搜索距离，需要先按该范围核实地点。";
                     return false;
                 }
+                bool mined = false, returned = false;
+                bool needsWorkReturn = Mine && ReturnsAfterWork;
                 foreach (var step in steps)
                 {
+                    // Returning after a separately authorized mining action
+                    // grants one normal owner-bound leg, without granting free travel.
+                    if (mined && !returned && needsWorkReturn && step.Operation == "move_to" && step.Repeat == 1 && step.Each.Count == 0 &&
+                        StepText(step.Arguments, "destination") == "owner")
+                    { returned = true; continue; }
                     if (step.Each.Count == 0)
                     {
                         if (!Step(step.Operation, step.Arguments, step.Repeat, cost)) return false;
                     }
                     else foreach (var binding in step.Each)
                         if (!Step(step.Operation, MergeTaskArguments(step.Arguments, binding), 1, cost)) return false;
+                    mined |= step.Operation == "mine_area";
                 }
                 if (Mine && steps.Any(step=>step.Operation=="mine_area" || step.Operation=="world_use"))
                 {
+                    if (mined && needsWorkReturn && !returned) return false;
                     if (Contains("在那里等","在那等","留在那里") && steps.Last().Operation!="stand_by") return false;
                     if (Contains("回来跟我","回来跟着我") && (steps.Count<2 || steps.Last().Operation!="follow_owner" ||
                         steps[steps.Count-2].Operation!="move_to" || !steps[steps.Count-2].Arguments.TryGetValue("destination",out var back) ||
