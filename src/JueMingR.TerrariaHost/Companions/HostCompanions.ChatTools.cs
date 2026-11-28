@@ -248,9 +248,15 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static string PlayerChatFact(string text) => ChatPrivateState.Replace(ChatPrivateReference.Replace(text ?? "", ""), "").Trim();
 
-        private static void RejectChatTool(ChatCommand command, string text, bool repeated = false) =>
+        private static void RejectChatTool(ChatCommand command, string text, bool repeated = false)
+        {
+            if (command.Run.OnsiteRequested && !repeated &&
+                (command.Call.Name == "interpret_goal" || command.Call.Name == "start_local_task") &&
+                (text != ChatAuthority.Denied || command.Run.OnsiteRejection == null))
+                command.Run.OnsiteRejection = text;
             command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "rejected：" + text, true,
                 recoveryFact: ShortChatFact(text), repeated: repeated));
+        }
 
         // A result card is visible at admission and replaced in-place on
         // settlement. Cancellation may retire the requesting model and still

@@ -298,6 +298,7 @@ namespace JueMingR.ArchitectureTests
                 Require(result.Text.Contains(middle) && !result.SuppressedToolMarkup && result.ToolCalls.Count == 0,
                     "literal syntax remains visible when the player requests a DSML explanation");
             }
+            await ActionFormatCorrection(player, middle).ConfigureAwait(false);
             string root = Path.Combine(Path.GetTempPath(), "jmr-dsml-fixture-" + Guid.NewGuid().ToString("N"));
             try
             {
@@ -319,6 +320,55 @@ namespace JueMingR.ArchitectureTests
                 }
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        private static async Task ActionFormatCorrection(string player, string markup)
+        {
+            const string corrected = "上次工具格式无效。这次请用接口的结构化工具字段。";
+            const string receipt = "同一项钓鱼任务已接单。";
+            var tools = new[] { new LlmToolDefinition("start_local_task", "Submit a checked task", "{\"type\":\"object\"}") };
+            foreach (int limit in new[] { 2, 4 })
+            {
+                foreach (bool invalidStructured in new[] { false, true })
+                {
+                    int sent = 0, dispatched = 0, malformed = 0;
+                    var wire = new List<LlmMessage> { LlmMessage.User(player) };
+                    var connection = Connection("deepseek_official_chat", false, modelTurns: limit);
+                    using (var transport = new LlmHttpTransport(_ => new Fixture(http =>
+                    {
+                        string body = http.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                        Require(body.Length <= connection.InputBudget && body.Contains(player) && !body.Contains("DSML"),
+                            "every actual request preserves raw player text, without replaying malformed markup or exceeding budget");
+                        switch (++sent)
+                        {
+                            case 1:
+                                Require(!body.Contains(corrected), "correction begins only after a format failure");
+                                return Json(invalidStructured ? StructuredChatCall("bad", "start_local_task").Replace("\"arguments\":\"{}\"", "\"arguments\":\"[]\"") :
+                                    ChatTextReply(markup));
+                            case 2:
+                                Require(body.Contains(corrected) && body.Contains("\"tools\"") && !body.Contains("\"tool_choice\":\"none\"") && !body.Contains("\"bad\""),
+                                    "one corrective request can actually send a structured action and starts from valid history");
+                                return Json(StructuredChatCall("actual", "start_local_task"));
+                            default:
+                                Require(!body.Contains(corrected) && body.Contains(receipt), "the accepted structured result is sent to the model once");
+                                return Json(ChatTextReply(markup));
+                        }
+                    })))
+                    {
+                        var result = await CompanionChat.RunAsync(transport, connection, "test", wire, tools, (call, _) =>
+                        {
+                            Require(call.Id == "actual", "only a complete structured call is executed");
+                            dispatched++;
+                            return Task.FromResult(new LlmToolResult(call.Id, receipt));
+                        }, null, CancellationToken.None, originalText: player,
+                            recoverFormatProgress: () => dispatched != 0 ? receipt : "队友还没出发。",
+                            recoverActionFormat: () => { malformed++; return dispatched == 0; }).ConfigureAwait(false);
+                        Require(limit == 2 ? sent == 1 && dispatched == 0 && malformed == 1 && result.Text == "队友还没出发。" :
+                            sent == 3 && dispatched == 1 && malformed == 2 && result.Text == receipt,
+                            "correction never exceeds the tool-enabled exchange budget or repeats an accepted task");
+                    }
+                }
+            }
         }
 
         private static string ChatTextEvents(string text, bool withCall)

@@ -122,7 +122,12 @@ namespace JueMingR.TerrariaHost.Companions
                 @"(?:\s*(?:一下|看看|看|最近(?:的|那处|那个)?|那(?:边|里|儿|一处|处|一个|个)|这(?:边|里|儿|一处|处|一个|个)))*[。！!.\s]*$|" +
                 @"^\s*(?:(?:please|you|then|kindly)\b\s*)*(?:go|head over|walk over)(?:\s+to\s+(?:the\s+)?(?:closest|nearest)(?:\s+(?:one|spot|site))?)?(?:\s+and)?\s+" +
                 @"(?:look|take a look|check|inspect|investigate|scout|see)(?:\s+(?:at|over|out))?" +
-                @"(?:\s+(?:the\s+)?(?:closest|nearest)(?:\s+(?:one|spot|site))?|\s+(?:that|this)(?:\s+(?:one|spot|site))?|\s+there)?[.!\s]*$",
+                @"(?:\s+(?:the\s+)?(?:closest|nearest)(?:\s+(?:one|spot|site))?|\s+(?:that|this)(?:\s+(?:one|spot|site))?|\s+(?:there|it))?[.!\s]*$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex SurveyWaitTail = new Regex(
+                @"(?:(?:[，,、；;]\s*(?:(?:然后|之后|接着|再|就|确认后|看完后?|查完后?)\s*)?|\s*(?:然后|之后|接着|再|就)\s*)" +
+                @"(?:在(?:那儿?|那里|那边|当地|原地)\s*(?:等(?:着|候)?(?:我)?|待命|歇(?:一会儿?)?)|(?:留|待|停)[在于](?:那儿?|那里|那边|当地|原地)(?:\s*等(?:着|候)?(?:我)?)?|原地(?:等(?:着|候)?(?:我)?|待命))|" +
+                @"(?:\s*,?\s+(?:and\s+)?then|\s*,?\s+and)\s+(?:wait|stay|remain|hold position)(?:\s+(?:there|on site|in place|for me|until I (?:arrive|return|get there)))*)[。！!\.\s]*$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex SurveyNearest = new Regex(@"最近|\b(?:nearest|closest)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex SurveyPointsAtOne = new Regex(@"那个|那一个|那处|那一处|这个|这一个|这处|这一处|\b(?:that|this)\b",
@@ -286,17 +291,33 @@ namespace JueMingR.TerrariaHost.Companions
 
             internal bool IsSocial => Social.IsMatch(raw);
 
-            internal bool RequestsSurvey => CanInterpretLocalAction && SurveyDirective.IsMatch(raw);
-            internal bool RequestsNearestSurvey => SurveyNearest.IsMatch(raw);
-            internal bool PointsAtSurveyCandidate => SurveyPointsAtOne.IsMatch(raw);
+            private string SurveyHead
+            {
+                get
+                {
+                    var tail = SurveyWaitTail.Match(raw);
+                    return tail.Success ? raw.Substring(0, tail.Index) : raw;
+                }
+            }
+            internal bool RequestsSurvey => CanInterpretLocalAction && SurveyDirective.IsMatch(SurveyHead);
+            internal bool RequestsNearestSurvey => SurveyNearest.IsMatch(SurveyHead);
+            internal bool PointsAtSurveyCandidate => SurveyPointsAtOne.IsMatch(SurveyHead);
+            internal bool MayCommissionFishing => CanInterpretLocalAction &&
+                clauses.Any(clause => TravelEffect.IsMatch(RemoveLocalCourtesy(clause)) && FishingVerb.IsMatch(clause));
             internal bool RequestsReturn => CanInterpretLocalAction && ReturnDirective.IsMatch(raw);
             internal bool DeclinesDeparture => StandDown.IsMatch(raw);
 
-            internal bool GroundsSurvey(string evidence, string cue)
+            internal bool GroundsSurvey(string evidence, string cue, string finish, string finishCue, out bool stays)
             {
+                var tail = SurveyWaitTail.Match(raw);
+                stays = tail.Success;
                 if (!RequestsSurvey || !ContainsRaw(evidence) || String.IsNullOrWhiteSpace(cue)) return false;
                 int index = evidence.IndexOf(cue, StringComparison.OrdinalIgnoreCase);
-                return index >= 0 && !IsQuoted(raw.IndexOf(evidence, StringComparison.Ordinal) + index);
+                int position = raw.IndexOf(evidence, StringComparison.Ordinal) + index;
+                if (index < 0 || IsQuoted(position) || position + cue.Length > (stays ? tail.Index : raw.Length)) return false;
+                if (finish == null && finishCue == null) return true;
+                return finish == "stay" && stays && !String.IsNullOrWhiteSpace(finishCue) &&
+                    tail.Value.IndexOf(finishCue, StringComparison.OrdinalIgnoreCase) >= 0 && ObserveOrWaitCue.IsMatch(finishCue);
             }
 
             private bool CanInterpretLocalAction => clauses.Length != 0 && !Advisory.IsMatch(gameRequestText) && !Narration.IsMatch(gameRequestText) && !IsSocial &&

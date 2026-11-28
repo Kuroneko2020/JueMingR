@@ -23,7 +23,8 @@ namespace JueMingR.Features.Llm
             CancellationToken cancellation, string unavailableReason = null, string originalText = null,
             Action<LlmChatProgress> progress = null, Action<LlmUsageSample> usage = null,
             IReadOnlyList<LlmHistoryEntry> pendingFacts = null, Action<IReadOnlyList<LlmHistoryEntry>> deliveredFacts = null,
-            Func<string> recoverFormatProgress = null, long? previousInputTokens = null)
+            Func<string> recoverFormatProgress = null, long? previousInputTokens = null,
+            Func<bool> recoverActionFormat = null)
         {
             int remaining = Math.Max(0, connection.MaxToolCalls);
             int maxTurns = connection.MaxModelTurns;
@@ -34,6 +35,7 @@ namespace JueMingR.Features.Llm
             int stalledRounds = 0;
             long? actualInput = previousInputTokens;
             bool suppressedMarkup = false;
+            bool correctingAction = false, correctedAction = false;
             string notice = null;
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var seenFacts = new HashSet<string>(StringComparer.Ordinal);
@@ -62,6 +64,10 @@ namespace JueMingR.Features.Llm
                 // Preserve the schema and completed tool pairs for private
                 // reasoning replay. Text-only intent never grants execution.
                 string requestInstructions = limit == null ? instructions : instructions + "\n请只用文字回复。当前不接受工具调用。" + limit;
+                bool correctionRound = correctingAction;
+                if (correctionRound && limit == null)
+                    requestInstructions += "\n上次工具格式无效。这次请用接口的结构化工具字段。依本条玩家原话登记目标，能交给游戏时调用 start_local_task；缺少必要信息就只问该信息。不要在正文写工具标记，已经受理的动作不得再提交。";
+                correctingAction = false;
                 var request = new LlmRequest(requestInstructions, wire, tools, textOnly: limit != null, playerText: originalText);
                 long size = MeasureRequest(transport, connection, request);
                 bool fits = Fits(request, size, connection);
@@ -76,6 +82,7 @@ namespace JueMingR.Features.Llm
                 }
                 if (!fits && originalText != null)
                 {
+                    if (correctionRound) return Recover("本轮上下文余量不足，无法再纠正工具格式。", formatFailure: true);
                     const string textOnly = "本轮上下文余量只允许文字收尾。";
                     request = Compact(transport, connection, instructions + "\n" + textOnly, wire, Array.Empty<LlmToolDefinition>(),
                         true, originalText, pendingFacts, observed, out size);
@@ -90,10 +97,16 @@ namespace JueMingR.Features.Llm
                         "本轮输入达到" + (connection.HasManualInputBudget ? "你设定的长度预算。" : "本地请求长度上限。") +
                         "最小请求需要 " + size + " / " + connection.InputBudget + " 个 UTF-16 单位。");
                 LlmTurn turn = null;
+                bool malformed = false;
                 try
                 {
                     if (!(transport is ILlmRequestMeter)) request.MarkSent();
                     turn = await transport.CompleteAsync(connection, request, text, cancellation).ConfigureAwait(false);
+                }
+                catch (LlmException error) when (recoverActionFormat != null && request.WasSent &&
+                    (error.Failure == LlmFailure.Protocol || error.Failure == LlmFailure.Incomplete))
+                {
+                    malformed = true;
                 }
                 finally
                 {
@@ -107,10 +120,20 @@ namespace JueMingR.Features.Llm
                     Publish(size, round + (request.WasSent ? 1 : 0));
                 }
                 cancellation.ThrowIfCancellationRequested();
+                if (malformed || turn.SuppressedToolMarkup && turn.ToolCalls.Count == 0)
+                {
+                    bool canCorrect = recoverActionFormat?.Invoke() == true;
+                    // Do not retain a malformed assistant block. Retry only
+                    // where another tools-enabled exchange already fits the limits.
+                    if (!correctedAction && canCorrect && limit == null && round + 2 < maxTurns)
+                    {
+                        correctingAction = correctedAction = true;
+                        continue;
+                    }
+                    return Recover("模型回复格式有误。", turn?.Text, formatFailure: true);
+                }
                 if (turn.ToolCalls.Count == 0)
                 {
-                    if (turn.SuppressedToolMarkup)
-                        return Recover("模型回复格式有误。", turn.Text, formatFailure: true);
                     if (request.WasSent)
                     {
                         // A measured candidate or a locally closed segment

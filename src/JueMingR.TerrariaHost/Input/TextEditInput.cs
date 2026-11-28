@@ -55,22 +55,30 @@ namespace JueMingR.TerrariaHost.Input
         }
         internal void BeforeSample(bool active)
         {
-            if (active && workspace.Editor != null && !OtherTextOwner)
-            {
-                if (leased && !ReferenceEquals(bound, workspace.Editor))
-                {
-                    // Normal field switching can retain the outer input lease, but
-                    // pending code units/navigation belong to the old editor identity.
-                    pendingHighSurrogate = (char)0; pendingNavigation = Keys.None;
-                }
-                // Activation happens here, before this frame's mapping/zoom/UI keys.
-                // A double click merely arms the editor in the preceding postfix.
-                if (!leased) { priorBlock = Main.blockInput; leased = true; if (prepared != workspace.Editor) Main.clrInput(); }
-                bound = workspace.Editor; Main.CurrentInputTextTakerOverride = owner;
-                Main.blockInput = true; PlayerInput.WritingText = true; ime.Toggle(true);
-            }
-            else Release(false);
+            if (!active || !TryClaimEditor()) Release(false);
             if (keyboardTail && !OtherTextOwner) PlayerInput.WritingText = true;
+        }
+        internal void ClaimPreparedEditorOnRelease(HostInputState input)
+        {
+            // The accepted click already owns this focused input sample. Enable
+            // the native service before the next Windows composition event;
+            // the next input sample still owns queue consumption and key tails.
+            if (input.CanUseInput && prepared != null && ReferenceEquals(prepared, workspace.Editor)) TryClaimEditor();
+        }
+        private bool TryClaimEditor()
+        {
+            var editor = workspace.Editor;
+            if (editor == null || OtherTextOwner) return false;
+            if (leased && !ReferenceEquals(bound, editor))
+            {
+                // Normal field switching can retain the outer input lease, but
+                // pending code units/navigation belong to the old editor identity.
+                pendingHighSurrogate = (char)0; pendingNavigation = Keys.None;
+            }
+            if (!leased) { priorBlock = Main.blockInput; leased = true; if (prepared != editor) Main.clrInput(); }
+            bound = editor; Main.CurrentInputTextTakerOverride = owner;
+            Main.blockInput = true; PlayerInput.WritingText = true; ime.Toggle(true);
+            return true;
         }
         internal void PrepareEditor()
         {

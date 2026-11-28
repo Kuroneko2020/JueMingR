@@ -95,6 +95,8 @@
 
 聊天输入、模型字段、服务商和模型搜索与蓝图文字编辑共用 `TextEditInput.CanPresentEditor`。原版可在清本轮文本 token 后跳过采样再绘制。仍有效的同一编辑租约可以提交候选锚点，采样归属及字符提交仍沿现有输入入口。消费方用当前矩阵和最终裁切内的实际光标提交锚点。只测试有正常采样的 IME 确认无法发现空 Update 漏锚，`CompanionConfigVisual` 连续执行原版绘制并核锚点和编辑区像素。
 
+聊天空草稿在已有点击归属、布局和真实释放均确认后，经共享编辑器当轮取得文本租约并启用原版 IME；按下、失焦和外部文本 owner 不能取得该租约。下一次可信采样才消费字符和按键。`CompanionConfigVisual` 将首拼音事件放在释放和下一采样之间，用受原版启用状态约束的服务替身提供词表，再检查原版候选绘制像素。该冷态对照与空 Update 保留锚点分别取证，实际 Windows 中文输入由所有者实测。
+
 ## 玩家可见文案
 
 本节长期原则已获所有者正式接受，随 [PR #78](https://github.com/Kuroneko2020/JueMingR/pull/78) 合并进入 `main` 后生效；[Issue #77](https://github.com/Kuroneko2020/JueMingR/issues/77#issuecomment-5676082124)记录接受依据。既有开发与独立审查入口继续通过短路由落实，不改变此前有效规则。

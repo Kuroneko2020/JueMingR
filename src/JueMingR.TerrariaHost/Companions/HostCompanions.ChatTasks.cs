@@ -219,6 +219,7 @@ namespace JueMingR.TerrariaHost.Companions
             IReadOnlyList<CompanionTaskStep> steps)
         {
             var run = command.Run;
+            if (run.OnsiteRequested) Volatile.Write(ref run.OnsiteAttempted, 1);
             string key = PlanFingerprint(steps);
             if (run.SubmittedPlans.TryGetValue(key, out Guid previous))
             {

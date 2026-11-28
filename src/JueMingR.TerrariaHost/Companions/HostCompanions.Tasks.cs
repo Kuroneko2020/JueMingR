@@ -540,6 +540,9 @@ namespace JueMingR.TerrariaHost.Companions
                     // SiteWork and keep their private reference rows scoped.
                     string fieldReceipt = job.Steps.Count == 1 && execution.Operation == "investigate_site" &&
                         execution.State is SiteWork ? outcome.Detail : null;
+                    if (job.SurveyPoint.HasValue && execution.Operation == "stand_by" &&
+                        job.Receipts.LastOrDefault(row => row.Operation == "investigate_site" && row.State == "succeeded") is CompanionTaskAttempt survey)
+                        fieldReceipt = survey.Detail + "队友正在该处等候。";
                     AdvanceTaskStep(execution.Actor, job, fieldReceipt);
                     break;
                 default:

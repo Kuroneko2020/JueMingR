@@ -27,6 +27,7 @@ namespace NativeWorldTextProbe
             using (var chat = new PhysicalChat(context, host, body))
             {
                 first = chat.Profile;
+                CheckSurveyStay(host, chat, body, step, pool);
                 var previous = chat.Task?.TaskId;
                 var acceptedBefore = chat.TaskIds();
                 var origin = body.Bottom;
@@ -131,6 +132,50 @@ namespace NativeWorldTextProbe
                     "another actor can read the newly verified shared Shimmer position without borrowing the first actor's task: " + shared.Output);
                 Console.WriteLine("PASS checked original Shimmer pool is subsequently readable by a second actor without its own task starting.");
             }
+        }
+
+        private static void CheckSurveyStay(object host, PhysicalChat chat, Player body, Action step, Rectangle pool)
+        {
+            const string where = "微光在哪", work = "你去那里确认一下，然后在那等我";
+            const string refused = "先别去那里确认，也不用在那等我。";
+            var origin = body.Bottom;
+            var velocity = body.velocity;
+            var before = chat.TaskIds();
+            void Ask() => chat.Send(where, (_, round) => round == 1 ? Tools(Locate("微光", "shimmer"), Sites(), Start("read-only")) :
+                Reply("要我到那一带实地确认并找个落脚点吗？"));
+            Ask();
+            Require(!chat.Result("sites").IsError && chat.Result("read-only").IsError && chat.NewTasks(before) == 0 && body.Bottom == origin &&
+                chat.Result("sites").Output.Contains("以队友为参照"), "F5 where question preserves the actual observer and only gathers clues: " + chat.Text);
+            chat.Send(refused, (_, round) => round == 1 ? Tools(Investigate(refused, "去那里确认"), Start()) : Reply());
+            Require(chat.Result("start").IsError && chat.NewTasks(before) == 0 && body.Bottom == origin,
+                "negative compound wording cannot authorize either travel or standby: " + chat.Text);
+            Ask();
+            // The scripted provider does not describe the destination or the
+            // final wait. Those are carried by the prior verified proposal and
+            // the player's actual new words respectively.
+            chat.Send(work, (_, round) => round == 1 ? Tools(Investigate(work, "去那里确认一下")) : Malformed());
+            var accepted = chat.Task;
+            Require(accepted?.State == "accepted" && accepted.StepCount == 2 && chat.NewTasks(before) == 1 && chat.Requests.Count == 2,
+                "the exact compound reply carries both steps and locally recovers only the missing submit: " + chat.Text);
+            chat.Close();
+            var arrived = Finish(chat, step, 780);
+            Vector2 ground = body.Bottom;
+            Require(arrived?.State == "succeeded" && arrived.TaskId == accepted.TaskId &&
+                arrived.Attempts.Any(attempt => attempt.Operation == "investigate_site" && attempt.State == "succeeded" && attempt.Detail.Contains("微光")) &&
+                arrived.Attempts.Any(attempt => attempt.Operation == "stand_by" && attempt.State == "succeeded") &&
+                Math.Abs(ground.X - origin.X) >= 16 && Math.Abs(body.Center.X / 16f - pool.Left) < 11 && !body.wet &&
+                Main.tile[pool.X, pool.Y].liquid > 0 && Main.tile[pool.X, pool.Y].shimmer() &&
+                (int)Call(host, "EffectiveFollow", chat.Profile) == 0 && chat.ActionContains("正在该处等候"),
+                "the compound mandate is checked against real Shimmer and closes in actual retained standby: " + Details(arrived) + " / " + chat.Text);
+            for (int frame = 0; frame < 24; frame++) step();
+            Require(Vector2.DistanceSquared(ground, body.Bottom) < 16 * 16 && chat.NewTasks(before) == 1,
+                "the original actor stays at the field position after reply closure with one task identity");
+            Console.WriteLine("PASS v2 exact F5 compound Shimmer reaches checked liquid and retains standby: " + Details(arrived));
+            Require((bool)Call(host, "SetManualFollow", chat.Profile.OwnerId, chat.Profile.Id, chat.Profile.Behavior.Follow),
+                "original manual input can take over the retained standby before the next scenario");
+            body.Bottom = origin; body.velocity = velocity;
+            Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
+            chat.Open();
         }
 
         private static (string Reference, Point Anchor) CheckChangedPool(object host, PhysicalChat chat, Action step,
@@ -265,13 +310,17 @@ namespace NativeWorldTextProbe
                             .Single(result => result.Id == "investigate").Output.Substring("rejected：".Length)));
                     Require(chat.NewTasks(before) == 0 && body.Bottom == origin && chat.Result("start").IsError && chat.AssistantContains("你是指哪一处"),
                         "two live mineral sites require a specific visible clarification before starting: " + chat.Text);
-                    chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "Go", "nearest"), Start(), Start("repeat-admission")) : Malformed());
+                    const string compound = "Go and take a look at the closest one, then wait there for me.";
+                    chat.Send(compound, (_, round) => round == 1 ? Tools(Tool("interpret_goal", "investigate", ("intent", "investigate"),
+                        ("evidence", compound), ("action_evidence", "Go"), ("selection", "nearest"),
+                        ("finish", "stay"), ("finish_evidence", "wait there for me")), Start(), Start("repeat-admission")) : Malformed());
                     Require(chat.Task?.State == "accepted" && chat.NewTasks(before) == 1 && chat.Requests.Count == 2 &&
                         !chat.Result("start").IsError && chat.Result("repeat-admission").Repeated && chat.Text.Contains("已接单") && !chat.Text.Contains("DSML"),
                         "after ordinary admission a repeated call and malformed body cause no second job or request: " + chat.Text);
                     chat.Close();
                     var visited = Finish(chat, WorldTick, 850);
                     Require(visited?.State == "succeeded" && chat.NewTasks(before) == 1 &&
+                        visited.Attempts.Any(attempt => attempt.Operation == "stand_by" && attempt.State == "succeeded") &&
                         Math.Abs(body.Center.X / 16f - x) < Math.Abs(body.Center.X / 16f - otherX) && Math.Abs(body.Bottom.X - origin.X) >= 16 &&
                         Main.tile[x, y].active() && Main.tile[otherX, y].active() && Ore() == beforeOre &&
                         chat.ActionContains("（" + x + "，" + y + "）") && chat.ActionContains(Lang.GetItemNameValue(ItemID.CobaltOre)) &&
@@ -385,16 +434,27 @@ namespace NativeWorldTextProbe
         private static LlmTurn Tools(params LlmToolCall[] tools) => new LlmTurn("", tools, "{}");
         private static LlmTurn Reply(string text = "我看到了游戏回执。") => new LlmTurn(text, Array.Empty<LlmToolCall>(), "{}");
 
-        private static LlmTurn Malformed()
+        internal static LlmTurn Malformed() => ProtocolReply("<｜DSML｜function_calls><｜DSML｜invoke name=\"start_local_task\"></｜DSML｜invoke></｜DSML｜function_calls>");
+
+        internal static LlmTurn ProtocolReply(string content, params LlmToolCall[] calls)
         {
             var infrastructure = typeof(LlmHttpTransport).Assembly;
             var protocol = Activator.CreateInstance(infrastructure.GetType("JueMingR.Infrastructure.Llm.ChatCompletionsProtocol", true), new object[] { false });
-            const string body = "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"<｜DSML｜function_calls><｜DSML｜invoke name=\\\"start_local_task\\\"></｜DSML｜invoke></｜DSML｜function_calls>\"},\"finish_reason\":\"stop\"}]}";
             var json = infrastructure.GetType("JueMingR.Infrastructure.Llm.LlmJson", true);
-            var filtered = (LlmTurn)Call(protocol, "Decode", json.GetMethod("Parse").Invoke(null, new object[] { body }));
-            Require(filtered.SuppressedToolMarkup && filtered.ToolCalls.Count == 0 && String.IsNullOrWhiteSpace(filtered.Text),
-                "actual Chat Completions decoding never treats a body tag as a tool call");
-            return filtered;
+            string Write(object value) => (string)json.GetMethod("Write").Invoke(null, new[] { value });
+            var packet = new Dictionary<string, object> { ["role"] = "assistant", ["content"] = content };
+            if (calls.Length != 0)
+                packet["tool_calls"] = calls.Select(call => new Dictionary<string, object>
+                {
+                    ["id"] = call.Id, ["type"] = "function", ["function"] = new Dictionary<string, object>
+                    { ["name"] = call.Name, ["arguments"] = Write(call.Arguments) }
+                }).ToArray();
+            var body = Write(new Dictionary<string, object> { ["choices"] = new[] { new Dictionary<string, object>
+                { ["index"] = 0, ["message"] = packet, ["finish_reason"] = calls.Length == 0 ? "stop" : "tool_calls" } } });
+            var decoded = (LlmTurn)Call(protocol, "Decode", json.GetMethod("Parse").Invoke(null, new object[] { body }));
+            Require(decoded.ToolCalls.Count == calls.Length && (content?.Contains("DSML") != true || decoded.SuppressedToolMarkup &&
+                String.IsNullOrWhiteSpace(decoded.Text)), "actual Chat Completions decoding separates tool calls from body markup");
+            return decoded;
         }
 
         private sealed class PhysicalChat : IDisposable

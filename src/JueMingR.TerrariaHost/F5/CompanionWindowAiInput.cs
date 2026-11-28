@@ -184,6 +184,7 @@ namespace JueMingR.TerrariaHost.F5
                 Chat = true;
                 Editor = draft;
                 input.PrepareEditor();
+                input.ClaimPreparedEditorOnRelease(window.input);
             }
 
             internal bool EditField(string id, string value, bool secret, int maximum, Func<string, bool> commit)

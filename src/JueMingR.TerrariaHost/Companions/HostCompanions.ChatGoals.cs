@@ -51,7 +51,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             ChatTool("interpret_goal", "理解本条消息。locate 仅查位置，commission 接普通委托，investigate 接玩家刚委托的上一项现场调查，revise 改当前委托，status 查同一件事，return 按明确指令返回。" +
                 "subject 是原话中的目标，evidence 是完整委托片段，action_evidence 是其中表示行动的独立片段。" +
-                "前往、停留、钓鱼各自引用对应原话。finish=stay 引用实际收尾。玩家写明搜索距离时 radius 用原话的图格数。只查询选 locate；矿物用 material，没指定矿种时用 ore。接续调查只传本条原话的两个证据字段，明确指定最近时另传 selection=nearest。",
+                "前往、停留、钓鱼各自引用对应原话。finish=stay 引用实际收尾。玩家写明搜索距离时 radius 用原话的图格数。只查询选 locate；矿物用 material，没指定矿种时用 ore。接续调查传本条原话和行动证据；要求到场后等候时加 finish=stay 和 finish_evidence，明确指定最近时加 selection=nearest。",
                 "\"intent\":{\"type\":\"string\",\"enum\":[\"chat\",\"status\",\"locate\",\"commission\",\"investigate\",\"revise\",\"return\"]},\"subject\":{\"type\":\"string\"}," +
                 "\"action\":{\"type\":\"string\",\"enum\":[\"arrive\",\"stay\",\"fish\",\"observe\"]},\"finish\":{\"type\":\"string\",\"enum\":[\"stay\"]}," +
                 "\"evidence\":{\"type\":\"string\"},\"action_evidence\":{\"type\":\"string\"},\"finish_evidence\":{\"type\":\"string\"}," +
@@ -202,6 +202,11 @@ namespace JueMingR.TerrariaHost.Companions
             run.Intent = intent;
             run.Goal = goal;
             if (intent != GoalIntent.Locate) run.Conversation.PendingGoal = goal;
+            if (intent == GoalIntent.Commission && goal.Action == "fish")
+            {
+                run.OnsiteRejection = null;
+                Volatile.Write(ref run.OnsiteReady, 1);
+            }
             ReplyToGoal(command, goal.Progress, official: true);
         }
 
@@ -286,11 +291,11 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, ChatAuthority.Denied); return; }
             if (goal.TaskId != Guid.Empty)
             { ReplyToGoal(command, ExplainChatGoal(run, goal), official: true, repeated: true); return; }
+            if (Volatile.Read(ref run.OnsiteReady) != 0) Volatile.Write(ref run.OnsiteAttempted, 1);
             if (!(goal.Action == "return" ? ReturnTaskCurrent(actor, goal.RevisionTaskId) : RevisionTaskCurrent(actor, goal.RevisionTaskId)))
             { BlockChatGoal(command, goal, "原任务已经结束，这次调整没有开始。"); return; }
             if (run.Intent == GoalIntent.Investigate)
             {
-                run.SurveySubmitAttempted = true;
                 if (!ChatProposalCurrent(run.Proposal, run.Boundary) || run.Conversation.ControlEpoch != run.StartingControlEpoch)
                 { BlockChatGoal(command, goal, "刚才的调查线索已经失效，队友还没出发。"); return; }
             }
@@ -354,7 +359,7 @@ namespace JueMingR.TerrariaHost.Companions
                 steps = (goal.Action == "fish" || goal.Action == "survey") && goal.Finish == "stay" ?
                     new[] { investigate, new CompanionTaskStep("stand_by", NoOperationArguments) } : new[] { investigate };
             }
-            string title = goal.Action == "return" ? "返回玩家身边" : goal.Action == "survey" ? "现场调查「" + goal.Subject + "」" :
+            string title = goal.Action == "return" ? "返回玩家身边" : goal.Action == "survey" ? "现场调查「" + goal.Subject + "」" + (goal.Finish == "stay" ? "并原地等候" : "") :
                 goal.End == "fish" ? "去「" + goal.Subject + "」钓鱼" : goal.End == "stay" ? "去「" + goal.Subject + "」等你" :
                 goal.End == "observe" ? "调查「" + goal.Subject + "」" : "前往「" + goal.Subject + "」";
             var result = SubmitTask(TaskIdentity(run.Boundary), title, steps, taskAnchor, Guid.ParseExact(OperationId(command), "N"));
@@ -404,15 +409,20 @@ namespace JueMingR.TerrariaHost.Companions
             proposal.Goal.Boundary.Equals(boundary) && proposal.MemoryEpoch == (SharedWorldMemory?.Epoch ?? 0) &&
             System.Diagnostics.Stopwatch.GetTimestamp() - proposal.ObservedAt <= 120L * System.Diagnostics.Stopwatch.Frequency;
 
+        private static string SurveyNotDeparted(ChatGoal prior) => prior.SiteObservation.Completed > 0 ?
+            "查到了「" + prior.Subject + "」的线索，现场调查还没出发。" :
+            "还没有查实「" + prior.Subject + "」的位置，队友这次还没出发。";
+
         private void InterpretSurvey(ChatCommand command, Actor actor)
         {
             var run = command.Run;
             var args = command.Call.Arguments;
             var proposal = run.Proposal;
-            if (!ChatFields(args, "intent", "evidence", "action_evidence", "selection") ||
+            if (!ChatFields(args, "intent", "evidence", "action_evidence", "selection", "finish", "finish_evidence") ||
                 !ChatString(args, "evidence", 400, out string evidence) || !ChatString(args, "action_evidence", 80, out string cue) ||
                 !ChatString(args, "selection", 8, out string selection) || selection != null && selection != "nearest" ||
-                !run.Authority.GroundsSurvey(evidence, cue))
+                !ChatString(args, "finish", 8, out string finish) || !ChatString(args, "finish_evidence", 80, out string finishCue) ||
+                !run.Authority.GroundsSurvey(evidence, cue, finish, finishCue, out bool stays))
             { RejectChatTool(command, ChatAuthority.Denied); return; }
             if (!ChatProposalCurrent(proposal, run.Boundary))
             { RejectChatTool(command, "刚才的地点线索已经无法确认，请说一下要去查什么。队友还没出发。"); return; }
@@ -422,6 +432,7 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "请按玩家说的‘最近’选地点。队友还没出发。"); return; }
             if (selection == null && run.Authority.PointsAtSurveyCandidate && proposal.Goal.SiteObservation.Completed != 1)
             {
+                Volatile.Write(ref run.OnsiteNeedsChoice, 1);
                 run.Conversation.Proposal = new ChatSiteProposal { Goal = proposal.Goal, OfferedIn = run.Id,
                     ObservedAt = proposal.ObservedAt, MemoryEpoch = proposal.MemoryEpoch };
                 RejectChatTool(command, "刚才有不止一处可能的线索，你是指哪一处？队友还没出发。");
@@ -431,10 +442,10 @@ namespace JueMingR.TerrariaHost.Companions
             var goal = new ChatGoal
             {
                 Boundary = run.Boundary, Anchor = prior.Anchor, Subject = prior.Subject, RawEvidence = evidence,
-                Action = "survey", Biome = prior.Biome, Liquid = prior.Liquid, Ore = prior.Ore,
+                Action = "survey", Finish = stays ? "stay" : null, Biome = prior.Biome, Liquid = prior.Liquid, Ore = prior.Ore,
                 RelativeTo = prior.RelativeTo, Reference = prior.Reference, Radius = prior.Radius,
                 SearchPurpose = prior.SearchPurpose, SiteObservation = prior.SiteObservation,
-                Progress = "查到了「" + prior.Subject + "」的线索，现场调查还没出发。"
+                Progress = SurveyNotDeparted(prior)
             };
             if (prior.Liquid == null && prior.Ore < 0 && prior.SiteObservation.Completed == 1 &&
                 prior.SiteObservation.Value is string named && ExactChatDestination(named, prior.Subject))
@@ -472,6 +483,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             run.Intent = GoalIntent.Investigate;
             run.Goal = run.Conversation.PendingGoal = goal;
+            run.OnsiteRejection = null;
+            Volatile.Write(ref run.OnsiteReady, 1);
             ReplyToGoal(command, goal.Progress, official: true);
         }
 
@@ -627,7 +640,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static string SiteChatProgress(ChatGoal goal, CompanionTaskOutcome found)
         {
-            string summary = goal.Biome == null && goal.Liquid == null && goal.Ore < 0 ? PlayerChatFact(found.Detail) : SiteChatSummary(found);
+            string summary = goal.Biome == null && goal.Liquid == null && goal.Ore < 0 ? PlayerChatFact(found.Detail) :
+                SiteChatSummary(found, locations: goal.Action == "observe");
             if (goal.Action == "observe" || goal.TaskId != Guid.Empty) return summary;
             return summary.TrimEnd('。') + "。队友还没出发。";
         }
@@ -679,8 +693,10 @@ namespace JueMingR.TerrariaHost.Companions
             return pending;
         }
 
-        private string ExplainChatGoal(ChatRun run, ChatGoal goal) => goal.TaskId == Guid.Empty ? goal.Progress :
-            FormatTaskPublic(GetTask(run.Boundary.Owner, run.Boundary.Profile, goal.TaskId));
+        private string ExplainChatGoal(ChatRun run, ChatGoal goal) => goal.TaskId != Guid.Empty ?
+            FormatTaskPublic(GetTask(run.Boundary.Owner, run.Boundary.Profile, goal.TaskId)) :
+            goal.Action == "observe" || goal.Progress.Contains("没出发") || goal.Progress.Contains("未受理") || goal.Cancelled ? goal.Progress :
+                goal.Progress.TrimEnd('。') + "。队友这次还没出发。";
 
         private static void CancelUnstartedGoal(ChatSession chat, string progress)
         {

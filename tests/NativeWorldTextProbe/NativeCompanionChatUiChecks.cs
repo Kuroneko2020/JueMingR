@@ -16,6 +16,7 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using ReLogic.Graphics;
+using ReLogic.Localization.IME;
 using Terraria;
 using Terraria.GameInput;
 using static NativeWorldTextProbe.NativeInformationChecks;
@@ -121,6 +122,7 @@ namespace NativeWorldTextProbe
                 Image("chat-wide");
                 Resize(1280, 800, 1f); SeedChat(); Image("chat-medium");
                 Resize(700, 500, 1f); SeedChat(); Image("chat-narrow");
+                CheckColdCandidate(context, window, graphics, output);
                 CheckDrawContinuity(context, window, graphics, output);
                 Resize(960, 640, 1f);
                 Call(window, "Toggle", Get(layout, "Viewport")); PrepareTaskPicture();
@@ -329,6 +331,161 @@ namespace NativeWorldTextProbe
                 object result = call.MethodName == "get_Composition" ? (object)Composition : call.MethodName == "get_Candidates" ? Candidate : (object)null;
                 return new ReturnMessage(result, null, 0, call.LogicalCallContext, call);
             }
+        }
+
+        private static void CheckColdCandidate(object context, object window, ProbeGraphics graphics, string output)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var physical = Get(context, "Input");
+            var ai = Get(window, "aiInput");
+            var anchor = typeof(Main).GetField("imePanelAnchor", flags);
+            var toggle = typeof(Main).GetField("_imeToggle", flags);
+            var platform = typeof(ReLogic.OS.Platform);
+            var current = platform.GetField("Current", flags).GetValue(null);
+            var collection = platform.GetField("_services", flags).GetValue(current);
+            var services = (IDictionary)Get(collection, "_services");
+            var serviceType = typeof(IImeService);
+            var priorService = services[serviceType];
+            var priorAnchor = anchor.GetValue(null);
+            var priorPanel = Terraria.GameContent.TextureAssets.SettingsPanel;
+            bool priorToggle = (bool)toggle.GetValue(Main.instance), priorWriting = PlayerInput.WritingText;
+            int width = Main.screenWidth, height = Main.screenHeight;
+            float scale = Main.UIScale;
+            string notice = GetOptional(window, "notice") as string;
+            var service = new ColdCandidateService();
+            var screen = new Vector2(960, 640);
+
+            void Sample(Vector2 at, bool left = false, bool enter = false, bool shift = false, string committed = null)
+            {
+                var keys = shift ? new KeyboardState(Keys.LeftShift, Keys.Enter) : enter ? new KeyboardState(Keys.Enter) : new KeyboardState();
+                Main.CurrentInputTextTakerOverride = null; // Main's outer per-Update reset.
+                Call(physical, "BeginUpdate");
+                Call(window, "BeforeInput", true);
+                NativeToolsUiChecks.Mouse(at, left);
+                PlayerInput.WritingText = false; // Original PlayerInput.UpdateInput clears this after mapping.
+                Call(physical, "AfterMapping");
+                Main.keyState = keys;
+                Call(physical, "AfterKeyboardRefresh");
+                if (committed != null)
+                {
+                    Main.keyCount = committed.Length;
+                    for (int i = 0; i < committed.Length; i++) { Main.keyInt[i] = committed[i]; Main.keyString[i] = committed[i].ToString(); }
+                }
+                Call(window, "Process", true, keys, at, Main.UIScaleMatrix, screen, true, 0);
+            }
+
+            bool DrawCandidate(string image = null)
+            {
+                anchor.SetValue(null, null); // Real Main.Draw clears the previous anchor before drawing the interface.
+                using (var target = new RenderTarget2D(graphics.GraphicsDevice, (int)screen.X, (int)screen.Y))
+                {
+                    var device = graphics.GraphicsDevice;
+                    device.SetRenderTarget(target);
+                    try
+                    {
+                        device.Clear(Color.Transparent);
+                        Main.spriteBatch.Begin(SpriteSortMode.Deferred, null, null, null, null, null, Main.UIScaleMatrix);
+                        Call(window, "Draw");
+                        Main.spriteBatch.End();
+                        var anchored = anchor.GetValue(null);
+                        device.Clear(Color.Transparent);
+                        Main.instance.DrawIMEPanel();
+                        device.SetRenderTarget(null);
+                        var pixels = new Color[(int)screen.X * (int)screen.Y];
+                        target.GetData(pixels);
+                        if (image != null && anchored != null && pixels.Any(pixel => pixel.A != 0))
+                            using (var stream = File.Open(Path.Combine(output, image), FileMode.CreateNew))
+                                target.SaveAsPng(stream, (int)screen.X, (int)screen.Y);
+                        return anchored != null && pixels.Any(pixel => pixel.A != 0);
+                    }
+                    finally { device.SetRenderTarget(null); }
+                }
+            }
+
+            try
+            {
+                Require(GetOptional(ai, "Editor") == null && Main.CurrentInputTextTakerOverride == null,
+                    "the first candidate scene starts with no editor, token or committed Han text");
+                services[serviceType] = service;
+                toggle.SetValue(Main.instance, false);
+                PlayerInput.WritingText = false;
+                Main.clrInput();
+                graphics.LoadTexture("SettingsPanel", "Images/UI/Settings_Panel");
+                Main.screenWidth = (int)screen.X; Main.screenHeight = (int)screen.Y; Main.UIScale = 1f;
+                PlayerInput.CacheOriginalScreenDimensions();
+                Call(window, "Prepare", Main.UIScaleMatrix, screen);
+                var at = NativeToolsUiChecks.Point(Get(window, "ChatDraftContent"));
+                Sample(at); Sample(at, true);
+                Require(service.Enables == 0 && GetOptional(ai, "Editor") == null,
+                    "mouse down alone does not enable an unconfirmed text target");
+                Sample(at);
+                var draft = (JueMingR.Features.Text.TextEditBuffer)Get(ai, "Editor");
+                Require(draft.Text.Length == 0 && Main.keyCount == 0, "the initial IME attempt is on an empty draft and queue");
+
+                // Simulate the first Windows-side phonetic event in the time between
+                // the accepted mouse-up and the next native input sample. The service
+                // cannot produce words unless actual Terraria HandleIME enabled it.
+                bool coldEnabled = service.IsEnabled;
+                bool cold = service.TypePinyin();
+                bool coldDraw = DrawCandidate("companion-ime-cold-candidates.png");
+                bool coldAnchor = anchor.GetValue(null) != null;
+                Sample(at);
+                bool warm = service.TypePinyin();
+                bool warmDraw = DrawCandidate();
+                Console.WriteLine($"CHAT IME cold-after-release enabled={coldEnabled} event={cold} anchor={coldAnchor} pixels={coldDraw}; after-next-input event={warm} pixels={warmDraw}; real HandleIME enables={service.Enables}");
+                Require(cold && coldDraw && warm && warmDraw && service.Enables == 1,
+                    "first phonetic event after the accepted click reaches enabled native IME and shows its actual candidate panel before another sample");
+                Set(window, "notice", null);
+                Sample(at, enter: true);
+                service.Confirm();
+                Sample(at, enter: true, committed: "你\r");
+                Sample(at, enter: true, committed: "\r");
+                Require(draft.Text == "你" && GetOptional(window, "notice") == null,
+                    "candidate confirmation inserts once and the held key never attempts send");
+                Sample(at);
+                Sample(at, enter: true, committed: "\r");
+                Require(draft.Text == "你" && GetOptional(window, "notice") != null,
+                    "fresh Enter reaches send and the intentionally unconfigured model keeps the draft");
+                Sample(at);
+                Sample(at, shift: true, committed: "\r");
+                Require(draft.Text == "你\n", "a separate Shift+Enter still inserts a newline");
+                draft.SelectAll(); draft.DeleteSelection(); draft.AcceptBaseline("");
+                Sample(Vector2.Zero); Sample(Vector2.Zero, true); Sample(Vector2.Zero);
+                int reads = service.Reads;
+                Require(!service.IsEnabled && Main.CurrentInputTextTakerOverride == null && !DrawCandidate(),
+                    "leaving the editor relinquishes the native service and anchor");
+                Sample(Vector2.Zero); DrawCandidate();
+                Require(service.Reads == reads, "idle chat after editing does not poll the native IME service");
+            }
+            finally
+            {
+                Call(ai, "End", true);
+                if (priorService == null) services.Remove(serviceType); else services[serviceType] = priorService;
+                anchor.SetValue(null, priorAnchor); toggle.SetValue(Main.instance, priorToggle);
+                Terraria.GameContent.TextureAssets.SettingsPanel = priorPanel;
+                Main.screenWidth = width; Main.screenHeight = height; Main.UIScale = scale;
+                PlayerInput.WritingText = priorWriting; Main.clrInput(); Set(window, "notice", notice);
+                PlayerInput.CacheOriginalScreenDimensions();
+            }
+        }
+
+        private sealed class ColdCandidateService : IImeService
+        {
+            private bool composing;
+            internal int Enables, Reads;
+            public bool IsEnabled { get; private set; }
+            public string CompositionString { get { Reads++; return composing ? "ni" : ""; } }
+            public bool IsCandidateListVisible { get { Reads++; return composing; } }
+            public uint? SelectedCandidate => composing ? (uint?)0 : null;
+            public uint CandidateCount => composing ? 2u : 0u;
+            public string GetCandidate(uint index) => index == 0 ? "你" : "尼";
+            public void Enable() { IsEnabled = true; Enables++; }
+            public void Disable() { IsEnabled = false; composing = false; }
+            public void AddKeyListener(Action<char> listener) { }
+            public void RemoveKeyListener(Action<char> listener) { }
+            public void Dispose() { }
+            internal bool TypePinyin() => composing = IsEnabled;
+            internal void Confirm() => composing = false;
         }
 
         private static void CheckDrawContinuity(object context, object window, ProbeGraphics graphics, string output)

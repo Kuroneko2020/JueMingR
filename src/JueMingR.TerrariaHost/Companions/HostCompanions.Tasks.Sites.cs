@@ -159,7 +159,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var candidates = ReadSiteCandidates(actor, spec).Take(limit).ToArray();
             string origin = spec.Around == "companion" ? "队友" : spec.Around == "here" ? "发话时玩家位置" : "指定参照点";
-            string first = "以" + origin + "为参照，当前已知范围内" +
+            string first = "以" + origin + "为参照（图格 " + spec.Center.X + "，" + spec.Center.Y + "），当前已知范围内" +
                 (candidates.Length == 0 ? "还没有核实到符合条件的地点。" :
                     candidates[0].Surface ? (spec.Ore >= 0 ? "已见到矿物，落脚和行动条件待现场复核。" : "已见到液体，落脚和行动条件待现场复核。") :
                     "有可调查的地点线索，尚未核实行动条件。");
@@ -170,7 +170,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 string reference = RememberSite(actor, spec, candidate);
                 if (firstReference == null) firstReference = reference;
-                rows.Add(candidate.Name + " (" + candidate.Point.X + "," + candidate.Point.Y + ") 距约 " +
+                rows.Add(candidate.Name + (candidate.Clue ? "的区域参考图格 (" : "的已观察图格 (") + candidate.Point.X + "," + candidate.Point.Y + ") 距" + origin + "约 " +
                     (int)Math.Sqrt(SiteDistance(spec.Center, candidate.Point)) + " 格，" + candidate.Evidence +
                     (candidate.ObservedAt == 0 ? "" : SiteIndexTimeLabel + new DateTime(candidate.ObservedAt, DateTimeKind.Utc).ToString("u")) +
                     SiteReferenceSeparator + reference);
@@ -179,7 +179,18 @@ namespace JueMingR.TerrariaHost.Companions
                 candidates.Length, firstReference);
         }
 
-        private static string SiteChatSummary(CompanionTaskOutcome outcome) => outcome?.Detail.Split('\n')[0] ?? "尚未获得可用的地点证据。";
+        private static string SiteChatSummary(CompanionTaskOutcome outcome, bool locations = false)
+        {
+            if (outcome == null) return "尚未获得可用的地点证据。";
+            var lines = outcome.Detail.Split('\n');
+            if (!locations || lines.Length <= 2) return lines[0];
+            return lines[0] + "\n" + String.Join("\n", lines.Skip(2).Take(2).Select(line =>
+            {
+                int cut = line.IndexOf(SiteIndexTimeLabel, StringComparison.Ordinal);
+                if (cut < 0) cut = line.IndexOf(SiteReferenceSeparator, StringComparison.Ordinal);
+                return (cut < 0 ? line : line.Substring(0, cut)).TrimEnd('。') + "。";
+            }));
+        }
 
         private static bool SiteEvidenceUnchanged(CompanionTaskOutcome previous, CompanionTaskOutcome current)
         {

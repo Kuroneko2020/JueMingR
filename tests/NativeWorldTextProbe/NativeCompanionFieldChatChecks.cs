@@ -169,6 +169,7 @@ namespace NativeWorldTextProbe
 
         internal static void CheckDesert(object host, Player body, Action step)
         {
+            CheckDesertProtocol(host, body, step);
             using (var chat = new FieldChat(host, body, step))
             {
                 const string heldOut = "找离我近、还有水的沙地岸边，先替我把竿支起来。";
@@ -186,6 +187,79 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS normal SendChat -> persistent desert fishing: " + heldOut + " / " + result.Detail);
             }
         }
+
+        private static void CheckDesertProtocol(object host, Player body, Action step)
+        {
+            var origin = body.Bottom;
+            var velocity = body.velocity;
+            using (var chat = new FieldChat(host, body, step))
+            {
+                var existing = chat.TaskIds();
+                const string correction = "上次工具格式无效。这次请用接口的结构化工具字段。";
+                string encodedTools = null;
+                var requests = chat.Replay(FishExact, (connection, request, round) =>
+                {
+                    if (round == 1)
+                    {
+                        encodedTools = String.Join(",", EncodedToolNames(connection, request));
+                        Require(!request.TextOnly && encodedTools.Contains("interpret_goal") && encodedTools.Contains("find_game") &&
+                            encodedTools.Contains("start_local_task"), "the ordinary first fishing request actually encodes the three structured tools: " + encodedTools);
+                        return NativeCompanionContinuityChecks.ProtocolReply(null, Wire("before-grounding", Start()));
+                    }
+                    if (round == 2)
+                    {
+                        Require(Result(request, "before-grounding").IsError, "an ungrounded start is rejected before the synthetic format fault");
+                        return NativeCompanionContinuityChecks.Malformed();
+                    }
+                    if (round == 3)
+                    {
+                        Require(!request.TextOnly && request.Instructions.Contains(correction) && !request.Messages.Any(message =>
+                            message.Turn?.SuppressedToolMarkup == true) && String.Join(",", EncodedToolNames(connection, request)) == encodedTools,
+                            "the one corrective request retains usable encoded tools and omits the invalid body from prior wire");
+                        // Only interpret the words on the wire in the corrective
+                        // response. Neither query nor admission receives a fixed
+                        // world location or precomputed proof from this fixture.
+                        string raw = request.PlayerText;
+                        string cue = raw.Substring(raw.Length - 2);
+                        string subject = raw.Substring(2, raw.Length - cue.Length - 2);
+                        return NativeCompanionContinuityChecks.ProtocolReply(null,
+                            Wire("corrected-intent", Goal("commission", subject, raw, "fish", cue, "water", "沙漠")),
+                            Wire("live-sites", Sites()), Wire("actual-admission", Start()));
+                    }
+                    Require(round == 4 && !Result(request, "actual-admission").IsError &&
+                        Result(request, "live-sites").Output.Contains("水"), "current world yielded the site and issued a native admission before reply broke again");
+                    return NativeCompanionContinuityChecks.Malformed();
+                });
+                var accepted = chat.Current;
+                Require(requests.Count == 4 && requests.Count(request => request.Instructions.Contains(correction)) == 1 && accepted?.State == "accepted" &&
+                    chat.TaskIds().Count(id => !existing.Contains(id)) == 1 && chat.Transcript().Contains("已接单") && !chat.Transcript().Contains("DSML"),
+                    "body faults before and after admission produce exactly one correction and one native task: " + chat.Transcript());
+                var result = chat.Finish(2800);
+                var activity = GetOptional(chat.Actor, "Fishing");
+                Require(result?.State == "succeeded" && result.TaskId == accepted.TaskId && activity != null && (bool)Get(activity, "CastConfirmed") &&
+                    Vector2.DistanceSquared(origin, body.Bottom) >= 16 * 16 && body.ZoneDesert &&
+                    Main.projectile.Any(projectile => projectile.active && projectile.bobber && projectile.owner == body.whoAmI && projectile.wet) &&
+                    chat.ActionReceipt("浮漂已进入核实后的水域") && chat.TaskIds().Count(id => !existing.Contains(id)) == 1,
+                    "the actual same one native fishing task walks, confirms biome, and owns a real wet float: " + Details(result) + " / " + chat.Transcript());
+                Console.WriteLine("PASS v2 exact SendChat: tools encoded=" + encodedTools + ", one structural recovery before admission, no repeated work after malformed body, actual wet float: " + Details(result));
+            }
+            body.Bottom = origin;
+            body.velocity = velocity;
+            Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
+
+            LlmToolResult Result(LlmRequest request, string id) => request.Messages.Where(message => message.Kind == LlmMessageKind.ToolResults)
+                .SelectMany(message => message.Results).Last(result => result.Id == id);
+        }
+
+        private static IEnumerable<string> EncodedToolNames(LlmConnectionSnapshot connection, LlmRequest request)
+        {
+            var infrastructure = typeof(JueMingR.Infrastructure.Llm.LlmHttpTransport).Assembly;
+            var protocol = Activator.CreateInstance(infrastructure.GetType("JueMingR.Infrastructure.Llm.ChatCompletionsProtocol", true), new object[] { false });
+            var body = (IDictionary)Call(protocol, "Encode", connection, connection.CopySettings(), request);
+            return ((IEnumerable)body["tools"]).Cast<IDictionary>().Select(tool => (string)((IDictionary)tool["function"])["name"]);
+        }
+
+        private static LlmToolCall Wire(string id, ScriptedTool call) => new LlmToolCall(id, call.Name, "{}", call.Arguments);
 
         private static ScriptedTool Goal(string intent, string subject, string evidence = null, string action = null, string cue = null,
             string liquid = null, string biome = null, string relative = null) => Tool("interpret_goal", ("intent", intent),
@@ -234,6 +308,7 @@ namespace NativeWorldTextProbe
 
             private object View() => Call(host, "GetChat", profile.OwnerId, profile.Id);
             internal CompanionTaskSnapshot Current => (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, null);
+            internal HashSet<Guid> TaskIds() => new HashSet<Guid>(((IDictionary)Get(host, "taskLedger")).Keys.Cast<Guid>());
             internal bool ActionReceipt(string fact) => Receipt("action", fact);
             internal int QueryReceipts => LatestEntries().Count(entry => entry.Kind == "query");
             internal void SetTurnLimit(int limit)
@@ -248,6 +323,27 @@ namespace NativeWorldTextProbe
             private bool Receipt(string kind, string fact) => LatestEntries().Any(entry => entry.Kind == kind && entry.Text.Contains(fact));
             internal string Transcript() => String.Join(" | ", LatestEntries().Reverse().Select(entry => entry.Kind + ": " + entry.Text));
             private void PumpUntil(Func<bool> check) => NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return check(); });
+
+            internal IReadOnlyList<LlmRequest> Replay(string raw, Func<LlmConnectionSnapshot, LlmRequest, int, LlmTurn> next)
+            {
+                PumpUntil(() => (bool)Get(View(), "CanSend"));
+                var connections = (LlmConnections)Get(host, "ChatConnections");
+                Require(connections.TryResolve(profile.OwnerId, profile.Id, out var connection, out _), "the isolated replay owns a connection snapshot");
+                var requests = new List<LlmRequest>();
+                Exception fault = null;
+                fixture.Remote.Reply = request =>
+                {
+                    requests.Add(request);
+                    try { return Task.FromResult(next(connection, request, requests.Count)); }
+                    catch (Exception error) { fault = error; throw; }
+                };
+                var args = new object[] { profile.OwnerId, profile.Id, raw, null };
+                Require((bool)Call(host, "SendChat", args), "ordinary send admitted the raw fishing request: " + args[3]);
+                PumpUntil(() => !(bool)Get(View(), "IsRunning"));
+                if (fault != null) throw new InvalidOperationException("The synthetic model exchange stopped in round " + requests.Count, fault);
+                Require(requests.Count > 0 && requests.All(request => request.PlayerText == raw), "every attempted request keeps the actual raw player words");
+                return requests;
+            }
 
             internal LlmToolResult[] Send(string raw, ScriptedTool[] calls, bool borrowSite = false, Action changeScene = null, int changeAfterSite = 1)
             {
