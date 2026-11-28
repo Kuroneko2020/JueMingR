@@ -104,7 +104,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool revised = intent == GoalIntent.Revise;
             var previous = revised ? CurrentChatGoal(run) : null;
             Guid revisionTask = previous == null ? Guid.Empty : previous.TaskId == Guid.Empty ? previous.RevisionTaskId : previous.TaskId;
-            string namedOrigin = ExplicitSiteOrigin(run.Authority.RawText);
+            string namedOrigin = ExplicitSiteOrigin(run.Authority.GameRequestText);
             int? requestedRadius = run.Authority.LocalSearchRadius;
             if (requestedRadius.HasValue && (requestedRadius <= 0 || requestedRadius > 8400 || radius != requestedRadius))
             {

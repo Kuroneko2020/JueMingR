@@ -22,6 +22,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal const string Denied = "本条消息没有明确委托这项游戏操作。此次请求未提交。";
             private readonly string[] clauses;
             private readonly string raw;
+            private readonly string gameRequestText;
             private readonly int budget;
             private readonly Cost committed = new Cost();
             internal sealed class Cost
@@ -34,6 +35,20 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex ReadOnly = new Regex(
                 @"^(?:请问|想知道|我想知道|去查|去看一下|查|看看|看一下|告诉我|说明|介绍|如果|假如|假设|例如|比如|只是|先别|别|不要|不许|无需|不必|不用|能否|能不能|可以吗|是否|怎么|怎样|如何|要不要|会不会|为什么|什么|how\b|what\b|why\b|if\b|suppose\b|tell me\b|show me\b|check\b|do not\b|don't\b|can\b|could\b|would\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private const string TextChangeVerb = @"(?:翻译|译[成为]|改写|重写|润色|复述|转述|解释|总结|引用)";
+            private const string TextMaterial = @"(?:攻略|指南|文章|文案|原话|引文|句子|语句|译文|文字|台词|(?:这|那)(?:段话|句话|段|句))";
+            private static readonly Regex TextRequest = new Regex(
+                @"^(?:(?:劳驾|替我|给我)\s*)*(?:写|撰写|起草|拟写|描述|" + TextChangeVerb +
+                @"|整理[^，,。！？?!；;\r\n]*?" + TextMaterial +
+                @"|(?:把|将)[^。！？?!；;\r\n]*?" + TextChangeVerb +
+                @"|(?:write|draft|translate|rewrite|paraphrase|summari[sz]e|describe|explain|quote)\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex TextObjectFrame = new Regex(
+                @"(?:^|(?<=[，,。！？?!；;\r\n]))\s*(?:(?:请|你|先|再|然后|麻烦|劳驾|拜托|帮我|替我|给我)\s*)*(?:把|将)" +
+                @"(?:[^，,。！？?!；;\r\n]|[，,](?!\s*(?:请|你|先|再|然后|" + TextChangeVerb + @")))*?" +
+                "(?:" + TextMaterial + @"\s*[，,]\s*)?" + TextChangeVerb,
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex ClauseText = new Regex(@"[^，,、。！？?!；;\r\n]+[。！？?!；;]?", RegexOptions.CultureInvariant);
             private static readonly Regex Prefix = new Regex(
                 @"^(?:(?:那你|那么你|那就|请|麻烦|拜托|帮我|让队友|你先|你|先|然后|再次|再|就|现在|直接|实际|可以|please\b|then\b|go and\b)\s*)+",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -44,7 +59,7 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex Negative = new Regex(@"不要(?!超过)|不允许|不许|不准|不能|禁止|别动|别用|别拿|无需|不必|\bdo not\b|\bdon't\b|\bwithout\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex Advisory = new Regex(
-                @"(?:\b(?:explain|example|pretend|hypothetically|quote|what if)\b|说人话|看不懂|只是问|假设|例如|比如|为什么|什么|在哪|哪里|哪儿|如果|假如|要是|举例|别去|先别|别钓|别做|不去了|不需要|别执行)",
+                @"(?:\b(?:example|pretend|hypothetically|what if)\b|说人话|看不懂|只是问|假设|例如|比如|为什么|什么|在哪|哪里|哪儿|如果|假如|要是|举例|别去|先别|别钓|别做|不去了|不需要|别执行)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex Narration = new Regex(
                 @"(?:^|[，,；;。])\s*(?:(?:我(?:自己|刚(?:刚|才)(?![在那的])|刚(?![刚才])|本来|以前|昨天|打算|计划|准备去|想去|会去|要去|去过|记得|(?:现在|正在)(?:去|走|钓))|(?:他|她|队友|朋友)(?:说|提到|打算|去了)|据说)|I\s+(?:went|was|will|intend to|plan to|am (?:going|planning))\b|(?:she|he|they)\s+(?:said|went|plans?)\b)",
@@ -117,7 +132,11 @@ namespace JueMingR.TerrariaHost.Companions
             internal ChatAuthority(string raw)
             {
                 this.raw = raw;
-                var statements = Sentence.Matches(raw).Cast<Match>().Select(match => match.Value.Trim())
+                // Keep object-first instructions to rewrite or translate out
+                // of the legacy clause reader even if the object has a comma.
+                gameRequestText = ClauseText.Replace(TextObjectFrame.Replace(raw, ""), clause =>
+                    TextRequest.IsMatch(Prefix.Replace(clause.Value.Trim(), "")) ? "" : clause.Value);
+                var statements = Sentence.Matches(gameRequestText).Cast<Match>().Select(match => match.Value.Trim())
                     .Where(line => !line.EndsWith("?", StringComparison.Ordinal) && !line.EndsWith("？", StringComparison.Ordinal) &&
                         !line.EndsWith("吗", StringComparison.Ordinal) && !line.EndsWith("吗。", StringComparison.Ordinal) &&
                         !Hypothesis.IsMatch(Prefix.Replace(line, "")));
@@ -139,11 +158,11 @@ namespace JueMingR.TerrariaHost.Companions
                     !ContainsSeparateSpans(evidence, cue, revision ? null : subject)) return false;
                 int statement = raw.IndexOf(evidence, StringComparison.Ordinal);
                 int cueStart = statement + evidence.IndexOf(cue, StringComparison.Ordinal);
-                if (statement < 0 || IsQuoted(cueStart)) return false;
+                if (statement < 0 || IsQuoted(cueStart) || IsTextObject(cueStart)) return false;
                 string clause = LocalCueClause(cueStart);
                 string directive = Prefix.Replace(clause, "");
                 bool delegated = Delegation.IsMatch(clause) || BareLocalDirective.IsMatch(directive);
-                if (ReadOnly.IsMatch(directive) || (revision ?
+                if (ReadOnly.IsMatch(directive) || TextRequest.IsMatch(directive) || (revision ?
                     !RevisionEffect.IsMatch(directive) && !(finish != null && delegated && NamesWaiting(cue)) : !delegated)) return false;
                 if (!revision && (action == "arrive" && !TravelEffect.IsMatch(Prefix.Replace(cue, "")) ||
                     action == "stay" && !NamesWaiting(cue))) return false;
@@ -154,7 +173,8 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     int finishStart = statement + evidence.IndexOf(finish, StringComparison.Ordinal);
                     if (!NamesWaiting(finish) || !ContainsSeparateSpans(evidence, finish, revision ? null : subject) ||
-                        !revision && finishStart < cueStart + cue.Length || IsQuoted(finishStart)) return false;
+                        !revision && finishStart < cueStart + cue.Length || IsQuoted(finishStart) ||
+                        IsTextObject(finishStart) || TextRequest.IsMatch(Prefix.Replace(LocalCueClause(finishStart), ""))) return false;
                 }
                 return true;
             }
@@ -177,13 +197,16 @@ namespace JueMingR.TerrariaHost.Companions
             private bool IsQuoted(int position) => QuotedClause.Matches(raw).Cast<Match>()
                 .Any(quote => position >= quote.Index && position < quote.Index + quote.Length);
 
+            private bool IsTextObject(int position) => TextObjectFrame.Matches(raw).Cast<Match>()
+                .Any(frame => position >= frame.Index && position < frame.Index + frame.Length);
+
             internal bool ContainsRaw(string text) => !String.IsNullOrWhiteSpace(text) && raw.IndexOf(text, StringComparison.Ordinal) >= 0;
-            internal string RawText => raw;
+            internal string GameRequestText => gameRequestText;
 
             internal bool IsSocial => Social.IsMatch(raw);
 
-            private bool CanInterpretLocalAction => clauses.Length != 0 && !Advisory.IsMatch(raw) && !Narration.IsMatch(raw) && !IsSocial &&
-                raw.IndexOf('?') < 0 && raw.IndexOf('？') < 0 && !Question.IsMatch(raw) && !Negative.IsMatch(raw);
+            private bool CanInterpretLocalAction => clauses.Length != 0 && !Advisory.IsMatch(gameRequestText) && !Narration.IsMatch(gameRequestText) && !IsSocial &&
+                gameRequestText.IndexOf('?') < 0 && gameRequestText.IndexOf('？') < 0 && !Question.IsMatch(gameRequestText) && !Negative.IsMatch(gameRequestText);
 
             internal bool WriteMemory => CanInterpretLocalAction && Starts("记", "保存", "补记", "标记", "记录", "更新", "save", "remember", "record", "update");
 
@@ -194,7 +217,9 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             internal int? LocalSearchRadius => LocalRadiusPhrase.Matches(raw).Cast<Match>()
-                .Where(match => !IsQuoted(match.Index)).Select(match => (int?)CoinNumber(match.Groups["count"].Value)).Min();
+                .Where(match => !IsQuoted(match.Index) && !IsTextObject(match.Index) &&
+                    !TextRequest.IsMatch(Prefix.Replace(LocalCueClause(match.Index), "")))
+                .Select(match => (int?)CoinNumber(match.Groups["count"].Value)).Min();
 
             internal static bool NamesWaiting(string evidence) => !String.IsNullOrWhiteSpace(evidence) &&
                 WaitEffect.IsMatch(Prefix.Replace(evidence.Trim(), ""));
@@ -370,8 +395,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Plan(IReadOnlyList<CompanionTaskStep> steps, out Cost cost)
             {
                 cost = new Cost();
-                if (steps.All(step => step.Operation == "move_to" || step.Operation == "fish_at" || step.Operation == "stand_by" ||
-                    step.Operation == "follow_owner") && LocalSearchRadius.HasValue)
+                if (LocalSearchRadius.HasValue && (steps.Any(step => step.Operation == "move_to" || step.Operation == "fish_at") ||
+                    steps.All(step => step.Operation == "stand_by" || step.Operation == "follow_owner")))
                 {
                     cost.Denial = "本条委托限定了搜索距离，需要先按该范围核实地点。";
                     return false;

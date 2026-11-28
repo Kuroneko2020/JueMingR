@@ -145,11 +145,13 @@ namespace JueMingR.Platform.Llm
 
     public sealed class LlmToolResult
     {
-        public LlmToolResult(string id, string output, bool isError = false, string recoveryFact = null, bool repeated = false)
+        public LlmToolResult(string id, string output, bool isError = false, string recoveryFact = null, bool repeated = false,
+            bool evidenceChanged = false)
         {
             Id = id; Output = output; IsError = isError;
             RecoveryFact = recoveryFact;
             Repeated = repeated;
+            EvidenceChanged = evidenceChanged;
         }
 
         public string Id { get; }
@@ -157,6 +159,9 @@ namespace JueMingR.Platform.Llm
         public bool IsError { get; }
         public string RecoveryFact { get; }
         public bool Repeated { get; }
+        // A trusted observer compared underlying evidence. Public wording can
+        // stay the same across two distinct game observations.
+        public bool EvidenceChanged { get; }
     }
 
     public sealed class LlmHistoryEntry

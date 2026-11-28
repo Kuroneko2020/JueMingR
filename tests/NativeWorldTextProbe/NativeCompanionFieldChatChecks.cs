@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using JueMingR.Features.Llm;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
 using Microsoft.Xna.Framework;
@@ -24,8 +25,9 @@ namespace NativeWorldTextProbe
                 const string heldOut = "我随后过去，你先在那汪发紫光的水边歇一会儿。";
                 var origin = body.Bottom;
                 var velocity = body.velocity;
-                var previous = chat.Current?.TaskId;
                 CheckSameTurnSiteRefresh(host, chat, pool);
+                CheckSameSummarySiteProgress(host, chat, pool);
+                var previous = chat.Current?.TaskId;
                 var where = chat.Send("微光在哪儿？", new[] { Goal("locate", "微光", liquid: "shimmer"), Sites(), Start() });
                 Require(where[1].Output.Contains("微光液体") && where[2].IsError && chat.Current?.TaskId == previous && body.Bottom == origin,
                     "a real Shimmer observation is available to a where-question without authorizing a move");
@@ -64,7 +66,7 @@ namespace NativeWorldTextProbe
                 var goal = Goal("locate", "微光", liquid: "shimmer");
                 goal.Arguments["radius"] = 20;
                 var results = chat.Send("我想知道你附近半径20格内的微光在哪里？", new[] { goal, Sites(), Sites(), Sites() },
-                    afterFirstSite: () =>
+                    changeScene: () =>
                     {
                         foreach (var cell in liquid) cell.Tile.liquid = 0;
                         Call(memory, "Mark", pool, true);
@@ -80,6 +82,64 @@ namespace NativeWorldTextProbe
             {
                 foreach (var cell in liquid) cell.Tile.liquid = cell.Amount;
                 Call(memory, "Mark", pool, true);
+            }
+        }
+
+        private static void CheckSameSummarySiteProgress(object host, FieldChat chat, Rectangle pool)
+        {
+            var moved = pool;
+            moved.Offset(-15, 0);
+            var cells = new List<(Tile From, Tile To, byte Original, byte Other, int OtherType)>();
+            for (int y = pool.Top; y < pool.Bottom; y++)
+                for (int x = pool.Left; x < pool.Right; x++)
+                {
+                    var from = Main.tile[x, y];
+                    var to = Main.tile[x - 15, y];
+                    cells.Add((from, to, from.liquid, to.liquid, to.liquidType()));
+                }
+            var memory = Get(host, "SharedWorldMemory");
+            var dirty = Rectangle.Union(pool, moved);
+            var before = chat.Current?.TaskId;
+            // Four actionable requests and one text close: batch the goal and
+            // first observation, then repeat, refresh, and admit actual work.
+            chat.SetTurnLimit(5);
+            try
+            {
+                const string raw = "你去半径20格内的微光等我";
+                var goal = Goal("commission", "微光", raw, "stay", "等我", "shimmer");
+                goal.Arguments["radius"] = 20;
+                var results = chat.Send(raw, new[] { goal, Sites(), Sites(), Sites(), Start() }, borrowSite: true,
+                    changeScene: () =>
+                    {
+                        foreach (var cell in cells)
+                        {
+                            cell.From.liquid = 0;
+                            cell.To.liquidType(3);
+                            cell.To.liquid = cell.Original;
+                        }
+                        Call(memory, "Mark", dirty, true);
+                    }, changeAfterSite: 2);
+                Require(results[2].Repeated && results[1].Output == results[2].Output && !results[3].Repeated &&
+                    results[3].EvidenceChanged && results[3].Output != results[1].Output &&
+                    results[3].RecoveryFact == results[1].RecoveryFact && Enumerable.Range(pool.X, pool.Width)
+                        .Any(x => results[1].Output.Contains("(" + x + ",")) && Enumerable.Range(moved.X, moved.Width)
+                        .Any(x => results[3].Output.Contains("(" + x + ",")) && !results[4].IsError && chat.QueryReceipts == 2 &&
+                    chat.Current?.TaskId != before && chat.Current.State == "accepted",
+                    "same-summary changed site evidence breaks the no-progress streak and admits the newly observed pool: " +
+                    String.Join(" | ", results.Skip(1).Select(result => result.Repeated + " " + result.Output)));
+                Console.WriteLine("PASS same player message: unchanged lookup stalls once, same-shape pool moves, fresh private evidence permits native admission without a duplicate public site card.");
+            }
+            finally
+            {
+                chat.ClearTask();
+                foreach (var cell in cells)
+                {
+                    cell.From.liquid = cell.Original;
+                    cell.To.liquid = cell.Other;
+                    cell.To.liquidType(cell.OtherType);
+                }
+                Call(memory, "Mark", dirty, true);
+                chat.SetTurnLimit(4);
             }
         }
 
@@ -176,19 +236,26 @@ namespace NativeWorldTextProbe
             internal CompanionTaskSnapshot Current => (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, null);
             internal bool ActionReceipt(string fact) => Receipt("action", fact);
             internal int QueryReceipts => LatestEntries().Count(entry => entry.Kind == "query");
+            internal void SetTurnLimit(int limit)
+            {
+                var connections = (LlmConnections)Get(host, "ChatConnections");
+                var draft = connections.Edit(connections.DefaultId);
+                draft.MaxModelTurns = limit;
+                connections.SaveAsync(draft).GetAwaiter().GetResult();
+            }
             private IEnumerable<LlmHistoryEntry> LatestEntries() => ((IReadOnlyList<LlmHistoryEntry>)Get(View(), "Entries"))
                 .Reverse().TakeWhile(entry => entry.Kind != "user");
             private bool Receipt(string kind, string fact) => LatestEntries().Any(entry => entry.Kind == kind && entry.Text.Contains(fact));
             internal string Transcript() => String.Join(" | ", LatestEntries().Reverse().Select(entry => entry.Kind + ": " + entry.Text));
             private void PumpUntil(Func<bool> check) => NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return check(); });
 
-            internal LlmToolResult[] Send(string raw, ScriptedTool[] calls, bool borrowSite = false, Action afterFirstSite = null)
+            internal LlmToolResult[] Send(string raw, ScriptedTool[] calls, bool borrowSite = false, Action changeScene = null, int changeAfterSite = 1)
             {
                 int sent = 0, waitingForScene = 0;
                 bool advertised = true;
                 var results = new List<LlmToolResult>();
                 var requests = new List<LlmRequest>();
-                var sceneReady = afterFirstSite == null ? null : new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var sceneReady = changeScene == null ? null : new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 fixture.Remote.Reply = async request =>
                 {
                     requests.Add(request);
@@ -196,11 +263,11 @@ namespace NativeWorldTextProbe
                         results.AddRange(request.Messages.LastOrDefault(message => message.Kind == LlmMessageKind.ToolResults)?.Results ??
                             Array.Empty<LlmToolResult>());
                     if (sent == calls.Length) return new LlmTurn("我看到了游戏回执。", Array.Empty<LlmToolCall>(), "{}");
-                    if (sceneReady != null && requests.Count == 2)
+                    if (sceneReady != null && requests.Count == changeAfterSite + 1)
                     {
                         // A tool result has reached the model. Apply the world
-                        // change on the original fixture thread before it can
-                        // ask a second time in this same player message.
+                        // change on the original fixture thread before the
+                        // next lookup in this same player message.
                         Volatile.Write(ref waitingForScene, 1);
                         await sceneReady.Task.ConfigureAwait(false);
                     }
@@ -209,7 +276,7 @@ namespace NativeWorldTextProbe
                     for (; sent < end; sent++)
                     {
                         var tool = calls[sent];
-                        advertised &= request.Tools.Any(available => available.Name == tool.Name);
+                        advertised &= !request.TextOnly && request.Tools.Any(available => available.Name == tool.Name);
                         var fields = new Dictionary<string, object>(tool.Arguments);
                         // Only reuse a reference supplied by this live site's result.
                         const string prefix = "地点凭据：";
@@ -227,7 +294,7 @@ namespace NativeWorldTextProbe
                 {
                     if (sceneReady != null && Interlocked.Exchange(ref waitingForScene, 0) == 1)
                     {
-                        try { afterFirstSite(); }
+                        try { changeScene(); }
                         finally { sceneReady.TrySetResult(true); }
                     }
                     return !(bool)Get(View(), "IsRunning");

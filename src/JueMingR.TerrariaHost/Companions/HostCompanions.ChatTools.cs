@@ -233,7 +233,8 @@ namespace JueMingR.TerrariaHost.Companions
             bool repeated = show && !command.Run.QueryFacts.Add(command.Call.Name + "\n" + fact);
             if (show && !repeated) AddChatEntry(command.Run.Conversation, "query", fact, factOwner: command.Run);
             command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, text, error,
-                recoveryFact: ShortChatFact(privateFact ?? fact), repeated: repeated && !evidenceChanged));
+                recoveryFact: ShortChatFact(privateFact ?? fact), repeated: repeated && !evidenceChanged,
+                evidenceChanged: evidenceChanged));
         }
 
         private static string ShortChatFact(string text) => text.Length<=600 ? text : text.Substring(0,600);

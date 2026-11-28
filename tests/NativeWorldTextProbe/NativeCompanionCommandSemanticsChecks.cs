@@ -150,6 +150,19 @@ namespace NativeWorldTextProbe
                 const string arrange="麻烦整理一下我对雪地的印象";
                 GroundGoal(arrange,arrange,"雪地","arrive","整理一下","snow","water",false);
                 GroundGoal(arrange,arrange,"雪地","stay","整理一下","snow","water",false);
+                const string guide="请写一篇去雪地旅行的攻略";
+                GroundGoal(guide,guide,"雪地","arrive","去","snow","water",false);
+                const string translation="请把去雪地等我的句子翻译成英文";
+                GroundGoal(translation,translation,"雪地","stay","等我","snow","water",false);
+                const string punctuatedTranslation="请把去雪地，等我的句子翻译成英文";
+                GroundGoal(punctuatedTranslation,punctuatedTranslation,"雪地","stay","等我","snow","water",false);
+                const string splitVerbTranslation="请把去雪地等我的句子，翻译成英文。";
+                GroundGoal(splitVerbTranslation,splitVerbTranslation,"雪地","stay","等我","snow","water",false);
+                const string editGuide="麻烦整理一份去雪地等人的攻略";
+                GroundGoal(editGuide,editGuide,"雪地","stay","等人","snow","water",false);
+                const string actualAction="然后你去微光等我";
+                GroundGoal("请写一篇关于离我半径50格内的雪地的攻略，"+actualAction,actualAction,"微光","stay","等我",null,"shimmer",true);
+                GroundGoal(splitVerbTranslation+actualAction,actualAction,"微光","stay","等我",null,"shimmer",true);
                 const string travel="麻烦去雪地，然后整理一下我的物品";
                 GroundGoal(travel,travel,"雪地","arrive","去","snow","water",false,finishCue:"整理一下");
                 const string waitThenTravel="先等我，然后去雪地";
@@ -168,6 +181,15 @@ namespace NativeWorldTextProbe
                 Plan(radiusOrder,null,Node("move_to",("destination","owner")));
                 Require(toolReply?.IsError==true && View()?.TaskId==beforeLegacy,
                     "submitting a raw legacy movement cannot discard the explicit search radius");
+                var delivery=Node("transfer_item",("item_type",(int)ItemID.StoneBlock),("amount",1),
+                    ("source","self_inventory"),("destination","owner_inventory"));
+                Plan(radiusOrder+"，给我一块石块",null,Node("move_to",("destination","right_ocean")),delivery);
+                Require(toolReply?.IsError==true && toolReply.Output.Contains("搜索距离") && View()?.TaskId==beforeLegacy,
+                    "mixing a delivery into a legacy movement plan cannot erase the search radius");
+                Plan("改成钓鱼，不过要在我半径50格内，给我一块石块",null,
+                    Node("fish_at",("destination","right_ocean")),delivery);
+                Require(toolReply?.IsError==true && toolReply.Output.Contains("搜索距离") && View()?.TaskId==beforeLegacy,
+                    "mixing a delivery into a legacy fishing plan cannot erase the search radius");
                 Console.WriteLine("PASS semantic goal authority: actual movement and standby cues, ordered finish, literal range, narration and read-only guards.");
                 Call(host,"RestartChatContext",profile.OwnerId,profile.Id);
                 Main.tile=(Tile[,])previousTiles.Clone();

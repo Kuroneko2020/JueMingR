@@ -157,7 +157,10 @@ namespace JueMingR.Features.Llm
                 bool progressed = false;
                 foreach (var result in results)
                     if (!result.IsError && !result.Repeated && !String.IsNullOrWhiteSpace(result.RecoveryFact ?? result.Output))
-                        progressed |= seenFacts.Add((result.RecoveryFact ?? result.Output).Trim());
+                    {
+                        bool newFact = seenFacts.Add((result.RecoveryFact ?? result.Output).Trim());
+                        progressed |= newFact || result.EvidenceChanged;
+                    }
                 stalledRounds = progressed ? 0 : stalledRounds + 1;
                 Publish(size, round + 1);
             }
