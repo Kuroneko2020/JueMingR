@@ -108,6 +108,17 @@ namespace JueMingR.TerrariaHost.Companions
             try
             {
                 if (DispatchGoalChatTool(command, actor)) return;
+                if (run.OnsiteRequested && !IsReadChatTool(call.Name) && call.Name != "stop_task" && call.Name != "stop_activity")
+                {
+                    bool plan = IsRegisteredTaskSubmission(call.Name);
+                    if (plan && RepeatOnsiteTaskReceipt(command)) return;
+                    if (!plan || !run.Authority.RequestsCoastalQuestFishing)
+                    {
+                        RejectChatTool(command, run.Authority.LocalSearchRadius.HasValue ? "本条委托限定了搜索距离，需要先按该范围核实地点。" :
+                            "请先按本条原话登记现场委托，再交给游戏执行。");
+                        return;
+                    }
+                }
                 switch (call.Name)
                 {
                     case "get_companion_state":
@@ -191,6 +202,20 @@ namespace JueMingR.TerrariaHost.Companions
                     CompleteChatAction(command, operation, "unconfirmed", "游戏操作结果未确认。");
                 else RejectChatTool(command, "无法读取当前队友状态。");
             }
+        }
+
+        private static bool IsRegisteredTaskSubmission(string name) => name == "submit_task" || name == "execute_operation" || name == "submit_strategy";
+
+        private bool RepeatOnsiteTaskReceipt(ChatCommand command)
+        {
+            var run = command.Run;
+            Guid taskId = run.Goal?.TaskId ?? Guid.Empty;
+            if (taskId == Guid.Empty && run.SubmittedPlans.Count != 0) taskId = run.SubmittedPlans.Values.First();
+            if (taskId == Guid.Empty) return false;
+            var existing = GetTask(run.Boundary.Owner, run.Boundary.Profile, taskId);
+            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, FormatTask(existing),
+                recoveryFact: ShortChatFact(FormatTaskPublic(existing)), repeated: true));
+            return true;
         }
 
         partial void DispatchChatWorldMemoryTool(ChatCommand command, Actor actor, ref bool dispatched);

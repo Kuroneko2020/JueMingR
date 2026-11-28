@@ -219,7 +219,10 @@ namespace JueMingR.TerrariaHost.Companions
             IReadOnlyList<CompanionTaskStep> steps)
         {
             var run = command.Run;
-            if (run.OnsiteRequested) Volatile.Write(ref run.OnsiteAttempted, 1);
+            if (run.OnsiteRequested && !IsCoastalQuestPlan(run.Authority, steps))
+            { RejectChatTool(command, "这组旧任务步骤与本条渔夫任务鱼委托不符。"); return; }
+            if (run.OnsiteRequested && Volatile.Read(ref run.OnsiteAttempted) != 0)
+            { RejectChatTool(command, run.OnsiteRejection ?? "本条渔夫任务未受理。", repeated: true); return; }
             string key = PlanFingerprint(steps);
             if (run.SubmittedPlans.TryGetValue(key, out Guid previous))
             {
@@ -228,6 +231,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             if (!AuthorizeChatPlan(run, steps, out var cost, out var authorizedAnchor)) { RejectChatTool(command, cost.Denial); return; }
+            if (run.OnsiteRequested) Volatile.Write(ref run.OnsiteAttempted, 1);
             var result = SubmitTask(identity, title.Trim(), steps, authorizedAnchor, Guid.ParseExact(OperationId(command), "N"));
             if (result != null && result.TaskId != Guid.Empty)
             {
@@ -238,8 +242,28 @@ namespace JueMingR.TerrariaHost.Companions
                 run.Conversation.PendingGoal = null;
                 run.Conversation.Proposal = null;
             }
+            else if (run.OnsiteRequested) run.OnsiteRejection = FormatTaskPublic(result);
             string receipt = FormatTask(result);
             CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result == null || result.State == "rejected", privateFact: receipt);
+        }
+
+        // The established Angler objective has a native quest-fish mode.
+        // Preserve that exact owner-requested operation and ordered finish
+        // without opening the general plan endpoint for ordinary fishing.
+        private static bool IsCoastalQuestPlan(ChatAuthority authority, IReadOnlyList<CompanionTaskStep> steps)
+        {
+            if (!authority.RequestsCoastalQuestFishing || steps.Count == 0 ||
+                steps.Any(step => step.Repeat != 1 || step.Each.Count != 0 || step.Condition != null)) return false;
+            var fish = steps[0];
+            if (fish.Operation != "fish_at" || StepText(fish.Arguments, "destination") != authority.CommissionedOcean ||
+                !fish.Arguments.TryGetValue("quest_fish", out var quest) || !Equals(quest, true) ||
+                !fish.Arguments.TryGetValue("quantity", out var quantity) || !Equals(quantity, 1) ||
+                fish.Arguments.ContainsKey("finish_if_blocked")) return false;
+            int next = 1;
+            if (authority.RequestsQuestReturn && (next >= steps.Count || steps[next].Operation != "move_to" ||
+                StepText(steps[next++].Arguments, "destination") != "owner")) return false;
+            if (authority.RequestsQuestWait && (next >= steps.Count || steps[next++].Operation != "stand_by")) return false;
+            return next == steps.Count;
         }
 
         private bool AuthorizeChatPlan(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,out ChatAuthority.Cost cost,out FishingAnchor anchor)

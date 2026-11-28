@@ -33,7 +33,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal ChatBoundary Boundary;
             internal FishingAnchor Anchor;
-            internal string Subject, RawEvidence, Action, Finish, Biome, Liquid, RelativeTo, Reference, SearchPurpose;
+            internal string Subject, RawEvidence, Action, Finish, Biome, Liquid, RelativeTo, Reference, SearchPurpose, Coast;
             internal int Radius, Quantity;
             internal int Ore = -1;
             internal string PriorPlace;
@@ -90,6 +90,8 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "请选择要查的位置、委托或当前进度。"); return; }
             if (run.Intent.HasValue || run.SubmittedPlans.Count != 0)
             { RejectChatTool(command, "本条消息已经登记目标。", repeated: true); return; }
+            if (run.OnsiteRequested && intent != (run.Authority.RequestsSurvey ? GoalIntent.Investigate : GoalIntent.Commission))
+            { RejectChatTool(command, "请按本条原话登记现场调查或钓鱼，查询另用游戏资料入口。"); return; }
             if (intent == GoalIntent.Chat || intent == GoalIntent.Status)
             {
                 if (!ChatFields(args, "intent")) { RejectChatTool(command, "普通聊天与追问无需登记新目标。"); return; }
@@ -146,6 +148,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (intent == GoalIntent.Locate && action == "fish" && purpose == null) purpose = "fish";
             action = previous?.Action ?? (intent == GoalIntent.Locate ? "observe" : action);
             quantity = previous?.Quantity ?? quantity;
+            if (run.OnsiteRequested && (action != "fish" || run.Authority.RequestsCoastalQuestFishing))
+            { RejectChatTool(command, run.Authority.RequestsCoastalQuestFishing ? "请用已登记的渔夫任务鱼操作。" : "本条委托要求到场钓鱼。"); return; }
             if (String.IsNullOrWhiteSpace(subject) || !revised && !run.Authority.ContainsRaw(subject) ||
                 action != "arrive" && action != "stay" && action != "fish" && action != "observe" && action != "survey" ||
                 finish == "stay" && (action == "fish" && quantity == 0 || action == "observe") ||
@@ -158,6 +162,10 @@ namespace JueMingR.TerrariaHost.Companions
 
             biome = previous?.Biome ?? NormalizeSiteBiome(biome);
             liquid = previous?.Liquid ?? liquid;
+            string coast = previous?.Coast ?? (action == "fish" ? run.Authority.CommissionedOcean : null);
+            if (coast != null && (radius > 0 || biome != null && biome != "ocean" || liquid != null && liquid != "water"))
+            { RejectChatTool(command, "该海岸的钓鱼路线无法同时满足这组范围或水域条件，队友还没出发。"); return; }
+            if (coast != null) biome = "ocean";
             int ore = previous?.Ore ?? -1;
             bool namedPlace = biome == null && liquid == null && ExactChatDestinations(subject, run.Anchor).Any();
             if (material != null && (revised || intent != GoalIntent.Locate || liquid != null || purpose == "fish" ||
@@ -187,7 +195,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Boundary = run.Boundary, Anchor = revised && !args.ContainsKey("relative_to") ? previous.Anchor : run.Anchor,
                 Subject = subject, RawEvidence = evidence, Action = action, Finish = finish ?? previous?.Finish,
-                Biome = biome, Liquid = liquid, Ore = ore, RelativeTo = relative,
+                Biome = biome, Liquid = liquid, Ore = ore, RelativeTo = relative, Coast = coast,
                 Reference = relative == "reference" ? reference ?? previous?.Reference : null,
                 SearchPurpose = purpose,
                 Radius = revised && !args.ContainsKey("radius") ? previous.Radius : radius,
@@ -276,6 +284,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             if (operation != null)
             {
+                if (run.OnsiteRequested && site == null && IsRegisteredTaskSubmission(operation) && RepeatOnsiteTaskReceipt(command)) return;
                 if (site != null || run.Intent.HasValue || IsReadChatTool(operation) && operation != "query_world_materials" ||
                     !GoalRegisteredChatTools().Any(tool => tool.Name == operation) ||
                     (operation == "write_world_memory" || operation == "query_world_materials") && !run.Authority.WriteMemory)
@@ -285,13 +294,19 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             var goal = run.Goal;
+            if (run.OnsiteRequested && goal == null && RepeatOnsiteTaskReceipt(command)) return;
             if (arguments.Count != 0 || !run.Anchor.Valid || goal == null || goal.Cancelled ||
                 String.IsNullOrWhiteSpace(goal.RawEvidence) || run.Intent != GoalIntent.Commission && run.Intent != GoalIntent.Revise &&
                     run.Intent != GoalIntent.Investigate && run.Intent != GoalIntent.Return)
             { RejectChatTool(command, ChatAuthority.Denied); return; }
             if (goal.TaskId != Guid.Empty)
             { ReplyToGoal(command, ExplainChatGoal(run, goal), official: true, repeated: true); return; }
-            if (Volatile.Read(ref run.OnsiteReady) != 0) Volatile.Write(ref run.OnsiteAttempted, 1);
+            if (Volatile.Read(ref run.OnsiteReady) != 0)
+            {
+                if (Volatile.Read(ref run.OnsiteAttempted) != 0)
+                { RejectChatTool(command, ExplainChatGoal(run, goal), repeated: true); return; }
+                Volatile.Write(ref run.OnsiteAttempted, 1);
+            }
             if (!(goal.Action == "return" ? ReturnTaskCurrent(actor, goal.RevisionTaskId) : RevisionTaskCurrent(actor, goal.RevisionTaskId)))
             { BlockChatGoal(command, goal, "原任务已经结束，这次调整没有开始。"); return; }
             if (run.Intent == GoalIntent.Investigate)
@@ -310,6 +325,14 @@ namespace JueMingR.TerrariaHost.Companions
             if (goal.Action == "return")
             {
                 steps = new[] { new CompanionTaskStep("move_to", new Dictionary<string, object> { ["destination"] = "owner" }) };
+            }
+            else if (goal.Coast != null)
+            {
+                var fishing = new CompanionTaskStep("fish_at", new Dictionary<string, object>
+                {
+                    ["destination"] = goal.Coast, ["quantity"] = goal.Quantity
+                });
+                steps = goal.Finish == "stay" ? new[] { fishing, new CompanionTaskStep("stand_by", NoOperationArguments) } : new[] { fishing };
             }
             else if (goal.PriorPlace != null && goal.Action != "survey")
             {
@@ -607,6 +630,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionTaskOutcome QueryChatGoalSite(ChatRun run, ChatGoal goal, Actor actor)
         {
+            if (goal.Coast != null)
+                return TaskOutcome("succeeded", (goal.Coast == "left_ocean" ? "左海岸" : "右海岸") + "是本次指定区域，仍需到场核实原版钓位。", 0);
             if (goal.PriorPlace != null)
             {
                 if (!CurrentPriorChatPlace(goal, out string name)) return TaskOutcome("failed", "发话时记录的微光池已无法确认。");

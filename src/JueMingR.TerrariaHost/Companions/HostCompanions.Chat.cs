@@ -297,7 +297,9 @@ namespace JueMingR.TerrariaHost.Companions
                     !connected ? reason : chat.ReadFailed ? "无法读取聊天记录，已保留原记录。" :
                     task?.Active == true ? task.Detail : actor?.Fishing?.ChatTaskId != null ?
                     actor.Fishing.Status ?? "正在前往钓位。" : chat.Status),
-                DraftReply = run == null ? "" : Volatile.Read(ref run.StreamText)
+                // A model delta is not an action receipt. For a pending
+                // field commission only the actual task and query cards show.
+                DraftReply = run == null || run.OnsiteRequested || Volatile.Read(ref run.OnsiteReady) != 0 ? "" : Volatile.Read(ref run.StreamText)
             };
         }
 
@@ -724,7 +726,7 @@ namespace JueMingR.TerrariaHost.Companions
                 bool malformed = run.OnsiteRequested ? formatTurn > 0 && chat.Progress?.ModelTurns == formatTurn :
                     chat.Progress?.SuppressedToolMarkup == true;
                 if (malformed) RecoverOnsiteAdmission(run);
-                if (run.OnsiteRequested || malformed && Volatile.Read(ref run.OnsiteReady) != 0)
+                if (run.OnsiteRequested || Volatile.Read(ref run.OnsiteReady) != 0)
                 {
                     finalText = OnsiteResult(run, malformed ? null : OnsiteClarification(turn.Text));
                 }
@@ -802,7 +804,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void SaveInterruptedChat(ChatRun run)
         {
             string partial = PlayerChatFact(Volatile.Read(ref run.StreamText));
-            if (run.OnsiteRequested)
+            if (run.OnsiteRequested || Volatile.Read(ref run.OnsiteReady) != 0)
                 partial = OnsiteResult(run);
             else if (Volatile.Read(ref run.Progress)?.SuppressedToolMarkup == true)
             {
