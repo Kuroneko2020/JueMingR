@@ -47,6 +47,7 @@ namespace NativeWorldTextProbe
             string Receipts() => String.Join(" | ",((IReadOnlyList<LlmHistoryEntry>)Get(Chat(),"Entries")).Reverse().Take(7).Select(row=>row.Text));
             int Follow() => (int)Call(host,"EffectiveFollow",profile);
             LlmToolResult toolReply=null;
+            IReadOnlyList<LlmToolResult> toolReplies=null;
             void Put(Player player,int x)
             {
                 player.Bottom=new Vector2(x*16+8,55*16);
@@ -54,20 +55,22 @@ namespace NativeWorldTextProbe
                 if (ReferenceEquals(player,body)) Call(Get(actor,"Behavior"),"PositionChanged",body);
             }
             void Pump(Func<bool> done) => NativeQuickItemChecks.Until(()=>{ Call(host,"PumpChat"); return done(); });
-            void Send(string text,string tool,Dictionary<string,object> arguments,Action afterSend = null)
+            void Send(string text,string tool,Dictionary<string,object> arguments,Action afterSend = null,params LlmToolCall[] then)
             {
                 int rounds=0;
                 bool advertised=false;
                 toolReply=null;
+                toolReplies=null;
                 fixture.Remote.Reply=request=>
                 {
                     if (++rounds!=1)
                     {
-                        toolReply=request.Messages.LastOrDefault(message=>message.Kind==LlmMessageKind.ToolResults)?.Results.SingleOrDefault();
+                        toolReplies=request.Messages.LastOrDefault(message=>message.Kind==LlmMessageKind.ToolResults)?.Results;
+                        toolReply=toolReplies?.FirstOrDefault();
                         return Task.FromResult(new LlmTurn("请看实际操作回执。",Array.Empty<LlmToolCall>(),"{}"));
                     }
                     advertised=request.Tools.Any(definition=>definition.Name==NativeCompanionChatChecks.RegisteredToolRoute(tool));
-                    return Task.FromResult(new LlmTurn("",new[]{new LlmToolCall("command-1",tool,"{}",arguments)},"{}"));
+                    return Task.FromResult(new LlmTurn("",new[]{new LlmToolCall("command-1",tool,"{}",arguments)}.Concat(then).ToArray(),"{}"));
                 };
                 object[] args={profile.OwnerId,profile.Id,text,null};
                 Require((bool)Call(host,"SendChat",args),"normal chat accepts command: "+args[3]);
@@ -80,7 +83,7 @@ namespace NativeWorldTextProbe
             void Plan(string text,Action afterSend,params IReadOnlyDictionary<string,object>[] nodes) => Send(text,"submit_task",
                 new Dictionary<string,object>{["title"]=text,["steps"]=Array.AsReadOnly<object>(nodes)},afterSend);
             void GroundGoal(string text,string evidence,string subject,string action,string cue,string biome,string liquid,bool allowed,
-                string relative="companion")
+                string relative="companion",int? radius=null,string finishCue=null)
             {
                 var taskBefore=View()?.TaskId;
                 var fields=new Dictionary<string,object>
@@ -89,6 +92,8 @@ namespace NativeWorldTextProbe
                     ["action_evidence"]=cue,["liquid"]=liquid,["relative_to"]=relative
                 };
                 if(biome!=null) fields["biome"]=biome;
+                if(radius.HasValue) fields["radius"]=radius.Value;
+                if(finishCue!=null) { fields["finish"]="stay"; fields["finish_evidence"]=finishCue; }
                 Send(text,"interpret_goal",fields);
                 Require(toolReply?.IsError==!allowed && View()?.TaskId==taskBefore,
                     "semantic interpretation matches the fresh delegation without starting native work: "+text+" · "+toolReply?.Output);
@@ -97,6 +102,10 @@ namespace NativeWorldTextProbe
             {
                 GroundGoal(text,evidence,subject,"fish","钓鱼",biome,"water",false);
             }
+            LlmToolCall QuerySites() => new LlmToolCall("sites","find_game","{}",new Dictionary<string,object>{["kind"]="sites"});
+            LlmToolCall StartGoal() => new LlmToolCall("start","start_local_task","{}",new Dictionary<string,object>());
+            Dictionary<string,object> Revision(string evidence,string cue) => new Dictionary<string,object>
+                { ["intent"]="revise",["evidence"]=evidence,["action_evidence"]=cue };
             CompanionTaskSnapshot Finish(int frames)
             {
                 for(int i=0;i<frames && View().IsActive;i++) tick();
@@ -138,7 +147,28 @@ namespace NativeWorldTextProbe
                 GroundGoal("你去微光等我","你去微光等我","微光","stay","等我",null,"shimmer",true);
                 GroundGoal("你去最近的沙漠水池钓鱼","你去最近的沙漠水池钓鱼","沙漠水池","fish","钓鱼","desert","water",true);
                 GroundGoal("到沙漠水池钓鱼","到沙漠水池钓鱼","沙漠水池","fish","钓鱼","desert","water",true);
-                Console.WriteLine("PASS semantic goal authority: narration, quotation, substituted biome, wait or observe versus fishing, fresh delegation and bare direct command.");
+                const string arrange="麻烦整理一下我对雪地的印象";
+                GroundGoal(arrange,arrange,"雪地","arrive","整理一下","snow","water",false);
+                GroundGoal(arrange,arrange,"雪地","stay","整理一下","snow","water",false);
+                const string travel="麻烦去雪地，然后整理一下我的物品";
+                GroundGoal(travel,travel,"雪地","arrive","去","snow","water",false,finishCue:"整理一下");
+                const string waitThenTravel="先等我，然后去雪地";
+                GroundGoal(waitThenTravel,waitThenTravel,"雪地","arrive","去","snow","water",false,finishCue:"等我");
+                const string travelThenWait="劳驾走到雪地去，然后留在那里";
+                GroundGoal(travelThenWait,travelThenWait,"雪地","arrive","走到","snow","water",true,finishCue:"留在那里");
+                const string radiusOrder="去离我半径50格内的雪地水池钓鱼";
+                GroundGoal(radiusOrder,radiusOrder,"雪地水池","fish","钓鱼","snow","water",false,"here");
+                GroundGoal(radiusOrder,radiusOrder,"雪地水池","fish","钓鱼","snow","water",false,"here",8400);
+                GroundGoal(radiusOrder,radiusOrder,"雪地水池","fish","钓鱼","snow","water",false,"here",30);
+                GroundGoal(radiusOrder,radiusOrder,"雪地水池","fish","钓鱼","snow","water",true,"here",50);
+                const string largerRadius="去离我一千五百格内的雪地水池钓鱼";
+                GroundGoal(largerRadius,largerRadius,"雪地水池","fish","钓鱼","snow","water",false,"here",8400);
+                GroundGoal(largerRadius,largerRadius,"雪地水池","fish","钓鱼","snow","water",true,"here",1500);
+                var beforeLegacy=View()?.TaskId;
+                Plan(radiusOrder,null,Node("move_to",("destination","owner")));
+                Require(toolReply?.IsError==true && View()?.TaskId==beforeLegacy,
+                    "submitting a raw legacy movement cannot discard the explicit search radius");
+                Console.WriteLine("PASS semantic goal authority: actual movement and standby cues, ordered finish, literal range, narration and read-only guards.");
                 Call(host,"RestartChatContext",profile.OwnerId,profile.Id);
                 Main.tile=(Tile[,])previousTiles.Clone();
                 for(int x=46;x<=114;x++) for(int y=45;y<=59;y++)
@@ -149,6 +179,65 @@ namespace NativeWorldTextProbe
                 Main.npc=Enumerable.Range(0,previousNpcs.Length).Select(_=>new NPC()).ToArray();
                 Preference(true,false);
                 Put(body,58); Put(human,68);
+                var oldMarkers=Get(host,"TaskMarkers");
+                var beyond=new MarkerRecord(Guid.NewGuid().ToString("N"),101,54,8,"远侧验收桥");
+                var inside=new MarkerRecord(Guid.NewGuid().ToString("N"),75,54,8,"近侧验收桥");
+                var currentMarker=inside;
+                try
+                {
+                    Set(host,"TaskMarkers",(Func<IReadOnlyList<MarkerRecord>>)(()=>new[]{beyond,currentMarker}));
+                    void StartBridge(string label)
+                    {
+                        string raw="前往离我12格以内的"+label;
+                        Send(raw,"interpret_goal",new Dictionary<string,object>
+                        {
+                            ["intent"]="commission",["subject"]=label,["action"]="arrive",["evidence"]=raw,
+                            ["action_evidence"]="前往",["relative_to"]="here",["radius"]=12
+                        },null,QuerySites(),StartGoal());
+                    }
+                    var taskBefore=View()?.TaskId;
+                    StartBridge(beyond.Name);
+                    Require(toolReply?.IsError==false && toolReplies?.Count==3 && toolReplies[1].IsError &&
+                        toolReplies[1].Output.Contains("12 格") && toolReplies[2].IsError && View()?.TaskId==taskBefore,
+                        "a valid named marker beyond the user radius cannot be offered or executed");
+                    StartBridge(inside.Name);
+                    Require(toolReplies?.Count==3 && toolReplies.All(result=>!result.IsError) &&
+                        View()?.TaskId!=taskBefore && View().State=="accepted","the in-range marker can be observed and admitted");
+                    currentMarker=new MarkerRecord(inside.Id,102,54,8,inside.Name);
+                    Require(Finish(2)?.State=="failed","editing the admitted marker cannot widen its range at the native action boundary");
+                }
+                finally { Set(host,"TaskMarkers",oldMarkers); }
+
+                const string newGoal="去雪地水池钓鱼";
+                Send(newGoal,"interpret_goal",new Dictionary<string,object>
+                {
+                    ["intent"]="commission",["subject"]="雪地水池",["action"]="fish",["liquid"]="water",["biome"]="snow",
+                    ["evidence"]=newGoal,["action_evidence"]="钓鱼"
+                },null,StartGoal());
+                Require(toolReplies?.Count==2 && toolReplies.All(result=>!result.IsError) && View()?.State=="accepted",
+                    "the original fish commission owns a live game task before the revision fixture");
+                Guid beforeRevision=View().TaskId;
+                const string incidental="半径五十格，风景真不错";
+                var fakeRevision=Revision(incidental,"半径五十格");
+                fakeRevision["radius"]=50;
+                Send(incidental,"interpret_goal",fakeRevision,null,StartGoal());
+                Require(toolReplies?.Count==2 && toolReplies.All(result=>result.IsError) && View().TaskId==beforeRevision,
+                    "an incidental radius does not change or restart the active game task");
+                const string actualRevision="改成离我近的";
+                var activeRevision=Revision(actualRevision,"改成");
+                activeRevision["relative_to"]="here";
+                Send(actualRevision,"interpret_goal",activeRevision,null,StartGoal());
+                Require(toolReplies?.Count==2 && toolReplies.All(result=>!result.IsError) && View().TaskId!=beforeRevision &&
+                    View().State=="accepted","an affirmative change can replace the still-active commission");
+                Guid stopped=View().TaskId;
+                Call(host,"StopTask",profile.OwnerId,profile.Id,stopped);
+                Send(actualRevision,"interpret_goal",activeRevision,null,StartGoal());
+                Require(toolReplies?.Count==2 && toolReplies.All(result=>result.IsError) && View().TaskId==stopped && View().State=="cancelled",
+                    "an otherwise valid revision cannot restart a stopped task");
+                Send("刚才那件事怎么样了？","interpret_goal",new Dictionary<string,object>{["intent"]="status"});
+                Require(toolReply?.Output.Contains("已停止")==true && View().TaskId==stopped,
+                    "status can still read the stopped task without renewing its authority");
+                Console.WriteLine("PASS constrained named-site admission and active revision, with stopped task remaining read-only.");
                 Plan("到这里。",()=>Put(human,93),Node("move_to",("destination","here")));
                 Require(View()?.State=="accepted" && Follow()==0 && Profile().Behavior.Follow,"accepted travel immediately masks saved Follow on: "+Receipts());
                 Require(Finish(300).State=="succeeded" && Follow()==1 && Math.Abs(body.Bottom.X-(68*16+8))<24,

@@ -53,10 +53,14 @@ namespace JueMingR.TerrariaHost.Companions
                     return TaskOutcome("failed", "此地点未以实际钓鱼用途查询。");
                 if (finish == "fish" && !SiteFishingReady(actor, spec.Liquid, out string equipment)) return TaskOutcome("failed", equipment);
                 work = new SiteWork { Spec = spec, Finish = finish, MemoryEpoch = SharedWorldMemory?.Epoch ?? 0 };
-                if (witness != null) work.Choices.Enqueue(witness.Candidate);
                 if (witness == null || execution.Operation == "investigate_site")
                 {
-                    foreach (var candidate in ReadSiteCandidates(actor, spec).Take(6)) work.Choices.Enqueue(candidate);
+                    var candidates = ReadSiteCandidates(actor, spec);
+                    // A suggested witness is useful evidence. It cannot make
+                    // a farther pool the first stop for this measured search.
+                    if (witness != null) candidates = new[] { witness.Candidate }.Concat(candidates).ToArray();
+                    foreach (var candidate in RankSiteCandidates(candidates, spec).GroupBy(site => site.Point).Take(6))
+                        work.Choices.Enqueue(candidate.First());
                     work.Choices.Enqueue(new SiteCandidate { Point = spec.Center, Clue = spec.Liquid >= 0,
                         Name = "参照点附近", Evidence = "请求的调查中心" });
                     int reach = spec.Radius == 0 ? 32 : Math.Min(32, spec.Radius);
@@ -72,6 +76,7 @@ namespace JueMingR.TerrariaHost.Companions
                         }
                     }
                 }
+                else work.Choices.Enqueue(witness.Candidate);
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 SetTaskTravel(actor, null);
                 actor.TaskControlId = execution.Job.Id;

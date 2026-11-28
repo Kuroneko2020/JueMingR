@@ -10,6 +10,9 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions
     {
+        private const string SiteIndexTimeLabel = "，索引时间 ";
+        private const string SiteReferenceSeparator = " · ";
+
         private readonly struct SiteSpec
         {
             internal readonly string Biome, Purpose, Around, Reference;
@@ -162,14 +165,31 @@ namespace JueMingR.TerrariaHost.Companions
                 if (firstReference == null) firstReference = reference;
                 rows.Add(candidate.Name + " (" + candidate.Point.X + "," + candidate.Point.Y + ") 距约 " +
                     (int)Math.Sqrt(SiteDistance(spec.Center, candidate.Point)) + " 格，" + candidate.Evidence +
-                    (candidate.ObservedAt == 0 ? "" : "，索引时间 " + new DateTime(candidate.ObservedAt, DateTimeKind.Utc).ToString("u")) +
-                    " · " + reference);
+                    (candidate.ObservedAt == 0 ? "" : SiteIndexTimeLabel + new DateTime(candidate.ObservedAt, DateTimeKind.Utc).ToString("u")) +
+                    SiteReferenceSeparator + reference);
             }
             return TaskOutcome("succeeded", first + "\n" + details + (rows.Count == 0 ? "" : "\n" + String.Join("\n", rows)),
                 candidates.Length, firstReference);
         }
 
         private static string SiteChatSummary(CompanionTaskOutcome outcome) => outcome?.Detail.Split('\n')[0] ?? "尚未获得可用的地点证据。";
+
+        private static bool SiteEvidenceUnchanged(CompanionTaskOutcome previous, CompanionTaskOutcome current)
+        {
+            if (previous == null || current == null || previous.State != current.State || previous.Completed != current.Completed ||
+                previous.Value != current.Value) return false;
+            return previous.Detail == current.Detail || previous.Value?.StartsWith("site:", StringComparison.Ordinal) == true &&
+                StableRows(previous.Detail) == StableRows(current.Detail);
+
+            // A re-index time alone cannot buy another model round. Compare
+            // the coverage, candidate coordinates, proof classes and refs.
+            string StableRows(string detail) => String.Join("\n", detail.Split('\n').Select(line =>
+            {
+                int time = line.IndexOf(SiteIndexTimeLabel, StringComparison.Ordinal);
+                int reference = time < 0 ? -1 : line.IndexOf(SiteReferenceSeparator, time, StringComparison.Ordinal);
+                return reference < 0 ? line : line.Remove(time, reference - time);
+            }));
+        }
 
         private IReadOnlyList<SiteCandidate> ReadSiteCandidates(Actor actor, SiteSpec spec)
         {
@@ -207,8 +227,7 @@ namespace JueMingR.TerrariaHost.Companions
                             SiteBiomeName(pylonBiome) + "晶塔只能提示调查区域，未确认液体、落脚或可传送");
 
             var unique = new List<SiteCandidate>();
-            foreach (var next in results.Values.OrderBy(site => !site.BiomeClue && spec.Biome != null).ThenBy(site => site.Clue)
-                .ThenBy(site => SiteDistance(spec.Center, site.Point)))
+            foreach (var next in RankSiteCandidates(results.Values, spec))
             {
                 if (!unique.Any(prior => SiteDistance(prior.Point, next.Point) < 5 * 5 && prior.Clue == next.Clue)) unique.Add(next);
                 if (unique.Count == 12) break;
@@ -226,6 +245,10 @@ namespace JueMingR.TerrariaHost.Companions
                     ProbeBounds = bounds };
             }
         }
+
+        private static IOrderedEnumerable<SiteCandidate> RankSiteCandidates(IEnumerable<SiteCandidate> candidates, SiteSpec spec) =>
+            candidates.OrderBy(site => site.Clue).ThenBy(site => SiteDistance(spec.Center, site.Point))
+                .ThenBy(site => !site.BiomeClue).ThenBy(site => site.Point.Y).ThenBy(site => site.Point.X);
 
         private static long SiteDistance(Point a, Point b)
         { long dx = a.X - b.X, dy = a.Y - b.Y; return dx * dx + dy * dy; }

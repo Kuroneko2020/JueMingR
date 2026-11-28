@@ -227,13 +227,13 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private void CompleteChatQuery(ChatCommand command, string text, string publicText = null, bool error = false, bool show = true,
-            string privateFact = null)
+            string privateFact = null, bool evidenceChanged = false)
         {
             string fact = publicText ?? PlayerChatFact(text);
             bool repeated = show && !command.Run.QueryFacts.Add(command.Call.Name + "\n" + fact);
             if (show && !repeated) AddChatEntry(command.Run.Conversation, "query", fact, factOwner: command.Run);
             command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, text, error,
-                recoveryFact: ShortChatFact(privateFact ?? fact), repeated: repeated));
+                recoveryFact: ShortChatFact(privateFact ?? fact), repeated: repeated && !evidenceChanged));
         }
 
         private static string ShortChatFact(string text) => text.Length<=600 ? text : text.Substring(0,600);

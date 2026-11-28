@@ -162,7 +162,7 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS field site Shimmer liquid: current unregistered witness to actual persistent dry bank standby at " + body.Bottom);
                 ClearTask();
                 PutBody(body, actor, 75);
-                NativeCompanionFieldChatChecks.CheckShimmer(host, body, step);
+                NativeCompanionFieldChatChecks.CheckShimmer(host, body, step, shimmer);
 
                 Fill(shimmer, -1);
                 var wrong = new Rectangle(84, 80, 14, 8);
@@ -187,8 +187,12 @@ namespace NativeWorldTextProbe
                 Require(badBiome.State == "failed" && badBiome.Detail.Contains("原版没有判定为沙漠"),
                     "actual water in the wrong original biome cannot be used as the goal: " + badBiome.Detail);
 
+                Fill(wrong, -1);
                 Fill(dry, -1);
+                for (int x = wrong.Left; x < wrong.Right; x++) Main.tile[x, floor] = Solid(TileID.Stone);
                 for (int x = dry.Left; x < dry.Right; x++) Main.tile[x, floor] = Solid(TileID.Stone);
+                Call(memory, "Mark", Rectangle.Union(wrong, dry), true);
+                Index();
                 // Leave the old site handle intact, as if the pool drained
                 // between the model's result and task admission.
                 var pages = (IDictionary)Get(Get(memory, "live"), "Pages");
@@ -219,6 +223,8 @@ namespace NativeWorldTextProbe
                     "a genuine liquid-type change invalidates the persistent water-cast without completing a different fishing goal");
                 Console.WriteLine("PASS field sites: converting the established water pool to honey retires its native wet line.");
                 Fill(real, 0);
+                Call(memory, "Mark", real, true);
+                Index();
                 ClearTask();
                 PutBody(body, actor, 232);
                 NativeCompanionFieldChatChecks.CheckDesert(host, body, step);
@@ -250,6 +256,48 @@ namespace NativeWorldTextProbe
                     "a separately verified original snow biome route reaches the wet edge through the exact old page: " +
                     edgeResult.State + "/" + edgeResult.Detail + " position=" + body.Center + " snow=" + body.ZoneSnow);
                 Console.WriteLine("PASS field sites: old unsampled page at (125,75) refines to real Snow water on first column x100 and original dry arrival.");
+
+                ClearTask();
+                // Both shores meet the original desert count from the
+                // broader scene. Only the far pool's own page has the
+                // coarse hint, and the companion starts nearer that pool.
+                for (int x = 150; x < 200; x++)
+                    for (int y = floor; y < 100; y++)
+                        if (Main.tile[x, y].nactive() && Main.tile[x, y].type == TileID.Sand)
+                            Main.tile[x, y] = Solid(TileID.Stone);
+                for (int x = 138; x < 286; x++)
+                    for (int y = 100; y < 137; y++) Main.tile[x, y] = Solid(TileID.Sand);
+                var nearPool = new Rectangle(192, 80, 8, 10);
+                Fill(nearPool, 0);
+                Call(memory, "Mark", new Rectangle(138, 77, 148, 61), true);
+                PutBody(human, null, 207);
+                PutBody(body, actor, 232);
+                Index();
+                var nearPage = (IDictionary)Get(pages[pageId - 1], "Counts");
+                var farPage = (IDictionary)Get(pages[pageId], "Counts");
+                Require(!nearPage.Contains((int)TileID.Sand) && (int)farPage[(int)TileID.Sand] >= 28,
+                    "native material pages provide deliberately opposite coarse biome evidence");
+                var two = Read(desert);
+                var nearRef = TokenAt(two, nearPool.Left, nearPool.Right - 1);
+                var farRef = TokenAt(two, real.Left, real.Right - 1);
+                Require(nearRef != null && farRef != null && two.Value == nearRef,
+                    "current pool witnesses rank by distance from the player despite the farther sandier page: " + two.Detail);
+                bool WetAt(Rectangle pool) => Main.projectile.Any(p => p.active && p.bobber && p.wet &&
+                    p.owner == body.whoAmI && pool.Contains(p.Center.ToTileCoordinates()));
+                var farCast = new CompanionTaskStep("fish_at", new Dictionary<string, object> { ["destination"] = "site", ["reference"] = farRef });
+                var farResult = Finish((CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "核实远水池", new[] { farCast },
+                    Anchor(), Guid.NewGuid()), 1400);
+                Require(farResult.State == "succeeded" && body.ZoneDesert && WetAt(real),
+                    "the competing farther pool is itself verified by original desert and owned wet bobber: " + farResult.Detail);
+                ClearTask();
+                PutBody(body, actor, 232);
+                var nearest = Start("去离我近的实际沙漠水池钓鱼", desert, "fish", farRef);
+                PutBody(human, null, 236); // The submitted role reference is frozen at x207.
+                var nearestResult = Finish(nearest, 2400);
+                Require(nearestResult.State == "succeeded" && body.ZoneDesert && WetAt(nearPool) && !WetAt(real),
+                    "the measured commission casts in the nearer originally qualified pool rather than the supplied far hint: " +
+                    nearestResult.Detail + " body=" + body.Center);
+                Console.WriteLine("PASS field sites: two original desert wet casts, nearest from the player's frozen x207 despite the farther sandier page and supplied far hint.");
             }
             finally
             {

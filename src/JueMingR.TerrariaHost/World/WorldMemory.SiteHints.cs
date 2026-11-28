@@ -51,8 +51,11 @@ namespace JueMingR.TerrariaHost.World
                 if (DistanceSquared(sample, origin) > maxDistance) { sample = NearestInside(origin, bounds); hasSample = false; }
                 seeds.Add(new SiteSeed(sample, bounds, page.ConfirmedUtc, session.VerifiedPages.Contains(page.Id), hasSample, biomeHint));
             }
-            return seeds.OrderBy(seed => !seed.Current).ThenBy(seed => !seed.BiomeHint)
-                .ThenBy(seed => DistanceSquared(seed.Point, origin)).Take(20).ToArray();
+            // A page's biome hint is only a coarse material count. It must
+            // not displace a nearer current sample before the host can read it.
+            return seeds.OrderBy(seed => !seed.Current || !seed.HasSample)
+                .ThenBy(seed => DistanceSquared(seed.Point, origin)).ThenBy(seed => !seed.BiomeHint)
+                .ThenBy(seed => seed.Point.Y).ThenBy(seed => seed.Point.X).Take(20).ToArray();
         }
 
         private static bool IndexSuggestsBiome(MaterialPage page, string biome)

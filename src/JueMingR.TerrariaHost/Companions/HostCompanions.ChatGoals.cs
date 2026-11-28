@@ -28,6 +28,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal string PriorPlace;
             internal Point? PriorPoint;
             internal Guid TaskId;
+            internal Guid RevisionTaskId;
             internal bool Cancelled;
             internal CompanionTaskOutcome SiteObservation;
             internal string Progress;
@@ -39,7 +40,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             ChatTool("interpret_goal", "理解本条消息。locate 仅查位置，commission 接普通委托，revise 改当前委托，status 查上一件事。" +
                 "subject 是原话中的目标，evidence 是完整委托片段，action_evidence 是其中表示行动的独立片段。" +
-                "stay 或 fish 应引用对应原话。finish=stay 仅用于有明确停留原话的收尾。要亲自去看可选 arrive，只查询选 locate。",
+                "前往、停留、钓鱼各自引用对应原话。finish=stay 引用实际收尾。玩家写明搜索距离时 radius 用原话的图格数。要亲自去看选 arrive，只查询选 locate。",
                 "\"intent\":{\"type\":\"string\",\"enum\":[\"chat\",\"status\",\"locate\",\"commission\",\"revise\"]},\"subject\":{\"type\":\"string\"}," +
                 "\"action\":{\"type\":\"string\",\"enum\":[\"arrive\",\"stay\",\"fish\",\"observe\"]},\"finish\":{\"type\":\"string\",\"enum\":[\"stay\"]}," +
                 "\"evidence\":{\"type\":\"string\"},\"action_evidence\":{\"type\":\"string\"},\"finish_evidence\":{\"type\":\"string\"}," +
@@ -61,14 +62,14 @@ namespace JueMingR.TerrariaHost.Companions
         {
             switch (command.Call.Name)
             {
-                case "interpret_goal": InterpretChatGoal(command); return true;
-                case "find_game": FindChatGame(command); return true;
+                case "interpret_goal": InterpretChatGoal(command, actor); return true;
+                case "find_game": FindChatGame(command, actor); return true;
                 case "start_local_task": StartChatGoal(command, actor); return true;
                 default: return false;
             }
         }
 
-        private void InterpretChatGoal(ChatCommand command)
+        private void InterpretChatGoal(ChatCommand command, Actor actor)
         {
             var run = command.Run;
             var args = command.Call.Arguments;
@@ -102,15 +103,27 @@ namespace JueMingR.TerrariaHost.Companions
 
             bool revised = intent == GoalIntent.Revise;
             var previous = revised ? CurrentChatGoal(run) : null;
+            Guid revisionTask = previous == null ? Guid.Empty : previous.TaskId == Guid.Empty ? previous.RevisionTaskId : previous.TaskId;
             string namedOrigin = ExplicitSiteOrigin(run.Authority.RawText);
-            if (revised && (previous == null || previous.Cancelled || previous.Action == "observe" ||
-                subject != null && subject != previous.Subject || biome != null && NormalizeSiteBiome(biome) != previous.Biome ||
+            int? requestedRadius = run.Authority.LocalSearchRadius;
+            if (requestedRadius.HasValue && (requestedRadius <= 0 || requestedRadius > 8400 || radius != requestedRadius))
+            {
+                string reason = requestedRadius > 0 && requestedRadius <= 8400 ?
+                    "本条消息把搜索范围限定在 " + requestedRadius + " 格内，请按这个距离核实地点。" :
+                    "本条消息给出的搜索距离无法用于查找地点。";
+                RejectChatTool(command, reason);
+                return;
+            }
+            if (revised && (previous == null || previous.Cancelled || previous.Action == "observe" || !RevisionTaskCurrent(actor, revisionTask)))
+            { RejectChatTool(command, "原委托已停止或结束，需要一条新的明确委托。"); return; }
+            if (revised && (subject != null && subject != previous.Subject || biome != null && NormalizeSiteBiome(biome) != previous.Biome ||
                 liquid != null && liquid != previous.Liquid || action != null && action != previous.Action ||
                 previous.TaskId != Guid.Empty && previous.Quantity > 0 || args.ContainsKey("quantity") && quantity != previous.Quantity ||
+                args.ContainsKey("radius") && radius != previous.Radius && !requestedRadius.HasValue ||
                 // A revision carries previous scope forward only after the new
                 // words identify at least one actual change to that scope.
                 !(relative != null && (relative == namedOrigin || relative == "reference" && reference != null) ||
-                    radius != previous.Radius && run.Authority.ChangesSearchRadius(radius) ||
+                    requestedRadius.HasValue && radius != previous.Radius ||
                     finish == "stay" && previous.Finish != "stay" && previous.Action != "stay" && ChatAuthority.NamesWaiting(endCue))))
             { RejectChatTool(command, "这条修订需要指向当前委托，并写清要调整的距离、参照点或到达后的安排。"); return; }
 
@@ -158,6 +171,7 @@ namespace JueMingR.TerrariaHost.Companions
                 SearchPurpose = purpose,
                 Radius = revised && !args.ContainsKey("radius") ? previous.Radius : radius,
                 Quantity = quantity,
+                RevisionTaskId = revisionTask,
                 PriorPlace = previous?.PriorPlace ?? run.Authority.PriorShimmer,
                 PriorPoint = previous?.PriorPoint ?? run.Authority.PriorShimmerPoint,
                 Progress = "已记下要找「" + subject + "」，还没有核实地点。"
@@ -171,7 +185,7 @@ namespace JueMingR.TerrariaHost.Companions
             ReplyToGoal(command, goal.Progress, official: true);
         }
 
-        private void FindChatGame(ChatCommand command)
+        private void FindChatGame(ChatCommand command, Actor actor)
         {
             var run = command.Run;
             var args = command.Call.Arguments;
@@ -184,14 +198,19 @@ namespace JueMingR.TerrariaHost.Companions
                 case "sites" when operation == null && arguments.Count == 0:
                     var goal = run.Goal;
                     if (goal == null) { RejectChatTool(command, "先说明要找的地方及限制条件。"); return; }
-                    if (goal.SiteObservation != null)
-                    { ReplyToGoal(command, goal.Progress, repeated: true, official: true); return; }
-                    var found = QueryChatGoalSite(run, goal);
+                    var found = QueryChatGoalSite(run, goal, actor);
+                    string evidence = found.Detail + (found.Value == null ? "" : "\n地点凭据：" + found.Value);
+                    bool queryError = found.State == "rejected" || found.State == "failed";
+                    if (SiteEvidenceUnchanged(goal.SiteObservation, found))
+                    {
+                        command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, evidence, queryError,
+                            recoveryFact: ShortChatFact(goal.Progress), repeated: true));
+                        return;
+                    }
                     goal.SiteObservation = found;
                     goal.Progress = SiteChatProgress(goal, found);
-                    CompleteChatQuery(command, found.Detail + (found.Value == null ? "" : "\n地点凭据：" + found.Value),
-                        goal.Progress, error: found.State == "rejected" || found.State == "failed");
-                    Volatile.Write(ref run.OfficialProgress, goal.Progress);
+                    CompleteChatQuery(command, evidence, goal.Progress, error: queryError, evidenceChanged: true);
+                    Volatile.Write(ref run.OfficialProgress, ExplainChatGoal(run, goal));
                     return;
                 case "capabilities" when operation == null && arguments.Count == 0:
                     string overview = ChatCapabilityOverview();
@@ -243,6 +262,8 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, ChatAuthority.Denied); return; }
             if (goal.TaskId != Guid.Empty)
             { ReplyToGoal(command, ExplainChatGoal(run, goal), official: true, repeated: true); return; }
+            if (!RevisionTaskCurrent(actor, goal.RevisionTaskId))
+            { BlockChatGoal(command, goal, "原任务已经结束，这次调整没有开始。"); return; }
 
             if (site != null && site != goal.SiteObservation?.Value)
             { BlockChatGoal(command, goal, "这处地点缺少当前委托的现场凭据，队友还没出发。"); return; }
@@ -255,6 +276,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!CurrentPriorChatPlace(goal, out _))
                 { BlockChatGoal(command, goal, "发话时记录的微光池已无法确认，队友还没出发。"); return; }
+                if (!WithinChatSiteRange(actor, goal, goal.PriorPlace))
+                { BlockChatGoal(command, goal, ChatSiteRangeMiss(goal)); return; }
                 if (goal.End != "arrive" && goal.End != "stay")
                 { BlockChatGoal(command, goal, "这处记录目前只能用于前往或留守。"); return; }
                 taskAnchor = new FishingAnchor(goal.Anchor, goal.PriorPlace, goal.PriorPoint.Value);
@@ -264,9 +287,18 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (goal.Biome == null && goal.Liquid == null)
             {
-                site = site ?? QueryChatGoalSite(run, goal).Value;
+                var found = site == null ? QueryChatGoalSite(run, goal, actor) : null;
+                site = site ?? found?.Value;
                 if (site == null || !ExactChatDestination(site, goal.Subject) || goal.End == "observe")
-                { BlockChatGoal(command, goal, "还缺少能查实这处地点的条件，队友还没出发。"); return; }
+                { BlockChatGoal(command, goal, goal.Radius > 0 ? found?.Detail ?? ChatSiteRangeMiss(goal) : "还缺少能查实这处地点的条件，队友还没出发。"); return; }
+                if (goal.Radius > 0)
+                {
+                    if (!TryChatSiteWithinRange(actor, goal, site, out var point))
+                    { BlockChatGoal(command, goal, ChatSiteRangeMiss(goal)); return; }
+                    // The next native update revalidates this exact point.
+                    // Editing a marker between admission and travel cannot widen the area.
+                    taskAnchor = new FishingAnchor(goal.Anchor, site, point);
+                }
                 var destination = new Dictionary<string, object> { ["destination"] = "reference", ["reference"] = site };
                 if (goal.Quantity != 0) destination["quantity"] = goal.Quantity;
                 var move = new CompanionTaskStep(goal.End == "fish" ? "fish_at" : "move_to", destination);
@@ -372,15 +404,41 @@ namespace JueMingR.TerrariaHost.Companions
             return null;
         }
 
-        private CompanionTaskOutcome QueryChatGoalSite(ChatRun run, ChatGoal goal)
+        // The accepted task owns the body-side action lease. A previous chat
+        // receipt alone cannot renew cancelled or displaced native work.
+        private bool RevisionTaskCurrent(Actor actor, Guid taskId)
+        {
+            if (taskId == Guid.Empty) return true;
+            if (actor.TaskWork != null) return actor.TaskWork.Id == taskId && actor.TaskWork.Active;
+            return actor.TaskControlId == taskId && actor.Fishing?.OwnerTaskId == taskId &&
+                taskLedger.TryGetValue(taskId, out var job) && job.State == "succeeded";
+        }
+
+        private bool WithinChatSiteRange(Actor actor, ChatGoal goal, string site) => goal.Radius == 0 ||
+            TryChatSiteWithinRange(actor, goal, site, out _);
+
+        private bool TryChatSiteWithinRange(Actor actor, ChatGoal goal, string site, out Point point)
+        {
+            point = default;
+            return TrySiteSpec(actor, goal.Anchor, goal.Biome, goal.Liquid, goal.Purpose, goal.RelativeTo, goal.Reference, goal.Radius, out var spec) &&
+                TrySiteCenterReference(actor, goal.Anchor, site, out point) && SiteDistance(spec.Center, point) <= (long)goal.Radius * goal.Radius;
+        }
+
+        private static string ChatSiteRangeMiss(ChatGoal goal) => "还没有在指定的 " + goal.Radius + " 格内核实到这个地点。";
+
+        private CompanionTaskOutcome QueryChatGoalSite(ChatRun run, ChatGoal goal, Actor actor)
         {
             if (goal.PriorPlace != null)
-                return CurrentPriorChatPlace(goal, out string name) ? TaskOutcome("succeeded", "找到发话时记录的微光池「" + name + "」。", 1, goal.PriorPlace) :
-                    TaskOutcome("failed", "发话时记录的微光池已无法确认。");
+            {
+                if (!CurrentPriorChatPlace(goal, out string name)) return TaskOutcome("failed", "发话时记录的微光池已无法确认。");
+                if (!WithinChatSiteRange(actor, goal, goal.PriorPlace)) return TaskOutcome("failed", ChatSiteRangeMiss(goal));
+                return TaskOutcome("succeeded", "找到发话时记录的微光池「" + name + "」。", 1, goal.PriorPlace);
+            }
             if (goal.Biome == null && goal.Liquid == null)
             {
-                var exact = ExactChatDestinations(goal.Subject, goal.Anchor).Take(2).ToArray();
+                var exact = ExactChatDestinations(goal.Subject, goal.Anchor).Where(site => WithinChatSiteRange(actor, goal, site)).Take(2).ToArray();
                 if (exact.Length == 1) return TaskOutcome("succeeded", "找到当前世界的地点「" + goal.Subject + "」。", 1, exact[0]);
+                if (goal.Radius > 0) return TaskOutcome("failed", exact.Length == 0 ? ChatSiteRangeMiss(goal) : "指定范围内有同名地点，需要先核对具体位置。");
                 return TryGetTaskObservation(TaskIdentity(run.Boundary), "observe_destinations",
                     new Dictionary<string, object> { ["filter"] = goal.Subject }, goal.Anchor);
             }

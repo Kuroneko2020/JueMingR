@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
@@ -16,7 +17,7 @@ namespace NativeWorldTextProbe
         private const string ShimmerExact = "你去微光等我";
         private const string FishExact = "你去最近的沙漠水池钓鱼";
 
-        internal static void CheckShimmer(object host, Player body, Action step)
+        internal static void CheckShimmer(object host, Player body, Action step, Rectangle pool)
         {
             using (var chat = new FieldChat(host, body, step))
             {
@@ -24,6 +25,7 @@ namespace NativeWorldTextProbe
                 var origin = body.Bottom;
                 var velocity = body.velocity;
                 var previous = chat.Current?.TaskId;
+                CheckSameTurnSiteRefresh(host, chat, pool);
                 var where = chat.Send("微光在哪儿？", new[] { Goal("locate", "微光", liquid: "shimmer"), Sites(), Start() });
                 Require(where[1].Output.Contains("微光液体") && where[2].IsError && chat.Current?.TaskId == previous && body.Bottom == origin,
                     "a real Shimmer observation is available to a where-question without authorizing a move");
@@ -47,6 +49,37 @@ namespace NativeWorldTextProbe
 
                 Stand(ShimmerExact, "微光", "等我");
                 Stand(heldOut, "那汪发紫光的水边", "歇一会儿");
+            }
+        }
+
+        private static void CheckSameTurnSiteRefresh(object host, FieldChat chat, Rectangle pool)
+        {
+            var liquid = new List<(Tile Tile, byte Amount)>();
+            for (int y = pool.Top; y < pool.Bottom; y++)
+                for (int x = pool.Left; x < pool.Right; x++) liquid.Add((Main.tile[x, y], Main.tile[x, y].liquid));
+            var memory = Get(host, "SharedWorldMemory");
+            var before = chat.Current?.TaskId;
+            try
+            {
+                var goal = Goal("locate", "微光", liquid: "shimmer");
+                goal.Arguments["radius"] = 20;
+                var results = chat.Send("我想知道你附近半径20格内的微光在哪里？", new[] { goal, Sites(), Sites(), Sites() },
+                    afterFirstSite: () =>
+                    {
+                        foreach (var cell in liquid) cell.Tile.liquid = 0;
+                        Call(memory, "Mark", pool, true);
+                    });
+                Require(results[1].Output.Contains("已见到液体") && !results[1].Repeated && !results[2].Repeated &&
+                    !results[2].Output.Contains("已见到液体") && results[2].Output != results[1].Output &&
+                    results[3].Repeated && results[3].Output == results[2].Output && chat.QueryReceipts == 2 && chat.Current?.TaskId == before,
+                    "same-turn bounded site query refreshes after the actual pool drains, then suppresses the unchanged query card: " +
+                    String.Join(" | ", results.Skip(1).Select(result => result.Repeated + " " + result.Output)));
+                Console.WriteLine("PASS same player message: real Shimmer drains, bounded site result refreshes, identical repeat has no new visible receipt.");
+            }
+            finally
+            {
+                foreach (var cell in liquid) cell.Tile.liquid = cell.Amount;
+                Call(memory, "Mark", pool, true);
             }
         }
 
@@ -142,40 +175,64 @@ namespace NativeWorldTextProbe
             private object View() => Call(host, "GetChat", profile.OwnerId, profile.Id);
             internal CompanionTaskSnapshot Current => (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, null);
             internal bool ActionReceipt(string fact) => Receipt("action", fact);
+            internal int QueryReceipts => LatestEntries().Count(entry => entry.Kind == "query");
             private IEnumerable<LlmHistoryEntry> LatestEntries() => ((IReadOnlyList<LlmHistoryEntry>)Get(View(), "Entries"))
                 .Reverse().TakeWhile(entry => entry.Kind != "user");
             private bool Receipt(string kind, string fact) => LatestEntries().Any(entry => entry.Kind == kind && entry.Text.Contains(fact));
             internal string Transcript() => String.Join(" | ", LatestEntries().Reverse().Select(entry => entry.Kind + ": " + entry.Text));
             private void PumpUntil(Func<bool> check) => NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return check(); });
 
-            internal LlmToolResult[] Send(string raw, ScriptedTool[] calls, bool borrowSite = false)
+            internal LlmToolResult[] Send(string raw, ScriptedTool[] calls, bool borrowSite = false, Action afterFirstSite = null)
             {
-                int round = 0;
+                int sent = 0, waitingForScene = 0;
+                bool advertised = true;
                 var results = new List<LlmToolResult>();
                 var requests = new List<LlmRequest>();
-                fixture.Remote.Reply = request =>
+                var sceneReady = afterFirstSite == null ? null : new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                fixture.Remote.Reply = async request =>
                 {
                     requests.Add(request);
-                    if (round++ > 0 && calls.Length > 0)
-                        results.Add(request.Messages.LastOrDefault(message => message.Kind == LlmMessageKind.ToolResults)?.Results.Single());
-                    if (round > calls.Length)
-                        return Task.FromResult(new LlmTurn("我看到了游戏回执。", Array.Empty<LlmToolCall>(), "{}"));
-
-                    var tool = calls[round - 1];
-                    var fields = new Dictionary<string, object>(tool.Arguments);
-                    // Only reuse a reference supplied by this live site's result.
-                    const string prefix = "地点凭据：";
-                    var site = borrowSite && tool.Name == "start_local_task"
-                        ? results.LastOrDefault()?.Output.Split('\n').LastOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal)) : null;
-                    if (site != null) fields["site"] = site.Substring(prefix.Length);
-                    return Task.FromResult(new LlmTurn("", new[] { new LlmToolCall("field-" + round, tool.Name, "{}", fields) }, "{}"));
+                    if (sent > 0)
+                        results.AddRange(request.Messages.LastOrDefault(message => message.Kind == LlmMessageKind.ToolResults)?.Results ??
+                            Array.Empty<LlmToolResult>());
+                    if (sent == calls.Length) return new LlmTurn("我看到了游戏回执。", Array.Empty<LlmToolCall>(), "{}");
+                    if (sceneReady != null && requests.Count == 2)
+                    {
+                        // A tool result has reached the model. Apply the world
+                        // change on the original fixture thread before it can
+                        // ask a second time in this same player message.
+                        Volatile.Write(ref waitingForScene, 1);
+                        await sceneReady.Task.ConfigureAwait(false);
+                    }
+                    int end = sent + (sceneReady != null && sent == 0 ? 2 : 1);
+                    var proposals = new List<LlmToolCall>();
+                    for (; sent < end; sent++)
+                    {
+                        var tool = calls[sent];
+                        advertised &= request.Tools.Any(available => available.Name == tool.Name);
+                        var fields = new Dictionary<string, object>(tool.Arguments);
+                        // Only reuse a reference supplied by this live site's result.
+                        const string prefix = "地点凭据：";
+                        var site = borrowSite && tool.Name == "start_local_task"
+                            ? results.LastOrDefault()?.Output.Split('\n').LastOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal)) : null;
+                        if (site != null) fields["site"] = site.Substring(prefix.Length);
+                        proposals.Add(new LlmToolCall("field-" + (sent + 1), tool.Name, "{}", fields));
+                    }
+                    return new LlmTurn("", proposals, "{}");
                 };
                 PumpUntil(() => (bool)Get(View(), "CanSend"));
                 var args = new object[] { profile.OwnerId, profile.Id, raw, null };
                 Require((bool)Call(host, "SendChat", args), "normal SendChat accepted field message: " + args[3]);
-                PumpUntil(() => !(bool)Get(View(), "IsRunning"));
-                Require(requests.Count == calls.Length + 1 && requests.All(request => request.PlayerText == raw) &&
-                    requests.Take(calls.Length).Select((request, index) => request.Tools.Any(tool => tool.Name == calls[index].Name)).All(found => found) &&
+                PumpUntil(() =>
+                {
+                    if (sceneReady != null && Interlocked.Exchange(ref waitingForScene, 0) == 1)
+                    {
+                        try { afterFirstSite(); }
+                        finally { sceneReady.TrySetResult(true); }
+                    }
+                    return !(bool)Get(View(), "IsRunning");
+                });
+                Require(requests.Count == calls.Length + (sceneReady == null ? 1 : 0) && advertised && requests.All(request => request.PlayerText == raw) &&
                     (calls.Length > 0 || requests[0].Tools.Count == 0) && results.Count == calls.Length && results.All(result => result != null),
                     "normal chat round trip kept original words and advertised current registered tools: " + raw + " / " + Get(View(), "Status"));
                 return results.ToArray();

@@ -56,6 +56,15 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex BareLocalDirective = new Regex(
                 @"^(?:去(?!了|过)|到(?!了|过|底)|前往|回(?!了|过|答)|走(?!了|过)|带路|钓|等|待命|留在|站着|(?:go|move|walk|return|come|fish|cast|wait|stay|stand by)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex TravelEffect = new Regex(
+                @"^(?:前往|出发|动身|过去|赶(?:往|到|过去)|走(?:到|过去|向)?|去(?!了|过|除|掉|年)|到(?!了|过|底)|回(?!了|过|答)|(?:go|move|walk|travel|head to|come|return|visit|get to)\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex WaitEffect = new Regex(
+                @"^(?:原地\s*)?(?:等(?!于|同|级|距)|稍等|待[命着在]|留[在守下]|停[在留]|站[着住]|歇|休息|(?:wait|stay|remain|rest|hold position|stand by)\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex RevisionEffect = new Regex(
+                @"^(?:改[成为到]|换[成到]|(?:改|换|调整)\s*(?:范围|距离|半径|参照|目标)|(?:把(?:范围|距离|半径|参照|目标)\s*)?(?:改[成为到]|调[到成]|限[在于]|锁在|缩[小短]|扩大|拉近|挪到|移到)|(?:change|switch|adjust|move|narrow|expand|use instead)\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex FishingVerb = new Regex(@"钓(?!竿|位|点|场|具)|\b(?:fish(?:ing)?|cast)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex FishingEquipment = new Regex(@"竿|浮漂|鱼饵|\b(?:rod|bobber|bait)\b",
@@ -93,6 +102,11 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex Coast = new Regex(@"^(?:去|到|在)?(?:左|右)?海(?:岸|边)(?:就)?(?<action>钓|等|待命)",
                 RegexOptions.CultureInvariant);
             private static readonly Regex RadiusPhrase = new Regex(@"(?:半径|周围|附近)\s*(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:图格|格)",RegexOptions.CultureInvariant);
+            private const string LocalRadiusNumber = @"(?<count>\d+(?:[.．]\d+)?|[零一二两三四五六七八九十百千万]+)";
+            private static readonly Regex LocalRadiusPhrase = new Regex(
+                @"(?:半径|周围|附近|最多|至多|不超过)\s*" + LocalRadiusNumber + @"\s*(?:图格|格)|" +
+                LocalRadiusNumber + @"\s*(?:图格|格)\s*(?:以内|之内|内)|\bwithin\s+(?:(?:a )?radius of\s+)?" + LocalRadiusNumber + @"\s+tiles?\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex WorkCount = new Regex(@"(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:块|格|面|棵|根|件)",RegexOptions.CultureInvariant);
             private static readonly Regex CatchCount = new Regex(@"(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:条鱼?|(?:pieces of )?fish\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -128,12 +142,20 @@ namespace JueMingR.TerrariaHost.Companions
                 if (statement < 0 || IsQuoted(cueStart)) return false;
                 string clause = LocalCueClause(cueStart);
                 string directive = Prefix.Replace(clause, "");
-                if (ReadOnly.IsMatch(directive) || !revision && !Delegation.IsMatch(clause) && !BareLocalDirective.IsMatch(directive)) return false;
+                bool delegated = Delegation.IsMatch(clause) || BareLocalDirective.IsMatch(directive);
+                if (ReadOnly.IsMatch(directive) || (revision ?
+                    !RevisionEffect.IsMatch(directive) && !(finish != null && delegated && NamesWaiting(cue)) : !delegated)) return false;
+                if (!revision && (action == "arrive" && !TravelEffect.IsMatch(Prefix.Replace(cue, "")) ||
+                    action == "stay" && !NamesWaiting(cue))) return false;
                 // Fishing can spend bait. Addressing the companion to only
                 // observe or wait cannot authorize that additional action.
                 if (action == "fish" && !GroundFishingAction(directive, cue, revision)) return false;
-                if (finish != null && (!ContainsSeparateSpans(evidence, finish, revision ? null : subject) ||
-                    IsQuoted(statement + evidence.IndexOf(finish, StringComparison.Ordinal)))) return false;
+                if (finish != null)
+                {
+                    int finishStart = statement + evidence.IndexOf(finish, StringComparison.Ordinal);
+                    if (!NamesWaiting(finish) || !ContainsSeparateSpans(evidence, finish, revision ? null : subject) ||
+                        !revision && finishStart < cueStart + cue.Length || IsQuoted(finishStart)) return false;
+                }
                 return true;
             }
 
@@ -171,11 +193,11 @@ namespace JueMingR.TerrariaHost.Companions
                 return counts.Length == 0 ? requested == 0 : counts.Length == 1 && requested > 0 && requested == counts[0];
             }
 
-            internal bool ChangesSearchRadius(int radius) => radius > 0 && RequestedNumber(RadiusPhrase, -1) == radius;
+            internal int? LocalSearchRadius => LocalRadiusPhrase.Matches(raw).Cast<Match>()
+                .Where(match => !IsQuoted(match.Index)).Select(match => (int?)CoinNumber(match.Groups["count"].Value)).Min();
 
             internal static bool NamesWaiting(string evidence) => !String.IsNullOrWhiteSpace(evidence) &&
-                Regex.IsMatch(evidence, @"待命|待着|等|留|停在|\b(?:wait|stay|remain|hold position)\b",
-                    RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+                WaitEffect.IsMatch(Prefix.Replace(evidence.Trim(), ""));
 
             private static bool ContainsSeparateSpans(string evidence, string part, string subject)
             {
@@ -221,7 +243,7 @@ namespace JueMingR.TerrariaHost.Companions
             private bool Transfer => Deliver || Starts("转移", "搬", "存", "取", "拿", "从", "transfer", "store", "take", "withdraw");
             private bool SpendNearby => Contains("附近箱", "旁边的箱", "附近储存", "nearby chest", "nearby storage");
             internal bool Recall => (Starts("召回", "传送到我", "回我身边", "recall") || Use) && Contains("虫洞", "wormhole");
-            internal bool FishActivity => Fish && (!Move || Contains("这里", "这儿", "here"));
+            internal bool FishActivity => Fish && (!Move || Contains("这里", "这儿", "here")) && !LocalSearchRadius.HasValue;
             internal bool ReferencesHeld => Contains("这件物品", "这件东西", "手里这件", "手上这件", "this item");
             internal bool NamesActorHand => Contains("你手里", "你手上", "你拿着", "you are holding");
             internal bool ReferencesLastShimmer => Contains("上次那个微光", "上次的微光", "之前那个微光", "last shimmer");
@@ -348,6 +370,12 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Plan(IReadOnlyList<CompanionTaskStep> steps, out Cost cost)
             {
                 cost = new Cost();
+                if (steps.All(step => step.Operation == "move_to" || step.Operation == "fish_at" || step.Operation == "stand_by" ||
+                    step.Operation == "follow_owner") && LocalSearchRadius.HasValue)
+                {
+                    cost.Denial = "本条委托限定了搜索距离，需要先按该范围核实地点。";
+                    return false;
+                }
                 foreach (var step in steps)
                 {
                     if (step.Each.Count == 0)
@@ -572,8 +600,8 @@ namespace JueMingR.TerrariaHost.Companions
                 int total = 0, digit = 0;
                 foreach (char character in value)
                 {
-                    if (character == '十' || character == '百')
-                    { total += Math.Max(1, digit) * (character == '十' ? 10 : 100); digit = 0; }
+                    if (character == '十' || character == '百' || character == '千')
+                    { total += Math.Max(1, digit) * (character == '十' ? 10 : character == '百' ? 100 : 1000); digit = 0; }
                     else
                     {
                         digit = character == '两' ? 2 : digits.IndexOf(character);
