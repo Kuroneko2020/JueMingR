@@ -146,9 +146,11 @@ namespace JueMingR.TerrariaHost.F5
             ReleaseTails(previousLeft, previousRight, input.SampleFocused);
             hint.Hide();
         }
-        internal CompanionWindow(HostCompanions host, HostInputState input, Func<string, float, F5Size> measure)
+        private readonly bool showCompanionAiPages;
+        internal CompanionWindow(HostCompanions host, HostInputState input, Func<string, float, F5Size> measure, bool showCompanionAiPages)
         {
             this.host = host; this.input = input; measureSource = measure; this.measure = MeasureCached;
+            this.showCompanionAiPages = showCompanionAiPages;
             textInput = new TextEditInput(this, new PasswordClipboard());
             aiInput = new CompanionAiInput(this);
             autoTeleportPopup = new AutoTeleportPopup(this);
@@ -344,7 +346,12 @@ namespace JueMingR.TerrariaHost.F5
         private void SelectProfile(Guid id)
         { host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); RetireChatTarget(); pendingCreatedId=Guid.Empty;pendingCreatedName=null; selected = id; SelectStorage(CompanionInventoryArea.Inventory, false); bodyOffset = 0; notice = null; Invalidate(); }
         private void SelectPage(int value)
-        { if (page == value && page >= ChatPage) return; host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); LeaveAiPage(); page = value; bodyOffset = 0; notice = null; Invalidate(); }
+        {
+            // This also covers direct navigation from another view. Hidden
+            // pages must stay unreachable through the window's page selector.
+            if (value >= ChatPage && (!showCompanionAiPages || page == value)) return;
+            host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); LeaveAiPage(); page = value; bodyOffset = 0; notice = null; Invalidate();
+        }
         private void Invalidate() { armedKey = null; generation++; }
         private void Translate(float x, float y)
         {

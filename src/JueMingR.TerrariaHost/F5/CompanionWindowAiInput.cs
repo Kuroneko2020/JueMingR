@@ -38,10 +38,12 @@ namespace JueMingR.TerrariaHost.F5
         {
             string[] names = { "背包", "配置", "聊天", "模型" };
             string[] keys = { "inventory", "configuration", "chat", "model" };
-            for (int value = 0; value < names.Length; value++)
+            int count = showCompanionAiPages ? names.Length : ChatPage;
+            float left = panel.Right - (42 + count * 66);
+            for (int value = 0; value < count; value++)
             {
                 int target = value;
-                Button(keys[value], names[value], new F5Rect(panel.Right - 306 + value * 66, panel.Y + 4, 60, row),
+                Button(keys[value], names[value], new F5Rect(left + value * 66, panel.Y + 4, 60, row),
                     () => SelectPage(target), true, page == target);
             }
         }
