@@ -5,6 +5,7 @@ using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
@@ -32,6 +33,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool SurveyDeparted, SurveyRefreshed;
             internal TaskJob SurveyJob;
             internal HashSet<string> SurveyChanges;
+            internal uint? SurveySaveStarted;
+            internal uint NextSurveySave;
         }
 
         private CompanionTaskOutcome TaskInvestigateSite(TaskExecution execution)
@@ -263,13 +266,30 @@ namespace JueMingR.TerrariaHost.Companions
             Point source = work.Chosen.Point;
             if (work.Spec.NeedsResource && !ActualSiteResource(source, work.Spec, false))
                 return RejectSiteCandidate(execution.Actor, work, "到场时资源已变化，正在核对其他候选。");
-            var record = SharedWorldMemory?.SaveSurveyPlace(work.Spec.Ore >= 0 ? "ore" : work.Spec.Liquid == 3 ? "shimmer" : "place",
-                source, footing);
-            execution.Job.SurveyOre = work.Spec.Ore;
+            uint now = Main.GameUpdateCount;
+            const string saving = "已到场核实，正在等世界文档接收地点。";
+            if (work.SurveySaveStarted.HasValue && now < work.NextSurveySave)
+                return TaskOutcome("waiting", saving);
+            int ore = work.Spec.Ore >= 0 ? SiteOreAt(source) : -1;
+            var record = SharedWorldMemory?.SaveSurveyPlace(ore >= 0 ? "ore" : work.Spec.Liquid == 3 ? "shimmer" : "place", source, footing);
+            if (record?.State == "waiting" && record.Value == null)
+            {
+                // No write has been admitted. Keep this on-site witness in
+                // the active native task for a short, cancellable retry.
+                work.SurveySaveStarted = work.SurveySaveStarted ?? now;
+                if (now - work.SurveySaveStarted.Value < 180)
+                {
+                    work.NextSurveySave = now + 15;
+                    return TaskOutcome("waiting", saving);
+                }
+            }
+            execution.Job.SurveyOre = ore;
             execution.Job.SurveyPoint = source;
             execution.Job.SurveyPlace = record?.Value;
-            execution.Job.SurveyObservedAt = Main.GameUpdateCount;
-            string detail = "已到场核实" + work.Chosen.Name + "在图格（" + source.X + "，" + source.Y + "）。";
+            execution.Job.SurveyObservedAt = now;
+            var oreItem = ore >= 0 ? ContentSamples.ItemsByType.Values.FirstOrDefault(item => item.createTile == ore) : null;
+            string resource = oreItem == null ? work.Chosen.Name : Lang.GetItemNameValue(oreItem.type);
+            string detail = "已到场核实" + resource + "在图格（" + source.X + "，" + source.Y + "）。";
             if (record != null) detail += record.State == "succeeded" ? "已记入此世界。" : record.Value != null ?
                 "已交给世界记录保存。" : "这次还没有保存地点记录。";
             return TaskOutcome("succeeded", detail, 1, record?.Value);
@@ -287,6 +307,8 @@ namespace JueMingR.TerrariaHost.Companions
             work.Scout = null;
             work.Arrival = null;
             work.ProbeOffset = work.Chosen != null ? work.ScoutOffset : 0;
+            work.SurveySaveStarted = null;
+            work.NextSurveySave = 0;
             work.ProbeWater = null;
             work.Awaiting = null;
             if (work.Chosen != null) work.CandidateStarted = Main.GameUpdateCount;

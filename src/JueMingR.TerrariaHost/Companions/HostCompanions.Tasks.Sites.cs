@@ -13,6 +13,7 @@ namespace JueMingR.TerrariaHost.Companions
     {
         private const string SiteIndexTimeLabel = "，索引时间 ";
         private const string SiteReferenceSeparator = " · ";
+        private static readonly int AnySiteOre = TileID.Count;
 
         private readonly struct SiteSpec
         {
@@ -51,7 +52,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 new TaskField("biome", max: 24), new TaskField("liquid", max: 16), new TaskField("purpose", max: 12),
                 new TaskField("relative_to", max: 16), new TaskField("reference", max: 100),
-                new TaskField("radius", "integer", min: 0, max: 8400), new TaskField("ore_type", "integer", min: 0, max: TileID.Count - 1)
+                new TaskField("radius", "integer", min: 0, max: 8400), new TaskField("ore_type", "integer", min: 0, max: AnySiteOre)
             };
             RegisterTaskObservation("query_sites", "Find actual liquid and site evidence in known terrain, with coverage and distances. " +
                 "relative_to is companion, here, selected or reference. A pylon is an area clue.",
@@ -71,8 +72,8 @@ namespace JueMingR.TerrariaHost.Companions
             int water = NormalizeSiteLiquid(liquid);
             string around = String.IsNullOrWhiteSpace(relative) ? "companion" : relative;
             purpose = String.IsNullOrWhiteSpace(purpose) ? "observe" : purpose;
-            if (area == "unknown" || water == -2 || radius < 0 || radius > 8400 || ore >= TileID.Count ||
-                ore >= 0 && (water >= 0 || purpose == "fish" || !TileID.Sets.Ore[ore]) ||
+            if (area == "unknown" || water == -2 || radius < 0 || radius > 8400 || ore > AnySiteOre ||
+                ore >= 0 && (water >= 0 || purpose == "fish" || ore != AnySiteOre && !TileID.Sets.Ore[ore]) ||
                 purpose != "observe" && purpose != "stand" && purpose != "fish") return false;
             if (purpose == "fish" && water < 0) water = 0;
             if (purpose == "fish" && water == 3) return false;
@@ -82,6 +83,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!TryWorldMaterialOrigin(actor, anchor, around, out center, out _)) return false;
             }
             else if (around != "reference" || !TrySiteCenterReference(actor, anchor, reference, out center)) return false;
+            if (around == "reference" && anchor.WorkReference == reference && anchor.WorkPoint is Point expected && center != expected)
+                return false;
             spec = new SiteSpec(area, purpose, around, reference, water, radius, center, ore);
             return true;
         }
@@ -219,7 +222,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (spec.Liquid == 3 || spec.Ore >= 0)
                     foreach (var place in SharedWorldMemory.FindPlaces(null, spec.Liquid == 3 ? "shimmer" : "ore", spec.Center, 8))
-                        if (place.Revision > 0 && !place.Reported && (spec.Liquid == 3 || place.OreTileType == spec.Ore))
+                        if (place.Revision > 0 && !place.Reported && (spec.Liquid == 3 || place.OreTileType >= 0 &&
+                            (spec.Ore == AnySiteOre || place.OreTileType == spec.Ore)))
                         {
                             bool verified = !place.Invalid && ActualSiteResource(place.Point, spec, false);
                             Add(place.Point, verified, !verified, WithinKnownBiome(place.Point), verified ? "共享世界记录，当前可见图格与现场观察一致" :
@@ -280,10 +284,19 @@ namespace JueMingR.TerrariaHost.Companions
                 !CompanionFishingWater.MeasureTile(Main.tile[point.X, point.Y - 1]);
         }
 
-        private static bool ActualSiteResource(Point point, SiteSpec spec, bool surface) => spec.Ore >= 0
-            ? WorldTileKnowledge.CellKnown(point.X, point.Y) && Main.tile[point.X, point.Y]?.active() == true &&
-                Main.tile[point.X, point.Y].type == spec.Ore
-            : ActualSiteLiquid(point, spec.Liquid, surface);
+        private static bool ActualSiteResource(Point point, SiteSpec spec, bool surface)
+        {
+            if (spec.Ore < 0) return ActualSiteLiquid(point, spec.Liquid, surface);
+            int ore = SiteOreAt(point);
+            return ore >= 0 && (spec.Ore == AnySiteOre || ore == spec.Ore);
+        }
+
+        private static int SiteOreAt(Point point)
+        {
+            if (!WorldTileKnowledge.CellKnown(point.X, point.Y)) return -1;
+            var tile = Main.tile[point.X, point.Y];
+            return tile?.active() == true && tile.type < TileID.Count && TileID.Sets.Ore[tile.type] ? tile.type : -1;
+        }
 
         private string RememberSite(Actor actor, SiteSpec spec, SiteCandidate candidate)
         {

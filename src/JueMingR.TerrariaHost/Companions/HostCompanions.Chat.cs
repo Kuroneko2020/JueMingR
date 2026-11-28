@@ -159,6 +159,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal long UsageEpoch;
             internal Guid Id = Guid.NewGuid();
             internal Guid SurveyTaskAtSend;
+            internal long SurveyEpochAtSend;
             internal FishingAnchor Anchor;
             internal ChatAuthority Authority;
             internal ChatGoal Goal;
@@ -324,6 +325,7 @@ namespace JueMingR.TerrariaHost.Companions
             var proposal = chat.Proposal?.OfferedIn == chat.LatestRun && ChatProposalCurrent(chat.Proposal, boundary) ? chat.Proposal : null;
             var anchor = boundary.CanAct && owner.active && !owner.dead ? CaptureChatTaskAnchor(owner, boundary.Profile) : default(FishingAnchor);
             if (anchor.Valid) CaptureChatWorldAuthority(authority, anchor);
+            Guid surveyTask = anchor.Valid ? CaptureSurveyedOreAuthority(authority, chat.Goal, boundary) : Guid.Empty;
             string instructions = ModelChatContract + "\n" + actorFacts;
             if (proposal != null && !authority.IsSocial)
                 instructions += "\n刚才实际查过「" + proposal.Goal.Subject + "」。这是可供当前明确委托使用的调查对象。";
@@ -380,7 +382,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Conversation = chat, Boundary = boundary, ToolsEnabled = offered.Count != 0,
                 Authority = authority, Proposal = proposal, StartingControlEpoch = chat.ControlEpoch,
-                SurveyTaskAtSend = chat.Goal?.Action == "survey" && chat.Goal.Boundary.Equals(boundary) ? chat.Goal.TaskId : Guid.Empty,
+                SurveyTaskAtSend = surveyTask, SurveyEpochAtSend = SharedWorldMemory?.Epoch ?? 0,
                 Anchor = anchor,
                 HistoryEpoch = chat.HistoryEpoch, UsageEpoch = chat.UsageEpoch, Connection = connection, Wire = wire,
                 Stop = CancellationTokenSource.CreateLinkedTokenSource(chatLifetime.Token)

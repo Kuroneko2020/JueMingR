@@ -309,6 +309,8 @@ namespace JueMingR.TerrariaHost.World
         {
             if (!Ready || !WorldTileKnowledge.CellKnown(footing.X, footing.Y))
                 return WorldResult("failed", "暂不能完整记录这个地点。");
+            if (live.PlaceFailure == null && (live.Saved == null || live.Queued != null))
+                return WorldResult("waiting", "正在等待世界文档可以接收这条记录。");
             var fact = category == "shimmer" ? ObserveShimmer(source, false, surveyed: true) : ObservePlace(category, source);
             if (fact == null) return WorldResult("failed", "暂不能完整记录这个地点。");
             fact.Footing = footing;

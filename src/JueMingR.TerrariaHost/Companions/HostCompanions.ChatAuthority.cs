@@ -157,6 +157,12 @@ namespace JueMingR.TerrariaHost.Companions
                 LocalRadiusNumber + @"\s*(?:图格|格)\s*(?:以内|之内|内)|\bwithin\s+(?:(?:a )?radius of\s+)?" + LocalRadiusNumber + @"\s+tiles?\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex WorkCount = new Regex(@"(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:块|格|面|棵|根|件)",RegexOptions.CultureInvariant);
+            private static readonly Regex SurveyedOreObject = new Regex(
+                @"(?:刚才|方才|刚)(?:你)?(?:找到|看见|看到|核实|确认|查到)?的?(?:(?:这|那)(?:个|处|块|片))?(?:矿(?:点|石|脉)?|[\p{L}]{1,4}矿石)|(?:这|那)(?:个|处|块|片)(?:矿(?:点|石|脉)?|[\p{L}]{1,4}矿石)|\b(?:(?:this|that)\s+(?:ore|(?:ore|mineral)\s+(?:site|deposit))|the (?:ore|one) you (?:just )?(?:found|checked|confirmed))\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex LocalMiningPlace = new Regex(
+                @"原地|这里|这儿|[你我](?:脚边|脚下|身边|旁边|附近)|\b(?:right here|(?:near|next to) (?:you|me)|at your feet|where you stand)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex WorkReturnClause = new Regex(
                 @"(?:^\s*(?:(?:完成|结束|挖完|采完|开采完|做完|完事)(?:后|之后|以后)?|然后|再)?|然后|之后)\s*(?:回来(?:跟我|跟着我|找我)?|回到我身边)\s*[。！!]*$|(?:^\s*|\b(?:then|afterwards|after that|once done)\s+)(?:come back|return)\s+to\s+me\s*[.!]*$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -363,6 +369,14 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool ReturnsToOwner => Contains("回来跟我","回来跟着我","完成后回来","挖完回来","come back to me","return to me");
             private bool ReturnsAfterWork => CanInterpretLocalAction && clauses.Any(clause => WorkReturnClause.IsMatch(clause));
             internal ChatWorldSite WorldSite;
+            internal int SurveyOreType = -1;
+            internal bool RefersSurveyedOre => Mine && clauses.Any(IsSurveyOreObject);
+            internal bool NamesLocalMiningPlace => Mine && clauses.Any(clause => LocalMiningPlace.IsMatch(clause));
+            internal static bool IsSurveyOreObject(string text) => SurveyedOreObject.IsMatch(text);
+            internal bool NamesSurveyOre(int tileType) => Mine && ContentSamples.ItemsByType.Values.Any(item => item.createTile == tileType &&
+                new[] { Lang.GetItemNameValue(item.type), ItemID.Search.GetName(item.type),
+                    Regex.Replace(ItemID.Search.GetName(item.type) ?? "", "(?<=[a-z])(?=[A-Z])", " ") }
+                    .Any(name => !String.IsNullOrWhiteSpace(name) && clauses.Any(clause => NamesSite(clause, name))));
             internal string PriorShimmer;
             internal Microsoft.Xna.Framework.Point? PriorShimmerPoint;
 
@@ -644,8 +658,8 @@ namespace JueMingR.TerrariaHost.Companions
                 bool wantsBlocks=Contains("挖掉","破坏","拆掉","清掉") && !Contains("带回","拿到","收集","入包");
                 if (collect==wantsBlocks) return false;
                 if (collect && (!args.TryGetValue("product_type",out var item) || !(item is int product) ||
-                    !MiningProductMatches(tileType,product) || !Contains(Lang.GetItemNameValue(product),ItemID.Search.GetName(product),
-                        product==ItemID.CopperOre ? "铜矿" : null))) return false;
+                    !MiningProductMatches(tileType,product) || tileType != SurveyOreType && !Contains(Lang.GetItemNameValue(product),
+                        ItemID.Search.GetName(product), product==ItemID.CopperOre ? "铜矿" : null))) return false;
                 return Reserve(cost,"world edit",0,amount,amount) &&
                     (!args.TryGetValue("radius",out var radius) || radius is int r && r<=RequestedNumber(RadiusPhrase,8));
             }

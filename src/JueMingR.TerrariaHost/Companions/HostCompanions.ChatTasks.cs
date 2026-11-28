@@ -244,6 +244,9 @@ namespace JueMingR.TerrariaHost.Companions
         private bool AuthorizeChatPlan(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,out ChatAuthority.Cost cost,out FishingAnchor anchor)
         {
             anchor=run.Anchor;
+            if (run.Authority.RefersSurveyedOre && run.Authority.WorldSite == null && run.SurveyTaskAtSend == Guid.Empty &&
+                steps.Any(step => step.Operation == "mine_area"))
+            { cost = new ChatAuthority.Cost { Denial = SurveyOreUnavailable }; return false; }
             if (!run.Authority.Plan(steps,out cost) || !AuthorizeChatWorldSite(run,steps,cost,ref anchor)) return false;
             foreach (var step in steps.Where(step=>step.Operation=="shimmer_item"))
             {

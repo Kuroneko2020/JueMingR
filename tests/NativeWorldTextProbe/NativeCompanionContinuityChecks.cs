@@ -75,6 +75,17 @@ namespace NativeWorldTextProbe
                     (int)Call(host, "EffectiveFollow", chat.Profile) == (chat.Profile.Behavior.Follow ? 1 : 0),
                     "follow-up reads the same checked liquid and footing receipt and ordinary completion restores original Follow: " + follow.Output);
 
+                chat.Send("沙漠水池在哪儿？", (_, round) => round == 1 ? Tools(Tool("interpret_goal", "locate", ("intent", "locate"),
+                    ("subject", "沙漠水池"), ("biome", "沙漠"), ("liquid", "water")), Sites()) : Reply());
+                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找")) : Reply());
+                chat.Send("这次出发了吗？", (request, round) => round == 1 ? Tools(Tool("interpret_goal", "status", ("intent", "status"))) :
+                    Reply(request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results.Single(result => result.Id == "status").Output));
+                var pending = chat.Result("status");
+                Require(!pending.IsError && pending.Output.Contains("沙漠水池") && pending.Output.Contains("还没出发") &&
+                    chat.AssistantContains(pending.Output) && chat.Task?.TaskId == arrived.TaskId && chat.NewTasks(acceptedBefore) == 1,
+                    "status names the newer pending desert survey without reusing the finished Shimmer result: " + pending.Output);
+                Console.WriteLine("PASS newer unadmitted survey status after earlier completion: " + pending.Output);
+
                 Ask();
                 Require((bool)Call(host, "SetManualFollow", first.OwnerId, first.Id, first.Behavior.Follow),
                     "the original manual owner can take back a proposed investigation even if the selected Follow setting is unchanged");
@@ -101,7 +112,7 @@ namespace NativeWorldTextProbe
                 var returned = Finish(chat, step, 480);
                 Require(returned.State == "succeeded" && Math.Abs(body.Center.X - human.Center.X) < 16 * 5,
                     "the real body returns to the owner, with its own return receipt: " + Details(returned));
-                sharedPool = CheckChangedPool(host, chat, step, pool, arrived.Attempts.Last().Value, () => Ask(), go);
+                sharedPool = CheckChangedPool(host, chat, step, pool, arrived.Attempts.Last().Value, go);
                 Console.WriteLine("PASS continuation exact Shimmer F5: pure query, malformed before/after grounding, tool limit, one accepted job after close and status: " + follow.Output);
                 Console.WriteLine("PASS continuation on the same actor: manual withdrawal, exact four-tile revision replacing prior task, and native return: " + Details(returned));
             }
@@ -123,7 +134,7 @@ namespace NativeWorldTextProbe
         }
 
         private static (string Reference, Point Anchor) CheckChangedPool(object host, PhysicalChat chat, Action step,
-            Rectangle pool, string reference, Action ask, string go)
+            Rectangle pool, string reference, string go)
         {
             var memory = Get(host, "SharedWorldMemory");
             ulong tick = Main.GameUpdateCount;
@@ -154,10 +165,31 @@ namespace NativeWorldTextProbe
                 Call(memory, "Mark", changed, true);
                 int totalCells = Main.maxTilesX * Main.maxTilesY;
                 Pump(() => ((string)Get(memory, "SiteCoverage")).Contains(totalCells + "/" + totalCells));
-                chat.Close(); chat.Open(); ask();
+                chat.Close(); chat.Open();
+                chat.Send("微光池在哪儿？", (_, round) => round == 1 ? Tools(Locate("微光池"), Sites()) : Reply());
+                Require(!chat.Result("sites").IsError && chat.Result("sites").Output.Contains(reference),
+                    "a named saved resource lookup gives the real memory reference before the new terrain inspection: " + chat.Text);
                 chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
                 Require(!chat.Result("start").IsError && chat.Task?.State == "accepted", "actual changed pool is received for fresh native survey: " + chat.Text);
                 chat.Close();
+                for (int i = 0; i < 480 && chat.Task.IsActive && !chat.Task.Detail.Contains("正在前往"); i++) step();
+                Require(chat.Task.IsActive && chat.Task.Detail.Contains("正在前往"),
+                    "the named saved reference is a lead for actual native travel before certification: " + Details(chat.Task));
+                var worldSession = Get(memory, "live");
+                var saved = Get(worldSession, "Saved");
+                Require(GetOptional(worldSession, "Pending") == null && GetOptional(worldSession, "Queued") == null,
+                    "the controlled document gate starts with no previous write to settle");
+                try
+                {
+                    // Simulate a temporarily unreadable document only after
+                    // original travel has resolved the fixed survey location.
+                    // The game still moves, checks liquid, and attempts to save.
+                    Set(worldSession, "Saved", null);
+                    for (int i = 0; i < 500 && chat.Task.IsActive && !chat.Task.Detail.Contains("正在等世界文档接收地点"); i++) step();
+                    Require(chat.Task.IsActive && chat.Task.Detail.Contains("正在等世界文档接收地点"),
+                        "the actual checked pool waits with no fabricated document receipt: " + Details(chat.Task));
+                }
+                finally { Set(worldSession, "Saved", saved); }
                 var revised = Finish(chat, step, 740);
                 Require(revised?.State == "succeeded" && revised.Attempts.Last().Value == reference,
                     "one overlapping pool retains its durable ID after a new original survey: " + Details(revised));
@@ -165,7 +197,7 @@ namespace NativeWorldTextProbe
                 var updated = Anchor();
                 Require(updated.X != original.X && pool.Contains(updated) && Main.tile[updated.X, updated.Y].liquid > 0 && Main.tile[updated.X, updated.Y].shimmer(),
                     "revised shared reference names real connected wet terrain after the old anchor column dries: " + Read().Detail);
-                Console.WriteLine("PASS continuation Shimmer shared record updates in place after its original wet column dries: " + Read().Detail);
+                Console.WriteLine("PASS named Shimmer re-survey: original wet column dried, native save wait recovered, shared record updated in place: " + Read().Detail);
                 return (reference, updated);
             }
             finally
@@ -177,9 +209,10 @@ namespace NativeWorldTextProbe
 
         internal static void Material(object context, object host, Player human, Player body, Action step)
         {
-            const string where = "Any cobalt ore close by?", ambiguous = "Go look at that one.", go = "Go and take a look at the closest one.";
-            const int x = 96, otherX = 105, y = 81;
-            var nearTile = Main.tile[x, y]; var farTile = Main.tile[otherX, y];
+            const string where = "Any ore close by?", ambiguous = "Go look at that one.", go = "Go and take a look at the closest one.";
+            const string mine = "挖一块钴矿石（Cobalt Ore），挖完回来。";
+            const int x = 96, copperX = 101, otherX = 105, y = 81;
+            var nearTile = Main.tile[x, y]; var farTile = Main.tile[otherX, y]; var localTile = Main.tile[copperX, y];
             var inventory = body.inventory.ToArray();
             var drops = new HashSet<WorldItem>(Main.item.Where(item => item?.active == true));
             var memory = Get(host, "SharedWorldMemory");
@@ -192,21 +225,30 @@ namespace NativeWorldTextProbe
                 for (int i = 0; i < Main.maxItems; i++) if (Main.item[i]?.active == true && !drops.Contains(Main.item[i])) Main.item[i].UpdateItem(i);
                 Index();
             }
-            int Ore() => body.inventory.Where(item => item?.type == ItemID.CobaltOre).Sum(item => item.stack);
+            int Ore(int type = ItemID.CobaltOre) => body.inventory.Where(item => item?.type == type).Sum(item => item.stack);
+            void Put(int tileX)
+            {
+                body.Bottom = new Vector2(tileX * 16 + 8, (y + 1) * 16);
+                body.velocity = Vector2.Zero;
+                Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
+            }
+            void Refresh() => Call(memory, "Mark", dirt, true);
             try
             {
                 Main.tile[x, y] = OreTile(); Main.tile[otherX, y] = OreTile();
                 body.inventory[1] = new Item(ItemID.MoltenPickaxe);
-                Call(memory, "Mark", dirt, true);
+                Refresh();
                 int cells = Main.maxTilesX * Main.maxTilesY;
-                NativeQuickItemChecks.Until(() => { Index(); return ((string)Get(memory, "SiteCoverage")).Contains(cells + "/" + cells); });
+                void FullIndex() => NativeQuickItemChecks.Until(() => { Index(); return ((string)Get(memory, "SiteCoverage")).Contains(cells + "/" + cells); });
+                FullIndex();
                 int beforeOre = Ore();
                 Vector2 origin = body.Bottom;
                 using (var chat = new PhysicalChat(context, host, body))
                 {
                     var before = chat.TaskIds();
-                    void Ask() => chat.Send(where, (_, round) => round == 1 ? Tools(Locate("cobalt ore", material: "Cobalt Ore"), Sites()) : Reply());
-                    Ask();
+                    void Ask(string wording, string subject, string material) => chat.Send(wording, (_, round) =>
+                        round == 1 ? Tools(Locate(subject, material: material), Sites()) : Reply());
+                    Ask("附近哪儿有矿", "矿", "ore");
                     Require(chat.Result("sites").Output.Contains("(" + x + "," + y + ")") &&
                         chat.Result("sites").Output.Contains("(" + otherX + "," + y + ")"),
                         "normal F5 lookup uses the two actual mineral coordinates: " + chat.Result("sites").Output);
@@ -217,7 +259,7 @@ namespace NativeWorldTextProbe
                     Require(chat.NewTasks(before) == 0 && chat.Result("start").IsError && body.Bottom == origin,
                         "explicit stop retires the unstarted proposal and late objectless approval cannot revive it");
 
-                    Ask();
+                    Ask(where, "ore", "ore");
                     chat.Send(ambiguous, (request, round) => round == 1 ? Tools(Investigate(ambiguous, "Go"), Start()) :
                         Reply(request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results
                             .Single(result => result.Id == "investigate").Output.Substring("rejected：".Length)));
@@ -232,25 +274,75 @@ namespace NativeWorldTextProbe
                     Require(visited?.State == "succeeded" && chat.NewTasks(before) == 1 &&
                         Math.Abs(body.Center.X / 16f - x) < Math.Abs(body.Center.X / 16f - otherX) && Math.Abs(body.Bottom.X - origin.X) >= 16 &&
                         Main.tile[x, y].active() && Main.tile[otherX, y].active() && Ore() == beforeOre &&
-                        chat.ActionContains("（" + x + "，" + y + "）"),
+                        chat.ActionContains("（" + x + "，" + y + "）") && chat.ActionContains(Lang.GetItemNameValue(ItemID.CobaltOre)) &&
+                        (int)Get(chat.TaskJob(visited.TaskId), "SurveyOre") == Main.tile[x, y].type,
                         "the new phrasing visits the nearer live mineral before any tile or inventory changes: " + Details(visited) + " / " + body.Bottom + " / " + chat.Text);
+
+                    void SendMine(string text, int tile, int item, bool returnToOwner = false) => chat.Send(text, (_, round) =>
+                    {
+                        if (round != 1) return Reply();
+                        var mining = Node("mine_area", ("destination", "companion"), ("tile_type", tile), ("product_type", item),
+                            ("amount", 1), ("mode", "collect"));
+                        var actions = new List<object> { mining };
+                        if (returnToOwner) actions.Add(Node("move_to", ("destination", "owner")));
+                        return Tools(Tool("start_local_task", "mine", ("operation", "submit_task"), ("arguments",
+                            new Dictionary<string, object> { ["title"] = text, ["steps"] = Array.AsReadOnly(actions.ToArray()) })));
+                    });
+
+                    void RecheckCobalt()
+                    {
+                        Put(x - 6);
+                        Refresh(); FullIndex();
+                        chat.Close(); chat.Open();
+                        Ask("Where is Cobalt Ore?", "Cobalt Ore", "Cobalt Ore");
+                        chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "Go", "nearest"), Start()) : Reply());
+                        Require(!chat.Result("start").IsError && chat.Task?.State == "accepted", "a fresh Cobalt survey has an actual admission: " + chat.Text);
+                        chat.Close();
+                        var surveyed = Finish(chat, WorldTick, 600);
+                        Require(surveyed?.State == "succeeded" && chat.ActionContains("（" + x + "，" + y + "）"),
+                            "the nearer live Cobalt face is checked again before a new mine mandate: " + Details(surveyed));
+                        Put(otherX - 3);
+                        chat.Open();
+                    }
 
                     // Give the later request a different nearest tile from its
                     // current body position. Only the checked visit may supply
                     // the location meant by the new, explicit mining order.
-                    body.Bottom = new Vector2((otherX - 3) * 16 + 8, (y + 1) * 16);
-                    body.velocity = Vector2.Zero;
-                    Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
+                    Put(otherX - 3);
                     chat.Open();
-                    const string mine = "挖一块钴矿石（Cobalt Ore），挖完回来。";
-                    var mining = Node("mine_area", ("destination", "companion"), ("tile_type", (int)TileID.Cobalt),
-                        ("product_type", (int)ItemID.CobaltOre), ("amount", 1), ("mode", "collect"));
-                    var returning = Node("move_to", ("destination", "owner"));
-                    chat.Send(mine, (_, round) => round == 1 ? Tools(Tool("start_local_task", "mine",
-                        ("operation", "submit_task"), ("arguments", new Dictionary<string, object>
-                        { ["title"] = "采一块钴矿石后回来", ["steps"] = Array.AsReadOnly<object>(new object[] { mining, returning }) }))) : Reply());
-                    Require(!chat.Result("mine").IsError && chat.Task?.State == "accepted" && chat.Task.TaskId != visited.TaskId,
-                        "the ordinary explicit mining order is admitted after the real visit: " + chat.Result("mine").Output);
+                    Main.tile[x, y] = new Tile(); Refresh();
+                    SendMine("挖一块刚才核实的那个矿点的矿石。", TileID.Cobalt, ItemID.CobaltOre);
+                    Require(chat.Result("mine").IsError && chat.Result("mine").Output.Contains("矿点已变化") &&
+                        chat.Task?.TaskId == visited.TaskId && Main.tile[otherX, y].active() && Ore() == beforeOre,
+                        "a definite prior reference cannot retarget a different nearby Cobalt tile after the visited one disappears: " + chat.Result("mine").Output);
+                    Main.tile[x, y] = OreTile();
+                    Main.tile[copperX, y] = OreTile(TileID.Copper); Refresh();
+                    int beforeCopper = Ore(ItemID.CopperOre);
+                    SendMine("挖一块铜矿（Copper Ore）。", TileID.Copper, ItemID.CopperOre);
+                    Require(!chat.Result("mine").IsError && chat.Task?.State == "accepted", "a fresh material name supplies its own ordinary command");
+                    chat.Close();
+                    var copper = Finish(chat, WorldTick, 620);
+                    Require(copper?.State == "succeeded" && !Main.tile[copperX, y].active() && Main.tile[x, y].active() && Main.tile[otherX, y].active() &&
+                        Ore(ItemID.CopperOre) == beforeCopper + 1 && Ore() == beforeOre,
+                        "fresh explicit Copper works without following the older Cobalt binding: " + Details(copper));
+
+                    RecheckCobalt();
+                    SendMine(mine, TileID.Cobalt, ItemID.CobaltOre, returnToOwner: true);
+                    Require(!chat.Result("mine").IsError && chat.Task?.State == "accepted", "the live checked Cobalt order is admitted: " + chat.Text);
+                    chat.Close();
+                    Main.tile[x, y] = OreTile(TileID.Copper); Refresh();
+                    var late = Finish(chat, WorldTick, 120);
+                    Require(late?.State == "failed" && late.Detail.Contains("矿点已变化") && Main.tile[x, y].type == TileID.Copper &&
+                        Main.tile[x, y].active() && Main.tile[otherX, y].active() && Ore() == beforeOre && Ore(ItemID.CopperOre) == beforeCopper + 1,
+                        "a tile changed between actual admission and the first native frame cannot move mining to a different specimen: " + Details(late));
+
+                    Main.tile[x, y] = OreTile();
+                    RecheckCobalt();
+                    var checkedId = chat.Task.TaskId;
+                    SendMine(mine, TileID.Cobalt, ItemID.CobaltOre, returnToOwner: true);
+                    Require(!chat.Result("mine").IsError && chat.Task?.State == "accepted" && chat.Task.TaskId != checkedId,
+                        "the explicit mining order is admitted after the fresh visit: " + chat.Result("mine").Output);
+                    chat.Close();
                     var done = Finish(chat, WorldTick, 1000);
                     Require(done?.State == "succeeded" && done.TaskId != visited.TaskId && !Main.tile[x, y].active() && Main.tile[otherX, y].active() &&
                         Ore() == beforeOre + 1 && done.Attempts.Any(receipt => receipt.Operation == "mine_area" && receipt.Completed == 1) &&
@@ -258,17 +350,18 @@ namespace NativeWorldTextProbe
                         Math.Abs(body.Center.X - human.Center.X) < 16 * 5,
                         "only the later explicit work breaks and picks up exactly one original tile and returns to the real owner: " + Details(done) + " / " + chat.Text);
                     Console.WriteLine("PASS continuation held-out Cobalt F5: ambiguity and withdraw, nearest actual visit preserving two tiles: " + Details(visited));
+                    Console.WriteLine("PASS native binding: stale old Cobalt does not retarget, newer explicit Copper is collected, and changing checked Cobalt after admission stops native mining: " + Details(late));
                     Console.WriteLine("PASS continuation separate explicit Cobalt world edit: one native collected ore, distant tile untouched, native owner return: " + Details(done));
                 }
             }
             finally
             {
-                Main.tile[x, y] = nearTile; Main.tile[otherX, y] = farTile;
+                Main.tile[x, y] = nearTile; Main.tile[otherX, y] = farTile; Main.tile[copperX, y] = localTile;
                 Array.Copy(inventory, body.inventory, inventory.Length);
                 Call(memory, "Mark", dirt, true);
                 foreach (var item in Main.item) if (item?.active == true && !drops.Contains(item)) item.TurnToAir();
             }
-            Tile OreTile() { var tile = new Tile { type = TileID.Cobalt }; tile.active(true); return tile; }
+            Tile OreTile(ushort type = TileID.Cobalt) { var tile = new Tile { type = type }; tile.active(true); return tile; }
         }
 
         private static CompanionTaskSnapshot Finish(PhysicalChat chat, Action step, int frames)
@@ -349,6 +442,7 @@ namespace NativeWorldTextProbe
             private object View => Call(host, "GetChat", Profile.OwnerId, Profile.Id);
             internal HashSet<Guid> TaskIds() => new HashSet<Guid>(((IDictionary)Get(host, "taskLedger")).Keys.Cast<Guid>());
             internal int NewTasks(HashSet<Guid> before) => TaskIds().Count(id => !before.Contains(id));
+            internal object TaskJob(Guid id) => ((IDictionary)Get(host, "taskLedger"))[id];
             internal CompanionTaskSnapshot TaskById(Guid id) => (CompanionTaskSnapshot)Call(host, "GetTask", Profile.OwnerId, Profile.Id, id);
             internal CompanionTaskSnapshot Task => (CompanionTaskSnapshot)Call(host, "GetTask", Profile.OwnerId, Profile.Id, null);
             private IReadOnlyList<LlmHistoryEntry> Entries => (IReadOnlyList<LlmHistoryEntry>)Get(View, "Entries");

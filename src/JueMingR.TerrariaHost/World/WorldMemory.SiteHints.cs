@@ -35,6 +35,7 @@ namespace JueMingR.TerrariaHost.World
             var session = live;
             long maxDistance = radius == 0 ? Int64.MaxValue : (long)radius * radius;
             int material = ore >= 0 ? ore : LiquidBase + liquid;
+            bool anyOre = ore == TileID.Count;
             bool needsMaterial = liquid >= 0 || ore >= 0;
             var seeds = new List<SiteSeed>();
             foreach (var page in session.Pages.Values)
@@ -42,11 +43,29 @@ namespace JueMingR.TerrariaHost.World
                 var bounds = Bounds(session, page.Id);
                 if (DistanceSquared(NearestInside(origin, bounds), origin) > maxDistance) continue;
                 bool biomeHint = IndexSuggestsBiome(page, biome);
-                if (needsMaterial ? !page.Counts.ContainsKey(material) : !biomeHint) continue;
                 Point sample = bounds.Center;
-                Point water = default;
-                bool hasSample = needsMaterial && page.Samples.TryGetValue(material, out water);
-                if (hasSample) sample = water;
+                bool hasSample = false;
+                if (anyOre)
+                {
+                    long nearest = maxDistance;
+                    foreach (var entry in page.Samples)
+                    {
+                        if (entry.Key < 0 || entry.Key >= TileID.Count || !TileID.Sets.Ore[entry.Key]) continue;
+                        long distance = DistanceSquared(entry.Value, origin);
+                        if (distance > nearest || hasSample && distance == nearest &&
+                            (entry.Value.Y > sample.Y || entry.Value.Y == sample.Y && entry.Value.X >= sample.X)) continue;
+                        sample = entry.Value;
+                        nearest = distance;
+                        hasSample = true;
+                    }
+                    if (!hasSample && !page.Counts.Keys.Any(key => key >= 0 && key < TileID.Count && TileID.Sets.Ore[key])) continue;
+                }
+                else if (needsMaterial)
+                {
+                    if (!page.Counts.ContainsKey(material)) continue;
+                    if (page.Samples.TryGetValue(material, out var observed)) { sample = observed; hasSample = true; }
+                }
+                else if (!biomeHint) continue;
                 // A chunk center is a navigation clue only. Old or unreceived
                 // terrain can't donate an active liquid or biome predicate.
                 if (DistanceSquared(sample, origin) > maxDistance) { sample = NearestInside(origin, bounds); hasSample = false; }

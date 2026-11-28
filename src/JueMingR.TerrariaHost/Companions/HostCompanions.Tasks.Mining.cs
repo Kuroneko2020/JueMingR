@@ -42,9 +42,16 @@ namespace JueMingR.TerrariaHost.Companions
             if (!(execution.State is TaskMineArea work))
             {
                 var bound=execution.Anchor;
-                if (bound.WorkPoint.HasValue && bound.WorkOreType>=0 &&
-                    SharedWorldMemory?.SavedOreTargetCurrent(bound.WorkReference,bound.WorkPoint.Value,tileType)!=true)
-                    return TaskOutcome("failed","发话时确认的已保存矿点已变化，请重新确认。");
+                if (bound.WorkPoint is Point pointAtSend && bound.WorkOreType >= 0)
+                {
+                    // A live survey pins the exact native tile independently
+                    // of the document queue. It cannot substitute another tile.
+                    bool current = bound.WorkReference == null ?
+                        tileType == bound.WorkOreType && SiteOreAt(pointAtSend) == tileType :
+                        SharedWorldMemory?.SavedOreTargetCurrent(bound.WorkReference, pointAtSend, tileType) == true;
+                    if (!current) return TaskOutcome("failed", bound.WorkReference == null ? "发话时确认的矿点已变化，这次没有开挖。" :
+                        "发话时确认的已保存矿点已变化，请重新确认。");
+                }
                 execution.State=work=new TaskMineArea();
                 if (execution.Text("destination")=="companion")
                 {

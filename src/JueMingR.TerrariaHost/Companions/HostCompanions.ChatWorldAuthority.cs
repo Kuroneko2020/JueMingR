@@ -35,10 +35,10 @@ namespace JueMingR.TerrariaHost.Companions
             authority.PreparePlacementName();
             switch(location)
             {
-                case "这里": case "这儿": case "我脚边": case "我脚下": case "我身边": case "我附近": case "我刚才那里":
+                case "这里": case "这儿": case "我脚边": case "我脚下": case "我身边": case "我旁边": case "我附近": case "我刚才那里":
                     authority.WorldSite=new ChatWorldSite { Destination="here",Point=anchor.Feet.ToTileCoordinates() };
                     return;
-                case "你脚边": case "你脚下": case "你身边": case "你附近": case "队友脚边": case "队友附近":
+                case "原地": case "你脚边": case "你脚下": case "你身边": case "你旁边": case "你附近": case "队友脚边": case "队友附近":
                     authority.WorldSite=new ChatWorldSite { Destination="companion" };
                     return;
                 case "指定位置": case "指定的地点": case "选中的标记": case "选中的位置": case "地图选点": case "定位的标记":
@@ -50,6 +50,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool genericOre=title=="矿点" || title=="矿脉" || title=="矿区" || title=="那个矿点" || title=="那处矿点";
             var matches=(TaskMarkers() ?? Array.Empty<MarkerRecord>()).Where(marker=>
                 String.Equals(marker.Name,location,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (matches.Length == 0 && authority.RefersSurveyedOre && ChatAuthority.IsSurveyOreObject(location)) return;
             var ores=SharedWorldMemory?.CaptureSavedOreTargets(genericOre?null:title);
             if (matches.Length==1 && (ores?.Count ?? 0)==0 && location==title && !genericOre)
                 authority.WorldSite=MarkerWorkSite("marker",matches[0]);
@@ -65,25 +66,36 @@ namespace JueMingR.TerrariaHost.Companions
         private static string StepText(IReadOnlyDictionary<string,object> args,string key) =>
             args.TryGetValue(key,out var field)?field as string:null;
 
+        private Guid CaptureSurveyedOreAuthority(ChatAuthority authority, ChatGoal goal, ChatBoundary boundary)
+        {
+            if (authority.WorldSite != null || authority.NamesLocalMiningPlace || goal?.Action != "survey" || !goal.Boundary.Equals(boundary) ||
+                !taskLedger.TryGetValue(goal.TaskId, out var prior) || prior.SurveyOre < 0 ||
+                !authority.RefersSurveyedOre && !authority.NamesSurveyOre(prior.SurveyOre)) return Guid.Empty;
+            authority.SurveyOreType = prior.SurveyOre;
+            return prior.Id;
+        }
+
+        private const string SurveyOreUnavailable = "刚才核实的那个矿点已变化、过期或无法确认。这次没有开挖，请先重新查看该处。";
+
         private bool AuthorizeChatWorldSite(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,ChatAuthority.Cost cost,ref FishingAnchor anchor)
         {
             var site=run.Authority.WorldSite;
             if (site==null)
             {
-                var mining = steps.FirstOrDefault(step => step.Operation == "mine_area");
-                if (mining != null && run.SurveyTaskAtSend != Guid.Empty && taskLedger.TryGetValue(run.SurveyTaskAtSend, out var survey) &&
-                    survey.SurveyOre >= 0 && survey.SurveyPoint is Point surveyed && survey.State == "succeeded" &&
-                    Main.GameUpdateCount - survey.SurveyObservedAt <= 7200 &&
-                    taskLatest.TryGetValue((run.Boundary.Owner, run.Boundary.Profile), out Guid latest) && latest == survey.Id)
+                if (steps.Any(step => step.Operation == "mine_area") &&
+                    (run.SurveyTaskAtSend != Guid.Empty || run.Authority.RefersSurveyedOre))
                 {
-                    if (mining.Each.Count != 0 || StepText(mining.Arguments,"destination") != "companion" ||
-                        !mining.Arguments.TryGetValue("tile_type", out var requested) || !Equals(requested, survey.SurveyOre) ||
-                        !WorldTileKnowledge.CellKnown(surveyed.X, surveyed.Y) || Main.tile[surveyed.X, surveyed.Y]?.active() != true ||
-                        Main.tile[surveyed.X, surveyed.Y].type != survey.SurveyOre)
-                    { cost.Denial = "刚确认的矿点已变化，或与本条要挖的矿不同。"; return false; }
+                    if (run.SurveyEpochAtSend != (SharedWorldMemory?.Epoch ?? 0) ||
+                        !taskLedger.TryGetValue(run.SurveyTaskAtSend, out var survey) || !(survey.SurveyPoint is Point surveyed) ||
+                        survey.State != "succeeded" || Main.GameUpdateCount - survey.SurveyObservedAt > 7200 ||
+                        !taskLatest.TryGetValue((run.Boundary.Owner, run.Boundary.Profile), out Guid latest) || latest != survey.Id ||
+                        SiteOreAt(surveyed) != survey.SurveyOre || steps.Any(step => step.Operation == "mine_area" &&
+                            (step.Each.Count != 0 || StepText(step.Arguments, "destination") != "companion" ||
+                             !step.Arguments.TryGetValue("tile_type", out var requested) || !Equals(requested, survey.SurveyOre))))
+                    { cost.Denial = SurveyOreUnavailable; return false; }
                     // A fresh live survey can pin the local mining center even
                     // while its shared document is still being saved.
-                    anchor = new FishingAnchor(anchor, survey.SurveyPlace, surveyed);
+                    anchor = new FishingAnchor(anchor, null, surveyed, survey.SurveyOre);
                 }
                 if (!steps.Any(step=>step.Operation=="mine_area" && (step.Each.Count!=0 ||
                     StepText(step.Arguments,"destination")!="here" && StepText(step.Arguments,"destination")!="companion"))) return true;
