@@ -83,7 +83,7 @@ namespace NativeWorldTextProbe
             void Plan(string text,Action afterSend,params IReadOnlyDictionary<string,object>[] nodes) => Send(text,"submit_task",
                 new Dictionary<string,object>{["title"]=text,["steps"]=Array.AsReadOnly<object>(nodes)},afterSend);
             void GroundGoal(string text,string evidence,string subject,string action,string cue,string biome,string liquid,bool allowed,
-                string relative="companion",int? radius=null,string finishCue=null)
+                string relative="companion",int? radius=null,string finishCue=null,int? quantity=null)
             {
                 var taskBefore=View()?.TaskId;
                 var fields=new Dictionary<string,object>
@@ -94,6 +94,7 @@ namespace NativeWorldTextProbe
                 if(biome!=null) fields["biome"]=biome;
                 if(radius.HasValue) fields["radius"]=radius.Value;
                 if(finishCue!=null) { fields["finish"]="stay"; fields["finish_evidence"]=finishCue; }
+                if(quantity.HasValue) fields["quantity"]=quantity.Value;
                 Send(text,"interpret_goal",fields);
                 Require(toolReply?.IsError==!allowed && View()?.TaskId==taskBefore,
                     "semantic interpretation matches the fresh delegation without starting native work: "+text+" · "+toolReply?.Output);
@@ -152,6 +153,18 @@ namespace NativeWorldTextProbe
                 GroundGoal(arrange,arrange,"雪地","stay","整理一下","snow","water",false);
                 const string guide="请写一篇去雪地旅行的攻略";
                 GroundGoal(guide,guide,"雪地","arrive","去","snow","water",false);
+                const string deliveredGuide="请给我一份去雪地旅行的攻略";
+                GroundGoal(deliveredGuide,deliveredGuide,"雪地","arrive","去","snow","water",false);
+                const string technique="帮我想个去雪地的方法";
+                GroundGoal(technique,technique,"雪地","arrive","去","snow","water",false);
+                const string expression="给我一个在微光旁等人的说法";
+                GroundGoal(expression,expression,"微光","stay","等人",null,"shimmer",false);
+                const string impliedNarrative="劳驾模拟一下你在雪地等我";
+                GroundGoal(impliedNarrative,impliedNarrative,"雪地","stay","等我","snow","water",false);
+                const string waitingHere="在雪地的水池边等我";
+                GroundGoal(waitingHere,waitingHere,"雪地","stay","等我","snow","water",true);
+                const string sentenceAboutWaiting="在雪地等我的那段话";
+                GroundGoal(sentenceAboutWaiting,sentenceAboutWaiting,"雪地","stay","等我","snow","water",false);
                 const string translation="请把去雪地等我的句子翻译成英文";
                 GroundGoal(translation,translation,"雪地","stay","等我","snow","water",false);
                 const string punctuatedTranslation="请把去雪地，等我的句子翻译成英文";
@@ -163,12 +176,18 @@ namespace NativeWorldTextProbe
                 const string actualAction="然后你去微光等我";
                 GroundGoal("请写一篇关于离我半径50格内的雪地的攻略，"+actualAction,actualAction,"微光","stay","等我",null,"shimmer",true);
                 GroundGoal(splitVerbTranslation+actualAction,actualAction,"微光","stay","等我",null,"shimmer",true);
+                GroundGoal(deliveredGuide+"，"+actualAction,actualAction,"微光","stay","等我",null,"shimmer",true);
                 const string travel="麻烦去雪地，然后整理一下我的物品";
                 GroundGoal(travel,travel,"雪地","arrive","去","snow","water",false,finishCue:"整理一下");
+                const string textAfterArrival="劳驾走到雪地，然后给我一份等我时读的攻略";
+                GroundGoal(textAfterArrival,textAfterArrival,"雪地","arrive","走到","snow","water",false,finishCue:"等我");
+                GroundGoal(textAfterArrival,textAfterArrival,"雪地","arrive","走到","snow","water",true);
                 const string waitThenTravel="先等我，然后去雪地";
                 GroundGoal(waitThenTravel,waitThenTravel,"雪地","arrive","去","snow","water",false,finishCue:"等我");
                 const string travelThenWait="劳驾走到雪地去，然后留在那里";
                 GroundGoal(travelThenWait,travelThenWait,"雪地","arrive","走到","snow","water",true,finishCue:"留在那里");
+                const string fishThenWait="去沙漠水池钓两条鱼然后等我";
+                GroundGoal(fishThenWait,fishThenWait,"沙漠水池","fish","钓两条鱼","desert","water",true,finishCue:"等我",quantity:2);
                 const string radiusOrder="去离我半径50格内的雪地水池钓鱼";
                 GroundGoal(radiusOrder,radiusOrder,"雪地水池","fish","钓鱼","snow","water",false,"here");
                 GroundGoal(radiusOrder,radiusOrder,"雪地水池","fish","钓鱼","snow","water",false,"here",8400);
@@ -191,6 +210,7 @@ namespace NativeWorldTextProbe
                 Require(toolReply?.IsError==true && toolReply.Output.Contains("搜索距离") && View()?.TaskId==beforeLegacy,
                     "mixing a delivery into a legacy fishing plan cannot erase the search radius");
                 Console.WriteLine("PASS semantic goal authority: actual movement and standby cues, ordered finish, literal range, narration and read-only guards.");
+                Console.WriteLine("PASS principal action: text delivery, nominal text and embedded finishing cues stay read-only, genuine locative and serial instructions still authorize.");
                 Call(host,"RestartChatContext",profile.OwnerId,profile.Id);
                 Main.tile=(Tile[,])previousTiles.Clone();
                 for(int x=46;x<=114;x++) for(int y=45;y<=59;y++)

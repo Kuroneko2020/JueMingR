@@ -36,10 +36,11 @@ namespace JueMingR.TerrariaHost.Companions
                 @"^(?:请问|想知道|我想知道|去查|去看一下|查|看看|看一下|告诉我|说明|介绍|如果|假如|假设|例如|比如|只是|先别|别|不要|不许|无需|不必|不用|能否|能不能|可以吗|是否|怎么|怎样|如何|要不要|会不会|为什么|什么|how\b|what\b|why\b|if\b|suppose\b|tell me\b|show me\b|check\b|do not\b|don't\b|can\b|could\b|would\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private const string TextChangeVerb = @"(?:翻译|译[成为]|改写|重写|润色|复述|转述|解释|总结|引用)";
-            private const string TextMaterial = @"(?:攻略|指南|文章|文案|原话|引文|句子|语句|译文|文字|台词|(?:这|那)(?:段话|句话|段|句))";
+            private const string TextMaterial = @"(?:攻略|指南|文章|文案|原话|引文|句子|语句|译文|文字|台词|说法|措辞|方法|(?:这|那)(?:段话|句话|段|句))";
             private static readonly Regex TextRequest = new Regex(
                 @"^(?:(?:劳驾|替我|给我)\s*)*(?:写|撰写|起草|拟写|描述|" + TextChangeVerb +
                 @"|整理[^，,。！？?!；;\r\n]*?" + TextMaterial +
+                @"|(?:给我|发我|发来|提供|分享|推荐|想(?:个|一个)|列出)[^，,。！？?!；;\r\n]*?" + TextMaterial + @"\s*[吧呀呢]?[。.!！]?$" +
                 @"|(?:把|将)[^。！？?!；;\r\n]*?" + TextChangeVerb +
                 @"|(?:write|draft|translate|rewrite|paraphrase|summari[sz]e|describe|explain|quote)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -48,6 +49,8 @@ namespace JueMingR.TerrariaHost.Companions
                 @"(?:[^，,。！？?!；;\r\n]|[，,](?!\s*(?:请|你|先|再|然后|" + TextChangeVerb + @")))*?" +
                 "(?:" + TextMaterial + @"\s*[，,]\s*)?" + TextChangeVerb,
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex TextNominalEnding = new Regex(@"的\s*" + TextMaterial + @"\s*[吧呀呢]?[。！!？?]?$",
+                RegexOptions.CultureInvariant);
             private static readonly Regex ClauseText = new Regex(@"[^，,、。！？?!；;\r\n]+[。！？?!；;]?", RegexOptions.CultureInvariant);
             private static readonly Regex Prefix = new Regex(
                 @"^(?:(?:那你|那么你|那就|请|麻烦|拜托|帮我|让队友|你先|你|先|然后|再次|再|就|现在|直接|实际|可以|please\b|then\b|go and\b)\s*)+",
@@ -86,6 +89,22 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex FishingEquipmentName = new Regex(@"^(?:(?:钓鱼?|鱼)?竿|浮漂|鱼饵|(?:fishing )?rod|bobber|bait)$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex LocalCourtesy = new Regex(
+                @"^(?:(?:劳驾|替我|给我|(?:kindly|you should|you must|you need to)\b)\s*)+",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex SiteLead = new Regex(
+                @"^(?:就在|在|去(?:找)?|到|前往|走到|赶到|于)\s*(?:(?:离|距)\s*(?:我|你)\s*)?" +
+                @"(?:(?:最|更)?近(?:些|一点|一些)?的?|附近的?|(?:周围|半径|最多|至多|不超过)?\s*" + LocalRadiusNumber +
+                @"\s*(?:图格|格)\s*(?:以内|之内|内)?的?)?\s*(?:(?:这|那)(?:个|处|片))?\s*$", RegexOptions.CultureInvariant);
+            private static readonly Regex SiteLink = new Regex(
+                @"^(?:\s|的?(?:水池边|水面旁|水边|岸边|边上|旁边|附近|一带|周围|那里|那儿|里面|边|旁|里)|到达后|之后|然后|就|再|先|去)*$",
+                RegexOptions.CultureInvariant);
+            private static readonly Regex FishingPrincipal = new Regex(
+                @"^(?:钓(?!竿|位|点|场|具)|垂钓|(?:fish|cast)\b|(?:把|将)\s*(?:(?:这|那)[根支]|你(?:自己)?的|手里(?:的)?)?\s*(?:鱼|钓鱼?)?竿\s*(?:支|架|甩|抛|放)|(?:支|架|甩|抛|下)(?:鱼|钓鱼?)?竿)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FishingFinishLink = new Regex(
+                @"^\s*(?:钓?(?:[0-9一二两三四五六七八九十百零]+\s*[条尾])?鱼)?\s*(?:完成后|收竿后|之后|然后|后|再)\s*$",
+                RegexOptions.CultureInvariant);
             private static readonly Regex ObserveOrWaitOnly = new Regex(
                 @"^(?:只|就|先)?(?:看|观察|核对|等|待命|待着|留在|站着|停在|(?:look|check|observe|watch|wait|stay|remain|stand by)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -135,7 +154,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // Keep object-first instructions to rewrite or translate out
                 // of the legacy clause reader even if the object has a comma.
                 gameRequestText = ClauseText.Replace(TextObjectFrame.Replace(raw, ""), clause =>
-                    TextRequest.IsMatch(Prefix.Replace(clause.Value.Trim(), "")) ? "" : clause.Value);
+                    IsTextClause(Prefix.Replace(clause.Value.Trim(), "")) ? "" : clause.Value);
                 var statements = Sentence.Matches(gameRequestText).Cast<Match>().Select(match => match.Value.Trim())
                     .Where(line => !line.EndsWith("?", StringComparison.Ordinal) && !line.EndsWith("？", StringComparison.Ordinal) &&
                         !line.EndsWith("吗", StringComparison.Ordinal) && !line.EndsWith("吗。", StringComparison.Ordinal) &&
@@ -162,10 +181,9 @@ namespace JueMingR.TerrariaHost.Companions
                 string clause = LocalCueClause(cueStart);
                 string directive = Prefix.Replace(clause, "");
                 bool delegated = Delegation.IsMatch(clause) || BareLocalDirective.IsMatch(directive);
-                if (ReadOnly.IsMatch(directive) || TextRequest.IsMatch(directive) || (revision ?
-                    !RevisionEffect.IsMatch(directive) && !(finish != null && delegated && NamesWaiting(cue)) : !delegated)) return false;
-                if (!revision && (action == "arrive" && !TravelEffect.IsMatch(Prefix.Replace(cue, "")) ||
-                    action == "stay" && !NamesWaiting(cue))) return false;
+                if (ReadOnly.IsMatch(directive) || IsTextClause(directive) || revision &&
+                    !RevisionEffect.IsMatch(directive) && !(finish != null && delegated && NamesWaiting(cue))) return false;
+                if (!revision && !GroundPrincipalEffect(cueStart, cue, subject, action)) return false;
                 // Fishing can spend bait. Addressing the companion to only
                 // observe or wait cannot authorize that additional action.
                 if (action == "fish" && !GroundFishingAction(directive, cue, revision)) return false;
@@ -174,10 +192,49 @@ namespace JueMingR.TerrariaHost.Companions
                     int finishStart = statement + evidence.IndexOf(finish, StringComparison.Ordinal);
                     if (!NamesWaiting(finish) || !ContainsSeparateSpans(evidence, finish, revision ? null : subject) ||
                         !revision && finishStart < cueStart + cue.Length || IsQuoted(finishStart) ||
-                        IsTextObject(finishStart) || TextRequest.IsMatch(Prefix.Replace(LocalCueClause(finishStart), ""))) return false;
+                        IsTextObject(finishStart) || IsTextClause(Prefix.Replace(LocalCueClause(finishStart), ""))) return false;
+                    if (!GroundPrincipalEffect(finishStart, finish, subject, "stay") &&
+                        !(revision && RevisionLeadsIntoWait(finishStart)) &&
+                        !(action == "fish" && !revision && FishingLeadsIntoWait(cueStart + cue.Length, finishStart))) return false;
                 }
                 return true;
             }
+
+            // Courtesy proves the request is addressed to the companion. The
+            // action itself must lead its clause or follow a grounded place,
+            // rather than being a verb buried in something the player wants.
+            private bool GroundPrincipalEffect(int position, string cue, string subject, string action)
+            {
+                string effect = RemoveLocalCourtesy(cue);
+                var principal = action == "arrive" ? TravelEffect : action == "stay" ? WaitEffect : FishingPrincipal;
+                if (!principal.IsMatch(effect)) return false;
+                string lead = RemoveLocalCourtesy(LocalClauseLead(position));
+                if (lead.Length == 0) return true;
+                if (String.IsNullOrWhiteSpace(subject)) return false;
+                int site = lead.IndexOf(subject, StringComparison.Ordinal);
+                return site > 0 && SiteLead.IsMatch(lead.Substring(0, site)) && SiteLink.IsMatch(lead.Substring(site + subject.Length));
+            }
+
+            private bool RevisionLeadsIntoWait(int position)
+            {
+                string lead = RemoveLocalCourtesy(LocalClauseLead(position));
+                var revision = RevisionEffect.Match(lead);
+                return revision.Success && (revision.Length == lead.Length || lead.Substring(revision.Length).Trim() == "原地");
+            }
+
+            private bool FishingLeadsIntoWait(int start, int end) => end >= start &&
+                FishingFinishLink.IsMatch(raw.Substring(start, end - start));
+
+            private string LocalClauseLead(int position)
+            {
+                int start = raw.LastIndexOfAny(LocalClauseStops, position) + 1;
+                return raw.Substring(start, position - start);
+            }
+
+            private static string RemoveLocalCourtesy(string value) =>
+                Prefix.Replace(LocalCourtesy.Replace(Prefix.Replace(value.Trim(), ""), ""), "");
+
+            private static bool IsTextClause(string directive) => TextRequest.IsMatch(directive) || TextNominalEnding.IsMatch(directive);
 
             private static bool GroundFishingAction(string directive, string cue, bool revision)
             {
@@ -218,7 +275,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             internal int? LocalSearchRadius => LocalRadiusPhrase.Matches(raw).Cast<Match>()
                 .Where(match => !IsQuoted(match.Index) && !IsTextObject(match.Index) &&
-                    !TextRequest.IsMatch(Prefix.Replace(LocalCueClause(match.Index), "")))
+                    !IsTextClause(Prefix.Replace(LocalCueClause(match.Index), "")))
                 .Select(match => (int?)CoinNumber(match.Groups["count"].Value)).Min();
 
             internal static bool NamesWaiting(string evidence) => !String.IsNullOrWhiteSpace(evidence) &&
