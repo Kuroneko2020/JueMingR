@@ -29,6 +29,9 @@ namespace JueMingR.ArchitectureTests
             Run(failures, "bad completion, cancellation and redaction", FailuresAndRedaction);
             Run(failures, "three exact wire meters and one usage record per exchange", UsageProtocolWire);
             Run(failures, "same-message budget recovery and preserved tool receipt", SameTurnRecovery);
+            Run(failures, "official model window, legacy settings and reserved output", AutomaticModelWindow);
+            Run(failures, "progress-aware automatic model turns and manual limits", ProgressAwareTurns);
+            Run(failures, "DSML stream, closing reply, public archive and structured call isolation", ToolMarkupInText);
             Run(failures, "atomic persistent usage and latest connection identity", UsageArchive);
             Run(failures, "DPAPI, prepared replacement, references and public history", PersistentConfiguration);
             Run(failures, "save and use commits exactly the requested scope", SaveAndUse);
@@ -572,7 +575,7 @@ namespace JueMingR.ArchitectureTests
                         "deletion preserves explicit unconfigured binding");
                 }
                 string file = Path.Combine(data, "connections.json");
-                string future = File.ReadAllText(file).Replace("\"version\":1", "\"version\":3");
+                string future = File.ReadAllText(file).Replace("\"version\":2", "\"version\":3");
                 File.WriteAllText(file, future);
                 using (var store = new LlmFileStore(root))
                     await Failure(() => store.LoadAsync(), LlmFailure.Storage).ConfigureAwait(false);

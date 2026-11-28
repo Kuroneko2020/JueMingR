@@ -85,11 +85,14 @@ namespace JueMingR.Platform.Llm
     public sealed class LlmChatProgress
     {
         public LlmChatProgress(long estimatedInput, int inputLimit, int modelTurns, int modelTurnLimit,
-            int toolCalls, int toolCallLimit, int compactions)
+            int toolCalls, int toolCallLimit, int compactions, long? lastInputTokens = null, int? contextWindowTokens = null,
+            bool suppressedToolMarkup = false)
         {
             EstimatedInput = estimatedInput; InputLimit = inputLimit;
             ModelTurns = modelTurns; ModelTurnLimit = modelTurnLimit;
             ToolCalls = toolCalls; ToolCallLimit = toolCallLimit; Compactions = compactions;
+            LastInputTokens = lastInputTokens; ContextWindowTokens = contextWindowTokens;
+            SuppressedToolMarkup = suppressedToolMarkup;
         }
         public long EstimatedInput { get; }
         public int InputLimit { get; }
@@ -98,6 +101,9 @@ namespace JueMingR.Platform.Llm
         public int ToolCalls { get; }
         public int ToolCallLimit { get; }
         public int Compactions { get; }
+        public long? LastInputTokens { get; }
+        public int? ContextWindowTokens { get; }
+        public bool SuppressedToolMarkup { get; }
     }
 
     public sealed class LlmChatArchive

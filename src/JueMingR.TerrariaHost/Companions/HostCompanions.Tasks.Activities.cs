@@ -23,6 +23,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionTaskOutcome FishTask(TaskExecution execution)
         {
+            if (IsSiteDestination(execution)) return TaskInvestigateSite(execution);
             var actor = execution.Actor;
             if (!(execution.State is TaskFish work))
             {
@@ -116,17 +117,8 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskOutcome("succeeded",blocker + "，已按委托结束钓鱼，实际渔获 " + work.Caught + " 件。",
                     work.Caught,work.Caught.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
-            if (work.Overflow != null)
-            {
-                if (unchecked((int)(Main.GameUpdateCount-work.NextCapacityCheck)) >= 0)
-                {
-                    work.NextCapacityCheck = Main.GameUpdateCount+30;
-                    for(int i=0;i<CompanionBehavior.MainInventorySlots;i++)
-                        if (actor.Body.CanItemSlotAcceptPickup(actor.Body.inventory[i],work.Overflow)) { work.Overflow=null; break; }
-                }
-                if (work.Overflow != null)
-                    return TaskOutcome("waiting","已钓到目标鱼，但主背包暂时放不下。清出空间后继续。",work.Caught);
-            }
+            if (TaskFishCapacityBlocked(actor, work))
+                return TaskOutcome("waiting","已钓到目标鱼，但主背包暂时放不下。清出空间后继续。",work.Caught);
             if (Main.GameUpdateCount - execution.StartedAt > 216000)
             {
                 EndFishingActivity(actor);
@@ -139,13 +131,14 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void CancelFishingTask(TaskExecution execution)
         {
+            if (execution.State is SiteWork) { CancelSiteTask(execution); return; }
             if (execution.State is TaskFish work && work.Activity != null && ReferenceEquals(execution.Actor.Fishing, work.Activity))
                 EndFishingActivity(execution.Actor);
         }
 
         private static int TaskCatchBefore(Actor actor, int type)
         {
-            var work = actor.TaskWork?.Current?.State as TaskFish;
+            var work = CurrentTaskFish(actor);
             return work?.Activity != null && ReferenceEquals(work.Activity, actor.Fishing) &&
                 (work.Type == 0 || work.Type == type) ? CountTaskInventory(actor, type) : -1;
         }
@@ -153,7 +146,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void RecordTaskCatch(Actor actor,int type,int prior,Item overflow)
         {
             if (prior < 0) return;
-            var work = actor.TaskWork?.Current?.State as TaskFish;
+            var work = CurrentTaskFish(actor);
             if (work?.Activity == null || !ReferenceEquals(work.Activity, actor.Fishing) ||
                 work.Type != 0 && work.Type != type) return;
             work.Caught += Math.Max(0, CountTaskInventory(actor,type) - prior);
@@ -171,8 +164,25 @@ namespace JueMingR.TerrariaHost.Companions
             PublishChatTaskFact(ownerId,profileId,message);
         }
 
-        private static bool TaskFishingCapacityBlocked(Actor actor) => actor.TaskWork?.Current?.State is TaskFish work &&
+        private static TaskFish CurrentTaskFish(Actor actor) => actor.TaskWork?.Current?.State is SiteWork site ?
+            site.Fish : actor.TaskWork?.Current?.State as TaskFish;
+
+        private static bool TaskFishingCapacityBlocked(Actor actor) => CurrentTaskFish(actor) is TaskFish work &&
             ReferenceEquals(work.Activity,actor.Fishing) && work.Overflow != null;
+
+        private static bool TaskFishCapacityBlocked(Actor actor, TaskFish work)
+        {
+            if (work.Overflow == null) return false;
+            if (unchecked((int)(Main.GameUpdateCount - work.NextCapacityCheck)) < 0) return true;
+            work.NextCapacityCheck = Main.GameUpdateCount + 30;
+            for (int i = 0; i < CompanionBehavior.MainInventorySlots; i++)
+            {
+                if (!actor.Body.CanItemSlotAcceptPickup(actor.Body.inventory[i], work.Overflow)) continue;
+                work.Overflow = null;
+                return false;
+            }
+            return true;
+        }
 
         private CompanionTaskOutcome AttackTask(TaskExecution execution)
         {

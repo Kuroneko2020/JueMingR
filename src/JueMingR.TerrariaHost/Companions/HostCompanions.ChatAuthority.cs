@@ -15,12 +15,13 @@ namespace JueMingR.TerrariaHost.Companions
     {
         // Only the freshly sent player text grants authority. Model output,
         // tool descriptions, history, and observed object names never do.
-        // This recognizes a small number of direct command phrases. Ambiguous
-        // sentences and unrecognized wording leave game tools read-only.
+        // Costly and destructive operations still require the existing exact
+        // checks. Benign travel and fishing have a separate, scoped goal path.
         private sealed class ChatAuthority
         {
             internal const string Denied = "本条消息没有明确委托这项游戏操作。此次请求未提交。";
             private readonly string[] clauses;
+            private readonly string raw;
             private readonly int budget;
             private readonly Cost committed = new Cost();
             internal sealed class Cost
@@ -42,6 +43,38 @@ namespace JueMingR.TerrariaHost.Companions
                 @"^(?:如果|假如|假设|要是|例如|比如|if\b|suppose\b|for example\b)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex Negative = new Regex(@"不要(?!超过)|不允许|不许|不准|不能|禁止|别动|别用|别拿|无需|不必|\bdo not\b|\bdon't\b|\bwithout\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex Advisory = new Regex(
+                @"(?:\b(?:explain|example|pretend|hypothetically|quote|what if)\b|说人话|看不懂|只是问|假设|例如|比如|为什么|什么|在哪|哪里|哪儿|如果|假如|要是|举例|别去|先别|别钓|别做|不去了|不需要|别执行)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex Narration = new Regex(
+                @"(?:^|[，,；;。])\s*(?:(?:我(?:自己|刚(?:刚|才)(?![在那的])|刚(?![刚才])|本来|以前|昨天|打算|计划|准备去|想去|会去|要去|去过|记得|(?:现在|正在)(?:去|走|钓))|(?:他|她|队友|朋友)(?:说|提到|打算|去了)|据说)|I\s+(?:went|was|will|intend to|plan to|am (?:going|planning))\b|(?:she|he|they)\s+(?:said|went|plans?)\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex QuotedClause = new Regex(@"“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|""[^""]*""|`[^`]*`", RegexOptions.CultureInvariant);
+            private static readonly Regex Delegation = new Regex(
+                @"^(?:(?:先|然后|再|那就|那么|现在|接着)\s*)*(?:请(?!问)|劳驾|麻烦|拜托|帮我|替我|让队友|你\s*(?:先|就|直接|只|得|要|负责|替我|帮我)|(?:please|kindly|you should|you must|you need to)\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex BareLocalDirective = new Regex(
+                @"^(?:去(?!了|过)|到(?!了|过|底)|前往|回(?!了|过|答)|走(?!了|过)|带路|钓|等|待命|留在|站着|(?:go|move|walk|return|come|fish|cast|wait|stay|stand by)\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FishingVerb = new Regex(@"钓(?!竿|位|点|场|具)|\b(?:fish(?:ing)?|cast)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FishingEquipment = new Regex(@"竿|浮漂|鱼饵|\b(?:rod|bobber|bait)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FishingEquipmentName = new Regex(@"^(?:(?:钓鱼?|鱼)?竿|浮漂|鱼饵|(?:fishing )?rod|bobber|bait)$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex ObserveOrWaitOnly = new Regex(
+                @"^(?:只|就|先)?(?:看|观察|核对|等|待命|待着|留在|站着|停在|(?:look|check|observe|watch|wait|stay|remain|stand by)\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex ObserveOrWaitCue = new Regex(
+                @"看看|看一下|观察|核对|等我|等候|待命|待着|留在|站着|歇一会|休息|\b(?:look|check|observe|watch|wait|stay|remain|stand by)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly char[] LocalClauseStops = { '，', ',', '、', '。', '！', '!', '？', '?', '；', ';', '\r', '\n' };
+            private static readonly Regex StandDown = new Regex(
+                @"^\s*(?:(?:请|你|先)\s*)*(?:别去|别动|别钓|不要去|不要动|不要钓|do not go|don't go|don't move|don't fish)[。.!！\s]*$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex Social = new Regex(
+                @"^(?:\s|[。！!,.，])*?(?:你好(?:呀|啊|哦)?|早上好|晚上好|嗨|哈喽|您好|谢了|谢谢|hi|hello|hey|thanks)(?:\s|[。！!,.，])*$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex BudgetPhrase = new Regex(
                 @"(?:预算(?:是|为)?|花费上限|最多|不超过|at most\b|up to\b|budget(?: of)?\b)\s*[:：]?\s*((?:[0-9一二两三四五六七八九十百零]+\s*(?:个)?(?:铂金币|金币|银币|铜币|铂金|金|银|铜|platinum|gold|silver|copper)(?:\s+coins?)?\s*)+)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -61,12 +94,15 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant);
             private static readonly Regex RadiusPhrase = new Regex(@"(?:半径|周围|附近)\s*(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:图格|格)",RegexOptions.CultureInvariant);
             private static readonly Regex WorkCount = new Regex(@"(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:块|格|面|棵|根|件)",RegexOptions.CultureInvariant);
+            private static readonly Regex CatchCount = new Regex(@"(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:条鱼?|(?:pieces of )?fish\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex SpatialWork = new Regex(
                 @"^(?:前往|去|到|在)\s*(?<site>.+?)\s*(?:帮我|给我)?\s*(?<verb>开采|采矿|挖|安放|放|摆|铺|拆墙|敲墙|砍|锤|涂|布线|倒水|舀)(?<object>.*)$",
                 RegexOptions.CultureInvariant);
 
             internal ChatAuthority(string raw)
             {
+                this.raw = raw;
                 var statements = Sentence.Matches(raw).Cast<Match>().Select(match => match.Value.Trim())
                     .Where(line => !line.EndsWith("?", StringComparison.Ordinal) && !line.EndsWith("？", StringComparison.Ordinal) &&
                         !line.EndsWith("吗", StringComparison.Ordinal) && !line.EndsWith("吗。", StringComparison.Ordinal) &&
@@ -76,6 +112,79 @@ namespace JueMingR.TerrariaHost.Companions
                 clauses = asserted.Select(line => Prefix.Replace(line, ""))
                     .Where(line => !ReadOnly.IsMatch(line) && !Question.IsMatch(line) && !Negative.IsMatch(line)).ToArray();
                 budget = ReadBudget(asserted);
+            }
+
+            // Matching two snippets does not establish who was asked to act.
+            // Check the cue's actual clause for a request or direct imperative;
+            // the model may map its meaning to a bounded action after that.
+            internal bool GroundLocalGoal(string evidence, string subject, string cue, string action, string finish, bool revision)
+            {
+                cue = cue?.Trim().TrimEnd(LocalClauseStops);
+                if (String.IsNullOrWhiteSpace(evidence) || String.IsNullOrWhiteSpace(cue) || cue.IndexOfAny(LocalClauseStops) >= 0 || !CanInterpretLocalAction ||
+                    ReadOnly.IsMatch(Prefix.Replace(evidence.Trim(), "")) ||
+                    !ContainsSeparateSpans(evidence, cue, revision ? null : subject)) return false;
+                int statement = raw.IndexOf(evidence, StringComparison.Ordinal);
+                int cueStart = statement + evidence.IndexOf(cue, StringComparison.Ordinal);
+                if (statement < 0 || IsQuoted(cueStart)) return false;
+                string clause = LocalCueClause(cueStart);
+                string directive = Prefix.Replace(clause, "");
+                if (ReadOnly.IsMatch(directive) || !revision && !Delegation.IsMatch(clause) && !BareLocalDirective.IsMatch(directive)) return false;
+                // Fishing can spend bait. Addressing the companion to only
+                // observe or wait cannot authorize that additional action.
+                if (action == "fish" && !GroundFishingAction(directive, cue, revision)) return false;
+                if (finish != null && (!ContainsSeparateSpans(evidence, finish, revision ? null : subject) ||
+                    IsQuoted(statement + evidence.IndexOf(finish, StringComparison.Ordinal)))) return false;
+                return true;
+            }
+
+            private static bool GroundFishingAction(string directive, string cue, bool revision)
+            {
+                if (ObserveOrWaitOnly.IsMatch(directive) || ObserveOrWaitOnly.IsMatch(cue)) return false;
+                if (FishingVerb.IsMatch(cue)) return true;
+                if (ObserveOrWaitCue.IsMatch(directive)) return false;
+                return revision || FishingEquipment.IsMatch(cue) && !FishingEquipmentName.IsMatch(cue);
+            }
+
+            private string LocalCueClause(int cueStart)
+            {
+                int start = raw.LastIndexOfAny(LocalClauseStops, cueStart) + 1;
+                int end = raw.IndexOfAny(LocalClauseStops, cueStart);
+                return raw.Substring(start, (end < 0 ? raw.Length : end) - start).Trim();
+            }
+
+            private bool IsQuoted(int position) => QuotedClause.Matches(raw).Cast<Match>()
+                .Any(quote => position >= quote.Index && position < quote.Index + quote.Length);
+
+            internal bool ContainsRaw(string text) => !String.IsNullOrWhiteSpace(text) && raw.IndexOf(text, StringComparison.Ordinal) >= 0;
+            internal string RawText => raw;
+
+            internal bool IsSocial => Social.IsMatch(raw);
+
+            private bool CanInterpretLocalAction => clauses.Length != 0 && !Advisory.IsMatch(raw) && !Narration.IsMatch(raw) && !IsSocial &&
+                raw.IndexOf('?') < 0 && raw.IndexOf('？') < 0 && !Question.IsMatch(raw) && !Negative.IsMatch(raw);
+
+            internal bool WriteMemory => CanInterpretLocalAction && Starts("记", "保存", "补记", "标记", "记录", "更新", "save", "remember", "record", "update");
+
+            internal bool FishingQuantity(int requested)
+            {
+                var counts = CatchCount.Matches(raw).Cast<Match>().Select(match => CoinNumber(match.Groups["count"].Value)).Distinct().ToArray();
+                return counts.Length == 0 ? requested == 0 : counts.Length == 1 && requested > 0 && requested == counts[0];
+            }
+
+            internal bool ChangesSearchRadius(int radius) => radius > 0 && RequestedNumber(RadiusPhrase, -1) == radius;
+
+            internal static bool NamesWaiting(string evidence) => !String.IsNullOrWhiteSpace(evidence) &&
+                Regex.IsMatch(evidence, @"待命|待着|等|留|停在|\b(?:wait|stay|remain|hold position)\b",
+                    RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+            private static bool ContainsSeparateSpans(string evidence, string part, string subject)
+            {
+                if (String.IsNullOrWhiteSpace(part)) return false;
+                int cue = evidence.IndexOf(part, StringComparison.Ordinal);
+                if (cue < 0 || !part.Any(Char.IsLetterOrDigit)) return false;
+                if (subject == null) return true;
+                int target = evidence.IndexOf(subject, StringComparison.Ordinal);
+                return target >= 0 && (cue + part.Length <= target || target + subject.Length <= cue);
             }
 
             private bool Starts(params string[] words) => clauses.Any(clause => words.Any(word => StartsWith(clause, word)));
@@ -88,13 +197,14 @@ namespace JueMingR.TerrariaHost.Companions
                 clauses.Any(clause => words.Any(word => !String.IsNullOrEmpty(word) &&
                     clause.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0));
 
-            internal bool Stop => Starts("停", "取消", "结束", "收线", "stop", "cancel", "end");
+            internal bool Stop => Starts("停", "取消", "结束", "收线", "stop", "cancel", "end") || StandDown.IsMatch(raw);
             internal bool Pause(bool paused) => paused ? Starts("暂停", "先停一下", "pause") : Starts("恢复", "继续", "resume", "continue");
             private bool CoastAction(string action) => clauses.Any(clause => Coast.Match(clause).Groups["action"].Value == action);
             private bool Fish => Starts("钓", "fish", "cast", "去钓", "到这里钓") || CoastAction("钓") ||
                 Contains("改成钓鱼", "到了就钓", "到了钓", "在这里钓", "在这钓", "开始钓");
             private bool Move => Starts("去", "到", "回", "走", "跟", "带路", "go", "move", "walk", "return", "follow", "come") ||
                 Contains("停止后回来", "停下后回来", "完成后回来", "结束后回来", "回来跟我", "回来跟着我");
+            private bool Follow => Starts("跟我", "跟着我", "跟随我", "跟随主人", "跟上", "follow", "come with me") || ReturnsToOwner;
             private bool Wait => Starts("等", "待命", "留在", "站着", "wait", "stay", "stand by") || CoastAction("等") || CoastAction("待命") ||
                 Contains("在这里等", "在那里等", "位置等我", "到达后等", "到达后待命", "回来等我");
             private bool Attack => Starts("攻击", "打", "战斗", "守", "保卫", "attack", "fight", "guard", "defend");
@@ -111,7 +221,7 @@ namespace JueMingR.TerrariaHost.Companions
             private bool Transfer => Deliver || Starts("转移", "搬", "存", "取", "拿", "从", "transfer", "store", "take", "withdraw");
             private bool SpendNearby => Contains("附近箱", "旁边的箱", "附近储存", "nearby chest", "nearby storage");
             internal bool Recall => (Starts("召回", "传送到我", "回我身边", "recall") || Use) && Contains("虫洞", "wormhole");
-            internal bool FishActivity => Fish;
+            internal bool FishActivity => Fish && (!Move || Contains("这里", "这儿", "here"));
             internal bool ReferencesHeld => Contains("这件物品", "这件东西", "手里这件", "手上这件", "this item");
             internal bool NamesActorHand => Contains("你手里", "你手上", "你拿着", "you are holding");
             internal bool ReferencesLastShimmer => Contains("上次那个微光", "上次的微光", "之前那个微光", "last shimmer");
@@ -175,7 +285,9 @@ namespace JueMingR.TerrariaHost.Companions
                 (StartsWith(clause,"以后") || StartsWith(clause,"把") || StartsWith(clause,label) ||
                  verbs.Any(verb=>StartsWith(clause,verb))) &&
                 verbs.Any(verb=>clause.IndexOf(verb,StringComparison.Ordinal)>=0));
-            internal bool Mode(string movement, bool? attack) => (movement == null || movement == "follow" && Move ||
+            internal bool StandHere => Wait && !Move;
+
+            internal bool Mode(string movement, bool? attack) => (movement == null || movement == "follow" && Follow ||
                 movement == "stay" && Wait) && (!attack.HasValue ||
                 (attack.Value ? Attack : Stop || Starts("停火", "cease fire", "hold fire")));
 
@@ -270,7 +382,7 @@ namespace JueMingR.TerrariaHost.Companions
                 switch (operation)
                 {
                     case "move_to": return Move || Fish || Prepare;
-                    case "follow_owner": return Move;
+                    case "follow_owner": return Follow;
                     case "stand_by": return Wait;
                     case "fish_at": return Fish;
                     case "attack_npc": return Attack && !ClearArea;

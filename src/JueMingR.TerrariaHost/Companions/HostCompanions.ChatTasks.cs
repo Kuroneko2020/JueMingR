@@ -105,13 +105,17 @@ namespace JueMingR.TerrariaHost.Companions
                 case "stop_task":
                     if (!ChatFields(args, "task_id") || !ReadTaskGuid(args, out var taskId)) break;
                     if (command.Call.Name == "get_task")
-                        CompleteChatQuery(command, FormatTask(GetTask(run.Boundary.Owner, run.Boundary.Profile, taskId)));
+                    {
+                        var current = GetTask(run.Boundary.Owner, run.Boundary.Profile, taskId);
+                        CompleteChatQuery(command, FormatTask(current), FormatTaskPublic(current), show: false);
+                    }
                     else
                     {
                         if (!run.Authority.Stop) { RejectChatTool(command, ChatAuthority.Denied); return true; }
+                        CancelUnstartedGoal(run.Conversation, "玩家已停止这次委托，队友还没出发。");
                         var stopped = StopTask(run.Boundary.Owner, run.Boundary.Profile, taskId);
                         if (stopped != null && stopped.State != "rejected") run.Conversation.ControlEpoch++;
-                        CompleteChatQuery(command, FormatTask(stopped), error: stopped == null || stopped.State == "rejected");
+                        CompleteChatQuery(command, FormatTask(stopped), FormatTaskPublic(stopped), error: stopped == null || stopped.State == "rejected");
                     }
                     return true;
                 case "observe_game":
@@ -119,7 +123,8 @@ namespace JueMingR.TerrariaHost.Companions
                         String.IsNullOrWhiteSpace(observedId) || !ReadTaskArguments(args, out var observedArgs)) break;
                     var outcome = TryGetTaskObservation(identity, observedId, observedArgs, run.Anchor);
                     CompleteChatQuery(command, outcome.State + " · " + outcome.Detail +
-                        (String.IsNullOrEmpty(outcome.Value) ? "" : " · 引用 " + outcome.Value));
+                        (String.IsNullOrEmpty(outcome.Value) ? "" : " · 引用 " + outcome.Value), PlayerChatFact(outcome.Detail),
+                        error: outcome.State == "rejected" || outcome.State == "failed");
                     return true;
                 case "execute_operation":
                     if (!ChatFields(args, "title", "operation", "arguments") ||
@@ -139,7 +144,10 @@ namespace JueMingR.TerrariaHost.Companions
                         !ReadTaskSteps(args, out var extra)) break;
                     string appendKey = command.Call.Name + ":" + existing.Value.ToString("N") + ":" + PlanFingerprint(extra);
                     if (run.SubmittedPlans.TryGetValue(appendKey, out _))
-                        CompleteChatQuery(command, FormatTask(GetTask(run.Boundary.Owner, run.Boundary.Profile, existing)));
+                    {
+                        var saved = GetTask(run.Boundary.Owner, run.Boundary.Profile, existing);
+                        CompleteChatQuery(command, FormatTask(saved), FormatTaskPublic(saved), show: false);
+                    }
                     else
                     {
                         if (!AuthorizeChatPlan(run, extra, out var cost, out var authorizedAnchor)) { RejectChatTool(command, cost.Denial); return true; }
@@ -150,7 +158,7 @@ namespace JueMingR.TerrariaHost.Companions
                             run.SubmittedPlans.Add(appendKey, existing.Value);
                             run.Authority.Commit(cost);
                         }
-                        CompleteChatQuery(command, FormatTask(updated), error: updated == null || updated.State == "rejected");
+                        CompleteChatQuery(command, FormatTask(updated), FormatTaskPublic(updated), error: updated == null || updated.State == "rejected");
                     }
                     return true;
                 case "set_task_paused":
@@ -158,7 +166,7 @@ namespace JueMingR.TerrariaHost.Companions
                         !ChatBool(args, "paused", out bool? paused) || !paused.HasValue) break;
                     if (!run.Authority.Pause(paused.Value)) { RejectChatTool(command, ChatAuthority.Denied); return true; }
                     var state = PauseTask(identity, pauseId.Value, paused.Value);
-                    CompleteChatQuery(command, FormatTask(state), error: state == null || state.State == "rejected");
+                    CompleteChatQuery(command, FormatTask(state), FormatTaskPublic(state), error: state == null || state.State == "rejected");
                     return true;
                 default: return false;
             }
@@ -196,7 +204,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             seen[key]=text;
-            CompleteChatQuery(command,text,summary);
+            CompleteChatQuery(command,text,summary ?? "已读取游戏能力。",show:false);
         }
 
         private void SubmitChatTask(ChatCommand command, CompanionTaskIdentity identity, string title,
@@ -206,7 +214,8 @@ namespace JueMingR.TerrariaHost.Companions
             string key = PlanFingerprint(steps);
             if (run.SubmittedPlans.TryGetValue(key, out Guid previous))
             {
-                CompleteChatQuery(command, FormatTask(GetTask(run.Boundary.Owner, run.Boundary.Profile, previous)));
+                var existing = GetTask(run.Boundary.Owner, run.Boundary.Profile, previous);
+                CompleteChatQuery(command, FormatTask(existing), FormatTaskPublic(existing), show: false);
                 return;
             }
             if (!AuthorizeChatPlan(run, steps, out var cost, out var authorizedAnchor)) { RejectChatTool(command, cost.Denial); return; }
@@ -216,8 +225,10 @@ namespace JueMingR.TerrariaHost.Companions
                 run.SubmittedPlans.Add(key, result.TaskId);
                 run.Authority.Commit(cost);
                 run.Conversation.ControlEpoch++;
+                run.Conversation.Goal = null;
             }
-            CompleteChatQuery(command, FormatTask(result), error: result == null || result.State == "rejected");
+            string receipt = FormatTask(result);
+            CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result == null || result.State == "rejected", privateFact: receipt);
         }
 
         private bool AuthorizeChatPlan(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,out ChatAuthority.Cost cost,out FishingAnchor anchor)
@@ -362,10 +373,30 @@ namespace JueMingR.TerrariaHost.Companions
                         (String.IsNullOrEmpty(attempt.Value) ? "" : " · 结果引用 " + attempt.Value)));
         }
 
+        private static string FormatTaskPublic(CompanionTaskSnapshot task)
+        {
+            if (task == null) return "目前没有可查看的队友任务。";
+            string state;
+            switch (task.State)
+            {
+                case "accepted": state = "已接单"; break;
+                case "running": state = "正在进行"; break;
+                case "waiting": state = "正在等待"; break;
+                case "paused": state = "已暂停"; break;
+                case "succeeded": state = "已完成"; break;
+                case "cancelled": state = "已停止"; break;
+                case "unconfirmed": state = "结果未确认"; break;
+                case "partial": state = "完成了一部分"; break;
+                case "rejected": state = "未受理"; break;
+                default: state = "未完成"; break;
+            }
+            return PlayerChatFact(task.Title) + " · " + state + "。" + PlayerChatFact(task.Detail);
+        }
+
         partial void PublishChatTaskFact(Guid ownerId, Guid profileId, string fact)
         {
             if (chats.TryGetValue((ownerId, profileId), out var chat))
-                AddChatEntry(chat, "action", fact, recover: true);
+                AddChatEntry(chat, "action", PlayerChatFact(fact), recover: true);
         }
     }
 }

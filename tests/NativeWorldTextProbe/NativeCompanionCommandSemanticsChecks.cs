@@ -66,7 +66,7 @@ namespace NativeWorldTextProbe
                         toolReply=request.Messages.LastOrDefault(message=>message.Kind==LlmMessageKind.ToolResults)?.Results.SingleOrDefault();
                         return Task.FromResult(new LlmTurn("请看实际操作回执。",Array.Empty<LlmToolCall>(),"{}"));
                     }
-                    advertised=request.Tools.Any(definition=>definition.Name==tool);
+                    advertised=request.Tools.Any(definition=>definition.Name==NativeCompanionChatChecks.RegisteredToolRoute(tool));
                     return Task.FromResult(new LlmTurn("",new[]{new LlmToolCall("command-1",tool,"{}",arguments)},"{}"));
                 };
                 object[] args={profile.OwnerId,profile.Id,text,null};
@@ -79,6 +79,24 @@ namespace NativeWorldTextProbe
                 new Dictionary<string,object>{["operation"]=action,["arguments"]=fields.ToDictionary(field=>field.Key,field=>field.Value)};
             void Plan(string text,Action afterSend,params IReadOnlyDictionary<string,object>[] nodes) => Send(text,"submit_task",
                 new Dictionary<string,object>{["title"]=text,["steps"]=Array.AsReadOnly<object>(nodes)},afterSend);
+            void GroundGoal(string text,string evidence,string subject,string action,string cue,string biome,string liquid,bool allowed,
+                string relative="companion")
+            {
+                var taskBefore=View()?.TaskId;
+                var fields=new Dictionary<string,object>
+                {
+                    ["intent"]="commission",["action"]=action,["evidence"]=evidence,["subject"]=subject,
+                    ["action_evidence"]=cue,["liquid"]=liquid,["relative_to"]=relative
+                };
+                if(biome!=null) fields["biome"]=biome;
+                Send(text,"interpret_goal",fields);
+                Require(toolReply?.IsError==!allowed && View()?.TaskId==taskBefore,
+                    "semantic interpretation matches the fresh delegation without starting native work: "+text+" · "+toolReply?.Output);
+            }
+            void DeniedFishingGoal(string text,string evidence,string subject,string biome)
+            {
+                GroundGoal(text,evidence,subject,"fish","钓鱼",biome,"water",false);
+            }
             CompanionTaskSnapshot Finish(int frames)
             {
                 for(int i=0;i<frames && View().IsActive;i++) tick();
@@ -106,6 +124,21 @@ namespace NativeWorldTextProbe
             try
             {
                 Pump(()=>(bool)Get(Chat(),"CanSend"));
+                Call(host,"RestartChatContext",profile.OwnerId,profile.Id);
+                DeniedFishingGoal("我打算去雪地的水池钓鱼。","去雪地的水池钓鱼","雪地的水池","snow");
+                DeniedFishingGoal("把‘去雪地的水池钓鱼’换成客气一点的说法。","去雪地的水池钓鱼","雪地的水池","snow");
+                DeniedFishingGoal("到雪地的水池钓鱼。","到雪地的水池钓鱼","雪地的水池","desert");
+                GroundGoal("我今天过生日，蛋糕在桌上。","我今天过生日，蛋糕在桌上","蛋糕","fish","过生日",null,"water",false);
+                GroundGoal("我今天过生日，蛋糕在桌上。","我今天过生日，蛋糕在桌上","蛋糕","arrive","过生日",null,"water",false);
+                GroundGoal("你先在沙漠水池等我把鱼竿取来。","你先在沙漠水池等我把鱼竿取来","沙漠水池","fish","把鱼竿取来","desert","water",false);
+                GroundGoal("先替我看看雪地水池旁的鱼竿。","先替我看看雪地水池旁的鱼竿","雪地水池","fish","旁的鱼竿","snow","water",false);
+                GroundGoal("我随后过去，你先在那汪发紫光的水边歇一会儿。","你先在那汪发紫光的水边歇一会儿","那汪发紫光的水边","stay","歇一会儿",null,"shimmer",true);
+                const string setupRod="找离我近、还有水的沙地岸边，先替我把竿支起来";
+                GroundGoal(setupRod+"。",setupRod,"还有水的沙地岸边","fish","把竿支起来","desert","water",true,"here");
+                GroundGoal("你去微光等我","你去微光等我","微光","stay","等我",null,"shimmer",true);
+                GroundGoal("你去最近的沙漠水池钓鱼","你去最近的沙漠水池钓鱼","沙漠水池","fish","钓鱼","desert","water",true);
+                GroundGoal("到沙漠水池钓鱼","到沙漠水池钓鱼","沙漠水池","fish","钓鱼","desert","water",true);
+                Console.WriteLine("PASS semantic goal authority: narration, quotation, substituted biome, wait or observe versus fishing, fresh delegation and bare direct command.");
                 Call(host,"RestartChatContext",profile.OwnerId,profile.Id);
                 Main.tile=(Tile[,])previousTiles.Clone();
                 for(int x=46;x<=114;x++) for(int y=45;y<=59;y++)

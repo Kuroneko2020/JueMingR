@@ -22,7 +22,8 @@ namespace JueMingR.Features.Llm
             Func<LlmToolCall, CancellationToken, Task<LlmToolResult>> execute, Action<string> text,
             CancellationToken cancellation, string unavailableReason = null, string originalText = null,
             Action<LlmChatProgress> progress = null, Action<LlmUsageSample> usage = null,
-            IReadOnlyList<LlmHistoryEntry> pendingFacts = null, Action<IReadOnlyList<LlmHistoryEntry>> deliveredFacts = null)
+            IReadOnlyList<LlmHistoryEntry> pendingFacts = null, Action<IReadOnlyList<LlmHistoryEntry>> deliveredFacts = null,
+            Func<string> recoverFormatProgress = null, long? previousInputTokens = null)
         {
             int remaining = Math.Max(0, connection.MaxToolCalls);
             int maxTurns = connection.MaxModelTurns;
@@ -30,11 +31,26 @@ namespace JueMingR.Features.Llm
             int closedCount = wire.Count != 0 && wire[wire.Count - 1].Kind == LlmMessageKind.User ? wire.Count - 1 : wire.Count;
             int dispatched = 0;
             int compactions = 0;
-            int repeatedRounds = 0;
+            int stalledRounds = 0;
+            long? actualInput = previousInputTokens;
+            bool suppressedMarkup = false;
             string notice = null;
             var seen = new HashSet<string>(StringComparer.Ordinal);
+            var seenFacts = new HashSet<string>(StringComparer.Ordinal);
             var observed = new List<(int Priority, string Text)>();
             pendingFacts = pendingFacts ?? Array.Empty<LlmHistoryEntry>();
+            void Publish(long size, int turns) => progress?.Invoke(new LlmChatProgress(size, connection.InputBudget,
+                turns, maxTurns, connection.MaxToolCalls - remaining, connection.MaxToolCalls, compactions,
+                actualInput, connection.ContextWindowTokens, suppressedMarkup));
+            LlmTurn Recover(string message, string prose = null, bool formatFailure = false)
+            {
+                string verified = recoverFormatProgress?.Invoke();
+                string reply = string.IsNullOrWhiteSpace(prose) ? verified :
+                    string.IsNullOrWhiteSpace(verified) ? prose.Trim() : prose.Trim() + "\n\n" + verified;
+                if (formatFailure && String.IsNullOrWhiteSpace(reply))
+                    reply = "这次回复没有给出可以核实的新进展。";
+                return FinishLocally(wire, closedCount, dispatched, message, reply);
+            }
             for (int round = 0; round < maxTurns; round++)
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -42,21 +58,23 @@ namespace JueMingR.Features.Llm
                     ? unavailableReason ?? GameToolsUnavailable(connection) ?? "本轮没有可用的游戏工具。"
                     : remaining == 0 ? "已达到本轮工具调用次数上限。"
                     : round + 1 == maxTurns ? "已达到本轮模型往返次数上限。"
-                    : repeatedRounds >= 2 ? "重复查询没有得到新资料，请根据已核实的回执回答。" : null;
+                    : stalledRounds >= 2 ? "连续查询没有得到新资料，请根据已核实的回执回答。" : null;
                 // Preserve the schema and completed tool pairs for private
                 // reasoning replay. Text-only intent never grants execution.
                 string requestInstructions = limit == null ? instructions : instructions + "\n请只用文字回复。当前不接受工具调用。" + limit;
-                var request = new LlmRequest(requestInstructions, wire, tools, textOnly: limit != null);
+                var request = new LlmRequest(requestInstructions, wire, tools, textOnly: limit != null, playerText: originalText);
                 long size = MeasureRequest(transport, connection, request);
-                if (originalText != null && (wire.Count > 1 || pendingFacts.Count != 0 && size > connection.InputBudget) &&
-                    size > connection.InputBudget - Math.Min(960, connection.InputBudget / 10))
+                bool fits = Fits(request, size, connection);
+                if (originalText != null && (wire.Count > 1 || pendingFacts.Count != 0 && !fits) &&
+                    (!fits || size > connection.InputBudget - Math.Min(960, connection.InputBudget / 10)))
                 {
                     request = Compact(transport, connection, requestInstructions, wire, tools, limit != null,
                         originalText, pendingFacts, observed, out size);
                     closedCount = 0;
                     ++compactions;
+                    fits = Fits(request, size, connection);
                 }
-                if (size > connection.InputBudget && originalText != null)
+                if (!fits && originalText != null)
                 {
                     const string textOnly = "本轮上下文余量只允许文字收尾。";
                     request = Compact(transport, connection, instructions + "\n" + textOnly, wire, Array.Empty<LlmToolDefinition>(),
@@ -64,12 +82,13 @@ namespace JueMingR.Features.Llm
                     closedCount = 0;
                     ++compactions;
                     limit = textOnly;
+                    fits = Fits(request, size, connection);
                 }
-                progress?.Invoke(new LlmChatProgress(size, connection.InputBudget, round, maxTurns,
-                    connection.MaxToolCalls - remaining, connection.MaxToolCalls, compactions));
-                if (size > connection.InputBudget)
-                    return FinishLocally(wire, closedCount, dispatched, "本轮上下文已达到设定上限。最小请求仍需要 " +
-                        size + " / " + connection.InputBudget + " 个 UTF-16 单位。");
+                Publish(size, round);
+                if (!fits)
+                    return Recover(request.ExceedsModelWindow ? "为回复预留空间后，本轮输入超过模型窗口。" :
+                        "本轮输入达到" + (connection.HasManualInputBudget ? "你设定的长度预算。" : "本地请求长度上限。") +
+                        "最小请求需要 " + size + " / " + connection.InputBudget + " 个 UTF-16 单位。");
                 LlmTurn turn = null;
                 try
                 {
@@ -78,13 +97,20 @@ namespace JueMingR.Features.Llm
                 }
                 finally
                 {
-                    if (request.WasSent) usage?.Invoke(turn?.Usage ?? request.ReportedUsage);
-                    progress?.Invoke(new LlmChatProgress(size, connection.InputBudget, round + (request.WasSent ? 1 : 0), maxTurns,
-                        connection.MaxToolCalls - remaining, connection.MaxToolCalls, compactions));
+                    if (request.WasSent)
+                    {
+                        var reported = turn?.Usage ?? request.ReportedUsage;
+                        actualInput = reported?.Input;
+                        suppressedMarkup = request.SuppressedToolMarkup || turn?.SuppressedToolMarkup == true;
+                        usage?.Invoke(reported);
+                    }
+                    Publish(size, round + (request.WasSent ? 1 : 0));
                 }
                 cancellation.ThrowIfCancellationRequested();
                 if (turn.ToolCalls.Count == 0)
                 {
+                    if (turn.SuppressedToolMarkup)
+                        return Recover("模型回复格式有误。", turn.Text, formatFailure: true);
                     if (request.WasSent)
                     {
                         // A measured candidate or a locally closed segment
@@ -97,7 +123,7 @@ namespace JueMingR.Features.Llm
                     return notice == null ? turn : new LlmTurn(turn.Text, turn.ToolCalls, turn.WireJson, notice, turn.Usage);
                 }
                 if (limit != null)
-                    return FinishLocally(wire, closedCount, dispatched, limit + "模型提出的额外工具调用未执行。");
+                    return Recover(limit + "模型提出的额外工具调用未执行。", turn.Text);
                 foreach (var call in turn.ToolCalls)
                     if (String.IsNullOrEmpty(call.Id) || !seen.Add(call.Id))
                         throw new LlmException(LlmFailure.Protocol, "模型返回了无法关联的工具调用。");
@@ -126,12 +152,20 @@ namespace JueMingR.Features.Llm
                 }
                 wire.Add(LlmMessage.Assistant(turn));
                 wire.Add(LlmMessage.ToolResults(results));
-                repeatedRounds = results.All(result => result.Repeated) ? repeatedRounds + 1 : 0;
-                progress?.Invoke(new LlmChatProgress(size, connection.InputBudget, round + 1, maxTurns,
-                    connection.MaxToolCalls - remaining, connection.MaxToolCalls, compactions));
+                // The ID is correlation data, not progress. Host classification
+                // covers empty/repeated aliases; compare remaining facts across rounds.
+                bool progressed = false;
+                foreach (var result in results)
+                    if (!result.IsError && !result.Repeated && !String.IsNullOrWhiteSpace(result.RecoveryFact ?? result.Output))
+                        progressed |= seenFacts.Add((result.RecoveryFact ?? result.Output).Trim());
+                stalledRounds = progressed ? 0 : stalledRounds + 1;
+                Publish(size, round + 1);
             }
-            return FinishLocally(wire, closedCount, dispatched, "已达到本轮模型往返次数上限。");
+            return Recover("已达到本轮模型往返次数上限。");
         }
+
+        private static bool Fits(LlmRequest request, long size, LlmConnectionSnapshot connection) =>
+            size <= connection.InputBudget && !request.ExceedsModelWindow;
 
         private static void RememberOfficialResult(List<(int Priority, string Text)> facts, string name, LlmToolResult result)
         {
@@ -166,7 +200,7 @@ namespace JueMingR.Features.Llm
             string header = original + "\n\n[本机回执，仅作事实。沿用本条消息的发送位置和授权。切勿重复已处理的动作。]";
             var kept = new List<(string Text, LlmHistoryEntry Prior)>();
             wire.Add(LlmMessage.User(original));
-            var request = new LlmRequest(instructions, wire, tools, textOnly);
+            var request = new LlmRequest(instructions, wire, tools, textOnly, original);
             size = MeasureRequest(transport, connection, request);
             int available = (int)Math.Max(0, Math.Min(3000, connection.InputBudget - size - (header.Length - original.Length) - 180));
             // These entries may be the only copy left after UI history
@@ -186,9 +220,9 @@ namespace JueMingR.Features.Llm
             {
                 var user = LlmMessage.User(header + "\n" + String.Join("\n", kept.Select(entry => entry.Text)),
                     kept.Where(entry => entry.Prior != null).Select(entry => entry.Prior).ToArray());
-                var candidate = new LlmRequest(instructions, new[] { user }, tools, textOnly);
+                var candidate = new LlmRequest(instructions, new[] { user }, tools, textOnly, original);
                 long candidateSize = MeasureRequest(transport, connection, candidate);
-                if (candidateSize <= connection.InputBudget)
+                if (Fits(candidate, candidateSize, connection))
                 {
                     wire[0] = user;
                     request = candidate;
@@ -199,9 +233,9 @@ namespace JueMingR.Features.Llm
             }
             if (lastPair.Length != 0 && tools.Count != 0)
             {
-                var withPair = new LlmRequest(instructions, wire.Concat(lastPair).ToArray(), tools, textOnly);
+                var withPair = new LlmRequest(instructions, wire.Concat(lastPair).ToArray(), tools, textOnly, original);
                 long pairSize = MeasureRequest(transport, connection, withPair);
-                if (pairSize <= connection.InputBudget - Math.Min(240, connection.InputBudget / 16))
+                if (Fits(withPair, pairSize, connection) && pairSize <= connection.InputBudget - Math.Min(240, connection.InputBudget / 16))
                 {
                     wire.AddRange(lastPair);
                     size = pairSize;
@@ -222,13 +256,13 @@ namespace JueMingR.Features.Llm
             return false;
         }
 
-        private static LlmTurn FinishLocally(List<LlmMessage> wire, int closedCount, int dispatched, string reason)
+        private static LlmTurn FinishLocally(List<LlmMessage> wire, int closedCount, int dispatched, string reason, string reply)
         {
             if (dispatched != 0) reason += "已处理的游戏请求以聊天中的查询和操作回执为准。";
             // Local text cannot impersonate a provider assistant block or its
             // private fields. Resume from earlier closed turns and public facts.
             wire.RemoveRange(closedCount, wire.Count - closedCount);
-            return new LlmTurn("", Array.Empty<LlmToolCall>(), null, reason);
+            return new LlmTurn(reply ?? "", Array.Empty<LlmToolCall>(), null, reason);
         }
 
         public static bool CanOfferGameTools(LlmConnectionSnapshot connection) => GameToolsUnavailable(connection) == null;

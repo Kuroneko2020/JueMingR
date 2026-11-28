@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using JueMingR.Features.Llm;
@@ -113,6 +114,233 @@ namespace JueMingR.ArchitectureTests
                     "missing usage stays separate from 555 known tokens");
             }
         }
+
+        private static async Task AutomaticModelWindow()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "jmr-window-fixture-" + Guid.NewGuid().ToString("N"));
+            Guid player = Guid.NewGuid(), profile = Guid.NewGuid(), standard, limited, discovered;
+            string path = Path.Combine(root, "JueMingRData", "Llm", "connections.json");
+            int posts = 0, listings = 0;
+            using (var transport = new LlmHttpTransport(_ => new Fixture(http =>
+            {
+                if (http.Method == HttpMethod.Get)
+                {
+                    listings++;
+                    return Json("{\"data\":[{\"id\":\"other-flash\",\"context_window\":65536,\"max_output_tokens\":12000}," +
+                        "{\"id\":\"missing-metadata\"}]}");
+                }
+                posts++;
+                return Json(UsageResponse("deepseek_official_chat", false));
+            })))
+            try
+            {
+                using (var store = new LlmFileStore(root))
+                {
+                    var connections = new LlmConnections(Presets, store, transport);
+                    await connections.InitializeAsync().ConfigureAwait(false);
+                    var draft = NewDraft(connections, "deepseek_official_chat", false);
+                    standard = draft.Id;
+                    draft.Model = "deepseek-flash";
+                    draft.InputBudget = 12000;
+                    draft.MaxModelTurns = 4;
+                    draft.MaxToolCalls = 8;
+                    await connections.SaveAndUseAsync(draft).ConfigureAwait(false);
+                    draft = NewDraft(connections, "deepseek_official_chat", false);
+                    limited = draft.Id;
+                    draft.InputBudget = 18000;
+                    draft.MaxModelTurns = 4;
+                    draft.MaxToolCalls = 8;
+                    await connections.SaveAsync(draft).ConfigureAwait(false);
+                }
+                string oldBytes = File.ReadAllText(path).Replace("\"version\":2", "\"version\":1").Replace(",\"modelInfo\":null", "");
+                File.WriteAllText(path, oldBytes);
+                using (var store = new LlmFileStore(root))
+                {
+                    var connections = new LlmConnections(Presets, store, transport);
+                    await connections.InitializeAsync().ConfigureAwait(false);
+                    Require(File.ReadAllText(path) == oldBytes && listings == 0, "legacy load neither writes nor fetches");
+                    Require(connections.TryResolve(player, profile, out var installed, out _) && installed.Id == standard &&
+                        installed.ContextWindowTokens == 1048576 && installed.MaximumOutputTokens == 393216 &&
+                        !installed.HasManualInputBudget && installed.MaxModelTurns > 4 && installed.MaxToolCalls > 8,
+                        "already configured official model gets its published window and automatic budget");
+                    var manual = connections.Edit(limited);
+                    Require(manual.InputBudget == 18000 && manual.MaxModelTurns == 4 && manual.MaxToolCalls == 8,
+                        "an old connection with a differing limit keeps its whole explicit tuple");
+                    var draft = NewDraft(connections, "deepseek_official_chat", false);
+                    discovered = draft.Id;
+                    var models = await connections.DiscoverAsync(draft, CancellationToken.None).ConfigureAwait(false);
+                    Require(models.Single(model => model.Id == "missing-metadata").ContextWindowTokens == null,
+                        "an omitted provider field remains unknown");
+                    draft.Model = "other-flash";
+                    await connections.SaveAndUseAsync(draft).ConfigureAwait(false);
+                }
+                using (var store = new LlmFileStore(root))
+                {
+                    var connections = new LlmConnections(Presets, store, transport);
+                    await connections.InitializeAsync().ConfigureAwait(false);
+                    Require(connections.TryResolve(player, profile, out var captured, out _) && captured.Id == discovered &&
+                        captured.ContextWindowTokens == 65536 && captured.ReservedOutputTokens == 12000,
+                        "provider discovery survives model selection and reopen with its output reserve");
+                    var request = new LlmRequest("test", new[] { LlmMessage.User(new string('a', 25000)) }, Array.Empty<LlmToolDefinition>());
+                    Require(transport.MeasureRequest(captured, request) > 12000 && !request.ExceedsModelWindow,
+                        "normal request can exceed the historic economy budget");
+                    await transport.CompleteAsync(captured, request, null, CancellationToken.None).ConfigureAwait(false);
+                    var oversized = new LlmRequest("test", new[] { LlmMessage.User(new string('a', 55000)) }, Array.Empty<LlmToolDefinition>());
+                    Require(transport.MeasureRequest(captured, oversized) < captured.InputBudget && oversized.ExceedsModelWindow,
+                        "output headroom is separate from UTF-16 length");
+                    await Failure(() => transport.CompleteAsync(captured, oversized, null, CancellationToken.None), LlmFailure.Configuration)
+                        .ConfigureAwait(false);
+                    Require(posts == 1 && listings == 1 && !oversized.WasSent, "local guard rejects without another paid request");
+                    await connections.SetDefaultAsync(limited).ConfigureAwait(false);
+                    Require(connections.TryResolve(player, profile, out var unknown, out _) && unknown.ContextWindowTokens == null,
+                        "another model does not borrow the discovered window");
+                }
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        private static async Task ProgressAwareTurns()
+        {
+            foreach (bool advances in new[] { true, false })
+            {
+                var connection = Connection("deepseek_official_chat", false, modelTurns: 0, toolCalls: -1);
+                var tools = new[] { new LlmToolDefinition("observe", "Inspect the next fact", "{\"type\":\"object\"}") };
+                int sent = 0, calls = 0;
+                int expected = advances ? 10 : 3;
+                LlmChatProgress last = null;
+                using (var transport = new LlmHttpTransport(_ => new Fixture(http =>
+                {
+                    sent++;
+                    string body = http.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    bool forcedTextOnly = body.Contains("\"tool_choice\":\"none\"");
+                    Require(forcedTextOnly == (!advances && sent == expected + 1), "only the stalled run is forced to close");
+                    if (sent <= expected) return Json(StructuredChatCall("call_" + sent, "observe"));
+                    return advances ? Json(UsageResponse("deepseek_official_chat", false)) :
+                        Json(ChatTextReply("<｜DSML｜invoke name=\"observe\"></｜DSML｜invoke>"));
+                })))
+                {
+                    var answer = await CompanionChat.RunAsync(transport, connection, "test",
+                        new List<LlmMessage> { LlmMessage.User("调查") }, tools,
+                        (call, token) =>
+                        {
+                            calls++;
+                            return Task.FromResult(new LlmToolResult(call.Id, advances ? "new fact " + calls : "same fact"));
+                        }, null, CancellationToken.None, progress: update => last = update,
+                        recoverFormatProgress: () => "已看过同一片区域，没有找到新地点。").ConfigureAwait(false);
+                    Require(calls == expected && sent == expected + 1 && last.ModelTurns == sent && last.ToolCalls == expected,
+                        "progress carries or closes the regular request loop");
+                    if (advances)
+                        Require(answer.Text == "done" && last.LastInputTokens == 300, "reported input belongs to the latest received request");
+                    else
+                        Require(answer.Text == "已看过同一片区域，没有找到新地点。" && last.SuppressedToolMarkup && last.LastInputTokens == null,
+                            "a malformed forced final response carries verified progress and does not reuse prior usage");
+                }
+            }
+        }
+
+        private static async Task ToolMarkupInText()
+        {
+            const string player = "你去最近的沙漠水池钓鱼";
+            const string middle = "<｜DSML｜calls><||DSML||invoke name=\"observe\"><｜DSML｜parameter name=\"query\">水池</｜DSML｜parameter>" +
+                "</||DSML||invoke></｜DSML｜calls>";
+            const string status = "找到了沙漠晶塔，尚未确认钓鱼地点。";
+            foreach (bool streaming in new[] { true, false })
+            foreach (bool structured in new[] { true, false })
+            {
+                int sent = 0, executed = 0;
+                var delivered = new List<string>();
+                var wire = new List<LlmMessage> { LlmMessage.User(player) };
+                var tools = new[] { new LlmToolDefinition("observe", "Inspect the actual world", "{\"type\":\"object\"}") };
+                using (var transport = new LlmHttpTransport(_ => new Fixture(http =>
+                {
+                    sent++;
+                    if (sent == 2)
+                    {
+                        string body = http.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                        Require(body.Contains("verified-world-fact") && !body.Contains("DSML"),
+                            "only structured call and verified result enter the next provider request");
+                    }
+                    string text = sent == 2 ? "查完了。" : "我先看看。 " + middle + " 还在找。";
+                    bool withCall = sent == 1 && structured;
+                    if (!streaming) return Json(withCall ? StructuredChatCall("real", "observe", text) : ChatTextReply(text));
+                    return Events(ChatTextEvents(text, withCall) + E("[DONE]"), fragmented: true);
+                })))
+                {
+                    var final = await CompanionChat.RunAsync(transport, Connection("deepseek_official_chat", streaming), "test", wire,
+                        structured ? tools : Array.Empty<LlmToolDefinition>(), (call, token) =>
+                        {
+                            executed++;
+                            Require(call.Id == "real", "one structured event grants the only call");
+                            return Task.FromResult(new LlmToolResult(call.Id, "verified-world-fact"));
+                        }, delivered.Add, CancellationToken.None, recoverFormatProgress: () => status).ConfigureAwait(false);
+                    Require(!string.Concat(delivered).Contains("DSML") && !final.Text.Contains("DSML") &&
+                        wire.All(message => message.Turn?.WireJson?.Contains("DSML") != true), "public stream, final text and retained replay are clean");
+                    if (structured)
+                        Require(executed == 1 && sent == 2 && final.Text == "查完了。", "structured tool round still closes once");
+                    else
+                        Require(executed == 0 && sent == 1 && final.Text.Contains("还在找") && final.Text.Contains(status) && final.WireJson == null,
+                            "text-only markup preserves normal prose and returns actual local progress");
+                }
+            }
+            var request = new LlmRequest("test", new[] { LlmMessage.User(player) }, Array.Empty<LlmToolDefinition>());
+            var visible = new List<string>();
+            using (var transport = new LlmHttpTransport(connection => new Fixture(_ => Events(
+                E("{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":" + JsonString("保留这段。<｜DSML｜calls><｜DS") + "}}]}"),
+                fragmented: true))))
+                await Failure(() => transport.CompleteAsync(Connection("deepseek_official_chat", true), request, visible.Add, CancellationToken.None),
+                    LlmFailure.Incomplete).ConfigureAwait(false);
+            Require(string.Concat(visible) == "保留这段。" && request.SuppressedToolMarkup, "interruption keeps only verified public prose");
+            using (var transport = new LlmHttpTransport(connection => new Fixture(_ => Json(ChatTextReply("示例 " + middle)))))
+            {
+                var explanatory = new LlmRequest("test", new[] { LlmMessage.User("请解释 DSML 语法并给出示例") }, Array.Empty<LlmToolDefinition>());
+                var result = await transport.CompleteAsync(Connection("deepseek_official_chat", false), explanatory, null, CancellationToken.None)
+                    .ConfigureAwait(false);
+                Require(result.Text.Contains(middle) && !result.SuppressedToolMarkup && result.ToolCalls.Count == 0,
+                    "literal syntax remains visible when the player requests a DSML explanation");
+            }
+            string root = Path.Combine(Path.GetTempPath(), "jmr-dsml-fixture-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Guid owner = Guid.NewGuid(), profile = Guid.NewGuid();
+                using (var store = new LlmFileStore(root))
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    await store.LoadHistoryAsync(owner, profile).ConfigureAwait(false);
+                    await store.SaveHistoryAsync(owner, profile, new[] {
+                        new LlmHistoryEntry(Guid.NewGuid(), "user", player, now),
+                        new LlmHistoryEntry(Guid.NewGuid(), "assistant", middle, now),
+                        new LlmHistoryEntry(Guid.NewGuid(), "assistant", "保留正文 " + middle, now),
+                        new LlmHistoryEntry(Guid.NewGuid(), "user", "解释 DSML 语法", now),
+                        new LlmHistoryEntry(Guid.NewGuid(), "assistant", "示例 " + middle, now)
+                    }).ConfigureAwait(false);
+                    var loaded = await store.LoadHistoryAsync(owner, profile).ConfigureAwait(false);
+                    Require(loaded.Count == 4 && loaded[1].Text.Trim() == "保留正文" && loaded[3].Text.Contains(middle),
+                        "archive recovery excludes mechanism markup and keeps the real explanation");
+                }
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        private static string ChatTextEvents(string text, bool withCall)
+        {
+            string events = E("{\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}");
+            // Split attributes and tag names across SSE deltas and split
+            // the UTF-8 stream separately inside the fixture response.
+            foreach (char unit in text)
+                events += E("{\"choices\":[{\"delta\":{\"content\":" + JsonString(unit.ToString()) + "}}]}");
+            return events + (withCall ?
+                E("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"real\",\"type\":\"function\"," +
+                    "\"function\":{\"name\":\"observe\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}") :
+                E("{\"choices\":[{\"finish_reason\":\"stop\"}]}"));
+        }
+
+        private static string JsonString(string text) => "\"" + text.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        private static string ChatTextReply(string text) => "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":" +
+            JsonString(text) + "},\"finish_reason\":\"stop\"}]}";
+        private static string StructuredChatCall(string id, string name, string text = "") =>
+            "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":" + JsonString(text) +
+            ",\"tool_calls\":[{\"id\":" + JsonString(id) + ",\"type\":\"function\",\"function\":{\"name\":" + JsonString(name) +
+            ",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
 
         private static async Task UsageArchive()
         {

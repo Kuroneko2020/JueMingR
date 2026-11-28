@@ -1,0 +1,291 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.World;
+using Microsoft.Xna.Framework;
+using Terraria;
+
+namespace JueMingR.TerrariaHost.Companions
+{
+    internal sealed partial class HostCompanions
+    {
+        private readonly struct SiteSpec
+        {
+            internal readonly string Biome, Purpose, Around, Reference;
+            internal readonly int Liquid, Radius;
+            internal readonly Point Center;
+            internal SiteSpec(string biome, string purpose, string around, string reference, int liquid, int radius, Point center)
+            { Biome = biome; Purpose = purpose; Around = around; Reference = reference; Liquid = liquid; Radius = radius; Center = center; }
+        }
+
+        private sealed class SiteCandidate
+        {
+            internal Point Point;
+            internal Rectangle? ProbeBounds;
+            internal bool Surface, Clue, BiomeClue;
+            internal long ObservedAt;
+            internal string Name, Evidence;
+        }
+
+        private sealed class SiteWitness
+        {
+            internal SiteSpec Spec;
+            internal SiteCandidate Candidate;
+            internal Actor Actor;
+            internal long World, Generation, MemoryEpoch;
+        }
+
+        private readonly Dictionary<Guid, SiteWitness> siteWitnesses = new Dictionary<Guid, SiteWitness>();
+        private readonly Queue<Guid> siteWitnessOrder = new Queue<Guid>();
+
+        private void RegisterSiteTaskOperations()
+        {
+            var fields = new[]
+            {
+                new TaskField("biome", max: 24), new TaskField("liquid", max: 16), new TaskField("purpose", max: 12),
+                new TaskField("relative_to", max: 16), new TaskField("reference", max: 100),
+                new TaskField("radius", "integer", min: 0, max: 8400)
+            };
+            RegisterTaskObservation("query_sites", "Find actual liquid and site evidence in known terrain, with coverage and distances. " +
+                "relative_to is companion, here, selected or reference. A pylon is an area clue.",
+                QueryTaskSites, fields.Concat(new[] { new TaskField("limit", "integer", min: 1, max: 8) }).ToArray());
+            RegisterTaskOperation("investigate_site", "Investigate a described site using game-side scouting and optional arrival, waiting or fishing. " +
+                "With finish=observe, read evidence without travelling.",
+                TaskInvestigateSite, CancelSiteTask, fields.Concat(new[] { new TaskField("site", max: 64),
+                    new TaskField("finish", "string", true, 1, 10, "arrive", "stay", "fish", "observe"),
+                    new TaskField("quantity", "integer", min: 0, max: 100) }).ToArray());
+        }
+
+        private bool TrySiteSpec(Actor actor, FishingAnchor anchor, string biome, string liquid, string purpose, string relative,
+            string reference, int radius, out SiteSpec spec)
+        {
+            spec = default;
+            string area = NormalizeSiteBiome(biome);
+            int water = NormalizeSiteLiquid(liquid);
+            string around = String.IsNullOrWhiteSpace(relative) ? "companion" : relative;
+            purpose = String.IsNullOrWhiteSpace(purpose) ? "observe" : purpose;
+            if (area == "unknown" || water == -2 || radius < 0 || radius > 8400 ||
+                purpose != "observe" && purpose != "stand" && purpose != "fish") return false;
+            if (purpose == "fish" && water < 0) water = 0;
+            if (purpose == "fish" && water == 3) return false;
+            Point center;
+            if (around == "companion" || around == "here" || around == "selected")
+            {
+                if (!TryWorldMaterialOrigin(actor, anchor, around, out center, out _)) return false;
+            }
+            else if (around != "reference" || !TrySiteCenterReference(actor, anchor, reference, out center)) return false;
+            spec = new SiteSpec(area, purpose, around, reference, water, radius, center);
+            return true;
+        }
+
+        private bool TrySiteCenterReference(Actor actor, FishingAnchor anchor, string reference, out Point center)
+        {
+            if (TryWorldMaterialOrigin(actor, anchor, reference ?? "", out center, out _) && !String.IsNullOrEmpty(reference)) return true;
+            if (reference?.StartsWith("pylon:", StringComparison.Ordinal) != true || Main.PylonSystem?.Pylons == null) return false;
+            foreach (var pylon in Main.PylonSystem.Pylons)
+                if (PylonTaskReference(pylon) == reference)
+                { center = new Point(pylon.PositionInTiles.X, pylon.PositionInTiles.Y); return true; }
+            return false;
+        }
+
+        private static readonly (string Key, string Label, Func<Player, bool> Matches, string Alias)[] SiteBiomes =
+        {
+            ("desert", "沙漠", body => body.ZoneDesert || body.ZoneUndergroundDesert, "绿洲"),
+            ("snow", "雪原", body => body.ZoneSnow, "雪地"),
+            ("jungle", "丛林", body => body.ZoneJungle, null),
+            ("ocean", "海岸", body => body.ZoneBeach, "beach|海洋|海边"),
+            ("mushroom", "发光蘑菇群系", body => body.ZoneGlowshroom, "glowingmushroom|蘑菇|发光蘑菇"),
+            ("hallow", "神圣", body => body.ZoneHallow, null),
+            ("corruption", "腐化", body => body.ZoneCorrupt, null),
+            ("crimson", "猩红", body => body.ZoneCrimson, null),
+            ("dungeon", "地牢", body => body.ZoneDungeon, null),
+            ("temple", "神庙", body => body.ZoneLihzhardTemple, null),
+            ("forest", "森林", body => body.ZoneOverworldHeight && !body.ZoneDesert && !body.ZoneSnow && !body.ZoneJungle &&
+                !body.ZoneBeach && !body.ZoneGlowshroom && !body.ZoneHallow && !body.ZoneCorrupt && !body.ZoneCrimson, "surfacepurity"),
+            ("underground", "地下", body => body.ZoneDirtLayerHeight || body.ZoneRockLayerHeight, null),
+            ("cavern", "洞穴", body => body.ZoneRockLayerHeight, null),
+            ("shimmer", "微光", body => body.ZoneShimmer, "以太")
+        };
+
+        private static string NormalizeSiteBiome(string value)
+        {
+            if (String.IsNullOrWhiteSpace(value) || String.Equals(value, "any", StringComparison.OrdinalIgnoreCase)) return null;
+            value = value.Trim().ToLowerInvariant();
+            foreach (var biome in SiteBiomes)
+                if (biome.Key == value || biome.Label == value || biome.Alias?.Split('|').Contains(value, StringComparer.Ordinal) == true)
+                    return biome.Key;
+            return "unknown";
+        }
+
+        private static int NormalizeSiteLiquid(string value)
+        {
+            switch (value?.Trim().ToLowerInvariant())
+            {
+                case null: case "": case "any": return -1;
+                case "water": case "水": case "普通水": case "水池": return 0;
+                case "lava": case "熔岩": case "岩浆": return 1;
+                case "honey": case "蜂蜜": return 2;
+                case "shimmer": case "微光": return 3;
+                default: return -2;
+            }
+        }
+
+        private static string SiteLiquidName(int kind) =>
+            kind == 0 ? "普通水面" : kind == 1 ? "熔岩" : kind == 2 ? "蜂蜜" : kind == 3 ? "微光液体" : "地形";
+        private static string SiteBiomeName(string key) => SiteBiomes.FirstOrDefault(row => row.Key == key).Label ?? "";
+        private static bool OriginalSiteBiome(Player body, string biome) =>
+            biome == null || SiteBiomes.FirstOrDefault(row => row.Key == biome).Matches?.Invoke(body) == true;
+
+        private CompanionTaskOutcome QueryTaskSites(TaskExecution execution)
+        {
+            if (!TrySiteSpec(execution.Actor, execution.Anchor, execution.Text("biome"), execution.Text("liquid"), execution.Text("purpose"),
+                execution.Text("relative_to"), execution.Text("reference"), execution.Number("radius"), out var spec))
+                return TaskOutcome("failed", "地点条件或参照点当前不可核实。");
+            return QuerySiteEvidence(execution.Actor, spec, execution.Number("limit", 4));
+        }
+
+        private CompanionTaskOutcome QuerySiteEvidence(Actor actor, SiteSpec spec, int limit)
+        {
+            var candidates = ReadSiteCandidates(actor, spec).Take(limit).ToArray();
+            string origin = spec.Around == "companion" ? "队友" : spec.Around == "here" ? "发话时玩家位置" : "指定参照点";
+            string first = "以" + origin + "为参照，当前已知范围内" +
+                (candidates.Length == 0 ? "还没有核实到符合条件的地点。" :
+                    candidates[0].Surface ? "已见到液体，落脚和行动条件待现场复核。" :
+                    "有可调查的地点线索，尚未核实行动条件。");
+            string details = SharedWorldMemory?.SiteCoverage ?? "只读取当前已经知道的地形。";
+            var rows = new List<string>();
+            string firstReference = null;
+            foreach (var candidate in candidates)
+            {
+                string reference = RememberSite(actor, spec, candidate);
+                if (firstReference == null) firstReference = reference;
+                rows.Add(candidate.Name + " (" + candidate.Point.X + "," + candidate.Point.Y + ") 距约 " +
+                    (int)Math.Sqrt(SiteDistance(spec.Center, candidate.Point)) + " 格，" + candidate.Evidence +
+                    (candidate.ObservedAt == 0 ? "" : "，索引时间 " + new DateTime(candidate.ObservedAt, DateTimeKind.Utc).ToString("u")) +
+                    " · " + reference);
+            }
+            return TaskOutcome("succeeded", first + "\n" + details + (rows.Count == 0 ? "" : "\n" + String.Join("\n", rows)),
+                candidates.Length, firstReference);
+        }
+
+        private static string SiteChatSummary(CompanionTaskOutcome outcome) => outcome?.Detail.Split('\n')[0] ?? "尚未获得可用的地点证据。";
+
+        private IReadOnlyList<SiteCandidate> ReadSiteCandidates(Actor actor, SiteSpec spec)
+        {
+            var results = new Dictionary<Point, SiteCandidate>();
+            Point actual = CompanionNativeContact.Feet(actor.Body).ToTileCoordinates();
+            if (spec.Liquid >= 0)
+            {
+                // This bounded local read also serves first entry, before
+                // the shared index has published any pages.
+                for (int y = spec.Center.Y - 8; y <= spec.Center.Y + 8; y++)
+                    for (int x = spec.Center.X - 8; x <= spec.Center.X + 8; x++)
+                    {
+                        var point = new Point(x, y);
+                        if (ActualSiteLiquid(point, spec.Liquid, spec.Purpose == "fish"))
+                            Add(point, true, false, WithinKnownBiome(point), "当前已知地形实际有液体，池界和落脚待核实");
+                    }
+            }
+            else if (OriginalSiteBiome(actor.Body, spec.Biome))
+                Add(actual, false, false, true, "队友刚站在这里，原版角色群系已确认");
+
+            if (SharedWorldMemory != null)
+                foreach (var seed in SharedWorldMemory.SiteSeeds(spec.Center, spec.Radius, spec.Liquid, spec.Biome))
+                {
+                    bool wet = seed.Current && seed.HasSample && spec.Liquid >= 0 &&
+                        ActualSiteLiquid(seed.Point, spec.Liquid, spec.Purpose == "fish");
+                    Add(seed.Point, wet, !wet, seed.BiomeHint || WithinKnownBiome(seed.Point),
+                        wet ? "索引与当前地形确认液体，仍需到场" : seed.Current ? "当前区域索引线索，需核实实际地点" : "历史索引线索，当前地形未核实",
+                        seed.ObservedAt, wet ? (Rectangle?)null : seed.Bounds);
+                }
+            string pylonBiome = spec.Biome ?? (spec.Liquid == 3 ? "shimmer" : null);
+            if (pylonBiome != null && Main.PylonSystem?.Pylons != null)
+                foreach (var pylon in Main.PylonSystem.Pylons)
+                    if (NormalizeSiteBiome(pylon.TypeOfPylon.ToString()) == pylonBiome)
+                        Add(new Point(pylon.PositionInTiles.X, pylon.PositionInTiles.Y), false, true, true,
+                            SiteBiomeName(pylonBiome) + "晶塔只能提示调查区域，未确认液体、落脚或可传送");
+
+            var unique = new List<SiteCandidate>();
+            foreach (var next in results.Values.OrderBy(site => !site.BiomeClue && spec.Biome != null).ThenBy(site => site.Clue)
+                .ThenBy(site => SiteDistance(spec.Center, site.Point)))
+            {
+                if (!unique.Any(prior => SiteDistance(prior.Point, next.Point) < 5 * 5 && prior.Clue == next.Clue)) unique.Add(next);
+                if (unique.Count == 12) break;
+            }
+            return unique;
+
+            bool WithinKnownBiome(Point point) => spec.Biome == null || SiteDistance(point, actual) <= 12 * 12 && OriginalSiteBiome(actor.Body, spec.Biome);
+            void Add(Point point, bool surface, bool clue, bool biome, string evidence, long time = 0, Rectangle? bounds = null)
+            {
+                if (!WorldGen.InWorld(point.X, point.Y, 4) || spec.Radius > 0 && SiteDistance(spec.Center, point) > (long)spec.Radius * spec.Radius)
+                    return;
+                if (results.TryGetValue(point, out var existing) && (!existing.Clue || clue && existing.BiomeClue)) return;
+                results[point] = new SiteCandidate { Point = point, Surface = surface, Clue = clue, BiomeClue = biome, Evidence = evidence,
+                    Name = SiteBiomeName(spec.Biome) + (surface ? SiteLiquidName(spec.Liquid) : "调查区域"), ObservedAt = time,
+                    ProbeBounds = bounds };
+            }
+        }
+
+        private static long SiteDistance(Point a, Point b)
+        { long dx = a.X - b.X, dy = a.Y - b.Y; return dx * dx + dy * dy; }
+
+        private static bool ActualSiteLiquid(Point point, int liquid, bool surface)
+        {
+            if (!WorldTileKnowledge.CellKnown(point.X, point.Y)) return false;
+            var tile = Main.tile[point.X, point.Y];
+            if (!CompanionFishingWater.MeasureTile(tile) || tile.liquidType() != liquid) return false;
+            if (!surface) return true;
+            return WorldTileKnowledge.CellKnown(point.X, point.Y - 1) &&
+                !CompanionFishingWater.MeasureTile(Main.tile[point.X, point.Y - 1]);
+        }
+
+        private string RememberSite(Actor actor, SiteSpec spec, SiteCandidate candidate)
+        {
+            long memoryEpoch = SharedWorldMemory?.Epoch ?? 0;
+            foreach (var entry in siteWitnesses)
+            {
+                var existing = entry.Value;
+                if (!ReferenceEquals(existing.Actor, actor) || existing.World != session || existing.Generation != actor.Generation ||
+                    existing.MemoryEpoch != memoryEpoch || existing.Candidate.Point != candidate.Point ||
+                    existing.Candidate.Clue != candidate.Clue || existing.Candidate.ProbeBounds != candidate.ProbeBounds ||
+                    !SameSiteSpec(existing.Spec, spec, false)) continue;
+                // Reusing this witness allows identical observations to be
+                // recognized as no progress. A previous live-liquid witness
+                // keeps its meaning even if a later observation sees only a clue.
+                existing.Candidate = candidate;
+                return "site:" + entry.Key.ToString("N");
+            }
+            Guid id = Guid.NewGuid();
+            siteWitnesses[id] = new SiteWitness { Actor = actor, Spec = spec, Candidate = candidate, World = session,
+                Generation = actor.Generation, MemoryEpoch = memoryEpoch };
+            siteWitnessOrder.Enqueue(id);
+            if (siteWitnessOrder.Count > 128) siteWitnesses.Remove(siteWitnessOrder.Dequeue());
+            return "site:" + id.ToString("N");
+        }
+
+        private bool TryResolveSite(string reference, Actor actor, out SiteWitness site)
+        {
+            site = null;
+            return reference != null && reference.Length == 37 && reference.StartsWith("site:", StringComparison.Ordinal) &&
+                Guid.TryParseExact(reference.Substring(5), "N", out Guid id) && siteWitnesses.TryGetValue(id, out site) &&
+                ReferenceEquals(site.Actor, actor) && site.World == session && site.Generation == actor.Generation &&
+                site.MemoryEpoch == (SharedWorldMemory?.Epoch ?? 0);
+        }
+
+        private bool TryChatSite(string reference, Actor actor, FishingAnchor anchor, string biome, string liquid, string purpose,
+            string relativeTo, string relativeReference, int radius)
+        {
+            if (!TryResolveSite(reference, actor, out var site) ||
+                !TrySiteSpec(actor, anchor, biome, liquid, purpose, relativeTo, relativeReference, radius, out var expected)) return false;
+            var saved = site.Spec;
+            // Companion position intentionally freezes at query time.
+            return SameSiteSpec(saved, expected, saved.Around == "companion");
+        }
+
+        private static bool SameSiteSpec(SiteSpec left, SiteSpec right, bool frozenCompanionCenter) =>
+            left.Biome == right.Biome && left.Liquid == right.Liquid && left.Around == right.Around &&
+            left.Reference == right.Reference && left.Purpose == right.Purpose && left.Radius == right.Radius &&
+            (frozenCompanionCenter || left.Center == right.Center);
+    }
+}

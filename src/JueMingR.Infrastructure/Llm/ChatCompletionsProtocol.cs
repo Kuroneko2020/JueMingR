@@ -10,7 +10,17 @@ namespace JueMingR.Infrastructure.Llm
     {
         private readonly Dictionary<string, object> assistant = Obj("role", "assistant", "content", null);
         private readonly SortedDictionary<int, Dictionary<string, object>> calls = new SortedDictionary<int, Dictionary<string, object>>();
+        private readonly LlmDsmlText streamedText;
+        private readonly bool explainDsml;
         private string finishReason;
+
+        public ChatCompletionsProtocol(bool explainDsml)
+        {
+            this.explainDsml = explainDsml;
+            streamedText = new LlmDsmlText(explainDsml);
+        }
+
+        public override bool SuppressedToolMarkup => streamedText.SuppressedOrPending;
 
         public override Dictionary<string, object> Encode(LlmConnectionSnapshot connection, LlmConnectionSettings settings, LlmRequest request)
         {
@@ -73,6 +83,8 @@ namespace JueMingR.Infrastructure.Llm
             if (data == "[DONE]")
             {
                 if (calls.Count != 0) assistant["tool_calls"] = calls.Values.ToArray();
+                string tail = streamedText.Flush();
+                if (tail.Length != 0) delta(tail);
                 turn = Finish(assistant, finishReason);
                 return true;
             }
@@ -86,7 +98,11 @@ namespace JueMingR.Infrastructure.Llm
                 if (stop != null) finishReason = stop;
                 Dictionary<string, object> update = Map(Get(choice, "delta"));
                 if (update == null) continue;
-                if (Text(update, "content") is string visible) delta(visible);
+                if (Text(update, "content") is string visible)
+                {
+                    string safe = streamedText.Next(visible);
+                    if (safe.Length != 0) delta(safe);
+                }
                 foreach (object value in Array(Get(update, "tool_calls")))
                 {
                     var tool = RequireMap(value);
@@ -108,7 +124,6 @@ namespace JueMingR.Infrastructure.Llm
 
         private LlmTurn Finish(Dictionary<string, object> message, string reason)
         {
-            if (reason != "stop" && reason != "tool_calls") throw Incomplete();
             if (Text(message, "role") != "assistant") throw Protocol();
             var tools = new List<LlmToolCall>();
             foreach (object raw in Array(Get(message, "tool_calls")))
@@ -117,12 +132,22 @@ namespace JueMingR.Infrastructure.Llm
                 if (Text(raw, "type") != "function") throw Protocol();
                 tools.Add(Call(Text(raw, "id"), Text(function, "name"), Text(function, "arguments")));
             }
-            if ((reason == "tool_calls") != (tools.Count != 0)) throw Incomplete();
             string text = Text(message, "content") ?? Texts(Get(message, "content"), "text", "text");
             if (string.IsNullOrWhiteSpace(text) && tools.Count == 0 && !LlmJson.Has(message, "refusal"))
                 throw Incomplete();
             if (string.IsNullOrWhiteSpace(text) && tools.Count == 0) text = Text(message, "refusal");
-            return CompleteTurn(text, tools, message);
+            var filter = new LlmDsmlText(explainDsml);
+            string safe = filter.Next(text) + filter.Flush();
+            bool complete = (reason == "tool_calls" && tools.Count != 0) || (reason == "stop" && tools.Count == 0);
+            if (!complete && !(filter.Suppressed && tools.Count == 0)) throw Incomplete();
+            if (filter.Suppressed)
+            {
+                // Drop the leaked content from model replay too, while keeping
+                // the structured tool event and private reasoning untouched.
+                if (Text(message, "content") == null && LlmJson.Has(message, "refusal")) message["refusal"] = safe;
+                else message["content"] = string.IsNullOrWhiteSpace(safe) && tools.Count != 0 ? null : safe;
+            }
+            return CompleteTurn(safe, tools, message, filter.Suppressed);
         }
 
         // Streamed private fields are part of the assistant wire message. Preserve their original nesting and

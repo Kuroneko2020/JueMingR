@@ -29,7 +29,7 @@ namespace JueMingR.TerrariaHost.F5
 
             ModelHeading("生成");
             ModelToggle("stream", "流式显示", modelDraft.Stream, value => modelDraft.Stream = value);
-            ModelOptionalInteger("max-output", "最大输出", modelDraft.MaxOutput, 1, 262144, value => modelDraft.MaxOutput = value);
+            ModelOptionalInteger("max-output", "最大输出（tokens）", modelDraft.MaxOutput, 1, 393216, value => modelDraft.MaxOutput = value);
             ModelDecimal("temperature", "温度（0–2）", modelDraft.Temperature, 2, value => modelDraft.Temperature = value);
             ModelDecimal("top-p", "Top P（0–1）", modelDraft.TopP, 1, value => modelDraft.TopP = value);
             if (modelDraft.Protocol != "openai_responses")
@@ -42,15 +42,18 @@ namespace JueMingR.TerrariaHost.F5
             ModelHeading("对话与行动");
             ModelButtonRow(("test-tools", "测试工具", () => StartModelTest(true), modelRead == null && modelWrite == null));
             ModelParagraph("检查模型能否返回工具调用，测试期间不会执行游戏操作。");
-            ModelInteger("input-budget", "上下文输入预算", modelDraft.InputBudget, 1024, 524288, value => modelDraft.InputBudget = value);
+            ModelOptionalInteger("input-budget", "本地输入长度上限（UTF-16）", modelDraft.InputBudget == 0 ? (int?)null : modelDraft.InputBudget,
+                1024, 1048576, value => modelDraft.InputBudget = value ?? 0, "自动管理");
             ModelInteger("history-limit", "保留聊天条目数", modelDraft.HistoryLimit, 1, 500, value => modelDraft.HistoryLimit = value);
-            ModelParagraph("输入接近预算时会用可见事实摘要续接。聊天页可以新开上下文，聊天记录仍可查看。");
+            ModelParagraph("留空由队友自动管理。已知模型窗口时会为回复预留空间。输入接近上限时会用可见事实摘要续接。");
             ModelToggle("game-actions", "允许游戏行动", modelDraft.GameActionsEnabled, value => modelDraft.GameActionsEnabled = value);
             ModelToggle("event-notices", "活动事件通知", modelDraft.LocalNoticesEnabled, value => modelDraft.LocalNoticesEnabled = value);
             if (modelDraft.GameActionsEnabled)
             {
-                ModelInteger("rounds", "每条消息的模型往返", modelDraft.MaxModelTurns, 1, 16, value => modelDraft.MaxModelTurns = value);
-                ModelInteger("tool-steps", "每条消息的工具调用", modelDraft.MaxToolCalls, 1, 32, value => modelDraft.MaxToolCalls = value);
+                ModelOptionalInteger("rounds", "每条消息最多模型往返次数", modelDraft.MaxModelTurns == 0 ? (int?)null : modelDraft.MaxModelTurns,
+                    1, 24, value => modelDraft.MaxModelTurns = value ?? 0, "自动管理");
+                ModelOptionalInteger("tool-steps", "每条消息最多工具调用次数", modelDraft.MaxToolCalls < 0 ? (int?)null : modelDraft.MaxToolCalls,
+                    0, 64, value => modelDraft.MaxToolCalls = value ?? -1, "自动管理");
             }
 
             ModelHeading("自定义参数");
@@ -145,9 +148,10 @@ namespace JueMingR.TerrariaHost.F5
         private void ModelInteger(string id, string name, int value, int minimum, int maximum, Action<int> write) =>
             ModelField(id, name, value.ToString(CultureInfo.InvariantCulture), text => write(ParseModelInteger(name, text, minimum, maximum)), 9);
 
-        private void ModelOptionalInteger(string id, string name, int? value, int minimum, int maximum, Action<int?> write) =>
+        private void ModelOptionalInteger(string id, string name, int? value, int minimum, int maximum, Action<int?> write,
+            string empty = "使用模型默认值") =>
             ModelField(id, name, value?.ToString(CultureInfo.InvariantCulture), text =>
-                write(String.IsNullOrWhiteSpace(text) ? (int?)null : ParseModelInteger(name, text, minimum, maximum)), 9, "使用模型默认值");
+                write(String.IsNullOrWhiteSpace(text) ? (int?)null : ParseModelInteger(name, text, minimum, maximum)), 9, empty);
 
         private static int ParseModelInteger(string name, string text, int minimum, int maximum)
         {

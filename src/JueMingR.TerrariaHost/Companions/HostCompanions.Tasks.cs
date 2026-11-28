@@ -194,6 +194,8 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool IndependentTaskStep(CompanionTaskStep step) => step.Operation == "move_to" ||
+            step.Operation == "investigate_site" && StepText(step.Arguments, "finish") != "observe" ||
+            step.Operation == "fish_at" && StepText(step.Arguments, "destination") == "site" ||
             step.Operation == "mine_area" || step.Operation == "clear_area" || step.Operation == "world_use" ||
             step.Operation == "build_projection" || step.Operation == "shimmer_item" || step.Operation == "catch_critter";
 
@@ -529,7 +531,12 @@ namespace JueMingR.TerrariaHost.Companions
                     break;
                 case "succeeded":
                     job.Current = null;
-                    AdvanceTaskStep(execution.Actor, job);
+                    // A field commission publishes its actual arrival or
+                    // wet-float receipt. Pure site observations never store
+                    // SiteWork and keep their private reference rows scoped.
+                    string fieldReceipt = job.Steps.Count == 1 && execution.Operation == "investigate_site" &&
+                        execution.State is SiteWork ? outcome.Detail : null;
+                    AdvanceTaskStep(execution.Actor, job, fieldReceipt);
                     break;
                 default:
                     EndTask(execution.Actor, job, outcome.State == "rejected" ? "failed" : outcome.State, outcome.Detail);
@@ -537,7 +544,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private void AdvanceTaskStep(Actor actor, TaskJob job)
+        private void AdvanceTaskStep(Actor actor, TaskJob job, string finalDetail = null)
         {
             if (++job.Iteration >= TaskRepeats(job.Steps[job.Cursor]))
             { job.Cursor++; job.Iteration = 0; }
@@ -546,7 +553,7 @@ namespace JueMingR.TerrariaHost.Companions
                 int skipped = job.Receipts.Count(receipt=>receipt.State=="skipped");
                 bool ran = job.Receipts.Any(receipt=>receipt.State=="succeeded");
                 if (!ran && skipped > 0) EndTask(actor,job,"skipped","条件均未满足，未执行任务动作。");
-                else EndTask(actor,job,"succeeded",skipped == 0 ? "任务已完成。" : "已完成满足条件的步骤，部分步骤未执行。");
+                else EndTask(actor,job,"succeeded",skipped == 0 ? finalDetail ?? "任务已完成。" : "已完成满足条件的步骤，部分步骤未执行。");
             }
             else ChangeTask(job, job.Paused ? "paused" : "running", "已结算前一步，准备下一步。", false);
         }

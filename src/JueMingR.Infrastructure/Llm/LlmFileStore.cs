@@ -60,7 +60,7 @@ namespace JueMingR.Infrastructure.Llm
             var result = new LlmStoredConfiguration();
             try
             {
-                object document = Read(settingsFile, SettingsFormat, "模型连接配置", out settingsIdentity);
+                object document = Read(settingsFile, SettingsFormat, "模型连接配置", out settingsIdentity, maximumVersion: 2);
                 if (document != null) DecodeSettings(document, result);
             }
             catch (Exception exception) when (IsDocumentError(exception))
@@ -246,7 +246,8 @@ namespace JueMingR.Infrastructure.Llm
                 bool tracked = !legacy || Has(document, "usage");
                 Shape(document, tracked ? new[] { "format", "version", "entries", "usage" } : new[] { "format", "version", "entries" });
                 object[] rows = Records(document, "entries", 500);
-                var result = new LlmHistoryEntry[rows.Length];
+                var result = new List<LlmHistoryEntry>(rows.Length);
+                bool explainsToolSyntax = false;
                 for (int i = 0; i < rows.Length; i++)
                 {
                     object item = rows[i];
@@ -256,9 +257,19 @@ namespace JueMingR.Infrastructure.Llm
                         !DateTimeOffset.TryParseExact(Text(item, "time"), "O", CultureInfo.InvariantCulture,
                             DateTimeStyles.None, out DateTimeOffset time))
                         throw Protocol();
-                    result[i] = new LlmHistoryEntry(Id(Text(item, "id")), kind, text, time);
+                    Guid id = Id(Text(item, "id"));
+                    if (kind == "user") explainsToolSyntax = LlmDsmlText.IsDiscussion(text);
+                    if (kind == "assistant")
+                    {
+                        // Pre-repair history may have visible tool markup. The
+                        // same reader feeds both the transcript and summaries.
+                        var filter = new LlmDsmlText(explainsToolSyntax);
+                        text = filter.Next(text) + filter.Flush();
+                        if (filter.Suppressed && string.IsNullOrWhiteSpace(text)) continue;
+                    }
+                    result.Add(new LlmHistoryEntry(id, kind, text, time));
                 }
-                return new LlmChatArchive(result, tracked ? ReadUsage(Get(document, "usage"), legacy, result.Length != 0) : null);
+                return new LlmChatArchive(result, tracked ? ReadUsage(Get(document, "usage"), legacy, rows.Length != 0) : null);
             }
             catch (Exception exception) when (IsDocumentError(exception))
             {
@@ -332,11 +343,17 @@ namespace JueMingR.Infrastructure.Llm
             var root = Document(SettingsFormat, "connections", configuration.Connections.Values.Select(row => new Dictionary<string, object>
             {
                 ["id"] = row.Id.ToString("D"), ["settings"] = row.Settings, ["secretRef"] = row.SecretVersion.ToString("D"),
+                ["modelInfo"] = row.ModelInfo == null ? null : new Dictionary<string, object>
+                {
+                    ["id"] = row.ModelInfo.Id, ["capability"] = row.ModelInfo.Capability,
+                    ["contextWindow"] = row.ModelInfo.ContextWindowTokens, ["maximumOutput"] = row.ModelInfo.MaximumOutputTokens
+                },
                 ["probes"] = row.Probes.ToDictionary(probe => probe.Key, probe => new Dictionary<string, object>
                 {
                     ["success"] = probe.Value.Success, ["time"] = probe.Value.Time.ToString("O", CultureInfo.InvariantCulture)
                 })
             }).ToArray());
+            root["version"] = 2;
             root["enabled"] = configuration.Enabled;
             root["defaultConnection"] = configuration.DefaultId?.ToString("D");
             root["bindings"] = configuration.Bindings.Select(row => new Dictionary<string, object>
@@ -351,6 +368,7 @@ namespace JueMingR.Infrastructure.Llm
         private static void DecodeSettings(object document, LlmStoredConfiguration result)
         {
             Shape(document, "format", "version", "connections", "enabled", "defaultConnection", "bindings");
+            bool legacy = Number(document, "version") == 1;
             if (!(Get(document, "enabled") is bool enabled)) throw Protocol();
             result.Enabled = enabled;
             object selected = Get(document, "defaultConnection");
@@ -358,7 +376,8 @@ namespace JueMingR.Infrastructure.Llm
             var secretReferences = new HashSet<Guid>();
             foreach (object row in Records(document, "connections", 48))
             {
-                Shape(row, "id", "settings", "secretRef", "probes");
+                Shape(row, legacy ? new[] { "id", "settings", "secretRef", "probes" } :
+                    new[] { "id", "settings", "secretRef", "probes", "modelInfo" });
                 Guid id = Id(Text(row, "id")), reference = Id(Text(row, "secretRef"), true);
                 if (reference != Guid.Empty && !secretReferences.Add(reference)) throw Protocol();
                 object settings = Get(row, "settings");
@@ -383,13 +402,41 @@ namespace JueMingR.Infrastructure.Llm
                             DateTimeStyles.None, out DateTimeOffset time)) throw Protocol();
                     probes.Add(probe.Key, new LlmProbeRecord(success, time));
                 }
-                result.Connections.Add(id, new LlmStoredConnection(id, Convert<LlmConnectionSettings>(settings), reference, probes));
+                var options = Convert<LlmConnectionSettings>(settings);
+                // The old file recorded values, with no explicit/default
+                // bit. Migrate only the intact old triple. If any value was
+                // changed, preserve the user's entire limit configuration.
+                if (legacy && options.InputBudget == 12000 && options.MaxModelTurns == 4 && options.MaxToolCalls == 8)
+                {
+                    options.InputBudget = 0;
+                    options.MaxModelTurns = 0;
+                    options.MaxToolCalls = -1;
+                }
+                var metadata = Get(row, "modelInfo");
+                LlmModelInfo modelInfo = null;
+                if (metadata != null)
+                {
+                    Shape(metadata, "id", "capability", "contextWindow", "maximumOutput");
+                    string model = Text(metadata, "id"), capability = Text(metadata, "capability");
+                    if (model != options.Model || capability == null || capability.Length > 80) throw Protocol();
+                    modelInfo = new LlmModelInfo(model, capability, ReadPositiveInt(metadata, "contextWindow"),
+                        ReadPositiveInt(metadata, "maximumOutput"));
+                }
+                result.Connections.Add(id, new LlmStoredConnection(id, options, reference, probes, modelInfo));
             }
             foreach (object row in Records(document, "bindings", 512))
             {
                 Shape(row, "owner", "profile", "connection");
                 result.Bindings.Add(Tuple.Create(Id(Text(row, "owner")), Id(Text(row, "profile"))), Id(Text(row, "connection"), true));
             }
+        }
+
+        private static int? ReadPositiveInt(object value, string field)
+        {
+            object raw = Get(value, field);
+            if (raw == null) return null;
+            if (raw is int number && number > 0) return number;
+            throw Protocol();
         }
 
         private static HashSet<Guid> References(LlmStoredConfiguration configuration) =>

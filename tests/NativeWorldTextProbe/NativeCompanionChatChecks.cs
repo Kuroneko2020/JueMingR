@@ -20,10 +20,46 @@ namespace NativeWorldTextProbe
         internal sealed class Transport : ILlmTransport
         {
             internal Func<LlmRequest, Task<LlmTurn>> Reply;
-            public Task<LlmTurn> CompleteAsync(LlmConnectionSnapshot connection, LlmRequest request,
-                Action<string> onText, CancellationToken cancellation) => Reply(request);
+            public async Task<LlmTurn> CompleteAsync(LlmConnectionSnapshot connection, LlmRequest request,
+                Action<string> onText, CancellationToken cancellation)
+            {
+                var scripted = await Reply(request).ConfigureAwait(false);
+                if (scripted.ToolCalls.Count == 0 || !request.Tools.Any(tool => tool.Name == "find_game")) return scripted;
+                // Existing scenarios still exercise each exact native tool via
+                // the public wire envelope advertised in normal SendChat.
+                var calls = scripted.ToolCalls.Select(WrapRegisteredTool).ToArray();
+                return new LlmTurn(scripted.Text, calls, scripted.WireJson, scripted.LocalNotice, scripted.Usage,
+                    scripted.SuppressedToolMarkup);
+            }
             public Task<IReadOnlyList<LlmModelInfo>> DiscoverAsync(LlmConnectionSnapshot connection, CancellationToken cancellation) =>
                 Task.FromResult<IReadOnlyList<LlmModelInfo>>(Array.Empty<LlmModelInfo>());
+        }
+
+        internal static string RegisteredToolRoute(string name)
+        {
+            switch (name)
+            {
+                case "interpret_goal": case "find_game": case "start_local_task": return name;
+                case "list_capabilities": case "describe_capability": case "get_task": case "observe_game":
+                case "get_companion_state": case "query_inventory": case "get_action_status": case "observe_world":
+                case "find_game_items": case "get_game_item_sources": case "choose_game_strategy":
+                case "find_world_memory": case "read_world_memory": case "query_world_materials":
+                case "find_game_skills": case "read_game_skill": return "find_game";
+                default: return "start_local_task";
+            }
+        }
+
+        internal static LlmToolCall WrapRegisteredTool(LlmToolCall call)
+        {
+            if (call.Name == "find_game" || call.Name == "start_local_task" || call.Name == "interpret_goal") return call;
+            string route = RegisteredToolRoute(call.Name);
+            var fields = new Dictionary<string, object>
+            {
+                ["operation"] = call.Name, ["arguments"] = call.Arguments ?? new Dictionary<string, object>()
+            };
+            if (route == "find_game") fields["kind"] = "tool";
+            var serializer = typeof(LlmHttpTransport).Assembly.GetType("JueMingR.Infrastructure.Llm.LlmJson").GetMethod("Write");
+            return new LlmToolCall(call.Id, route, (string)serializer.Invoke(null, new object[] { fields }), fields);
         }
 
         internal sealed class Store : ILlmStore
@@ -59,7 +95,8 @@ namespace NativeWorldTextProbe
                 InferencePath = preset.InferencePath, DiscoveryPath = preset.DiscoveryPath,
                 AuthMode = preset.AuthMode, DisplayName = "本地测试", Model = "deepseek-chat",
                 CredentialKind = preset.CredentialKinds[0],
-                GameActionsEnabled = true, LocalNoticesEnabled = true
+                GameActionsEnabled = true, LocalNoticesEnabled = true,
+                InputBudget = 12000, MaxModelTurns = 4, MaxToolCalls = 8
             };
             var connectionId = Guid.NewGuid();
             var store = new Store { Configuration = new LlmStoredConfiguration { Enabled = true, DefaultId = connectionId } };
@@ -751,7 +788,8 @@ namespace NativeWorldTextProbe
                 Pause(quick, true);
                 for (int i = 0; i < 8; i++) nativeStep();
                 Require(View().State == "paused" && body.statLife == 1 && body.inventory[49].stack == 2,
-                    "paused QuickHeal queue leaves native life and potion count unchanged");
+                    "paused QuickHeal queue leaves native life and potion count unchanged: " + View().State +
+                    " life=" + body.statLife + " potion=" + body.inventory[49].stack + " regen=" + body.lifeRegenCount);
                 Pause(quick, false);
                 Finish();
                 Require(View().State == "succeeded" && View().Attempts.Count == 1 &&

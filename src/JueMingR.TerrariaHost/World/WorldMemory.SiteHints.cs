@@ -1,0 +1,79 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+
+namespace JueMingR.TerrariaHost.World
+{
+    internal sealed partial class WorldMemory
+    {
+        internal readonly struct SiteSeed
+        {
+            internal readonly Point Point;
+            internal readonly Rectangle Bounds;
+            internal readonly long ObservedAt;
+            internal readonly bool Current, HasSample, BiomeHint;
+            internal SiteSeed(Point point, Rectangle bounds, long observedAt, bool current, bool sample, bool biomeHint)
+            { Point = point; Bounds = bounds; ObservedAt = observedAt; Current = current; HasSample = sample; BiomeHint = biomeHint; }
+        }
+
+        internal string SiteCoverage
+        {
+            get
+            {
+                if (!Ready || !live.IndexLoaded) return "全图索引准备中，以下只有当前局部现场。";
+                return (live.CompleteSource ? "本地已索引 " : "联机已同步并索引 ") + live.KnownCells + "/" +
+                    (live.Width * live.Height) + " 格。";
+            }
+        }
+
+        internal IReadOnlyList<SiteSeed> SiteSeeds(Point origin, int radius, int liquid, string biome)
+        {
+            if (!Ready || !live.IndexLoaded) return Array.Empty<SiteSeed>();
+            var session = live;
+            long maxDistance = radius == 0 ? Int64.MaxValue : (long)radius * radius;
+            int material = LiquidBase + liquid;
+            var seeds = new List<SiteSeed>();
+            foreach (var page in session.Pages.Values)
+            {
+                var bounds = Bounds(session, page.Id);
+                if (DistanceSquared(NearestInside(origin, bounds), origin) > maxDistance) continue;
+                bool biomeHint = IndexSuggestsBiome(page, biome);
+                if (liquid >= 0 && !page.Counts.ContainsKey(material) || liquid < 0 && !biomeHint) continue;
+                Point sample = bounds.Center;
+                Point water = default;
+                bool hasSample = liquid >= 0 && page.Samples.TryGetValue(material, out water);
+                if (hasSample) sample = water;
+                // A chunk center is a navigation clue only. Old or unreceived
+                // terrain can't donate an active liquid or biome predicate.
+                if (DistanceSquared(sample, origin) > maxDistance) { sample = NearestInside(origin, bounds); hasSample = false; }
+                seeds.Add(new SiteSeed(sample, bounds, page.ConfirmedUtc, session.VerifiedPages.Contains(page.Id), hasSample, biomeHint));
+            }
+            return seeds.OrderBy(seed => !seed.Current).ThenBy(seed => !seed.BiomeHint)
+                .ThenBy(seed => DistanceSquared(seed.Point, origin)).Take(20).ToArray();
+        }
+
+        private static bool IndexSuggestsBiome(MaterialPage page, string biome)
+        {
+            // Chunk materials are clues to a biome. Player.SceneMetrics
+            // remains the only authority at the companion's actual location.
+            switch (biome)
+            {
+                case "desert": return Sum(TileID.Sand, TileID.Ebonsand, TileID.Pearlsand, TileID.Crimsand, TileID.HardenedSand, TileID.Sandstone) >= 28;
+                case "jungle": return Sum(TileID.JungleGrass, TileID.JunglePlants, TileID.JunglePlants2) >= 8;
+                case "snow": return Sum(TileID.SnowBlock, TileID.IceBlock, TileID.CorruptIce, TileID.HallowedIce, TileID.FleshIce) >= 28;
+                case "mushroom": return Sum(TileID.MushroomGrass, TileID.MushroomPlants) >= 8;
+                case "corruption": return Sum(TileID.CorruptGrass, TileID.Ebonstone, TileID.Ebonsand) >= 16;
+                case "crimson": return Sum(TileID.CrimsonGrass, TileID.Crimstone, TileID.Crimsand) >= 16;
+                case "hallow": return Sum(TileID.HallowedGrass, TileID.Pearlstone, TileID.Pearlsand) >= 16;
+                case "temple": return page.Temple.HasValue;
+                case "shimmer": return page.Counts.ContainsKey(LiquidBase + 3);
+                case null: return true;
+                default: return false;
+            }
+            int Sum(params int[] keys) => keys.Sum(key => page.Counts.TryGetValue(key, out int count) ? count : 0);
+        }
+    }
+}

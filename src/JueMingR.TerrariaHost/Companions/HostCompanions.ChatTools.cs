@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
 using JueMingR.TerrariaHost.ItemBrowser;
@@ -102,9 +103,11 @@ namespace JueMingR.TerrariaHost.Companions
                 RejectChatTool(command, "工具参数必须是完整对象。");
                 return;
             }
-            chat.Status = "正在等待游戏操作结果。";
+            chat.Status = call.Name == "interpret_goal" ? "正在处理这句话。" :
+                call.Name == "find_game" || IsReadChatTool(call.Name) ? "正在查看游戏信息。" : "正在等待游戏操作结果。";
             try
             {
+                if (DispatchGoalChatTool(command, actor)) return;
                 switch (call.Name)
                 {
                     case "get_companion_state":
@@ -120,7 +123,8 @@ namespace JueMingR.TerrariaHost.Companions
                             "；基础生命 " + actor.Body.statLifeMax + "，装备后防御 " + actor.Body.statDefense +
                             "，当前持物 #" + actor.Body.HeldItem.type + "，翼飞 " + (actor.Body.wingsLogic > 0) +
                             "，冲刺 " + (actor.Body.dashType > 0) +
-                            "。可分开查询装备、背包、世界和实际任务。观察时间（UTC）" + time);
+                            "。可分开查询装备、背包、世界和实际任务。观察时间（UTC）" + time,
+                            actor.Body.name + "，" + movement + "。生命 " + actor.Body.statLife + "/" + actor.Body.statLifeMax2 + "。");
                         return;
                     case "query_inventory":
                         if (!ChatFields(args, "area", "filter", "purpose", "minimum_power", "offset") ||
@@ -136,7 +140,7 @@ namespace JueMingR.TerrariaHost.Companions
                         if (!(stop ? ChatFields(args, "mode") : ChatFields(args, "mode", "attack")) ||
                             !ChatString(args, "mode", 8, out var mode) || mode != null && mode != "follow" && mode != "stay" ||
                             !ChatBool(args, "attack", out var attack) || !stop && mode == null && !attack.HasValue) break;
-                        if (stop && !run.Authority.Stop || !run.Authority.Mode(mode, attack) ||
+                        if (stop && !run.Authority.Stop || !run.Authority.Mode(mode, attack) || !stop && mode == "stay" && !run.Authority.StandHere ||
                             !stop && mode!=null && run.Authority.WorldSite!=null)
                         { RejectChatTool(command, ChatAuthority.Denied); return; }
                         ChangeChatBehavior(command, actor, mode, attack, stop);
@@ -164,10 +168,11 @@ namespace JueMingR.TerrariaHost.Companions
                     case "get_action_status":
                         if (!ChatFields(args, "id") || !ChatString(args, "id", 32, out var id) || id == null) break;
                         if (actor.Fishing?.ChatTaskId == id)
-                            CompleteChatQuery(command, "running · 活动 " + id + " · " + (actor.Fishing.Status ?? "正在前往钓位"));
+                            CompleteChatQuery(command, "running · 活动 " + id + " · " + (actor.Fishing.Status ?? "正在前往钓位"),
+                                actor.Fishing.Status ?? "正在前往钓位。", show: false);
                         else if (chat.Actions.TryGetValue(id, out var operation) ||
                             (operation = chat.Actions.Values.FirstOrDefault(candidate => candidate.TaskId == id)) != null)
-                            CompleteChatQuery(command, operation.Output(), error: operation.IsError);
+                            CompleteChatQuery(command, operation.Output(), operation.Label(), error: operation.IsError, show: false);
                         else RejectChatTool(command, "本会话中没有这项操作。");
                         return;
                 }
@@ -221,16 +226,30 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private void CompleteChatQuery(ChatCommand command, string text, string publicText = null, bool error = false)
+        private void CompleteChatQuery(ChatCommand command, string text, string publicText = null, bool error = false, bool show = true,
+            string privateFact = null)
         {
-            AddChatEntry(command.Run.Conversation, "query", publicText ?? text, factOwner: command.Run);
-            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, text, error,recoveryFact:publicText ?? ShortChatFact(text)));
+            string fact = publicText ?? PlayerChatFact(text);
+            bool repeated = show && !command.Run.QueryFacts.Add(command.Call.Name + "\n" + fact);
+            if (show && !repeated) AddChatEntry(command.Run.Conversation, "query", fact, factOwner: command.Run);
+            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, text, error,
+                recoveryFact: ShortChatFact(privateFact ?? fact), repeated: repeated));
         }
 
         private static string ShortChatFact(string text) => text.Length<=600 ? text : text.Substring(0,600);
 
-        private static void RejectChatTool(ChatCommand command, string text) =>
-            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "rejected：" + text, true,recoveryFact:ShortChatFact(text)));
+        private static readonly Regex ChatPrivateReference = new Regex(
+            @"(?:\s*(?:→|[·・]\s*(?:结果)?引用|地点凭据：|source=)\s*)?`?(?:\b(?:memory|site|marker|pylon|npc|tile):[\w:\-]+|\b[0-9a-f]{32}\b)`?|\s*观察时间（UTC）[0-9T:.+\-Z]+",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        private static readonly Regex ChatPrivateState = new Regex(
+            @"^(?:accepted|waiting|running|succeeded|failed|rejected|conflict|cancelled|unconfirmed|partial)\s*[·：]\s*",
+            RegexOptions.CultureInvariant);
+
+        private static string PlayerChatFact(string text) => ChatPrivateState.Replace(ChatPrivateReference.Replace(text ?? "", ""), "").Trim();
+
+        private static void RejectChatTool(ChatCommand command, string text, bool repeated = false) =>
+            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "rejected：" + text, true,
+                recoveryFact: ShortChatFact(text), repeated: repeated));
 
         // A result card is visible at admission and replaced in-place on
         // settlement. Cancellation may retire the requesting model and still
@@ -288,6 +307,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var action = NewChatAction(command, "切换活动");
             command.Run.Conversation.ControlEpoch++;
+            if (stop || mode != null) CancelUnstartedGoal(command.Run.Conversation, "玩家已改用其他活动，原委托没有开始。");
             if (stop || mode != null) RetireTaskForActor(actor,"按当前明确指令结束上一个活动。");
             bool endedFishing = false;
             if ((stop || mode != null) && actor.Fishing != null)
@@ -312,6 +332,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (ChatProfile(ownerId, profileId) == null || !TryFishingActor(ownerId, profileId, out var actor))
                 return false;
             InvalidateChatAction(profileId, "已停止当前活动的待执行模型指令。");
+            if (chats.TryGetValue((ownerId, profileId), out var conversation))
+                CancelUnstartedGoal(conversation, "玩家已停止这次委托，队友原地待命。");
             bool following=FishingFollowsOwner(actor);
             RetireTaskForActor(actor,"玩家已停止当前活动。");
             bool fishing = actor.Fishing != null;
@@ -330,6 +352,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (chats.TryGetValue((profiles.OwnerId, profileId), out var chat))
             {
+                CancelUnstartedGoal(chat, "玩家已接管，原委托没有开始。");
                 if (chat.Current != null) StopChat(chat, reason, true);
                 else chat.ControlEpoch++;
             }

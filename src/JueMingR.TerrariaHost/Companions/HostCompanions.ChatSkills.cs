@@ -53,13 +53,6 @@ namespace JueMingR.TerrariaHost.Companions
                 ",\"required\":[\"key\"]")
         };
 
-        partial void AddSkillChatTools(string playerText, bool continueSkill, List<LlmToolDefinition> tools)
-        {
-            // Retained tool groups remain replayable after a follow-up such as “继续”.
-            if (continueSkill || ChatMentions(playerText, "玩法", "攻略", "指南", "技巧", "技能", "怎么做", "怎么玩") ||
-                GameSkills.Any(skill => skill.Matches(playerText))) tools.AddRange(GameSkillTools);
-        }
-
         private bool TryDispatchSkillChatTool(ChatCommand command)
         {
             var args = command.Call.Arguments;

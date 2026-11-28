@@ -18,6 +18,7 @@ namespace JueMingR.TerrariaHost.F5
     internal sealed partial class CompanionWindow
     {
         private const float ChatScale = .76f, ChatStatusScale = .65f;
+        private const float ChatDraftTop = 9, ChatDraftBottom = 5;
         private static readonly string[] ChatTokenUnits = { "", "k", "m", "b", "t", "q", "qi" };
         private sealed class ChatDraft
         {
@@ -40,11 +41,15 @@ namespace JueMingR.TerrariaHost.F5
         private string chatStream;
         private ChatDraftLayout chatDraftLayout;
         private DynamicSpriteFont chatDraftFont;
-        private F5Element chatCompositionLabel;
+        private F5Element chatCompositionLabel, chatPlaceholder;
         private float chatCompositionPen;
         private NotesTextLayout chatStreamLayout;
         private F5Element[] chatStreamLines = Array.Empty<F5Element>();
         private F5Rect chatHistoryView, chatDraftRect, chatUsageFooter;
+        // Only the outer rectangle owns the click target. The content rectangle
+        // is the shared origin and viewport for drawing, hit testing and IME.
+        private F5Rect ChatDraftContent => new F5Rect(chatDraftRect.X + 7, chatDraftRect.Y + ChatDraftTop,
+            Math.Max(0, chatDraftRect.Width - 16), Math.Max(0, chatDraftRect.Height - ChatDraftTop - ChatDraftBottom));
         private LlmChatProgress shownChatProgress;
         private LlmChatUsage shownChatUsage;
         private string chatUsageLine;
@@ -142,7 +147,7 @@ namespace JueMingR.TerrariaHost.F5
             float bottom = bodyView.Bottom - 3;
             // A status update or a task receipt can change the history viewport,
             // but cannot move the active editor or its candidate baseline.
-            float fieldHeight = Math.Max(line + 6, Math.Min(72, bodyView.Height * .30f));
+            float fieldHeight = Math.Max(GetChatLineHeight() + ChatDraftTop + ChatDraftBottom, Math.Min(72, bodyView.Height * .30f));
             float editTop = bottom - fieldHeight - row - 4;
             chatHistoryView = new F5Rect(x, top, width, Math.Max(0, editTop - top - 5));
             chatDraftRect = new F5Rect(x, editTop, width, fieldHeight);
@@ -176,17 +181,28 @@ namespace JueMingR.TerrariaHost.F5
             if (ReferenceEquals(shownChatProgress, progress) && ReferenceEquals(shownChatUsage, usage)) return;
             shownChatProgress = progress;
             shownChatUsage = usage;
-            string percent = progress == null || progress.InputLimit <= 0 ? "—" :
-                (100d * progress.EstimatedInput / progress.InputLimit).ToString("0", CultureInfo.InvariantCulture) + "%";
-            chatUsageLine = "当前上下文 " + percent + " · 总用量 " + FormatChatTokens(usage.Total, usage.PriorUsageUnknown);
+            var input = progress?.LastInputTokens;
+            var window = progress?.ContextWindowTokens;
+            // The client request-size budget measures serialized characters.
+            // Only provider usage and known model metadata can populate this ratio.
+            string lastRequest = input.HasValue || window.HasValue
+                ? "上次输入 " + (input.HasValue ? CompactChatTokens(input.Value, false) : "—") + " / " +
+                    (window.HasValue ? CompactChatTokens(window.Value, false) : "—") + " tokens"
+                : "上次输入未提供";
+            chatUsageLine = lastRequest + " · 总用量 " + FormatChatTokens(usage.Total, usage.PriorUsageUnknown);
         }
 
         private static string FormatChatTokens(LlmUsageTotals total, bool priorUsageUnknown)
         {
             if (total.Requests == 0) return priorUsageUnknown ? "未提供" : "0 tokens";
             if (!total.Total.HasValue) return "—";
-            decimal compact = total.Total.Value;
             bool partial = priorUsageUnknown || total.UnknownRequests > 0;
+            return CompactChatTokens(total.Total.Value, partial) + (partial ? "+" : "") + " tokens";
+        }
+
+        private static string CompactChatTokens(long value, bool partial)
+        {
+            decimal compact = value;
             int unit = 0;
             for (; compact >= 1000m && unit < ChatTokenUnits.Length - 1; unit++) compact /= 1000m;
             if (unit > 0)
@@ -195,7 +211,7 @@ namespace JueMingR.TerrariaHost.F5
                 compact = partial ? Math.Floor(compact * 10m) / 10m : Math.Round(compact, 1, MidpointRounding.AwayFromZero);
                 if (compact >= 1000m && unit < ChatTokenUnits.Length - 1) { compact /= 1000m; unit++; }
             }
-            return compact.ToString("0.#", CultureInfo.InvariantCulture) + ChatTokenUnits[unit] + (partial ? "+" : "") + " tokens";
+            return compact.ToString("0.#", CultureInfo.InvariantCulture) + ChatTokenUnits[unit];
         }
 
         private float BuildChatActions(float x, float top, float width)
@@ -250,8 +266,10 @@ namespace JueMingR.TerrariaHost.F5
             if (currentChatDraft == null) return;
             aiInput.EditChat(currentChatDraft.Text);
             if (chatDraftLayout == null) return;
-            float x = pointer.X - chatDraftRect.X - 7;
-            int line = (int)Math.Floor((pointer.Y - chatDraftRect.Y - 3 + chatDraftOffset) / chatLineHeight);
+            var content = ChatDraftContent;
+            float x = pointer.X - content.X;
+            float y = Math.Max(0, Math.Min(content.Height - 1, pointer.Y - content.Y));
+            int line = (int)Math.Floor((y + chatDraftOffset) / chatLineHeight);
             chatDraftLayout.Click(currentChatDraft.Text, x, line, chatInputShift);
         }
 
@@ -304,10 +322,12 @@ namespace JueMingR.TerrariaHost.F5
             return font == null ? MeasureOutlined(value, ChatScale).Width : font.MeasureString(value).X * ChatScale;
         }
 
+        private float GetChatLineHeight() => Math.Max(21, (FontAssets.MouseText?.Value?.LineSpacing ?? rowHeight) * ChatScale + 2);
+
         private void PrepareChatPresentation()
         {
             if (currentChatDraft == null || chatDraftRect.Width <= 16) return;
-            chatLineHeight = Math.Max(21, (FontAssets.MouseText?.Value?.LineSpacing ?? rowHeight) * ChatScale + 2);
+            chatLineHeight = GetChatLineHeight();
             PrepareChatTaskDetails();
             PrepareChatUsage();
             float historyWidth = Math.Max(1, chatHistoryView.Width - 20);
@@ -339,10 +359,18 @@ namespace JueMingR.TerrariaHost.F5
             chatOffset = followChat ? chatMaximum : Math.Min(chatMaximum, chatOffset);
 
             TextEditBuffer draft = currentChatDraft.Text;
-            float draftWidth = chatDraftRect.Width - 16;
+            var draftContent = ChatDraftContent;
+            float draftWidth = draftContent.Width;
             var font = FontAssets.MouseText?.Value;
             if (font != chatDraftFont || chatDraftWidth != draftWidth || chatDraftLineHeight != chatLineHeight || chatDraftUiScale != matrix.M11)
-            { chatDraftLayout = null; chatCompositionLabel = null; }
+            { chatDraftLayout = null; chatCompositionLabel = null; chatPlaceholder = null; }
+            if (chatPlaceholder == null)
+            {
+                const string placeholder = "输入消息 · Enter 发送 · Shift+Enter 换行";
+                var size = MeasureOutlined(placeholder, ChatScale);
+                chatPlaceholder = new F5Element(F5ElementKind.Text, new F5Rect(0, 0, size.Width, chatLineHeight),
+                    placeholder, size, ChatScale, F5Command.None);
+            }
             if (chatDraftLayout == null || !ReferenceEquals(chatDraftLayout.Text, draft.Text))
             {
                 chatDraftLayout = new ChatDraftLayout(draft, font, ChatScale, draftWidth, chatLineHeight, MeasureOutlined, chatDraftLayout);
@@ -353,7 +381,7 @@ namespace JueMingR.TerrariaHost.F5
             }
             int caretLine = chatDraftLayout.CurrentLine(draft);
             chatDraftOffset = Math.Max(0, Math.Min(caretLine * chatLineHeight,
-                Math.Max(chatDraftOffset, (caretLine + 1) * chatLineHeight - chatDraftRect.Height + 7)));
+                Math.Max(chatDraftOffset, (caretLine + 1) * chatLineHeight - draftContent.Height)));
             string composition = aiInput.Composition;
             if (composition.Length == 0) chatCompositionLabel = null;
             else if (chatCompositionLabel?.Text != composition)
@@ -483,7 +511,7 @@ namespace JueMingR.TerrariaHost.F5
             if (currentChatDraft == null || chatDraftRect.Width <= 16) return;
             if (chatTaskHeading.Width > 0) renderer.Pass(matrix, bodyView, DrawChatTaskHeading);
             if (chatHistoryView.Height > 0) renderer.Pass(matrix, chatHistoryView, chatTaskDetails ? (Action)DrawChatTaskDetails : DrawChatHistory);
-            renderer.Pass(matrix, chatDraftRect, DrawChatDraft);
+            renderer.Pass(matrix, ChatDraftContent, DrawChatDraft);
             renderer.Pass(matrix, panel, () =>
             {
                 ScrollIndicator(chatHistoryView, (int)(chatTaskDetails ? chatTaskOffset : chatOffset), (int)(chatTaskDetails ? chatTaskMaximum : chatMaximum));
@@ -539,15 +567,16 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (chatDraftLayout == null) return;
             var draft = currentChatDraft.Text;
-            float x = chatDraftRect.X + 7, y = chatDraftRect.Y + 3 - chatDraftOffset;
+            var content = ChatDraftContent;
+            float x = content.X, y = content.Y - chatDraftOffset;
             bool editingChat = aiInput.Chat;
             if (!editingChat && draft.Text.Length == 0)
             {
-                renderer.Text("输入消息 · Enter 发送 · Shift+Enter 换行", new F5Rect(x, chatDraftRect.Y + 2, chatDraftRect.Width - 14, chatLineHeight), Color.LightSteelBlue, ChatScale);
+                renderer.Label(chatPlaceholder, x, content.Y, Color.LightSteelBlue);
                 return;
             }
             int first = Math.Max(0, (int)(chatDraftOffset / chatLineHeight));
-            for (int i = first; i < chatDraftLayout.Lines.Count && y + i * chatLineHeight < chatDraftRect.Bottom; i++)
+            for (int i = first; i < chatDraftLayout.Lines.Count && y + i * chatLineHeight < content.Bottom; i++)
             {
                 var line = chatDraftLayout.Lines[i];
                 float top = y + i * chatLineHeight;
@@ -566,18 +595,25 @@ namespace JueMingR.TerrariaHost.F5
             if (chatCompositionLabel != null)
             {
                 float width = Math.Max(chatCompositionLabel.Rect.Right, chatCompositionPen) + 2;
-                float left = Math.Min(caretX, chatDraftRect.Right - width - 2);
+                float left = Math.Max(content.X, Math.Min(caretX, content.Right - width));
                 Fill(new F5Rect(left, caretY, width, chatLineHeight), new Color(20, 31, 49));
                 renderer.Label(chatCompositionLabel, left, caretY, Color.Gold);
                 // The composition strip is painted above the committed text.
                 // Its end is the visible caret while the candidate is edited.
                 caretX = left + chatCompositionPen;
             }
-            var caret = new F5Rect(caretX, caretY, 1, chatLineHeight - 2);
+            // The native scissor rounds inward at fractional scale. Keep the
+            // visible caret and its IME anchor within that same pixel boundary.
+            float topPixel = (float)Math.Ceiling(content.Y * matrix.M22 + matrix.M42);
+            float leftPixel = (float)Math.Ceiling(content.X * matrix.M11 + matrix.M41);
+            float rightPixel = (float)Math.Floor(content.Right * matrix.M11 + matrix.M41);
+            var caret = new F5Rect(Math.Max((leftPixel - matrix.M41) / matrix.M11,
+                    Math.Min(caretX, (rightPixel - matrix.M41) / matrix.M11 - 1)),
+                Math.Max(caretY, (topPixel - matrix.M42) / matrix.M22), 1, chatLineHeight - 2);
             Fill(caret, Color.White);
-            PublishAiImeAnchor(draft, chatDraftRect, caret);
+            PublishAiImeAnchor(draft, content, caret);
             if (!String.IsNullOrEmpty(aiInput.Error)) renderer.Text(aiInput.Error,
-                new F5Rect(x, chatDraftRect.Bottom - chatLineHeight, chatDraftRect.Width - 14, chatLineHeight), Color.Gold, ChatScale);
+                new F5Rect(x, content.Bottom - chatLineHeight, content.Width, chatLineHeight), Color.Gold, ChatScale);
         }
     }
 }

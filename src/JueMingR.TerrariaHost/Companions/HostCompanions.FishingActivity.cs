@@ -87,6 +87,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly List<CompanionFishingWater.Pond> Measured = new List<CompanionFishingWater.Pond>();
             internal CompanionFishingCast Cast;
             internal bool CastConfirmed;
+            internal bool SiteWaterExhausted, SiteBiomeMismatch;
+            internal int RequiredSiteLiquid = -1;
+            internal string RequiredSiteBiome;
+            internal Point? RequiredSiteWater;
             internal readonly FishingThreats Threats = new FishingThreats();
             internal bool Defending;
             internal uint LastDefenseThreat;
@@ -121,6 +125,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Measured.Clear();
                 Cast = null;
                 CastConfirmed = false;
+                SiteWaterExhausted = false;
                 NextFreshSearch = NextTerrain = NextPondCheck = 0;
                 AwaitingTile = null;
             }
@@ -250,7 +255,9 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     ChatTaskId = activity.ChatTaskId, ChatNeedsBait = activity.ChatNeedsBait,
                     ChatEnded = activity.ChatEnded, ChatBaitAnnounced = activity.ChatBaitAnnounced,
-                    ChatCastConfirmed = activity.ChatCastConfirmed, OwnerTaskId = activity.OwnerTaskId
+                    ChatCastConfirmed = activity.ChatCastConfirmed, OwnerTaskId = activity.OwnerTaskId,
+                    RequiredSiteLiquid = activity.RequiredSiteLiquid, RequiredSiteBiome = activity.RequiredSiteBiome,
+                    RequiredSiteWater = activity.RequiredSiteWater
                 };
                 fishingActors++;
             }
@@ -437,6 +444,14 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var activity = actor.Fishing;
             if (!activity.Hold || activity.SeatPending || activity.Water == null) return;
+            if (activity.RequiredSiteBiome != null && !OriginalSiteBiome(actor.Body, activity.RequiredSiteBiome))
+            {
+                if (!activity.SiteBiomeMismatch) { StopFishingLine(actor); activity.ResetWater(activity.Water.Center); }
+                activity.SiteBiomeMismatch = true;
+                activity.Status = "原版群系已变化，正在等待符合条件的钓位。";
+                return;
+            }
+            activity.SiteBiomeMismatch = false;
             var water = activity.Water;
             uint now = Main.GameUpdateCount;
             if (activity.NextFreshSearch != 0)
@@ -493,7 +508,9 @@ namespace JueMingR.TerrariaHost.Companions
                         activity.Measuring = null;
                     }
                 }
-                if (activity.Pond.Eligible && (activity.Duke == null || activity.Pond.Count > 1000 && activity.Pond.Liquid == 0 &&
+                if (activity.Pond.Eligible && (activity.RequiredSiteLiquid < 0 || activity.Pond.Liquid == activity.RequiredSiteLiquid) &&
+                    (!activity.RequiredSiteWater.HasValue || activity.Pond.Contains(activity.RequiredSiteWater.Value.X, activity.RequiredSiteWater.Value.Y)) &&
+                    (activity.Duke == null || activity.Pond.Count > 1000 && activity.Pond.Liquid == 0 &&
                     DukeCoastalColumn(entry.Cell.X)) && TryFishingRod(actor, activity.Pond.Liquid, out var rod))
                 {
                     if (activity.Cast == null || !activity.Cast.Matches(actor.Body, rod))
@@ -525,6 +542,7 @@ namespace JueMingR.TerrariaHost.Companions
                 budget--;
             }
             if (activity.Candidate < water.Entries.Count) return;
+            activity.SiteWaterExhausted = activity.RequiredSiteWater.HasValue;
             activity.Status = "附近没有可钓水域";
             activity.NextFreshSearch = now + 300;
             if (!activity.AnnouncedWater && SayFishing(actor, "附近20格没有可达的能钓鱼的水域")) activity.AnnouncedWater = true;
@@ -543,12 +561,20 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
             if (unchecked((int)(now - activity.NextPondCheck)) < 0) return true;
+            if (activity.RequiredSiteWater is Point site)
+            {
+                var tile = activity.ReadWaterTile(site.X, site.Y);
+                if (tile == null) return true;
+                if (!CompanionFishingWater.MeasureTile(tile) || tile.liquidType() != activity.RequiredSiteLiquid) return false;
+            }
             var measuring = activity.RecheckingPond ?? (activity.RecheckingPond = new CompanionFishingWater.Pond(activity.Cast.Entry.Cell));
             int minimum = activity.Duke == null ? 75 : 1001;
             if (measuring.ValidateMinimum(ref budget, activity.ReadWaterTile,minimum) != CompanionFishingWater.Result.Ready) return true;
             activity.RecheckingPond = null;
             activity.NextPondCheck = now + 120;
-            return measuring.Count >= minimum && (activity.Duke == null || measuring.Liquid == 0);
+            return measuring.Count >= minimum && (activity.Duke == null || measuring.Liquid == 0) &&
+                (!activity.RequiredSiteWater.HasValue || measuring.Liquid == activity.RequiredSiteLiquid &&
+                    measuring.Contains(activity.RequiredSiteWater.Value.X, activity.RequiredSiteWater.Value.Y));
         }
 
         private bool RequestFishingTerrain()
@@ -602,6 +628,8 @@ namespace JueMingR.TerrariaHost.Companions
             var tile = ReadFishingTile(cell.X, row);
             if (!CompanionFishingWater.MeasureTile(tile)) return false;
             int wetType = bobber.lavaWet ? 1 : bobber.honeyWet ? 2 : 0;
+            if (activity.RequiredSiteLiquid >= 0 &&
+                (wetType != activity.RequiredSiteLiquid || tile.liquidType() != activity.RequiredSiteLiquid)) return false;
             if (wetType != activity.Pond.Liquid || !CompanionFishingWater.WithinCircle(activity.Water.Center,
                 new Vector2(bobber.Center.X, (row + 1) * 16 - tile.liquid / 16))) return false;
             activity.CastConfirmed = true;

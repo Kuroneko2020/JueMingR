@@ -11,7 +11,7 @@ namespace JueMingR.Features.Llm
         private static readonly string[] CommonPaths = { "/chat/completions", "/responses", "/v1/messages" };
 
         public static LlmConnectionSnapshot Capture(LlmConnectionDraft draft, LlmPreset preset, LlmConnectionSecrets secrets,
-            string wireIdentity, bool requireModel, bool request)
+            string wireIdentity, bool requireModel, bool request, LlmModelInfo modelInfo = null)
         {
             if (preset == null || preset.Protocol != draft.Protocol)
                 throw Error("请选择该方案支持的协议。");
@@ -51,7 +51,17 @@ namespace JueMingR.Features.Llm
                 catch (LlmException) { discovery = null; }
             }
             if (discovery != null && !SameOrigin(baseUrl, discovery)) discovery = null;
-            return new LlmConnectionSnapshot(draft.Id, wireIdentity, draft, preset, secrets, endpoint, discovery);
+            string modelId = draft.Model?.Trim();
+            if (!LlmConnectionSnapshot.IsOfficialDeepSeekChat(endpoint, preset)) modelInfo = null;
+            else if (modelInfo == null && (modelId == "deepseek-flash" || modelId == "deepseek-v4-pro"))
+            {
+                // Published limits for the official endpoint, also available
+                // to a saved connection that has never requested GET /models.
+                modelInfo = new LlmModelInfo(modelId, "文字 · 工具", 1048576, 393216);
+            }
+            if (draft.MaxOutput.HasValue && modelInfo?.MaximumOutputTokens is int maximum && draft.MaxOutput.Value > maximum)
+                throw Error("最大输出超出此模型公布的单次输出上限。");
+            return new LlmConnectionSnapshot(draft.Id, wireIdentity, draft, preset, secrets, endpoint, discovery, modelInfo);
         }
 
         private static bool SecretHeadersTooLong(this LlmConnectionSecrets secrets) => secrets.Headers.Length > 8192;
@@ -96,10 +106,11 @@ namespace JueMingR.Features.Llm
 
         private static void ValidateOptions(LlmConnectionDraft draft, LlmPreset preset)
         {
-            if ((draft.MaxOutput.HasValue && (draft.MaxOutput.Value < 1 || draft.MaxOutput.Value > 262144)) ||
+            if ((draft.MaxOutput.HasValue && (draft.MaxOutput.Value < 1 || draft.MaxOutput.Value > 393216)) ||
                 !Range(draft.Temperature, 0, 2) || !Range(draft.TopP, 0, 1) ||
-                draft.InputBudget < 1024 || draft.InputBudget > 524288 || draft.HistoryLimit < 1 || draft.HistoryLimit > 500 ||
-                draft.MaxModelTurns < 1 || draft.MaxModelTurns > 16 || draft.MaxToolCalls < 1 || draft.MaxToolCalls > 32 ||
+                draft.InputBudget != 0 && (draft.InputBudget < 1024 || draft.InputBudget > 1048576) ||
+                draft.HistoryLimit < 1 || draft.HistoryLimit > 500 ||
+                draft.MaxModelTurns < 0 || draft.MaxModelTurns > 24 || draft.MaxToolCalls < -1 || draft.MaxToolCalls > 64 ||
                 draft.RunTimeoutSeconds < 1 || draft.RunTimeoutSeconds > 600 || draft.RetryCount < 0 || draft.RetryCount > 2 ||
                 draft.FirstByteSeconds < 1 || draft.FirstByteSeconds > 120 || draft.IdleSeconds < 1 || draft.IdleSeconds > 180)
                 throw Error("高级选项中有数值超出范围。");

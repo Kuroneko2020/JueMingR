@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -195,15 +194,21 @@ namespace NativeWorldTextProbe
                         var alternate = connections.Edit();
                         connections.ApplyPreset(alternate, "deepseek_official_chat");
                         alternate.DisplayName = "换用连接"; alternate.Model = "deepseek-next"; alternate.ApiKey = "local-footer-model-test";
+                        var originalTransport = Get(connections, "transport");
+                        var discovery = new DiscoveryTransport { Next = Task.FromResult<IReadOnlyList<LlmModelInfo>>(new[]
+                        { new LlmModelInfo(alternate.Model, "支持文字", 1048576) }) };
+                        Set(connections, "transport", discovery);
+                        try { connections.DiscoverAsync(alternate, CancellationToken.None).GetAwaiter().GetResult(); }
+                        finally { Set(connections, "transport", originalTransport); }
                         connections.SaveAndUseAsync(alternate, profile.OwnerId, profile.Id).GetAwaiter().GetResult();
                         SendKnown("还有用量记录吗？", new LlmUsageSample(190, null, 215, reasoning: 9));
                         Resize(700, 500, 1f); Open("profile:" + profile.Id); Open("chat");
                         var progress = (LlmChatProgress)Get(View(), "Progress");
                         var usage = (LlmChatUsage)Get(View(), "Usage");
                         string Footer() => (string)Get(window, "chatUsageLine");
-                        string percent = (100d * progress.EstimatedInput / progress.InputLimit).ToString("0", CultureInfo.InvariantCulture);
-                        Require(usage.Connections.Count == 2 && Footer() == "当前上下文 " + percent + "% · 总用量 555+ tokens",
-                            "actual footer includes one estimate and the current chat's known cumulative lower bound across both connections: " + Footer());
+                        Require(usage.Connections.Count == 2 && progress.LastInputTokens == 190 && progress.ContextWindowTokens == 1048576 &&
+                            Footer() == "上次输入 190 / 1m tokens · 总用量 555+ tokens",
+                            "actual footer pairs the provider input with the discovered selected model window, preserving the same chat's cumulative sum: " + Footer());
                         void AssertFooterFits()
                         {
                             var rect = Get(window, "chatUsageFooter");
@@ -221,6 +226,10 @@ namespace NativeWorldTextProbe
                         Call(host, "RestartChatContext", profile.OwnerId, profile.Id);
                         Resize(700, 500, 1f);
                         Require(Footer().EndsWith("总用量 555+ tokens", StringComparison.Ordinal), "context reset preserves the same chat's cumulative usage");
+                        SendKnown("这是没有用量的回包。", null);
+                        Resize(700, 500, 1f);
+                        Require(Footer() == "上次输入 — / 1m tokens · 总用量 555+ tokens",
+                            "a response with no provider usage cannot borrow a previous input value or use the local size estimate: " + Footer());
                         Require((bool)Call(host, "Create", "空用量队友"), "actual roster supplies another independent conversation");
                         var other = (Guid)Get(host, "LastCreatedId");
                         NativeQuickItemChecks.Until(() => { Call(host, "Update", 0UL); return (bool)Call(archive, "IsSaved", other); });
@@ -380,15 +389,24 @@ namespace NativeWorldTextProbe
             void CheckDraftGeometry(float uiScale)
             {
                 Main.UIScale = uiScale; Prepare();
-                var field = Rect("chat-draft");
-                float originX = (float)Get(field, "X") + 7, originY = (float)Get(field, "Y") + 3;
+                var field = Rect("chat-draft"); var content = Get(window, "ChatDraftContent");
+                float originX = (float)Get(content, "X"), originY = (float)Get(content, "Y");
                 var at = new Vector2(originX, originY + 3);
+                Click(Vector2.Zero);
+                var placeholder = Draw();
+                string scaleName = uiScale == 1f ? "100" : "115";
+                void DraftPicture(string variant) => graphics.Image(Path.Combine(output, "companion-chat-draft-" + variant + "-" + scaleName + ".png"),
+                    () => Call(window, "Draw"), Main.UIScaleMatrix, (int)screen.X, (int)screen.Y);
+                DraftPicture("placeholder");
                 Click(at);
                 var buffer = (JueMingR.Features.Text.TextEditBuffer)Get(ai, "Editor");
+                var empty = Draw();
                 void Replace(string value)
                 {
                     buffer.SelectAll();
-                    Sample(at, press: value);
+                    int capacity = Math.Min(Main.keyInt.Length, Main.keyString.Length);
+                    for (int start = 0; start < value.Length; start += capacity)
+                        Sample(at, press: value.Substring(start, Math.Min(capacity, value.Length - start)));
                     if (value.Length == 0) { buffer.DeleteSelection(); Prepare(); }
                 }
                 var font = graphics.Font;
@@ -396,13 +414,30 @@ namespace NativeWorldTextProbe
                 var sample = Enumerable.Range(33, 94).Select(c => (char)c).Concat("你好，世界ＭｅＢ正方Ｔ·；？！关大小开语");
                 var widths = sample.Select(c => new { Glyph = c, Gap = Math.Abs(font.CharacterSpacing + font.GetCharacterMetrics(c).KernedWidth - font.MeasureString(c.ToString()).X) });
                 var widest = widths.OrderByDescending(g => g.Gap).First();
-                string mixed = "你好，世界 MiW " + (widest.Gap > .05f ? new string(widest.Glyph, 8) : "") + " ";
+                string mixed = "输入消息：你好，世界 MiW " + (widest.Gap > .05f ? new string(widest.Glyph, 8) : "") + " ";
                 if (uiScale == 1f)
                     Console.WriteLine("CHAT FONT original MouseText continuation max tested metric gap=" + widest.Gap + " glyph=" + widest.Glyph + " spacing=" + font.CharacterSpacing);
                 Replace(mixed);
                 Require(buffer.Text == mixed && buffer.Caret == mixed.Length, "original input commits mixed text and both trailing spaces at the true logical end");
-                Draw();
+                var typed = Draw();
+                DraftPicture("typed");
                 float firstCaret = Anchor().X;
+                var crop = Crop(field);
+                int FirstInk(Color[] ink)
+                {
+                    int innerLeft = Crop(content).Left;
+                    for (int y = crop.Top + 2; y < crop.Top + 29; y++)
+                        for (int x = innerLeft + 4; x < innerLeft + 48; x++)
+                        {
+                            int index = y * (int)screen.X + x;
+                            if (ink[index] != empty[index] && ink[index].R >= 120 && ink[index].G >= 120) return y - crop.Top;
+                        }
+                    throw new InvalidOperationException("Chat first-line ink not found");
+                }
+                int placeholderTop = FirstInk(placeholder), typedTop = FirstInk(typed);
+                Require(placeholderTop >= 9 * uiScale && typedTop >= 9 * uiScale && Math.Abs(placeholderTop - typedTop) <= 3,
+                    "original XNA first-line ink shares the inset for placeholder and typed text: " + placeholderTop + " / " + typedTop);
+                Console.WriteLine("CHAT DRAFT top ink ui=" + uiScale + " placeholder=" + placeholderTop + " typed=" + typedTop);
                 var chatLayout = Get(window, "chatDraftLayout");
                 var lines = (IList)Get(chatLayout, "Lines");
                 var size = Get(Get(lines[0], "Label"), "TextSize");
@@ -435,7 +470,7 @@ namespace NativeWorldTextProbe
                     Require(Math.Abs(isolated - end) > 3f, "the independent native ruler discriminates the prior isolated-character geometry");
                 Console.WriteLine("CHAT DRAFT native measured ui=" + uiScale + " old-isolated=" + isolated + " next-glyph=" + end + " caret=" + (firstCaret - nativeOrigin));
 
-                const int between = 5;
+                int between = mixed.IndexOf('界') + 1;
                 float hit = Pen(mixed.Substring(0, between));
                 var middle = new Vector2(nativeOrigin + hit, at.Y);
                 Click(middle);
@@ -457,7 +492,7 @@ namespace NativeWorldTextProbe
                 Sample(selected); Sample(selected, press: "中");
                 Require(buffer.Text == "前中后X", "queued native input replaces the physically selected element exactly once");
 
-                string wide = String.Concat(Enumerable.Repeat("W你", 48));
+                string wide = String.Concat(Enumerable.Repeat("W你", 128));
                 Replace(wide);
                 chatLayout = Get(window, "chatDraftLayout");
                 lines = (IList)Get(chatLayout, "Lines");
@@ -468,6 +503,10 @@ namespace NativeWorldTextProbe
                 Draw();
                 Require(buffer.Caret == wide.Length && Math.Abs(Anchor().X - (originX - (float)Get(size, "OffsetX") + Pen(visual))) <= 1.5f / actualScale,
                     "final wrapped row restarts the native first-bearing rule at the visible caret");
+                float anchorY = Anchor().Y - 32;
+                float scroll = (float)Get(window, "chatDraftOffset"), contentBottom = (float)Get(content, "Bottom");
+                Require(scroll > 0 && anchorY > originY && anchorY <= contentBottom,
+                    "auto-scrolling keeps the last wrapped row and IME caret inside the padded viewport: " + scroll + ", " + anchorY + " <= " + contentBottom);
                 var stable = Get(window, "chatDraftLayout");
                 Sample(at);
                 Require(ReferenceEquals(stable, Get(window, "chatDraftLayout")), "an empty sample retains the actual measured draft lines");

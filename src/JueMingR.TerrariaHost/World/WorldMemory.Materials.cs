@@ -219,13 +219,25 @@ namespace JueMingR.TerrariaHost.World
         private static MaterialPage AggregatePage(CapturePage read)
         {
             var page = new MaterialPage { Id = read.Id, Revision = read.Revision, Count = read.Cells.Length, ConfirmedUtc = DateTime.UtcNow.Ticks };
+            var liquidSurfaces = new HashSet<int>();
             for (int i = 0; i < read.Cells.Length; i++)
             {
                 var cell = read.Cells[i];
                 var point = new Point(read.X + i % read.W, read.Y + i / read.W);
                 if (cell.Tile >= 0) CountCell(page, cell.Tile, point);
                 if (cell.Wall != 0) CountCell(page, WallBase + cell.Wall, point);
-                if (cell.Liquid >= 0) CountCell(page, LiquidBase + cell.Liquid, point);
+                if (cell.Liquid >= 0)
+                {
+                    int liquid = LiquidBase + cell.Liquid;
+                    CountCell(page, liquid, point);
+                    // Preserve a current surface when this page contains one.
+                    // An interior sample still helps bounded scouting of an
+                    // older page without asserting a castable waterline.
+                    if (i >= read.W && read.Cells[i - read.W].Liquid < 0 && liquidSurfaces.Add(liquid))
+                    {
+                        page.Samples[liquid] = point;
+                    }
+                }
                 if (cell.Wall == WallID.LihzahrdBrickUnsafe) page.Temple = point;
                 if (cell.Tile == TileID.JungleGrass || cell.Tile == TileID.MushroomGrass || cell.Tile == TileID.CorruptGrass ||
                     cell.Tile == TileID.CrimsonGrass || cell.Tile == TileID.HallowedGrass || cell.Tile == TileID.SnowBlock)
@@ -238,7 +250,7 @@ namespace JueMingR.TerrariaHost.World
         {
             page.Counts.TryGetValue(key, out int count);
             page.Counts[key] = count + 1;
-            if (count == 0 && (key < WallBase && key < TileID.Sets.Ore.Length && TileID.Sets.Ore[key] || key == LiquidBase + 3))
+            if (count == 0 && (key < WallBase && key < TileID.Sets.Ore.Length && TileID.Sets.Ore[key] || key >= LiquidBase))
                 page.Samples[key] = point;
         }
 
@@ -260,6 +272,7 @@ namespace JueMingR.TerrariaHost.World
             var ids = new List<Guid>();
             foreach (var sample in page.Samples)
             {
+                if (sample.Key >= LiquidBase && sample.Key != LiquidBase + 3) continue;
                 string category = sample.Key == LiquidBase + 3 ? "shimmer" : "ore";
                 var fact = current && witness ? ObservePlace(category, sample.Value, automatic: true) : null;
                 // The material counts and sparse coordinate still exist when

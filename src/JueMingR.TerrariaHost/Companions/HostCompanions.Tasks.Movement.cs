@@ -84,12 +84,13 @@ namespace JueMingR.TerrariaHost.Companions
             internal int NpcGeneration;
             internal TeleportPylonInfo? Pylon;
             internal bool NearWater, OwnerTarget;
+            internal Point? SiteWater;
         }
 
         private void RegisterMovementTaskOperations()
         {
             TaskField destination = new TaskField("destination", "string", true, 1, 24, "here", "owner", "bed",
-                "world_spawn", "left_ocean", "right_ocean", "marker", "selected", "task_target", "departure", "reference", "memory");
+                "world_spawn", "left_ocean", "right_ocean", "marker", "selected", "task_target", "departure", "reference", "memory", "site");
             TaskField reference = new TaskField("reference", "string", false, 1, 120);
             RegisterTaskOperation("move_to", "Reach an observed destination on the real body. Here means the send-time location. Use a returned reference for NPCs or a saved map marker.",
                 TravelTask, CancelTravelTask, destination, reference);
@@ -112,6 +113,7 @@ namespace JueMingR.TerrariaHost.Companions
             RegisterTaskOperation("cease_fire", "Release combat input and temporarily hold fire without changing saved preferences.",
                 HoldFireTask);
             RegisterAreaCombat();
+            RegisterSiteTaskOperations();
             RegisterTaskObservation("observe_destinations", "Find valid landmark references and saved map names for this world.", DestinationObservation,
                 new TaskField("filter"));
             RegisterTaskObservation("observe_npcs", "Read nearby observed target names and NPC instance references.", NpcTaskObservation,
@@ -228,6 +230,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionTaskOutcome TravelTask(TaskExecution execution)
         {
+            if (IsSiteDestination(execution)) return TaskInvestigateSite(execution);
             var actor = execution.Actor;
             if (Main.GameUpdateCount - execution.StartedAt > 216000)
                 return TaskOutcome("failed", "在本次通行期限内未到达目标。");
@@ -430,6 +433,7 @@ namespace JueMingR.TerrariaHost.Companions
                     topLeft.Y < Main.topWorld+border || topLeft.Y+actor.Body.height > Main.bottomWorld-border ||
                     !CompanionNativeContact.Supported(actor.Body, topLeft) ||
                     Collision.SolidCollision(topLeft, actor.Body.width, actor.Body.height) ||
+                    area.SiteWater.HasValue && !SiteFootingNearWater(actor.Body, candidate, area.SiteWater.Value) ||
                     area.NearWater && !CoastalWaterNear(x,y,area.Side)) continue;
                 feet = candidate;
                 exhausted = false;
@@ -456,7 +460,30 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private void CancelTravelTask(TaskExecution execution) => SetTaskTravel(execution.Actor, null);
+        private static bool IsSiteDestination(TaskExecution execution) => execution.Text("destination") == "site" ||
+            execution.Text("destination") == "reference" && execution.Text("reference")?.StartsWith("site:", StringComparison.Ordinal) == true;
+
+        private static bool SiteFootingNearWater(Player body, Vector2 feet, Point water)
+        {
+            var surface = water.ToWorldCoordinates();
+            if (Vector2.DistanceSquared(feet, surface) > 192 * 192) return false;
+            var topLeft = CompanionNativeContact.TopLeft(body, feet);
+            // The navigation sweep checks the body's whole width. A dry
+            // center tile can still place its shoulder in the pool and
+            // leave the navigator stopped just short of the chosen footing.
+            var first = topLeft.ToTileCoordinates();
+            var last = (topLeft + new Vector2(body.width - .01f, body.height - .01f)).ToTileCoordinates();
+            for (int x = first.X; x <= last.X; x++)
+                for (int y = first.Y; y <= last.Y; y++)
+                    if (!WorldTileKnowledge.CellKnown(x, y) || Main.tile[x, y].liquid != 0) return false;
+            return Collision.CanHitLine(topLeft + new Vector2(body.width / 2f, body.height / 2f), 1, 1, surface, 1, 1);
+        }
+
+        private void CancelTravelTask(TaskExecution execution)
+        {
+            if (execution.State is SiteWork) CancelSiteTask(execution);
+            else SetTaskTravel(execution.Actor, null);
+        }
 
         private void SetTaskTravel(Actor actor, TaskTravel target)
         {
@@ -507,10 +534,11 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var state = actor.TaskWork?.Current?.State;
                 var projection = state as BlueprintWork;
-                var site = state as ArrivalSearch ?? (state as TaskFish)?.Site ?? (state as WorldUse)?.Arrival ??
+                var scout = state as SiteWork;
+                var site = scout?.Arrival ?? state as ArrivalSearch ?? (state as TaskFish)?.Site ?? (state as WorldUse)?.Arrival ??
                     (state as TaskCritter)?.Site ?? (state as TaskMineArea)?.Work?.Arrival ??
                     (state as TaskMineArea)?.Travel?.State as ArrivalSearch ?? (state as TaskClearArea)?.Travel?.State as ArrivalSearch ?? projection?.Work?.Arrival;
-                if ((site?.Awaiting ?? projection?.Awaiting) is Point point && TryRequestTerrain(point.X, point.Y, actor.Body.team)) return true;
+                if ((site?.Awaiting ?? scout?.Awaiting ?? projection?.Awaiting) is Point point && TryRequestTerrain(point.X, point.Y, actor.Body.team)) return true;
             }
             return false;
         }

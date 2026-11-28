@@ -213,16 +213,16 @@ namespace JueMingR.Features.Llm
             LlmConnectionDraft captured = CopyDraft(draft);
             LlmConnectionSecrets secrets = ResolveSecrets(draft);
             var testResults = MatchingProbes(draft, Fingerprint(captured, secrets));
+            var modelDiscovery = MatchingModelDiscovery(draft, captured, secrets);
             return ChangeAsync(candidate =>
             {
                 if (candidate.Connections.Count >= ConnectionLimit && !candidate.Connections.ContainsKey(captured.Id))
                     throw Error("连接档案已达上限，请先整理已有连接。");
                 if (owner.HasValue != profile.HasValue)
                     throw Error("请先选中一个完整的队友档案。");
-                CaptureValidated(captured, secrets, true, use);
                 var settings = new LlmConnectionSettings();
                 captured.CopyTo(settings);
-                settings.DisplayName = settings.DisplayName.Trim();
+                settings.DisplayName = settings.DisplayName?.Trim();
                 settings.Model = (settings.Model ?? "").Trim();
 
                 // An immutable secret reference is published only after its encrypted payload is durable.
@@ -234,7 +234,14 @@ namespace JueMingR.Features.Llm
                     version = unchanged ? captured.SecretVersion : Guid.NewGuid();
                     candidate.Secrets[version] = secrets;
                 }
-                candidate.Connections[captured.Id] = new LlmStoredConnection(captured.Id, settings, version, testResults);
+                LlmModelInfo modelInfo = modelDiscovery?.FirstOrDefault(model => model.Id == settings.Model);
+                if (modelDiscovery == null && candidate.Connections.TryGetValue(captured.Id, out var previous) &&
+                    previous.SecretVersion == version && previous.Settings.Model == settings.Model &&
+                    Draft(previous, candidate).CredentialScope() == captured.CredentialScope())
+                    modelInfo = previous.ModelInfo;
+                var connection = CaptureValidated(captured, secrets, true, use, modelInfo);
+                candidate.Connections[captured.Id] = new LlmStoredConnection(captured.Id, settings, version, testResults,
+                    modelInfo == null ? null : connection.ModelInfo);
                 if (!use) return;
 
                 // The one candidate publishes the new connection, enable flag and exactly one scope.
@@ -274,13 +281,41 @@ namespace JueMingR.Features.Llm
 
         public async Task<IReadOnlyList<LlmModelInfo>> DiscoverAsync(LlmConnectionDraft draft, CancellationToken cancellation)
         {
-            LlmConnectionSnapshot connection = CaptureProbe(draft, false);
+            LlmConnectionSecrets secrets = ResolveSecrets(draft);
+            LlmConnectionDraft captured = CopyDraft(draft);
+            LlmConnectionSnapshot connection = CaptureValidated(captured, secrets, false, true);
             EnsureDiscoveryPlan(connection);
             IReadOnlyList<LlmModelInfo> models;
             try { models = await transport.DiscoverAsync(connection, cancellation).ConfigureAwait(false); }
             catch (LlmException) { SetProbe(draft, connection, "models", false); throw; }
+            // Listing precedes selection, so bind the metadata to the discovery
+            // route and account while the selected model is still editable.
+            ProbeState state = probes.GetOrCreateValue(draft);
+            lock (state)
+            {
+                state.DiscoveredModels = models;
+                state.DiscoveryIdentity = DiscoveryIdentity(captured, secrets);
+            }
             SetProbe(draft, connection, "models", true);
             return models;
+        }
+
+        private IReadOnlyList<LlmModelInfo> MatchingModelDiscovery(LlmConnectionDraft draft, LlmConnectionDraft captured,
+            LlmConnectionSecrets secrets)
+        {
+            if (!probes.TryGetValue(draft, out ProbeState state)) return null;
+            lock (state)
+                return state.DiscoveryIdentity == DiscoveryIdentity(captured, secrets) ? state.DiscoveredModels : null;
+        }
+
+        private static string DiscoveryIdentity(LlmConnectionDraft draft, LlmConnectionSecrets secrets)
+        {
+            var value = new StringBuilder();
+            AppendFingerprint(value, draft.CredentialScope());
+            AppendFingerprint(value, secrets.ApiKey);
+            AppendFingerprint(value, secrets.Headers);
+            AppendFingerprint(value, secrets.ProxyCredentials);
+            using (var hash = SHA256.Create()) return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(value.ToString())));
         }
 
         public bool HasValidDiscovery(LlmConnectionDraft draft) => HasProbe(draft, "models");
@@ -325,11 +360,12 @@ namespace JueMingR.Features.Llm
             return CaptureValidated(detached, secrets, inference, true);
         }
 
-        private LlmConnectionSnapshot CaptureValidated(LlmConnectionDraft draft, LlmConnectionSecrets secrets, bool model, bool request)
+        private LlmConnectionSnapshot CaptureValidated(LlmConnectionDraft draft, LlmConnectionSecrets secrets, bool model, bool request,
+            LlmModelInfo modelInfo = null)
         {
             presets.TryGetValue(draft.PresetId ?? "", out LlmPreset preset);
             draft.RoutingPreset = preset;
-            LlmConnectionSnapshot connection = Capture(draft, preset, secrets, Fingerprint(draft, secrets), model, request);
+            LlmConnectionSnapshot connection = Capture(draft, preset, secrets, Fingerprint(draft, secrets), model, request, modelInfo);
             EnsureSelectedPlan(connection);
             (transport as ILlmConnectionValidator)?.Validate(connection);
             return connection;
@@ -408,7 +444,7 @@ namespace JueMingR.Features.Llm
                 candidate.Secrets.TryGetValue(row.SecretVersion, out LlmConnectionSecrets secrets);
                 try
                 {
-                    result[row.Id] = CaptureValidated(draft, secrets ?? new LlmConnectionSecrets(null, null, null), true, true);
+                    result[row.Id] = CaptureValidated(draft, secrets ?? new LlmConnectionSecrets(null, null, null), true, true, row.ModelInfo);
                 }
                 catch (LlmException) { }
             }
@@ -530,6 +566,8 @@ namespace JueMingR.Features.Llm
 
         private sealed class ProbeState
         {
+            public string DiscoveryIdentity { get; set; }
+            public IReadOnlyList<LlmModelInfo> DiscoveredModels { get; set; }
             public Dictionary<string, Tuple<string, LlmProbeRecord>> Results { get; } =
                 new Dictionary<string, Tuple<string, LlmProbeRecord>>();
         }

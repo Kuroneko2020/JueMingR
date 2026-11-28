@@ -10,11 +10,11 @@ namespace JueMingR.Infrastructure.Llm
 {
     internal abstract class LlmProtocol
     {
-        public static LlmProtocol For(string protocol)
+        public static LlmProtocol For(string protocol, bool explainDsml = false)
         {
             switch (protocol)
             {
-                case "openai_chat": return new ChatCompletionsProtocol();
+                case "openai_chat": return new ChatCompletionsProtocol(explainDsml);
                 case "openai_responses": return new ResponsesProtocol();
                 case "anthropic_messages": return new AnthropicMessagesProtocol();
                 default: throw new LlmException(LlmFailure.Configuration, "未选择受支持的协议。");
@@ -25,6 +25,7 @@ namespace JueMingR.Infrastructure.Llm
         public abstract LlmTurn Decode(object response);
         public abstract bool Accept(string eventName, string data, Action<string> delta, out LlmTurn turn);
         public LlmUsageSample ObservedUsage { get; protected set; }
+        public virtual bool SuppressedToolMarkup => false;
         public abstract void ReadResponseUsage(object response);
 
         protected void ObserveUsage(LlmUsageSample sample)
@@ -101,11 +102,11 @@ namespace JueMingR.Infrastructure.Llm
             return value;
         }
 
-        protected LlmTurn CompleteTurn(string text, List<LlmToolCall> calls, object wire)
+        protected LlmTurn CompleteTurn(string text, List<LlmToolCall> calls, object wire, bool suppressedToolMarkup = false)
         {
             if (calls.Count > 32 || calls.Select(call => call.Id).Distinct(StringComparer.Ordinal).Count() != calls.Count)
                 throw Protocol();
-            return new LlmTurn(text ?? "", calls, Write(wire), usage: ObservedUsage);
+            return new LlmTurn(text ?? "", calls, Write(wire), usage: ObservedUsage, suppressedToolMarkup: suppressedToolMarkup);
         }
 
         protected static void ThrowEmbeddedError(object message)

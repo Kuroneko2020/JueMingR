@@ -30,12 +30,16 @@ namespace NativeWorldTextProbe
                 object[] args = { profile.OwnerId, profile.Id, message, null };
                 Require((bool)Call(host, "SendChat", args), "native SendChat admitted: " + args[3]);
             }
-            LlmTurn Tools(string argument, string tool, string id, int privateUnits, LlmUsageSample use) =>
-                new LlmTurn("", new[] { new LlmToolCall(id, tool, "{}", new Dictionary<string, object>
-                { [tool == "describe_capability" ? "operation" : "filter"] = argument }) },
+            LlmTurn Tools(string argument, string tool, string id, int privateUnits, LlmUsageSample use)
+            {
+                var call = new LlmToolCall(id, tool, "{}", new Dictionary<string, object>
+                { [tool == "describe_capability" ? "operation" : "filter"] = argument });
+                if (!legacy) call = NativeCompanionChatChecks.WrapRegisteredTool(call);
+                return new LlmTurn("", new[] { call },
                     "{\"role\":\"assistant\",\"reasoning_content\":\"" + new string('r', privateUnits) +
-                    "\",\"tool_calls\":[{\"id\":\"" + id + "\",\"type\":\"function\",\"function\":{\"name\":\"" + tool +
-                    "\",\"arguments\":\"{}\"}}]}", usage: use);
+                    "\",\"tool_calls\":[{\"id\":\"" + id + "\",\"type\":\"function\",\"function\":{\"name\":\"" + call.Name +
+                    "\",\"arguments\":\"" + call.ArgumentsJson.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}}]}", usage: use);
+            }
             try
             {
                 PollUntil(() => (bool)Get(View(), "CanSend"));
@@ -75,9 +79,11 @@ namespace NativeWorldTextProbe
                     progress.ModelTurns == 4 && progress.ToolCalls == 3 && progress.InputLimit == 12000,
                     "default budget keeps same-page and sub-action lookup through text-only final response");
                 Require(requests[2].Messages.Any(message => message.Kind == LlmMessageKind.User && message.Text.Contains(text)) &&
-                    entries.Any(entry => entry.Kind == "query" && entry.Text.Contains("挖矿")) &&
+                    requests[3].Messages.Any(message => message.Kind == LlmMessageKind.ToolResults &&
+                        message.Results.Any(result => result.Id == "mining-detail" && result.Output.Contains("镐"))) &&
+                    !entries.Any(entry => entry.Kind == "query" && entry.Text.Contains("world_use/mine")) &&
                     entries.Any(entry => entry.Kind == "assistant" && entry.Text.Contains("能挖矿")),
-                    "fresh protocol segment retains full player text, A04 actual observation and a final answer");
+                    "fresh protocol segment retains full player text and private native detail while the visible reply uses player language");
                 Require(usage.Latest.Input == 490 && usage.Latest.Output == 65 && usage.Latest.Total == 555 &&
                     usage.Latest.UnknownRequests == 2 && usage.Latest.Requests == 4 &&
                     usage.Total.Total >= 555 && usage.LatestConnection.Model == "deepseek-chat",

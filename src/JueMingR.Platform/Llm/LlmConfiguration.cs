@@ -67,10 +67,11 @@ namespace JueMingR.Platform.Llm
         public int? MaxOutput { get; set; }
         public double? Temperature { get; set; }
         public double? TopP { get; set; }
-        public int InputBudget { get; set; } = 12000;
+        // Positive values are explicit limits in serialized UTF-16 units.
+        public int InputBudget { get; set; }
         public int HistoryLimit { get; set; } = 100;
-        public int MaxModelTurns { get; set; } = 4;
-        public int MaxToolCalls { get; set; } = 8;
+        public int MaxModelTurns { get; set; }
+        public int MaxToolCalls { get; set; } = -1;
         public int RunTimeoutSeconds { get; set; } = 90;
         public int FirstByteSeconds { get; set; } = 25;
         public int IdleSeconds { get; set; } = 20;
@@ -176,12 +177,13 @@ namespace JueMingR.Platform.Llm
         private readonly LlmConnectionSettings settings;
 
         public LlmConnectionSnapshot(Guid id, string wireIdentity, LlmConnectionSettings options, LlmPreset preset,
-            LlmConnectionSecrets secrets, Uri endpoint, Uri discoveryEndpoint)
+            LlmConnectionSecrets secrets, Uri endpoint, Uri discoveryEndpoint, LlmModelInfo modelInfo = null)
         {
             Id = id; WireIdentity = wireIdentity; Preset = preset; Secrets = secrets;
             Endpoint = endpoint; DiscoveryEndpoint = discoveryEndpoint;
             settings = new LlmConnectionSettings();
             options.CopyTo(settings);
+            ModelInfo = modelInfo?.Id == settings.Model ? modelInfo : null;
         }
 
         public Guid Id { get; }
@@ -194,9 +196,35 @@ namespace JueMingR.Platform.Llm
         public string Model => settings.Model;
         public bool GameActionsEnabled => settings.GameActionsEnabled;
         public bool LocalNoticesEnabled => settings.LocalNoticesEnabled;
-        public int MaxModelTurns => settings.MaxModelTurns;
-        public int MaxToolCalls => settings.MaxToolCalls;
-        public int InputBudget => settings.InputBudget;
+        public LlmModelInfo ModelInfo { get; }
+        public int? ContextWindowTokens => ModelInfo?.ContextWindowTokens;
+        public int? MaximumOutputTokens => ModelInfo?.MaximumOutputTokens;
+        public int ReservedOutputTokens
+        {
+            get
+            {
+                if (settings.MaxOutput.HasValue) return settings.MaxOutput.Value;
+                if (IsOfficialDeepSeekChat(Endpoint, Preset))
+                {
+                    // Use the documented Chat Completions defaults so
+                    // automatic budgeting doesn't silently cap reasoning.
+                    int reserve = settings.Reasoning == "disabled" || settings.Reasoning == "none" ? 8192 :
+                        settings.Reasoning == "max" ? 131072 : 65536;
+                    return Math.Min(reserve, MaximumOutputTokens ?? reserve);
+                }
+                return MaximumOutputTokens ?? Math.Max(1, Math.Min(8192, (ContextWindowTokens ?? 32768) / 4));
+            }
+        }
+        public static bool IsOfficialDeepSeekChat(Uri endpoint, LlmPreset preset) =>
+            preset?.Provider == "deepseek" && preset.Protocol == "openai_chat" && endpoint?.Scheme == "https" &&
+            endpoint.IdnHost == "api.deepseek.com" && endpoint.Port == 443 &&
+            (endpoint.AbsolutePath == "/chat/completions" || endpoint.AbsolutePath == "/v1/chat/completions");
+        public int MaxModelTurns => settings.MaxModelTurns == 0 ? 24 : settings.MaxModelTurns;
+        public int MaxToolCalls => settings.MaxToolCalls < 0 ? 64 : settings.MaxToolCalls;
+        public bool HasManualInputBudget => settings.InputBudget > 0;
+        // The HTTP transport checks the model window separately. This local
+        // limit keeps serialization and replay bounded in their own units.
+        public int InputBudget => settings.InputBudget == 0 ? (ContextWindowTokens.HasValue ? 1048576 : 131072) : settings.InputBudget;
         public int HistoryLimit => settings.HistoryLimit;
         public int RunTimeoutSeconds => settings.RunTimeoutSeconds;
 
@@ -221,16 +249,18 @@ namespace JueMingR.Platform.Llm
     public sealed class LlmStoredConnection
     {
         public LlmStoredConnection(Guid id, LlmConnectionSettings options, Guid secretVersion,
-            IReadOnlyDictionary<string, LlmProbeRecord> probes = null)
+            IReadOnlyDictionary<string, LlmProbeRecord> probes = null, LlmModelInfo modelInfo = null)
         {
             Id = id; Settings = options; SecretVersion = secretVersion;
             Probes = probes ?? new Dictionary<string, LlmProbeRecord>();
+            ModelInfo = modelInfo;
         }
 
         public Guid Id { get; }
         public LlmConnectionSettings Settings { get; }
         public Guid SecretVersion { get; }
         public IReadOnlyDictionary<string, LlmProbeRecord> Probes { get; }
+        public LlmModelInfo ModelInfo { get; }
     }
 
     public sealed class LlmStoredConfiguration

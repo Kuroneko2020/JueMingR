@@ -24,6 +24,7 @@ namespace JueMingR.Infrastructure.Llm
         {
             internal LlmConnectionSnapshot Connection;
             internal string Body;
+            internal int Utf8Length;
         }
         private readonly ConditionalWeakTable<LlmRequest, PreparedRequest> measuredBodies =
             new ConditionalWeakTable<LlmRequest, PreparedRequest>();
@@ -46,18 +47,26 @@ namespace JueMingR.Infrastructure.Llm
             Task.Run(() => CompleteCoreAsync(connection, request, onText, cancellation), cancellation);
 
         public long MeasureRequest(LlmConnectionSnapshot connection, LlmRequest request) =>
-            Prepare(connection, request).Length;
+            Prepare(connection, request).Body.Length;
 
-        private string Prepare(LlmConnectionSnapshot connection, LlmRequest request)
+        private PreparedRequest Prepare(LlmConnectionSnapshot connection, LlmRequest request)
         {
-            var prepared = measuredBodies.GetValue(request,
-                draft => new PreparedRequest { Connection = connection, Body = EncodeRequest(connection, draft) });
+            var prepared = measuredBodies.GetValue(request, draft => EncodeRequest(connection, draft));
             // Reusing a DTO with a different connection must never borrow
             // the first connection's model or advanced request parameters.
-            return ReferenceEquals(prepared.Connection, connection) ? prepared.Body : EncodeRequest(connection, request);
+            if (!ReferenceEquals(prepared.Connection, connection)) prepared = EncodeRequest(connection, request);
+            if (connection.ContextWindowTokens is int window)
+            {
+                // Use the complete JSON's bytes and a framing margin as a
+                // conservative local guard for the official text model.
+                long guarded = (long)prepared.Utf8Length + 64 + 16L * request.Messages.Count;
+                request.MarkModelWindowExceeded(guarded > window - connection.ReservedOutputTokens);
+            }
+            else request.MarkModelWindowExceeded(false);
+            return prepared;
         }
 
-        private static string EncodeRequest(LlmConnectionSnapshot connection, LlmRequest request)
+        private static PreparedRequest EncodeRequest(LlmConnectionSnapshot connection, LlmRequest request)
         {
             if (connection.Preset.Policy == "reference_only" || connection.Endpoint == null)
                 throw LlmHttpOptions.Configuration("此连接无法发起推理请求。");
@@ -74,9 +83,7 @@ namespace JueMingR.Infrastructure.Llm
             {
                 throw new LlmException(LlmFailure.Protocol, "本轮上下文或工具结构无法编码。请新开会话后重试。");
             }
-            if (Encoding.UTF8.GetByteCount(json) > MaximumBytes)
-                throw new LlmException(LlmFailure.Protocol, "本轮上下文超过连接可发送的大小，请新开会话。");
-            return json;
+            return new PreparedRequest { Connection = connection, Body = json, Utf8Length = Encoding.UTF8.GetByteCount(json) };
         }
 
         private async Task<LlmTurn> CompleteCoreAsync(LlmConnectionSnapshot connection, LlmRequest request,
@@ -84,9 +91,14 @@ namespace JueMingR.Infrastructure.Llm
         {
             var settings = connection.CopySettings();
             var options = new LlmHttpOptions(connection, settings);
-            var protocol = LlmProtocol.For(settings.Protocol);
-            string json = Prepare(connection, request);
+            string userText = request.PlayerText ?? request.Messages.LastOrDefault(message => message.Kind == LlmMessageKind.User)?.Text;
+            var protocol = LlmProtocol.For(settings.Protocol, LlmDsmlText.IsDiscussion(userText));
+            var prepared = Prepare(connection, request);
             measuredBodies.Remove(request);
+            if (request.ExceedsModelWindow)
+                throw new LlmException(LlmFailure.Configuration, "为回复预留空间后，本轮输入超过模型窗口。");
+            if (prepared.Utf8Length > MaximumBytes)
+                throw new LlmException(LlmFailure.Protocol, "本轮上下文超过连接可发送的大小，请新开会话。");
             var redactor = new LlmPublicText(options.SensitiveValues);
             void Visible(string text)
             {
@@ -99,20 +111,25 @@ namespace JueMingR.Infrastructure.Llm
             try
             {
                 result = await WithClientAsync(connection, settings, cancellation, (client, total) =>
-                    ExchangeAsync(client, connection, settings, options, connection.Endpoint, json, total, async reader =>
+                    ExchangeAsync(client, connection, settings, options, connection.Endpoint, prepared.Body, total, async reader =>
                     {
                         if (settings.Stream) return await reader.ReadEventsAsync(protocol, Visible).ConfigureAwait(false);
                         return protocol.Decode(Parse(await reader.ReadBodyAsync().ConfigureAwait(false)));
                     }, request.MarkSent, protocol.ReadResponseUsage)).ConfigureAwait(false);
             }
-            finally { request.ReportUsage(protocol.ObservedUsage); }
+            finally
+            {
+                request.ReportUsage(protocol.ObservedUsage);
+                request.ReportSuppressedToolMarkup(protocol.SuppressedToolMarkup);
+            }
             cancellation.ThrowIfCancellationRequested();
             if (settings.Stream && onText != null)
             {
                 string tail = redactor.Flush();
                 if (tail.Length != 0) onText(tail);
             }
-            return new LlmTurn(redactor.Final(result.Text), result.ToolCalls, result.WireJson, usage: result.Usage);
+            return new LlmTurn(redactor.Final(result.Text), result.ToolCalls, result.WireJson,
+                usage: result.Usage, suppressedToolMarkup: result.SuppressedToolMarkup);
         }
 
         public Task<IReadOnlyList<LlmModelInfo>> DiscoverAsync(LlmConnectionSnapshot connection, CancellationToken cancellation) =>
@@ -154,7 +171,10 @@ namespace JueMingR.Infrastructure.Llm
                     {
                         string id = Text(model, "id") ?? Text(model, "model_id") ?? Text(model, "model_name") ?? Text(model, "name");
                         if (string.IsNullOrWhiteSpace(id) || id.Length > 200 || id.Any(char.IsControl) || redactor.Final(id) != id) continue;
-                        if (!models.ContainsKey(id)) models.Add(id, new LlmModelInfo(id, Capabilities(model)));
+                        bool deepSeek = LlmConnectionSnapshot.IsOfficialDeepSeekChat(connection.Endpoint, connection.Preset);
+                        if (!models.ContainsKey(id)) models.Add(id, new LlmModelInfo(id, Capabilities(model),
+                            deepSeek ? PositiveInt(model, "context_window") : null,
+                            deepSeek ? PositiveInt(model, "max_output_tokens") : null));
                         if (models.Count >= 1200) break;
                     }
 
@@ -182,10 +202,16 @@ namespace JueMingR.Infrastructure.Llm
         private static string Capabilities(object model)
         {
             string[] parameters = Strings(Get(model, "supported_parameters"));
-            string[] outputs = Strings(Get(Get(model, "architecture"), "output_modalities"));
+            string[] outputs = Strings(Get(model, "output_modalities") ?? Get(Get(model, "architecture"), "output_modalities"));
             if (parameters.Contains("tools")) return outputs.Contains("text") ? "文字 · 工具" : "工具";
             if (outputs.Contains("text")) return "文字";
             return "能力未知";
+        }
+
+        private static int? PositiveInt(object model, string name)
+        {
+            object value = Get(model, name);
+            return value is int count && count > 0 ? count : (int?)null;
         }
 
         private static Uri AppendQuery(Uri url, string query)

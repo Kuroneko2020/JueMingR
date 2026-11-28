@@ -159,15 +159,6 @@ namespace JueMingR.TerrariaHost.Companions
                 "\"layer\":{\"type\":\"string\"},\"type\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"reference\":{\"type\":\"string\"},\"radius\":{\"type\":\"integer\"},\"report\":{\"type\":\"boolean\"}")
         };
 
-        partial void AddWorldMemoryChatTools(string playerText, List<LlmToolDefinition> tools)
-        {
-            if (SharedWorldMemory == null || String.IsNullOrWhiteSpace(playerText)) return;
-            if (new[] { "记", "上次", "之前", "地标", "微光", "神庙", "地牢", "矿点", "矿脉", "矿物", "群系", "报告",
-                "哪里", "在哪", "哪片", "分布", "物质", "shimmer", "landmark", "memory" }
-                .Any(word => playerText.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0))
-                tools.AddRange(WorldMemoryTools);
-        }
-
         partial void DispatchChatWorldMemoryTool(ChatCommand command, Actor actor, ref bool dispatched)
         {
             string name = command.Call.Name;

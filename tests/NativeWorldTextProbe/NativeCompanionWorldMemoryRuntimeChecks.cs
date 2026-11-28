@@ -277,8 +277,8 @@ namespace NativeWorldTextProbe
                     {
                         if (round==1)
                         {
-                            Require(request.Tools.Any(tool=>tool.Name=="find_game_skills") &&
-                                request.Tools.Any(tool=>tool.Name=="read_game_skill") && !request.Instructions.Contains("用已记微光池处理"),
+                            Require(request.Tools.Any(tool=>tool.Name=="find_game") &&
+                                !request.Tools.Any(tool=>tool.Name=="read_game_skill") && !request.Instructions.Contains("用已记微光池处理"),
                                 "normal compact first request exposes skill discovery and read, without their content");
                             return Tools(Tool("pool-index","find_game_skills",("query","微光")),
                                 Tool("pool-memory","find_world_memory",("filter","聊天微光池"),("kind","shimmer")),

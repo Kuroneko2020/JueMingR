@@ -40,12 +40,13 @@ namespace JueMingR.Platform.Llm
     public sealed class LlmRequest
     {
         public LlmRequest(string instructions, IReadOnlyList<LlmMessage> messages, IReadOnlyList<LlmToolDefinition> tools,
-            bool textOnly = false)
+            bool textOnly = false, string playerText = null)
         {
             Instructions = instructions ?? "";
             Messages = Array.AsReadOnly(messages.ToArray());
             Tools = Array.AsReadOnly(tools.ToArray());
             TextOnly = textOnly;
+            PlayerText = playerText;
         }
 
         public string Instructions { get; }
@@ -53,10 +54,17 @@ namespace JueMingR.Platform.Llm
         public IReadOnlyList<LlmToolDefinition> Tools { get; }
         // A provider may still emit tools. The runner always enforces this intent locally.
         public bool TextOnly { get; }
+        // The live player's words before a local summary is appended.
+        public string PlayerText { get; }
         public bool WasSent { get; private set; }
         public LlmUsageSample ReportedUsage { get; private set; }
+        // The private encoded-request guard is separate from reported usage.
+        public bool ExceedsModelWindow { get; private set; }
+        public bool SuppressedToolMarkup { get; private set; }
         public void MarkSent() => WasSent = true;
         public void ReportUsage(LlmUsageSample usage) => ReportedUsage = usage;
+        public void MarkModelWindowExceeded(bool exceeded) => ExceedsModelWindow = exceeded;
+        public void ReportSuppressedToolMarkup(bool suppressed) => SuppressedToolMarkup = suppressed;
     }
 
     public enum LlmMessageKind { User, Assistant, ToolResults }
@@ -89,13 +97,15 @@ namespace JueMingR.Platform.Llm
 
     public sealed class LlmTurn
     {
-        public LlmTurn(string text, IReadOnlyList<LlmToolCall> toolCalls, string wireJson, string localNotice = null, LlmUsageSample usage = null)
+        public LlmTurn(string text, IReadOnlyList<LlmToolCall> toolCalls, string wireJson, string localNotice = null,
+            LlmUsageSample usage = null, bool suppressedToolMarkup = false)
         {
             Text = text;
             ToolCalls = Array.AsReadOnly(toolCalls.ToArray());
             WireJson = wireJson;
             LocalNotice = localNotice;
             Usage = usage;
+            SuppressedToolMarkup = suppressedToolMarkup;
         }
 
         public string Text { get; }
@@ -104,6 +114,7 @@ namespace JueMingR.Platform.Llm
         public string WireJson { get; }
         public string LocalNotice { get; }
         public LlmUsageSample Usage { get; }
+        public bool SuppressedToolMarkup { get; }
     }
 
     public sealed class LlmToolDefinition
@@ -174,12 +185,16 @@ namespace JueMingR.Platform.Llm
 
     public sealed class LlmModelInfo
     {
-        public LlmModelInfo(string id, string capability)
+        public LlmModelInfo(string id, string capability, int? contextWindowTokens = null, int? maximumOutputTokens = null)
         {
             Id = id; Capability = capability;
+            ContextWindowTokens = contextWindowTokens > 0 ? contextWindowTokens : null;
+            MaximumOutputTokens = maximumOutputTokens > 0 ? maximumOutputTokens : null;
         }
 
         public string Id { get; }
         public string Capability { get; }
+        public int? ContextWindowTokens { get; }
+        public int? MaximumOutputTokens { get; }
     }
 }
