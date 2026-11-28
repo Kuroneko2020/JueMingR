@@ -170,6 +170,7 @@ namespace NativeWorldTextProbe
         internal static void CheckDesert(object host, Player body, Action step)
         {
             CheckCoastAdmission(host, body, step);
+            CheckCoastBackground(host, body, step);
             CheckDesertProtocol(host, body, step);
             using (var chat = new FieldChat(host, body, step))
             {
@@ -191,7 +192,7 @@ namespace NativeWorldTextProbe
 
         private static void CheckCoastAdmission(object host, Player body, Action step)
         {
-            const string raw = "你去右海岸钓鱼";
+            const string raw = "你在右海岸钓鱼";
             using (var chat = new FieldChat(host, body, step))
             {
                 chat.Replay("你好", (_, __, ___) => new LlmTurn("你好。", Array.Empty<LlmToolCall>(), "{}"), streamedDraft: "普通对话正在流式回复。");
@@ -215,7 +216,61 @@ namespace NativeWorldTextProbe
                     Equals(fishing.Arguments["destination"], "right_ocean") && Equals(fishing.Arguments["quantity"], 0),
                     "the raw coast and uncounted continuing activity own the only native fishing task");
                 Console.WriteLine("PASS v2 onsite admission gate: two mismatched legacy fish quantities rejected, same right-coast native task receipt and quota=0.");
+                chat.ClearTask();
+
+                existing = chat.TaskIds();
+                foreach (string cue in new[] { "钓两条任务鱼", "钓几条任务鱼" })
+                {
+                    string rawQuest = "你去右海岸" + cue;
+                    var refused = chat.Send(rawQuest, new[]
+                    {
+                        Goal("commission", "右海岸", rawQuest, "fish", cue),
+                        Execute("fish_at", ("destination", "right_ocean"), ("quest_fish", true), ("quantity", 1))
+                    });
+                    Require(refused.All(result => result.IsError && result.Output.Contains("一条任务鱼")) && chat.TaskIds().SetEquals(existing),
+                        "an excess or vague quest count cannot fall back to an ordinary casting job: " + rawQuest);
+                }
+                const string who = "在右海岸钓任务鱼的人是谁";
+                var asked = chat.Send(who, new[]
+                {
+                    Goal("commission", "右海岸", who, "fish", "钓任务鱼"),
+                    Execute("fish_at", ("destination", "right_ocean"), ("quest_fish", true))
+                });
+                Require(asked.All(result => result.IsError) && chat.TaskIds().SetEquals(existing),
+                    "an unpunctuated identity question never commissions either fishing path");
+                var allowed = chat.Send("右海岸有个渔夫，你去左海岸钓任务鱼", new[]
+                {
+                    Execute("fish_at", ("destination", "right_ocean"), ("quest_fish", true)),
+                    Execute("fish_at", ("destination", "left_ocean"), ("quest_fish", true))
+                });
+                var quest = ((IEnumerable)Get(Get(chat.Actor, "TaskWork"), "Steps")).Cast<CompanionTaskStep>().Single();
+                Require(allowed[0].IsError && !allowed[1].IsError && Equals(quest.Arguments["destination"], "left_ocean") &&
+                    Equals(quest.Arguments["quest_fish"], true) && !quest.Arguments.ContainsKey("quantity"),
+                    "only the coast of the quest-fish action is admitted and omitted quantity retains the native quest default of one");
+                Console.WriteLine("PASS v2 quest fishing: excess and vague counts plus unpunctuated identity question rejected; actual coast accepted with native count default.");
             }
+        }
+
+        private static void CheckCoastBackground(object host, Player body, Action step)
+        {
+            const string raw = "右海岸有个渔夫，你去最近的水池钓鱼";
+            var feet = body.Bottom;
+            var velocity = body.velocity;
+            using (var chat = new FieldChat(host, body, step))
+            {
+                chat.Commission(raw, Goal("commission", "水池", raw, "fish", "钓鱼", "water"), "水");
+                var work = ((IEnumerable)Get(Get(chat.Actor, "TaskWork"), "Steps")).Cast<CompanionTaskStep>().Single();
+                var result = chat.Finish(2800);
+                var fishing = GetOptional(chat.Actor, "Fishing");
+                Require(work.Operation == "investigate_site" && !work.Arguments.ContainsKey("destination") &&
+                    result.State == "succeeded" && fishing != null && (bool)Get(fishing, "CastConfirmed") &&
+                    Main.projectile.Any(p => p.active && p.bobber && p.owner == body.whoAmI && p.wet),
+                    "a background coast does not redirect the validated nearby water task: " + Details(result));
+                Console.WriteLine("PASS v2 coastal scope: background fisherman left the actual nearby pool route and original wet cast intact.");
+            }
+            body.Bottom = feet;
+            body.velocity = velocity;
+            Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
         }
 
         private static void CheckDesertProtocol(object host, Player body, Action step)

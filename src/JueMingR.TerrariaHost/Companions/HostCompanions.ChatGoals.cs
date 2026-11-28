@@ -149,20 +149,25 @@ namespace JueMingR.TerrariaHost.Companions
             action = previous?.Action ?? (intent == GoalIntent.Locate ? "observe" : action);
             quantity = previous?.Quantity ?? quantity;
             if (run.OnsiteRequested && (action != "fish" || run.Authority.RequestsCoastalQuestFishing))
-            { RejectChatTool(command, run.Authority.RequestsCoastalQuestFishing ? "请用已登记的渔夫任务鱼操作。" : "本条委托要求到场钓鱼。"); return; }
+            {
+                RejectChatTool(command, run.Authority.RequestsCoastalQuestFishing ? (run.Authority.QuestFishingQuantity == 1 ?
+                    "请用已登记的渔夫任务鱼操作。" : CoastalQuestQuantityLimit) : "本条委托要求到场钓鱼。");
+                return;
+            }
+            string groundedOcean = null;
             if (String.IsNullOrWhiteSpace(subject) || !revised && !run.Authority.ContainsRaw(subject) ||
                 action != "arrive" && action != "stay" && action != "fish" && action != "observe" && action != "survey" ||
                 finish == "stay" && (action == "fish" && quantity == 0 || action == "observe") ||
                 action != "fish" && quantity != 0 || action == "fish" && !revised && !run.Authority.FishingQuantity(quantity) ||
                 purpose != null && (intent != GoalIntent.Locate || purpose != "fish" && purpose != "stand" && purpose != "observe") ||
                 intent != GoalIntent.Locate && (action == "observe" ||
-                    !run.Authority.GroundLocalGoal(evidence, subject, cue, action, finish != null ? endCue ?? "" : null, revised) ||
+                    !run.Authority.GroundLocalGoal(evidence, subject, cue, action, finish != null ? endCue ?? "" : null, revised, out groundedOcean) ||
                     run.Authority.WorldSite != null))
             { RejectChatTool(command, ChatAuthority.Denied); return; }
 
             biome = previous?.Biome ?? NormalizeSiteBiome(biome);
             liquid = previous?.Liquid ?? liquid;
-            string coast = previous?.Coast ?? (action == "fish" ? run.Authority.CommissionedOcean : null);
+            string coast = previous?.Coast ?? groundedOcean;
             if (coast != null && (radius > 0 || biome != null && biome != "ocean" || liquid != null && liquid != "water"))
             { RejectChatTool(command, "该海岸的钓鱼路线无法同时满足这组范围或水域条件，队友还没出发。"); return; }
             if (coast != null) biome = "ocean";

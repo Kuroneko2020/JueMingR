@@ -219,6 +219,8 @@ namespace JueMingR.TerrariaHost.Companions
             IReadOnlyList<CompanionTaskStep> steps)
         {
             var run = command.Run;
+            if (run.OnsiteRequested && run.Authority.RequestsCoastalQuestFishing && run.Authority.QuestFishingQuantity != 1)
+            { RejectChatTool(command, CoastalQuestQuantityLimit); return; }
             if (run.OnsiteRequested && !IsCoastalQuestPlan(run.Authority, steps))
             { RejectChatTool(command, "这组旧任务步骤与本条渔夫任务鱼委托不符。"); return; }
             if (run.OnsiteRequested && Volatile.Read(ref run.OnsiteAttempted) != 0)
@@ -255,9 +257,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (!authority.RequestsCoastalQuestFishing || steps.Count == 0 ||
                 steps.Any(step => step.Repeat != 1 || step.Each.Count != 0 || step.Condition != null)) return false;
             var fish = steps[0];
-            if (fish.Operation != "fish_at" || StepText(fish.Arguments, "destination") != authority.CommissionedOcean ||
+            if (fish.Operation != "fish_at" || StepText(fish.Arguments, "destination") != authority.QuestFishingOcean ||
                 !fish.Arguments.TryGetValue("quest_fish", out var quest) || !Equals(quest, true) ||
-                !fish.Arguments.TryGetValue("quantity", out var quantity) || !Equals(quantity, 1) ||
+                fish.Arguments.TryGetValue("quantity", out var quantity) && !Equals(quantity, 1) ||
                 fish.Arguments.ContainsKey("finish_if_blocked")) return false;
             int next = 1;
             if (authority.RequestsQuestReturn && (next >= steps.Count || steps[next].Operation != "move_to" ||
@@ -265,6 +267,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (authority.RequestsQuestWait && (next >= steps.Count || steps[next++].Operation != "stand_by")) return false;
             return next == steps.Count;
         }
+
+        private const string CoastalQuestQuantityLimit = "原版每日渔夫任务只需要一条任务鱼。这次没有接单。";
 
         private bool AuthorizeChatPlan(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,out ChatAuthority.Cost cost,out FishingAnchor anchor)
         {

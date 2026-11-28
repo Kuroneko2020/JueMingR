@@ -55,7 +55,8 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex Prefix = new Regex(
                 @"^(?:(?:那你|那么你|那就|请|麻烦|拜托|帮我|让队友|你先|你|先|然后|再次|再|就|现在|直接|实际|可以|please\b|then\b|go and\b)\s*)+",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-            private static readonly Regex Question = new Regex(@"怎么|如何|怎样|是否|有哪些|有没有|能不能|会不会|是不是|要不要|有什么",
+            private static readonly Regex Question = new Regex(
+                @"怎么|如何|怎样|是否|有哪些|有没有|能不能|会不会|是不是|要不要|有什么|(?:是谁|是哪(?:一)?位|是哪个人|是什么人)\s*[。！？?!]?\s*$",
                 RegexOptions.CultureInvariant);
             private static readonly Regex Hypothesis = new Regex(
                 @"^(?:如果|假如|假设|要是|例如|比如|if\b|suppose\b|for example\b)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -158,8 +159,11 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex NamedOcean = new Regex(
                 @"(?:左|右)(?:侧|边)?(?:的)?海(?:岸|边|洋|滩)|\b(?:(?<left>left|west)|(?<right>right|east))(?:ern)?\s+(?:ocean|coast|beach)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-            private static readonly Regex QuestCatch = new Regex(@"钓(?:一条|当天的?|今日的?|今天的?)?任务鱼|\b(?:catch|fish for)\s+(?:(?:the|one|an?)\s+)?(?:angler |quest )fish\b",
+            private static readonly Regex QuestCatch = new Regex(
+                @"钓(?<words>[^钓，,、。！？?!；;\r\n]*?)任务鱼|\b(?:catch|fish for)\s+(?:(?<count>\d+|one|two|three)\s+|(?:the|an?)\s+)?(?:angler |quest )fish\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex QuestDate = new Regex(@"(?:当天|当日|今日|今天)的?\s*", RegexOptions.CultureInvariant);
+            private static readonly Regex QuestCount = new Regex(@"^(?<count>\S+?)\s*[条尾]$", RegexOptions.CultureInvariant);
             private static readonly Regex RadiusPhrase = new Regex(@"(?:半径|周围|附近)\s*(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:图格|格)",RegexOptions.CultureInvariant);
             private const string LocalRadiusNumber = @"(?<count>\d+(?:[.．]\d+)?|[零一二两三四五六七八九十百千万]+)";
             private static readonly Regex LocalRadiusPhrase = new Regex(
@@ -198,13 +202,41 @@ namespace JueMingR.TerrariaHost.Companions
                 clauses = asserted.Select(line => Prefix.Replace(line, ""))
                     .Where(line => !ReadOnly.IsMatch(line) && !Question.IsMatch(line) && !Negative.IsMatch(line)).ToArray();
                 budget = ReadBudget(asserted);
+                if (CanInterpretLocalAction)
+                {
+                    foreach (Match match in QuestCatch.Matches(raw))
+                    {
+                        string coast = CoastalFishingLead(match.Index);
+                        if (coast == null) continue;
+                        int quantity = ReadQuestFishingQuantity(match);
+                        if (QuestFishingOcean == null) { QuestFishingOcean = coast; QuestFishingQuantity = quantity; }
+                        else if (QuestFishingOcean != coast || QuestFishingQuantity != quantity) QuestFishingQuantity = -1;
+                    }
+                }
+            }
+
+            private static int ReadQuestFishingQuantity(Match target)
+            {
+                // The quest-fish object is already recognized. Unknown or
+                // vague quantity words must not turn it into regular fishing.
+                var wording = target.Groups["words"];
+                if (wording.Success)
+                {
+                    string quantity = QuestDate.Replace(wording.Value, "").Trim();
+                    if (quantity.Length == 0) return 1;
+                    var chinese = QuestCount.Match(quantity);
+                    return chinese.Success ? CoinNumber(chinese.Groups["count"].Value) : -1;
+                }
+                var count = target.Groups["count"];
+                return !count.Success || String.Equals(count.Value, "one", StringComparison.OrdinalIgnoreCase) ? 1 : CoinNumber(count.Value);
             }
 
             // Matching two snippets does not establish who was asked to act.
             // Check the cue's actual clause for a request or direct imperative;
             // the model may map its meaning to a bounded action after that.
-            internal bool GroundLocalGoal(string evidence, string subject, string cue, string action, string finish, bool revision)
+            internal bool GroundLocalGoal(string evidence, string subject, string cue, string action, string finish, bool revision, out string coast)
             {
+                coast = null;
                 cue = cue?.Trim().TrimEnd(LocalClauseStops);
                 if (String.IsNullOrWhiteSpace(evidence) || String.IsNullOrWhiteSpace(cue) || cue.IndexOfAny(LocalClauseStops) >= 0 || !CanInterpretLocalAction ||
                     ReadOnly.IsMatch(Prefix.Replace(evidence.Trim(), "")) ||
@@ -231,6 +263,7 @@ namespace JueMingR.TerrariaHost.Companions
                         !(revision && RevisionLeadsIntoWait(finishStart)) &&
                         !(action == "fish" && !revision && FishingLeadsIntoWait(cueStart + cue.Length, finishStart))) return false;
                 }
+                if (!revision && action == "fish") coast = CoastalFishingLead(cueStart, subject);
                 return true;
             }
 
@@ -308,26 +341,25 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool RequestsNearestSurvey => SurveyNearest.IsMatch(SurveyHead);
             internal bool PointsAtSurveyCandidate => SurveyPointsAtOne.IsMatch(SurveyHead);
             internal bool MayCommissionFishing => CanInterpretLocalAction &&
-                clauses.Any(clause => TravelEffect.IsMatch(RemoveLocalCourtesy(clause)) && FishingVerb.IsMatch(clause));
-            internal string CommissionedOcean
+                (clauses.Any(clause => TravelEffect.IsMatch(RemoveLocalCourtesy(clause)) && FishingVerb.IsMatch(clause)) ||
+                 FishingVerb.Matches(raw).Cast<Match>().Any(cue => CoastalFishingLead(cue.Index) != null));
+
+            private string CoastalFishingLead(int cue, string subject = null)
             {
-                get
-                {
-                    var directions = NamedOcean.Matches(raw).Cast<Match>().Where(match => !IsQuoted(match.Index) && !IsTextObject(match.Index))
-                        .Select(match => match.Groups["left"].Success || match.Value[0] == '左' ?
-                            "left_ocean" : "right_ocean").Distinct().Take(2).ToArray();
-                    return directions.Length == 1 ? directions[0] : null;
-                }
+                // Only the location immediately governing this fishing cue
+                // can name the fixed coast. Background sentences carry no route.
+                if (IsQuoted(cue) || IsTextObject(cue)) return null;
+                string directive = RemoveLocalCourtesy(LocalCueClause(cue));
+                if (ReadOnly.IsMatch(directive) || Question.IsMatch(directive) || IsTextClause(directive)) return null;
+                string lead = RemoveLocalCourtesy(LocalClauseLead(cue));
+                var coast = NamedOcean.Match(lead);
+                if (!coast.Success || subject != null && !String.Equals(subject.Trim(), coast.Value, StringComparison.OrdinalIgnoreCase) ||
+                    !SiteLead.IsMatch(lead.Substring(0, coast.Index)) || !SiteLink.IsMatch(lead.Substring(coast.Index + coast.Length))) return null;
+                return coast.Groups["left"].Success || coast.Value[0] == '左' ? "left_ocean" : "right_ocean";
             }
-            internal bool RequestsCoastalQuestFishing => MayCommissionFishing && CommissionedOcean != null &&
-                QuestCatch.Matches(raw).Cast<Match>().Any(match =>
-                {
-                    if (IsQuoted(match.Index) || IsTextObject(match.Index)) return false;
-                    string lead = RemoveLocalCourtesy(LocalClauseLead(match.Index));
-                    var coast = NamedOcean.Match(lead);
-                    return coast.Success && SiteLead.IsMatch(lead.Substring(0, coast.Index)) &&
-                        SiteLink.IsMatch(lead.Substring(coast.Index + coast.Length));
-                });
+            internal string QuestFishingOcean { get; }
+            internal int QuestFishingQuantity { get; }
+            internal bool RequestsCoastalQuestFishing => QuestFishingOcean != null;
             internal bool RequestsQuestReturn => ReturnsToOwner || Contains("然后回来", "再回来", "然后回到我身边", "then come back", "then return");
             internal bool RequestsQuestWait => Wait;
             internal bool RequestsReturn => CanInterpretLocalAction && ReturnDirective.IsMatch(raw);
