@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
-using JueMingR.Features.Notes;
 using JueMingR.Features.Text;
 using JueMingR.Platform.Llm;
 using JueMingR.TerrariaHost.Input;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.GameContent;
 
 namespace JueMingR.TerrariaHost.F5
 {
@@ -36,15 +36,15 @@ namespace JueMingR.TerrariaHost.F5
             if (!modelParagraphs.TryGetValue(value, out var lines))
             {
                 if (modelParagraphs.Count >= 96) modelParagraphs.Clear();
-                lines = ChatLines(new NotesTextLayout(value, modelWidth - 2, ChatGlyphWidth), lineHeight);
+                lines = new ChatTextLayout(value, FontAssets.MouseText?.Value, ChatScale, modelWidth - 2, lineHeight, MeasureOutlined, null);
                 modelParagraphs[value] = lines;
             }
-            foreach (var line in lines)
+            foreach (var line in lines.Lines)
             {
-                F5Element element = Move(line, modelX, modelY);
+                F5Element element = Move(line.Label, modelX, modelY);
                 if (ModelVisible(element.Rect)) labels.Add(element);
             }
-            modelY += lines.Length * lineHeight + 5;
+            modelY += lines.Height + 5;
         }
 
         private void ModelButtonRow(params (string Key, string Label, Action Run, bool Enabled)[] options)
@@ -233,16 +233,15 @@ namespace JueMingR.TerrariaHost.F5
             {
                 // The player explicitly opened this view. The lines stay in a
                 // short-lived projection, separate from general label caches.
-                var layout = new NotesTextLayout(modelRevealedValue, modelWidth - 14, ChatGlyphWidth);
-                modelRevealLines = ChatLines(layout, lineHeight);
+                modelRevealLines = new ChatTextLayout(modelRevealedValue, FontAssets.MouseText?.Value, ChatScale, modelWidth - 14, lineHeight, MeasureOutlined, null);
                 modelRevealWidth = modelWidth;
             }
-            foreach (var line in modelRevealLines)
+            foreach (var line in modelRevealLines.Lines)
             {
-                var element = Move(line, modelX + 7, modelY);
+                var element = Move(line.Label, modelX + 7, modelY);
                 if (ModelVisible(element.Rect)) modelRevealLabels.Add(element);
             }
-            modelY += modelRevealLines.Length * lineHeight + 5;
+            modelY += modelRevealLines.Height + 5;
         }
 
         private void HideModelSecrets()
@@ -310,15 +309,14 @@ namespace JueMingR.TerrariaHost.F5
         private void DrawModelField(ModelFieldView fieldView)
         {
             F5Rect rect = fieldView.Rect;
-            if (aiInput.Field == fieldView.Id && modelPresentedEditor != null)
+            if (aiInput.Field == fieldView.Id && modelPresentedEditor != null && CanDrawAiEdit(modelPresentedEditor))
             {
                 var edit = modelEditView;
                 if (edit.SelectionRight > edit.SelectionLeft)
                     Fill(new F5Rect(rect.X + 7 + edit.SelectionLeft, rect.Y + 4, edit.SelectionRight - edit.SelectionLeft, rect.Height - 8), new Color(62, 101, 170));
                 renderer.Label(Move(ModelEditElement(edit.Text, edit.Size, rect.Height), rect.X, rect.Y));
                 var caret = new F5Rect(rect.X + 7 + edit.Caret, rect.Y + 4, 1, rect.Height - 8);
-                Fill(caret, Color.White);
-                PublishAiImeAnchor(modelPresentedEditor, rect, caret);
+                renderer.ImeCaret(rect, caret, pinHorizontal: true);
                 if (!String.IsNullOrEmpty(aiInput.Error)) renderer.Text(aiInput.Error,
                     new F5Rect(rect.X + 7, rect.Bottom - 15, rect.Width - 14, 15), Color.Gold, .56f);
             }

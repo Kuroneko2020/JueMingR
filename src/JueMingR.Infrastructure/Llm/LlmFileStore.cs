@@ -226,6 +226,10 @@ namespace JueMingR.Infrastructure.Llm
                     ["id"] = entry.Id.ToString("D"), ["kind"] = entry.Kind, ["text"] = entry.Text,
                     ["time"] = entry.Time.ToString("O", CultureInfo.InvariantCulture)
                 };
+                if (entry.Presentation != LlmHistoryPresentation.Direct)
+                    row["presentation"] = entry.Presentation.ToString();
+                if (entry.ProcessId.HasValue)
+                    row["process"] = entry.ProcessId.Value.ToString("D");
                 int size = Utf8.GetByteCount(Write(row)) + 1;
                 if (size > remaining) break;
                 remaining -= size;
@@ -251,7 +255,8 @@ namespace JueMingR.Infrastructure.Llm
                 for (int i = 0; i < rows.Length; i++)
                 {
                     object item = rows[i];
-                    Shape(item, "id", "kind", "text", "time");
+                    Shape(item, new[] { "id", "kind", "text", "time" }
+                        .Concat(new[] { "presentation", "process" }.Where(field => Has(item, field))).ToArray());
                     string kind = Text(item, "kind"), text = Text(item, "text");
                     if (string.IsNullOrEmpty(kind) || kind.Length > 32 || text == null ||
                         !DateTimeOffset.TryParseExact(Text(item, "time"), "O", CultureInfo.InvariantCulture,
@@ -267,7 +272,16 @@ namespace JueMingR.Infrastructure.Llm
                         text = filter.Next(text) + filter.Flush();
                         if (filter.Suppressed && string.IsNullOrWhiteSpace(text)) continue;
                     }
-                    result.Add(new LlmHistoryEntry(id, kind, text, time));
+                    var presentation = LlmHistoryPresentation.Direct;
+                    if (Has(item, "presentation"))
+                    {
+                        string stored = Text(item, "presentation");
+                        if (stored == "Process") presentation = LlmHistoryPresentation.Process;
+                        else if (stored == "Result") presentation = LlmHistoryPresentation.Result;
+                    }
+                    Guid? processId = Guid.TryParseExact(Text(item, "process"), "D", out Guid process) && process != Guid.Empty
+                        ? process : (Guid?)null;
+                    result.Add(new LlmHistoryEntry(id, kind, text, time, presentation, processId));
                 }
                 return new LlmChatArchive(result, tracked ? ReadUsage(Get(document, "usage"), legacy, rows.Length != 0) : null);
             }

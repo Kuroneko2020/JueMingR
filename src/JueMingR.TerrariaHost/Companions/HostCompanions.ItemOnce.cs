@@ -30,6 +30,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal int ChatDebit;
             internal long ChatActivation, ChatDataEpoch;
             internal bool ChatTeleportObserved, ChatFinishWasReported;
+            internal bool ChatRecallReachedWorldSpawn;
             internal string ChatTeleportState, ChatTeleportEffect;
             internal CompanionConnection ChatTeleportConnection;
             internal long ChatTeleportBefore, ChatTeleportAfter;
@@ -449,6 +450,7 @@ namespace JueMingR.TerrariaHost.Companions
                 RecordChatItemTeleport(actor, command, false, null);
                 return;
             }
+            command.ChatRecallReachedWorldSpawn = !bed && !Main.teamBasedSpawnsSeed;
             RecordChatItemTeleport(actor, command, true,
                 bed ? "队友的床位出生点" : Main.teamBasedSpawnsSeed ? "队伍出生点" : "世界出生点");
         }

@@ -44,13 +44,11 @@ namespace JueMingR.Features.Llm
             void Publish(long size, int turns) => progress?.Invoke(new LlmChatProgress(size, connection.InputBudget,
                 turns, maxTurns, connection.MaxToolCalls - remaining, connection.MaxToolCalls, compactions,
                 actualInput, connection.ContextWindowTokens, suppressedMarkup));
-            LlmTurn Recover(string message, string prose = null, bool formatFailure = false)
+            LlmTurn Recover(string message, string prose = null)
             {
                 string verified = recoverFormatProgress?.Invoke();
                 string reply = string.IsNullOrWhiteSpace(prose) ? verified :
                     string.IsNullOrWhiteSpace(verified) ? prose.Trim() : prose.Trim() + "\n\n" + verified;
-                if (formatFailure && String.IsNullOrWhiteSpace(reply))
-                    reply = "这次回复没有给出可以核实的新进展。";
                 return FinishLocally(wire, closedCount, dispatched, message, reply);
             }
             for (int round = 0; round < maxTurns; round++)
@@ -82,7 +80,7 @@ namespace JueMingR.Features.Llm
                 }
                 if (!fits && originalText != null)
                 {
-                    if (correctionRound) return Recover("本轮上下文余量不足，无法再纠正工具格式。", formatFailure: true);
+                    if (correctionRound) return Recover("本轮上下文余量不足，无法再纠正工具格式。");
                     const string textOnly = "本轮上下文余量只允许文字收尾。";
                     request = Compact(transport, connection, instructions + "\n" + textOnly, wire, Array.Empty<LlmToolDefinition>(),
                         true, originalText, pendingFacts, observed, out size);
@@ -97,16 +95,16 @@ namespace JueMingR.Features.Llm
                         "本轮输入达到" + (connection.HasManualInputBudget ? "你设定的长度预算。" : "本地请求长度上限。") +
                         "最小请求需要 " + size + " / " + connection.InputBudget + " 个 UTF-16 单位。");
                 LlmTurn turn = null;
-                bool malformed = false;
+                string malformed = null;
                 try
                 {
                     if (!(transport is ILlmRequestMeter)) request.MarkSent();
                     turn = await transport.CompleteAsync(connection, request, text, cancellation).ConfigureAwait(false);
                 }
-                catch (LlmException error) when (recoverActionFormat != null && request.WasSent &&
+                catch (LlmException error) when (request.WasSent &&
                     (error.Failure == LlmFailure.Protocol || error.Failure == LlmFailure.Incomplete))
                 {
-                    malformed = true;
+                    malformed = error.Message;
                 }
                 finally
                 {
@@ -120,7 +118,14 @@ namespace JueMingR.Features.Llm
                     Publish(size, round + (request.WasSent ? 1 : 0));
                 }
                 cancellation.ThrowIfCancellationRequested();
-                if (malformed || turn.SuppressedToolMarkup && turn.ToolCalls.Count == 0)
+                if (malformed == null && turn.SuppressedToolMarkup && turn.ToolCalls.Count == 0)
+                    malformed = "模型把工具调用写进了正文，游戏没有收到可执行的调用。";
+                if (malformed == null && limit == null &&
+                    (turn.ToolCalls.Any(call => String.IsNullOrWhiteSpace(call.Id) ||
+                        call.Arguments == null || seen.Contains(call.Id)) ||
+                     turn.ToolCalls.Select(call => call.Id).Distinct(StringComparer.Ordinal).Count() != turn.ToolCalls.Count))
+                    malformed = "模型返回的工具参数或调用编号不完整，游戏没有执行这批调用。";
+                if (malformed != null)
                 {
                     bool canCorrect = recoverActionFormat?.Invoke() == true;
                     // Do not retain a malformed assistant block. Retry only
@@ -130,7 +135,7 @@ namespace JueMingR.Features.Llm
                         correctingAction = correctedAction = true;
                         continue;
                     }
-                    return Recover("模型回复格式有误。", turn?.Text, formatFailure: true);
+                    return Recover(malformed, turn?.Text);
                 }
                 if (turn.ToolCalls.Count == 0)
                 {
@@ -147,9 +152,7 @@ namespace JueMingR.Features.Llm
                 }
                 if (limit != null)
                     return Recover(limit + "模型提出的额外工具调用未执行。", turn.Text);
-                foreach (var call in turn.ToolCalls)
-                    if (String.IsNullOrEmpty(call.Id) || !seen.Add(call.Id))
-                        throw new LlmException(LlmFailure.Protocol, "模型返回了无法关联的工具调用。");
+                foreach (var call in turn.ToolCalls) seen.Add(call.Id);
 
                 var results = new List<LlmToolResult>(turn.ToolCalls.Count);
                 foreach (var call in turn.ToolCalls)

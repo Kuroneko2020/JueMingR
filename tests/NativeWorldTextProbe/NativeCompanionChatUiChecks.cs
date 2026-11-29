@@ -8,6 +8,7 @@ using System.Runtime.Remoting.Messaging;
 using System.Runtime.Remoting.Proxies;
 using System.Threading;
 using System.Threading.Tasks;
+using HarmonyLib;
 using JueMingR.Platform.Hotkeys;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
@@ -19,12 +20,63 @@ using ReLogic.Graphics;
 using ReLogic.Localization.IME;
 using Terraria;
 using Terraria.GameInput;
+using Terraria.UI;
 using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionChatUiChecks
     {
+        internal static void RunSpecialCold(object context)
+        {
+            var host = Get(context, "Companions");
+            var shell = Get(context, "Shell");
+            var window = Get(shell, "CompanionUi");
+            var state = Get(shell, "State");
+            var layoutRenderer = Get(shell, "renderer");
+            Call(layoutRenderer, "RefreshResources");
+            Call(layoutRenderer, "Prepare", state, 900f, 640f, 1f);
+            var archive = Get(host, "profiles");
+            var connections = (LlmConnections)Get(host, "ChatConnections");
+            var store = (ILlmStore)Get(host, "chatStore");
+            var sentinel = new DiscoveryTransport();
+            Set(host, "chatTransport", sentinel);
+            Set(connections, "transport", sentinel);
+            NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(archive, "Ready") && (bool)Get(connections, "ready"); });
+            Require((bool)Call(host, "Create", "专用版检查"), "ordinary character creation remains available in Special");
+            var id = (Guid)Get(host, "LastCreatedId");
+            NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Call(archive, "IsSaved", id); });
+            var profile = ((IEnumerable<CompanionProfile>)Get(host, "Profiles")).Single(item => item.Id == id);
+            var draft = connections.Edit();
+            connections.ApplyPreset(draft, "ollama_local_chat");
+            draft.Model = "fixture-local-model";
+            connections.SaveAndUseAsync(draft).GetAwaiter().GetResult();
+            connections.SetEnabledAsync(true).GetAwaiter().GetResult();
+            Require(connections.TryResolve(profile.OwnerId, id, out _, out _), "a usable isolated connection is present during the Special pump");
+            var history = new LlmHistoryEntry(Guid.NewGuid(), "user", "去钓鱼并一直跟随。", DateTimeOffset.UtcNow);
+            store.SaveHistoryAsync(profile.OwnerId, id, new[] { history }).GetAwaiter().GetResult();
+            new Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(AccessTools.Method(typeof(Player), nameof(Player.Spawn)),
+                HarmonyPatchType.Prefix, "JueMingR.Tests.QuickItemOutlets");
+            NativeCompanionCoreLifecycleChecks.PrepareHuman();
+            Require((bool)Call(host, "Join", id), "Special starts a real ordinary companion with existing chat history");
+            var area = Get(Get(state, "Layout"), "Viewport");
+            Call(window, "Toggle", area);
+            Call(window, "SelectProfile", id);
+            Call(window, "SelectPage", 2);
+            Call(window, "SelectPage", 3);
+            Call(window, "PrepareLayout", Matrix.Identity, new Vector2(900, 640));
+            var keys = ((IEnumerable)Get(window, "controls")).Cast<object>().Select(control => (string)Get(control, "Key")).ToArray();
+            Require(keys.Any(key => key.StartsWith("inventory/", StringComparison.Ordinal)) && keys.Any(key => key.StartsWith("configuration/", StringComparison.Ordinal)) &&
+                !keys.Any(key => key.StartsWith("chat/", StringComparison.Ordinal) || key.StartsWith("model/", StringComparison.Ordinal)) && (int)Get(window, "page") == 0,
+                "Special starts with only ordinary companion entry points and rejects indirect opening of the hidden pages");
+            for (int i = 0; i < 32; i++) { NativeQuickItemChecks.BeginWorldStep(); Call(context, "UpdateRuntime"); }
+            Require(sentinel.Inference == 0 && sentinel.Reads == 0 && ((IList)Get(host, "chatRuns")).Count == 0 &&
+                ((IDictionary)Get(host, "taskLedger")).Count == 0, "cold runtime pump does not dispatch model transport or restore a task from existing history");
+            Require(store.LoadHistoryAsync(profile.OwnerId, id).GetAwaiter().GetResult().Single().Id == history.Id &&
+                connections.TryResolve(profile.OwnerId, id, out _, out _), "Special preserves the isolated history and connection across normal pump");
+            Console.WriteLine("PASS Special hidden pages, persisted history and enabled connection: actual startup composition and runtime pump issued zero transport calls and no chat task.");
+        }
+
         internal static void Draw(object context, ProbeGraphics graphics, string output)
         {
             var host = Get(context, "Companions");
@@ -121,6 +173,7 @@ namespace NativeWorldTextProbe
                 AssertCompact("chat-copy", "chatHistoryView", 100);
                 Image("chat-wide");
                 Resize(1280, 800, 1f); SeedChat(); Image("chat-medium");
+                CheckLongChatLayout(window, graphics);
                 Resize(700, 500, 1f); SeedChat(); Image("chat-narrow");
                 CheckColdCandidate(context, window, graphics, output);
                 CheckDrawContinuity(context, window, graphics, output);
@@ -250,6 +303,43 @@ namespace NativeWorldTextProbe
             finally { Call(window, "Close"); NativeToolsUiChecks.Mouse(Vector2.Zero, false); }
         }
 
+        private static void CheckLongChatLayout(object window, ProbeGraphics graphics)
+        {
+            const int pixelsWidth = 850, pixelsHeight = 80, left = 12;
+            var entries = Get(Get(window, "chatView"), "Entries");
+            var sample = String.Concat(Enumerable.Repeat("自动存放ABCjkg 文本  ", 30)) + " https://example.invalid/" + new string('j', 370) + "最后一行";
+            var row = new LlmHistoryEntry(Guid.NewGuid(), "query", sample, DateTimeOffset.UtcNow);
+            Set(Get(window, "chatView"), "Entries", new[] { row });
+            Call(window, "PrepareChatPresentation");
+            var block = ((IEnumerable)Get(window, "chatBlocks")).Cast<object>().Single();
+            var text = Get(block, "Lines");
+            var lines = ((IEnumerable)Get(text, "Lines")).Cast<object>().ToArray();
+            var labels = lines.Select(line => Get(line, "Label")).ToArray();
+            float width = (float)Get(window, "chatHistoryWidth");
+            Require(labels.Length > 3 && String.Concat(labels.Select(label => (string)Get(label, "Text"))) == sample &&
+                labels.All(label => (float)Get(Get(label, "Rect"), "Width") <= width + .01f),
+                "real-font soft wraps, including a no-space URL, reconstruct the complete content and stay inside the card");
+            Require((float)Get(block, "Bottom") - (float)Get(block, "Top") > (float)Get(text, "Height"), "stacked card height includes the last actual row");
+            var renderer = Get(window, "renderer");
+            var clipType = Get(window, "chatHistoryView").GetType();
+            var viewport = Activator.CreateInstance(clipType, BindingFlags.Instance | BindingFlags.NonPublic,
+                null, new object[] { 0f, 0f, (float)pixelsWidth, (float)pixelsHeight }, null);
+            foreach (var label in new[] { labels[0], labels[1], labels[labels.Length - 1] })
+            {
+                float offset = (float)Get(Get(label, "Rect"), "Y");
+                var labelMethod = renderer.GetType().GetMethod("Label", BindingFlags.Instance | BindingFlags.NonPublic, null,
+                    new[] { label.GetType(), typeof(float), typeof(float), typeof(Color?) }, null);
+                Action draw = () => labelMethod.Invoke(renderer, new object[] { label, (float)left, 6f - offset, Color.White });
+                var pixels = graphics.Pixels(() => Call(renderer, "Pass", Matrix.Identity, viewport, draw), Matrix.Identity, pixelsWidth, pixelsHeight);
+                var ink = Enumerable.Range(0, pixels.Length).Where(i => pixels[i].A != 0).ToArray();
+                Require(ink.Length > 0 && ink.All(i => i % pixelsWidth >= left - 1 && i % pixelsWidth <= left + Math.Ceiling(width)),
+                    "actual XNA glyph and outline pixels remain within the prepared card width at a wrapped line and the last line");
+            }
+            Set(Get(window, "chatView"), "Entries", entries);
+            Call(window, "PrepareChatPresentation");
+            Console.WriteLine("PASS original XNA chat layout complete wrapped content, long URL, last row and outlined card pixels.");
+        }
+
         internal static void CheckTaskControls(object context, object host, CompanionProfile first, CompanionProfile second, bool stagedOnly = false)
         {
             var shell = Get(context, "Shell"); var window = Get(shell, "CompanionUi");
@@ -347,7 +437,8 @@ namespace NativeWorldTextProbe
                 Require((int)Get(window, "LayoutBuilds") == layouts, "stable task progress does not rebuild the chat layout");
                 var historyOffset = (float)Get(window, "chatOffset");
                 Click("chat-task-details");
-                var details = ((IEnumerable)Get(window, "chatTaskDetailLines")).Cast<object>().Select(line => (string)Get(line, "Text")).ToArray();
+                var details = ((IEnumerable)Get(Get(window, "chatTaskDetailLines"), "Lines")).Cast<object>()
+                    .Select(line => (string)Get(Get(line, "Label"), "Text")).ToArray();
                 Require(details.Any(line => line.Contains("第 1 步")) && ReferenceEquals(editor, Get(ai, "Editor")) && editor.Text == "任务期间的草稿" &&
                     editorRect.Equals(Get(window, "chatDraftRect")), "showing real receipts keeps the current editor and its layout");
                 Sample(NativeToolsUiChecks.Point(Get(window, "chatHistoryView")), wheel: -120);
@@ -411,6 +502,16 @@ namespace NativeWorldTextProbe
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
             var physical = Get(context, "Input");
             var ai = Get(window, "aiInput");
+            var worker = window.GetType().Assembly.GetType("JueMingR.TerrariaHost.Phase0SHarmonyWorker", true);
+            var posted = worker.GetField("postfixContext", flags);
+            var layersReady = worker.GetField("f5LayersReady", flags);
+            var nativeLayers = typeof(Main).GetField("_gameInterfaceLayers", flags);
+            var needsLayers = typeof(Main).GetField("_needToSetupDrawInterfaceLayers", flags);
+            object priorContext = posted.GetValue(null), priorReady = layersReady.GetValue(null);
+            object priorLayers = nativeLayers.GetValue(Main.instance), priorNeeds = needsLayers.GetValue(Main.instance);
+            var shell = Get(context, "Shell");
+            bool priorShellLayers = (bool)Get(shell, "LayersReady");
+            GameInterfaceLayer playerChat = null, f5Window = null;
             var anchor = typeof(Main).GetField("imePanelAnchor", flags);
             var toggle = typeof(Main).GetField("_imeToggle", flags);
             var platform = typeof(ReLogic.OS.Platform);
@@ -447,7 +548,7 @@ namespace NativeWorldTextProbe
                 Call(window, "Process", true, keys, at, Main.UIScaleMatrix, screen, true, 0);
             }
 
-            bool DrawCandidate(string image = null)
+            bool DrawCandidate(string image = null, Rectangle? callerClip = null)
             {
                 anchor.SetValue(null, null); // Real Main.Draw clears the previous anchor before drawing the interface.
                 using (var target = new RenderTarget2D(graphics.GraphicsDevice, (int)screen.X, (int)screen.Y))
@@ -456,21 +557,29 @@ namespace NativeWorldTextProbe
                     device.SetRenderTarget(target);
                     try
                     {
+                        Rectangle nativeScissor = device.ScissorRectangle;
                         device.Clear(Color.Transparent);
-                        Main.spriteBatch.Begin(SpriteSortMode.Deferred, null, null, null, null, null, Main.UIScaleMatrix);
-                        Main.instance.DrawPlayerChat();
-                        Call(window, "Draw");
-                        Main.spriteBatch.End();
+                        if (callerClip.HasValue) device.ScissorRectangle = callerClip.Value;
+                        Require(playerChat.Draw() && f5Window.Draw(), "actual original Player Chat and registered F5 window layers drew");
                         var anchored = anchor.GetValue(null);
+                        device.ScissorRectangle = nativeScissor;
                         device.Clear(Color.Transparent);
                         Main.instance.DrawIMEPanel();
                         device.SetRenderTarget(null);
                         var pixels = new Color[(int)screen.X * (int)screen.Y];
                         target.GetData(pixels);
-                        if (image != null && anchored != null && pixels.Any(pixel => pixel.A != 0))
+                        if (anchored == null) return false;
+                        var origin = Vector2.Transform((Vector2)Get(anchored, "Position") - new Vector2(0, 32), Main.UIScaleMatrix);
+                        var expected = Rectangle.Intersect(new Rectangle(0, 0, (int)screen.X, (int)screen.Y),
+                            new Rectangle((int)origin.X, (int)origin.Y, 140, (int)Math.Ceiling(32 * Main.UIScale)));
+                        bool candidateInk = false;
+                        for (int y = expected.Top; y < expected.Bottom && !candidateInk; y++)
+                            for (int x = expected.Left; x < expected.Right; x++)
+                                if (pixels[y * (int)screen.X + x].A != 0) { candidateInk = true; break; }
+                        if (image != null && candidateInk)
                             using (var stream = File.Open(Path.Combine(output, image), FileMode.CreateNew))
                                 target.SaveAsPng(stream, (int)screen.X, (int)screen.Y);
-                        return anchored != null && pixels.Any(pixel => pixel.A != 0);
+                        return candidateInk;
                     }
                     finally { device.SetRenderTarget(null); }
                 }
@@ -481,6 +590,15 @@ namespace NativeWorldTextProbe
                 Require(GetOptional(ai, "Editor") == null && Main.CurrentInputTextTakerOverride == null,
                     "the first candidate scene starts with no editor, token or committed Han text");
                 services[serviceType] = service;
+                posted.SetValue(null, context);
+                needsLayers.SetValue(Main.instance, true);
+                typeof(Main).GetMethod("SetupDrawInterfaceLayers", flags).Invoke(Main.instance, null);
+                var registered = (List<GameInterfaceLayer>)nativeLayers.GetValue(Main.instance);
+                worker.GetMethod("EnsureF5Layers", flags).Invoke(null, new object[] { registered });
+                playerChat = registered.Single(layer => layer.Name == "Vanilla: Player Chat");
+                f5Window = registered.Single(layer => layer.Name == "JueMingR: F5 Window");
+                Require(registered.IndexOf(playerChat) < registered.IndexOf(f5Window) &&
+                    registered[registered.IndexOf(f5Window) + 1].Name == "Vanilla: Cursor", "actual original interface order places player chat before registered F5 and cursor");
                 toggle.SetValue(Main.instance, false);
                 PlayerInput.WritingText = false;
                 Main.clrInput();
@@ -509,6 +627,29 @@ namespace NativeWorldTextProbe
                 Console.WriteLine($"CHAT IME cold-after-release enabled={coldEnabled} event={cold} anchor={coldAnchor} pixels={coldDraw}; after-next-input event={warm} pixels={warmDraw}; real HandleIME enables={service.Enables}");
                 Require(cold && coldDraw && warm && warmDraw && service.Enables == 1,
                     "first phonetic event after the accepted click reaches enabled native IME and shows its actual candidate panel before another sample");
+                service.CandidatesVisible = false;
+                Sample(at);
+                Require(!DrawCandidate() && anchor.GetValue(null) != null && service.CompositionString == "ni" && service.CandidateCount == 2,
+                    "an original composition with available entries does not imply a visible candidate list");
+                service.CandidatesVisible = true;
+                service.CandidateLimit = 0;
+                Require(!DrawCandidate(), "the final original renderer also needs a nonempty candidate list");
+                service.CandidateLimit = 2;
+                Main.UIScale = 1.2f; PlayerInput.CacheOriginalScreenDimensions();
+                Call(window, "Prepare", Main.UIScaleMatrix, screen);
+                var title = Get(window, "titleBar");
+                var startDrag = new Vector2((float)Get(title, "X") + 12, (float)Get(title, "Y") + (float)Get(title, "Height") / 2);
+                Sample(startDrag); Sample(startDrag, true);
+                Sample(startDrag + new Vector2(8, -10), true); Sample(startDrag + new Vector2(8, -10));
+                Require(ReferenceEquals(draft, Get(ai, "Editor")) && service.Enables == 1 && DrawCandidate(),
+                    "title drag at 120% preserves the current composition, edit owner and a final native candidate by the moved field");
+                var content = Get(window, "ChatDraftContent");
+                int contentTop = (int)Math.Ceiling((float)Get(content, "Y") * Main.UIScaleMatrix.M22 + Main.UIScaleMatrix.M42);
+                Require(DrawCandidate(callerClip: new Rectangle(0, contentTop + 5, (int)screen.X, (int)screen.Y - contentTop - 5)),
+                    "at 120% the original candidate still follows a partly clipped, visibly drawn caret");
+                Require(!DrawCandidate(callerClip: new Rectangle(0, 0, (int)screen.X, contentTop - 1)) && anchor.GetValue(null) == null,
+                    "a fully clipped field cannot retain a candidate anchor in the original layer pass");
+                at = NativeToolsUiChecks.Point(Get(window, "ChatDraftContent"));
                 Set(window, "notice", null);
                 Sample(at, enter: true);
                 service.Confirm();
@@ -542,6 +683,9 @@ namespace NativeWorldTextProbe
             finally
             {
                 Call(ai, "End", true);
+                posted.SetValue(null, priorContext); layersReady.SetValue(null, priorReady);
+                nativeLayers.SetValue(Main.instance, priorLayers); needsLayers.SetValue(Main.instance, priorNeeds);
+                Set(shell, "LayersReady", priorShellLayers);
                 if (priorService == null) services.Remove(serviceType); else services[serviceType] = priorService;
                 anchor.SetValue(null, priorAnchor); toggle.SetValue(Main.instance, priorToggle);
                 Terraria.GameContent.TextureAssets.SettingsPanel = priorPanel;
@@ -556,11 +700,13 @@ namespace NativeWorldTextProbe
             private bool composing;
             internal int Enables, Reads;
             internal string FinalOnDisable;
+            internal bool CandidatesVisible = true;
+            internal uint CandidateLimit = 2;
             public bool IsEnabled { get; private set; }
             public string CompositionString { get { Reads++; return composing ? "ni" : ""; } }
-            public bool IsCandidateListVisible { get { Reads++; return composing; } }
+            public bool IsCandidateListVisible { get { Reads++; return composing && CandidatesVisible; } }
             public uint? SelectedCandidate => composing ? (uint?)0 : null;
-            public uint CandidateCount => composing ? 2u : 0u;
+            public uint CandidateCount => composing ? CandidateLimit : 0u;
             public string GetCandidate(uint index) => index == 0 ? "你" : "尼";
             public void Enable() { IsEnabled = true; Enables++; }
             public void Disable()
@@ -896,15 +1042,19 @@ namespace NativeWorldTextProbe
                 }
                 finally { Set(connections, "transport", oldTransport); }
                 Check("model-search", Rect("model-field-search"));
+                Draw();
+                var frozenCaret = Vector2.Transform(Anchor() - new Vector2(0, 32), Main.UIScaleMatrix);
                 Main.UIScale = 1f; Draw();
-                Require(nativeAnchor.GetValue(null) == null, "a stale companion matrix does not publish an anchor");
+                var reprojected = Vector2.Transform(Anchor() - new Vector2(0, 32), Main.UIScaleMatrix);
+                Require(Vector2.Distance(frozenCaret, reprojected) < .01f,
+                    "a scale transition projects the candidate to the same physical pixels as the prepared draw pass");
                 Main.UIScale = 1.15f; Prepare();
                 Set(physicalInput, "foregroundWindow", (Func<IntPtr>)(() => IntPtr.Zero));
                 Call(physicalInput, "BeginUpdate"); Draw();
                 Require(nativeAnchor.GetValue(null) == null && !(bool)Get(physicalInput, "CanPrepareText"), "real focus check closes the draw-only eligibility");
                 Call(window, "Process", true, new KeyboardState(), Vector2.Zero, Main.UIScaleMatrix, screen, false, 0);
                 Require(GetOptional(ai, "Editor") == null && !(bool)Get(text, "Owned"), "focus loss retires the actual editor lease");
-                Console.WriteLine("PASS original XNA four AI edit consumers: 12 skipped-sample Draws, native anchors and identical editor pixels, foreign/clipped/stale/focus gates, no token or queued-text changes, Chinese Enter and multiline tail.");
+                Console.WriteLine("PASS original XNA four AI edit consumers: 12 skipped-sample Draws, visible caret anchors, foreign/clipped/focus gates, scale reprojection, Chinese Enter and multiline tail.");
             }
             finally
             {
@@ -1377,6 +1527,8 @@ namespace NativeWorldTextProbe
                 Click("profile:" + first);
                 Require(Draft() == "你好世\n", "the draft returns to its original target on selection");
                 CheckHistoryMeasurement(window, layout);
+                CheckHistoryPresentation(window);
+                CheckImePixelBoundary(window);
                 Click("chat-draft"); Sample(editAt);
                 Click("model"); Sample(Vector2.Zero);
                 Require(GetOptional(window, "Editor") == null && !Main.blockInput && Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText,
@@ -1390,6 +1542,61 @@ namespace NativeWorldTextProbe
                 NativeToolsUiChecks.Mouse(Vector2.Zero, false);
                 Main.clrInput();
             }
+        }
+
+        private static void CheckHistoryPresentation(object window)
+        {
+            var now = DateTimeOffset.UtcNow;
+            Guid first = Guid.NewGuid(), second = Guid.NewGuid();
+            LlmHistoryEntry New(string kind, string text, LlmHistoryPresentation presentation = LlmHistoryPresentation.Direct, Guid? process = null) =>
+                new LlmHistoryEntry(Guid.NewGuid(), kind, text, now, presentation, process);
+            var old = New("unknown", "旧记录\ud800\u001b正常尾部");
+            var query = New("query", "纯问答留在正文");
+            var firstStep = New("query", "后台检查水池", LlmHistoryPresentation.Process, first);
+            var otherStep = New("action", "另一个同名委托已受理", LlmHistoryPresentation.Process, second);
+            var nextStep = New("status", "原委托暂停后继续", LlmHistoryPresentation.Process, first);
+            var result = New("action", "原委托部分完成，缺少鱼饵", LlmHistoryPresentation.Result, first);
+            var entries = new[] { New("user", "提问"), old, query, firstStep, otherStep, nextStep, result, New("assistant", "最终回复") };
+            object[] Visible() => ((IEnumerable)Get(window, "chatBlocks")).Cast<object>().ToArray();
+            Guid[] IDs() => Visible().Select(block => GetOptional(block, "Entry") as LlmHistoryEntry).Where(entry => entry != null).Select(entry => entry.Id).ToArray();
+            Call(window, "UpdateChatHistory", (object)entries);
+            Require(IDs().SequenceEqual(entries.Where(entry => entry.Presentation != LlmHistoryPresentation.Process).Select(entry => entry.Id)) &&
+                Visible().Count(block => GetOptional(block, "Toggle") != null) == 2, "only explicit process metadata collapses; old/queries/replies/late results remain visible");
+            var legacy = Visible().Single(block => ReferenceEquals(GetOptional(block, "Entry"), old));
+            Require((string)Get(Get(legacy, "Lines"), "Text") == "旧记录��正常尾部" && old.Text == "旧记录\ud800\u001b正常尾部",
+                "legacy malformed UTF-16 and controls are replaced only in the projection");
+            Call(window, "ToggleChatProcess", first);
+            Require(IDs().Contains(firstStep.Id) && IDs().Contains(nextStep.Id) && IDs().Contains(result.Id) && !IDs().Contains(otherStep.Id),
+                "expanding the original process reveals each phase without opening another process or removing the result");
+            Call(window, "ToggleChatProcess", first);
+            Require(!IDs().Contains(firstStep.Id) && IDs().Contains(result.Id) && ReferenceEquals(Get(window, "chatEntries"), entries),
+                "closing the process leaves the original history used for copy intact");
+        }
+
+        private static void CheckImePixelBoundary(object window)
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var assembly = window.GetType().Assembly;
+            var rect = assembly.GetType("JueMingR.TerrariaHost.F5.F5Rect", true);
+            object Area(float x, float y, float width, float height) => Activator.CreateInstance(rect,
+                BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { x, y, width, height }, null);
+            var method = assembly.GetType("JueMingR.TerrariaHost.F5.F5ControlRenderer", true).GetMethod("ProjectImeCaret", flags);
+            foreach (var top in new[] { 602, 603 })
+            {
+                Matrix scale = Matrix.CreateScale(1.2f);
+                var field = Area(16, 502.25f, 220, 40);
+                var caret = Area(40, 502.25f, 1, 19);
+                var args = new[] { field, caret, new Rectangle(0, top, 500, 100), scale, scale, (object)true, null, null };
+                if (top == 602) args[0] = args[1] = Area(40, 501.5f, 50, 19);
+                Require((bool)method.Invoke(null, args), "fractional scissor must keep the partly visible native caret at pixel " + top);
+                var visible = args[6];
+                var anchor = (Vector2)args[7];
+                float start = (float)Get(visible, "Y") * 1.2f;
+                Require(Math.Abs(start - top) < .001f && anchor.Y > start / 1.2f + 32f, "caret clip and anchor agree in physical pixels at " + top);
+                args[2] = new Rectangle(0, 550, 500, 10);
+                Require(!(bool)method.Invoke(null, args), "fully occluded native caret does not publish an anchor");
+            }
+            Console.WriteLine("PASS 120% physical caret across 602/603 and partial versus complete occlusion.");
         }
 
         private static void CheckModelResultSubject(object window, object connections)

@@ -39,6 +39,7 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Platform.Llm.LlmConnectionDraft", "JueMingR.Platform.Llm.LlmConnectionInfo", "JueMingR.Platform.Llm.LlmConnectionSecrets",
                 "JueMingR.Platform.Llm.LlmConnectionSettings", "JueMingR.Platform.Llm.LlmConnectionSnapshot", "JueMingR.Platform.Llm.LlmConnectionTest",
                 "JueMingR.Platform.Llm.LlmException", "JueMingR.Platform.Llm.LlmFailure", "JueMingR.Platform.Llm.LlmHistoryEntry",
+                "JueMingR.Platform.Llm.LlmHistoryPresentation",
                 "JueMingR.Platform.Llm.LlmUsageSample", "JueMingR.Platform.Llm.LlmUsageTotals", "JueMingR.Platform.Llm.LlmConnectionUsage",
                 "JueMingR.Platform.Llm.LlmChatUsage", "JueMingR.Platform.Llm.LlmChatProgress", "JueMingR.Platform.Llm.LlmChatArchive",
                 "JueMingR.Platform.Llm.ILlmChatArchiveStore", "JueMingR.Platform.Llm.ILlmRequestMeter",

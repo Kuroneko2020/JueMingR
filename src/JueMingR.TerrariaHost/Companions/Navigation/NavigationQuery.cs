@@ -15,7 +15,18 @@ namespace JueMingR.TerrariaHost.Companions
         private int checkedRevision;
         private int probeChunk, probeCell, probeUnknown;
         private bool changed;
-        internal Point? UnknownCell => unknownTiles.Count == 0 ? (Point?)null : unknownTiles[0];
+        internal Point? UnknownCell
+        {
+            get
+            {
+                for (int i = 0; i < unknownTiles.Count; i++)
+                {
+                    var cell = unknownTiles[(probeUnknown + i) % unknownTiles.Count];
+                    if (!world.HasNativeCell(cell)) return cell;
+                }
+                return null;
+            }
+        }
 
         internal NavigationReadSet(NavigationWorld world)
         {
@@ -111,6 +122,16 @@ namespace JueMingR.TerrariaHost.Companions
             internal int RemainingEnergy => Node.Energy;
         }
 
+        internal readonly struct OutletApproach
+        {
+            internal readonly NavigationNode Node;
+            internal readonly NavigationTransition ReceivingEdge;
+            internal readonly NavigationReadSet Reads;
+
+            internal OutletApproach(NavigationNode node, NavigationTransition edge, NavigationReadSet reads)
+            { Node = node; ReceivingEdge = edge; Reads = reads; }
+        }
+
         private sealed class OpenOrder : IComparer<Label>
         {
             internal static readonly OpenOrder Instance = new OpenOrder();
@@ -139,13 +160,14 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly NavigationReadSet readSet;
         private readonly Dictionary<NavigationRegion, Label> outlets = new Dictionary<NavigationRegion, Label>();
         private readonly Predicate<NavigationNode> alreadyVisited;
-        private Label current, closest, frontier, result;
+        private Label current, closest, frontier, smallFrontier, result;
         private int option, branch, sequence, expanded;
         private bool unknown, capacity;
         private float closestDistance;
         internal readonly NavigationNode Start, Goal;
         private readonly NavigationNode observedGoal;
         private readonly Vector2? actualStart, actualGoal;
+        internal Vector2? StartPose => actualStart;
         internal Vector2? GoalPose => Goal.EqualsRegion(observedGoal) ? actualGoal : null;
         internal bool Valid => readSet.Current();
         internal NavigationReadSet Dependencies => readSet;
@@ -308,14 +330,15 @@ namespace JueMingR.TerrariaHost.Companions
             corridor.Reverse();
         }
 
-        internal void CopyFrontierAlternatives(List<NavigationNode> alternatives)
+        internal void CopyFrontierAlternatives(List<OutletApproach> alternatives)
         {
             alternatives.Clear();
             if (Status != NavigationQueryStatus.NeedsMoreRegion || result == null) return;
             foreach (var entry in outlets)
             {
-                var node = entry.Value.Node;
-                if (!node.EqualsRegion(result.Node) && node.Grounded && alternatives.Count < 16) alternatives.Add(node);
+                var label = entry.Value;
+                if (!label.Node.EqualsRegion(result.Node) && label.Node.Grounded && alternatives.Count < 16)
+                    alternatives.Add(new OutletApproach(label.Node, label.Edge, readSet));
             }
         }
 
@@ -372,6 +395,8 @@ namespace JueMingR.TerrariaHost.Companions
                 closest = label;
                 closestDistance = distance;
             }
+            if (newRegion && node.Grounded && Distance(node, Start) >= 2f &&
+                (smallFrontier == null || FrontierScore(label) < FrontierScore(smallFrontier))) smallFrontier = label;
             if (newRegion && Distance(node, Start) >= 5f)
             {
                 // Prefer distinct exits over multiple labels for the same
@@ -442,7 +467,7 @@ namespace JueMingR.TerrariaHost.Companions
             // decision boundary short of the requested pose (for example a
             // native hook can reach its anchor but not the owner's ledge).
             // Continue from that actual contact before declaring exhaustion.
-            Label ordinary = closest?.Parent != null ? closest : capacity ? frontier : null;
+            Label ordinary = closest?.Parent != null ? closest : capacity ? frontier ?? smallFrontier : null;
             Label transfer = capacity && facilityFrontiers.Count != 0 ? facilityFrontiers.Min : null;
             if (transfer != null && (ordinary == null || !open.Contains(ordinary) ||
                 transfer.ContinuationScore < FrontierScore(ordinary)))

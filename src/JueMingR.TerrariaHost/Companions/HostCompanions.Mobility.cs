@@ -360,6 +360,14 @@ namespace JueMingR.TerrariaHost.Companions
                     using (CompanionHooks.Enter(actor, body.Center)) CompanionHooks.MobilityQuickMount(body);
                     break;
                 case CompanionMovementActivation.Dismount:
+                    // This original movement stage precedes UpdateBuffs.
+                    // A newly received disabling buff may already own this
+                    // body even though Player.CCed updates later this step.
+                    if (body.HasBuff(BuffID.Frozen) || body.HasBuff(BuffID.Webbed) || body.HasBuff(BuffID.Stoned))
+                    {
+                        state.Result = CompanionMobilityResult.Deferred;
+                        break;
+                    }
                     if (state.ShapeHandExit ? !CanLeaveHandlessShape(body) : !DismountKnown(body))
                     { RejectMobility(state); break; }
                     using (CompanionHooks.Enter(actor, body.Center))

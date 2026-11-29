@@ -39,6 +39,9 @@ namespace JueMingR.TerrariaHost.Companions
         {
             bool SameEffect(CompanionTaskStep old, CompanionTaskStep next)
             {
+                if (old.Operation == "return_to_spawn" || next.Operation == "return_to_spawn")
+                    return (old.Operation == "return_to_spawn" || old.Operation == "use_item") &&
+                        (next.Operation == "return_to_spawn" || next.Operation == "use_item");
                 if (old.Operation != next.Operation) return SharesFunds(old.Operation) && SharesFunds(next.Operation);
                 if (old.Operation != "use_item") return true;
                 return old.Arguments.TryGetValue("item_type", out var type) &&
@@ -186,6 +189,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (goal.Cancelled && latest.State != "cancelled") return WithGoalState("cancelled", "已停止后续步骤。");
             if (goal.PlanningPaused && latest.State != "paused") return WithGoalState("paused", "已暂停后续步骤。");
             if (goal.AwaitingBody) return WithGoalState("waiting", "等待队友恢复活动并重新核对剩余任务。");
+            if (goal.PlanningProblem != null) return WithGoalState("blocked", goal.PlanningProblem + " " + latest.Detail);
             if (goal.Stages == null) return latest;
             if (goal.NextStage >= goal.Stages.Count || latest.State != "succeeded") return latest;
             bool skipped = latest.Attempts.Any(row => row.State == "skipped");
@@ -216,11 +220,11 @@ namespace JueMingR.TerrariaHost.Companions
             foreach (var chat in chats.Values)
             {
                 var goal = chat.Goal;
-                if (goal == null || goal.Cancelled || goal.PlanningPaused || chat.Current != null || chat.Clearing != null ||
+                if (goal == null || goal.Cancelled || goal.PlanningPaused || chat.Planner != null || chat.Clearing != null ||
                     !taskLedger.TryGetValue(goal.TaskId, out var job)) continue;
                 bool advance = HasFutureStage(goal, job);
                 bool diagnostic = !advance && !goal.AwaitingBody;
-                if (diagnostic && (!BlocksGoal(job) || goal.DiagnosticPlanningCount >= 4)) continue;
+                if (diagnostic && (!BlocksGoal(job) || goal.DiagnosticPlanningCount >= 4 && goal.RetryPlanningEvent == null)) continue;
                 if (HasUnsettledResource(job)) continue;
                 var profile = ChatProfile(chat.Owner, chat.Profile);
                 if (profile == null || profile.DataEpoch != goal.Boundary.DataEpoch || session != goal.Boundary.WorldSession ||
@@ -231,12 +235,16 @@ namespace JueMingR.TerrariaHost.Companions
                 long evidence = GoalWorldRevision(goal, job, actor);
                 if (GoalResourcesImproved(goal, job, actor)) evidence++;
                 if (!goal.PlanPending && evidence == goal.WorldRevision) continue;
+                string eventKey = (goal.AwaitingBody ? "body:" + goal.BodyVersion + ":" : "") + GoalEvent(goal, job, evidence);
+                bool retry = goal.RetryPlanningEvent == eventKey;
+                if (retry && unchecked((int)(Main.GameUpdateCount - goal.RetryPlanningAt)) < 0) continue;
                 goal.PlanPending = false;
                 goal.WorldRevision = evidence;
-                string eventKey = (goal.AwaitingBody ? "body:" + goal.BodyVersion + ":" : "") + GoalEvent(goal, job, evidence);
-                if (!goal.PlanningEvents.Add(eventKey)) continue;
-                if (diagnostic) goal.DiagnosticPlanningCount++;
-                StartGoalPlan(chat, goal, job, connection, eventKey, diagnostic);
+                if (!retry && !goal.PlanningEvents.Add(eventKey)) continue;
+                goal.RetryPlanningEvent = null;
+                goal.PlanningProblem = null;
+                if (diagnostic && !retry) goal.DiagnosticPlanningCount++;
+                StartGoalPlan(chat, goal, job, connection, eventKey, retry);
                 if (chatRuns.Count >= 8) break;
             }
         }
@@ -296,7 +304,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private void StartGoalPlan(ChatSession chat, ChatGoal goal, TaskJob job, LlmConnectionSnapshot connection, string eventKey,
-            bool diagnostic)
+            bool retry)
         {
             var profile = ChatProfile(chat.Owner, chat.Profile);
             var boundary = ChatBoundaryOf(profile, connection, ChatPresenceOf(profile, out _));
@@ -310,11 +318,10 @@ namespace JueMingR.TerrariaHost.Companions
                 Conversation = chat, Boundary = boundary, Connection = connection, HistoryEpoch = chat.HistoryEpoch,
                 UsageEpoch = chat.UsageEpoch, Anchor = goal.Anchor, Authority = goal.Permission ?? new ChatAuthority(""), ToolsEnabled = true,
                 ResumeGoal = goal, ResumeTask = job.Id, ResumeVersion = goal.Version, StartingControlEpoch = chat.ControlEpoch,
-                PlanningEventKey = eventKey, DiagnosticPlan = diagnostic,
+                PlanningEventKey = eventKey, RetriedPlan = retry,
                 Wire = wire, Stop = CancellationTokenSource.CreateLinkedTokenSource(chatLifetime.Token)
             };
-            chat.Current = run;
-            chat.LatestRun = run.Id;
+            chat.Planner = run;
             chatRuns.Add(run);
             var token = run.Stop.Token;
             run.Stop.CancelAfter(TimeSpan.FromSeconds(connection.RunTimeoutSeconds));
@@ -326,10 +333,57 @@ namespace JueMingR.TerrariaHost.Companions
                     return await CompanionChat.RunAsync(chatTransport, connection, instructions, wire, GoalChatTools,
                         (call, ct) => QueueChatTool(run, call, ct), null, token,
                         progress: update => Volatile.Write(ref run.Progress, update),
-                        usage: sample => run.Exchanges.Enqueue(sample)).ConfigureAwait(false);
+                        usage: sample =>
+                        {
+                            Interlocked.Increment(ref run.NetworkExchanges);
+                            run.Exchanges.Enqueue(sample);
+                        }).ConfigureAwait(false);
                 }
                 finally { chatNetwork.Release(); }
             }, token);
+        }
+
+        private static bool GoalPlanCurrent(ChatRun run)
+        {
+            var chat = run.Conversation;
+            var goal = run.ResumeGoal;
+            return chat.Goal == goal && !goal.Cancelled && !goal.PlanningPaused &&
+                goal.TaskId == run.ResumeTask && goal.Version == run.ResumeVersion &&
+                chat.ControlEpoch == run.StartingControlEpoch;
+        }
+
+        private void FinishGoalPlan(ChatRun run)
+        {
+            run.Conversation.Planner = null;
+            if (run.Task.IsFaulted) _ = run.Task.Exception;
+            if (GoalPlanCurrent(run) && run.SubmittedPlans.Count == 0) ScheduleGoalRetry(run);
+        }
+
+        private void StopGoalPlan(ChatSession chat, bool retry)
+        {
+            var run = chat.Planner;
+            if (run == null) return;
+            chat.Planner = null;
+            if (retry && run.SubmittedPlans.Count == 0 && chat.Goal == run.ResumeGoal &&
+                chat.Goal.Version == run.ResumeVersion && chat.Goal.TaskId == run.ResumeTask)
+                ScheduleGoalRetry(run);
+            _ = Task.Run(() => { try { run.Stop.Cancel(); } catch (ObjectDisposedException) { } });
+        }
+
+        private void ScheduleGoalRetry(ChatRun run)
+        {
+            var goal = run.ResumeGoal;
+            // Retry only a failure before any billed exchange. Once sent,
+            // the same stage needs fresh evidence or an explicit resume.
+            if (!run.RetriedPlan && Volatile.Read(ref run.NetworkExchanges) == 0 && run.Task.IsCompleted)
+            {
+                goal.PlanPending = true;
+                goal.RetryPlanningEvent = run.PlanningEventKey;
+                goal.RetryPlanningAt = Main.GameUpdateCount + 300;
+                return;
+            }
+            goal.PlanningProblem = "暂时无法确定下一步。新情况出现时会重新核对，也可以暂停后继续。";
+            PublishGoalChatState(run.Conversation, goal, CurrentGoalTask(run.Conversation));
         }
 
         private static IReadOnlyList<CompanionTaskStep> RemainingGoalPlan(TaskJob job)
@@ -407,10 +461,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (advance)
             {
                 admitted = MatchGoalStages(goal, steps);
-                if (admitted == 0 || !AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true))
+                if (admitted == 0 || !AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true))
                 { RejectChatTool(command, cost?.Denial ?? "后续计划须满足尚未完成的阶段要求和原许可。"); return; }
             }
-            else if (remaining.Count == 0 || PlanFingerprint(steps) != PlanFingerprint(remaining))
+            else if (remaining.Count == 0 || !PreservesStageRequirements(remaining, steps, goal.Permission))
             {
                 bool switchBeforeEffects = !job.Receipts.Any(row => row.Issued || row.Completed > 0 && HasStageEffect(job.Steps[row.StepIndex]));
                 bool alternateRegisteredStage = switchBeforeEffects && goal.Stages != null && MatchGoalStages(goal, steps) == admitted;
@@ -421,12 +475,38 @@ namespace JueMingR.TerrariaHost.Companions
                 if (alternateRegisteredStage)
                 {
                     if (previousCost != null) { goal.Permission.Release(previousCost); releasedCost = true; }
-                    if (!AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true))
+                    if (!AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true))
                     {
                         if (releasedCost) goal.Permission.Commit(previousCost);
                         RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied);
                         return;
                     }
+                }
+            }
+            else if (goal.Permission != null && PlanFingerprint(remaining) != PlanFingerprint(steps))
+            {
+                // Equivalent effects can still select a new physical input.
+                // Recheck method authority while retaining any stock or
+                // budget already committed to a partially completed stage.
+                if (previousCost != null) { goal.Permission.Release(previousCost); releasedCost = true; }
+                bool hasEffects = job.Receipts.Any(row => row.Issued || row.Completed > 0 && HasStageEffect(job.Steps[row.StepIndex]));
+                bool allowed = AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true, remainingEffect: hasEffects);
+                if (allowed && hasEffects)
+                {
+                    allowed = cost.Copper <= (previousCost?.Copper ?? 0) && cost.Items.All(item =>
+                        previousCost != null && previousCost.Items.TryGetValue(item.Key, out long held) && held >= item.Value);
+                    if (allowed)
+                    {
+                        if (releasedCost) goal.Permission.Commit(previousCost);
+                        releasedCost = false;
+                        cost = null;
+                    }
+                }
+                if (!allowed)
+                {
+                    if (releasedCost) goal.Permission.Commit(previousCost);
+                    RejectChatTool(command, cost?.Denial ?? "替代方法超出仍有效的许可。");
+                    return;
                 }
             }
             if (goal.ForbidWormhole && steps.Any(WormholeStep))
@@ -459,7 +539,8 @@ namespace JueMingR.TerrariaHost.Companions
                 result = SubmitGoalTask(identity, job.Title, steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole,
                     job.Cursor == 0 ? job.ExactFirstItem : null,
                     completedPrefix == 0 ? job.PriorStageReceipt :
-                        job.Receipts.LastOrDefault(row => row.StepIndex == completedPrefix - 1), offset, priorReceipts);
+                        job.Receipts.LastOrDefault(row => row.StepIndex == completedPrefix - 1), offset, priorReceipts,
+                    run.ProcessId, run.HistoryEpoch, job.RequireWorldSpawn, job.PreferObservedShore);
             }
             finally { goal.ReplacingTask = Guid.Empty; }
             goal.TaskId = result.TaskId != Guid.Empty ? result.TaskId : previous;
@@ -474,7 +555,7 @@ namespace JueMingR.TerrariaHost.Companions
                 run.SubmittedPlans.Add(PlanFingerprint(steps), result.TaskId);
             }
             else if (releasedCost) goal.Permission.Commit(previousCost);
-            CompleteChatQuery(command, FormatTask(result), FormatTaskPublic(result), error: result.TaskId == Guid.Empty,
+            CompleteChatQuery(command, FormatTask(result), FormatTaskPublic(result), error: result.TaskId == Guid.Empty, show: false,
                 privateFact: FormatTask(result));
         }
 

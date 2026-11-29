@@ -9,7 +9,6 @@ namespace JueMingR.TerrariaHost.Companions
     // Issuing reversible input alone does not pin the published corridor.
     internal sealed class NavigationRoute
     {
-        private const int RetryWindow = 32;
         private const int MaximumFailures = 12;
 
         private readonly struct Failure
@@ -38,8 +37,8 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly List<NavigationTransition> corridor = new List<NavigationTransition>();
         private readonly List<NavigationTransition> candidate = new List<NavigationTransition>();
         private readonly List<int> stageEnds = new List<int>();
-        private readonly List<NavigationNode> newOutlets = new List<NavigationNode>();
-        private readonly List<NavigationNode> alternatives = new List<NavigationNode>();
+        private readonly List<NavigationQuery.OutletApproach> newOutlets = new List<NavigationQuery.OutletApproach>();
+        private readonly List<NavigationQuery.OutletApproach> alternatives = new List<NavigationQuery.OutletApproach>();
         private readonly List<(NavigationNode Node, int Revision)> visitedOutlets =
             new List<(NavigationNode, int)>();
         private readonly List<Failure> failures = new List<Failure>(MaximumFailures);
@@ -60,11 +59,14 @@ namespace JueMingR.TerrariaHost.Companions
         private NavigationNode corridorGoal;
         private Vector2? corridorGoalPose;
         private NavigationTransition offer, checking;
-        private int worldEpoch, corridorIndex, cursor, nextRetry, clock;
+        private NavigationTransition reconnectHead, reconnectTail;
+        private NavigationQuery.OutletApproach? reconnectOutlet;
+        private int worldEpoch, corridorIndex, cursor, clock;
         private int offerIndex, offerEnd, checkIndex, checkEnd, verificationIndex, stageIndex;
         private int lastTraversal = -1;
         private bool known, offered, issued, committed, verifying, connector;
-        private bool facilitiesChanged, skipFlightMerge, verificationChanged, awaitingFacilityLanding;
+        private bool facilitiesChanged, skipFlightMerge, verificationChanged, awaitingFacilityLanding, recheckRoot;
+        private NavigationTransition? shapeReceipt;
         private Vector2 targetMotion;
         private bool needFlightMount, targetAirborne, attachedHook;
         private NavigationTransition? localFixture;
@@ -78,6 +80,7 @@ namespace JueMingR.TerrariaHost.Companions
             corridor[stageIndex < stageEnds.Count ? stageEnds[stageIndex] : corridor.Count - 1].To;
         internal bool RetryingActions => waitingReads != null && clock < waitingNativeRetry;
         internal bool HasAlternative => alternatives.Count != 0;
+        internal bool WaitingAtCapacity => waitingReads != null && waitingStatus == NavigationQueryStatus.NeedsMoreRegion;
         internal int EvidenceRevision { get; private set; }
         internal long ProvenStages { get; private set; }
 
@@ -101,10 +104,12 @@ namespace JueMingR.TerrariaHost.Companions
             lastTraversal = -1;
             candidate.Clear();
             failures.Clear();
-            corridorIndex = cursor = nextRetry = 0;
+            corridorIndex = cursor = 0;
             offered = issued = committed = verifying = false;
             skipFlightMerge = false;
             awaitingFacilityLanding = false;
+            recheckRoot = false;
+            shapeReceipt = null;
             facilities = Array.Empty<NavigationTransition>();
             facilityIndex = null;
             MayImproveDirect = false;
@@ -125,7 +130,6 @@ namespace JueMingR.TerrariaHost.Companions
             query = null;
             waitingReads = null;
             AwaitingCell = null;
-            nextRetry = 0;
             Status = NavigationQueryStatus.PendingBudget;
             EvidenceRevision++;
         }
@@ -154,31 +158,49 @@ namespace JueMingR.TerrariaHost.Companions
             newOutlets.Clear();
             visitedOutlets.Clear();
             corridorFrontier = null;
+            reconnectOutlet = null;
         }
 
-        internal bool TryTakeAlternative(Vector2 feet, out Vector2 alternate)
+        internal bool TryTakeAlternative(Vector2 feet, NavigationBudget budget, out Vector2 alternate)
         {
             alternate = default;
+            if (alternatives.Count == 0) return false;
             int selected = -1;
             float closest = float.MaxValue;
-            for (int i = 0; i < alternatives.Count; i++)
+            NavigationTransition head = default, tail = default;
+            traversal.Begin(capabilities, budget);
+            var start = traversal.Anchor(feet, capabilities.Supported, actual: true);
+            int i = 0;
+            for (; i < alternatives.Count && budget.TryExpand() && !traversal.Pending; i++)
             {
-                var node = alternatives[i];
-                if (node.Gravity != capabilities.Gravity || VisitedOutlet(node)) continue;
+                var approach = alternatives[i];
+                var node = approach.Node;
+                if (!approach.Reads.Current() || node.Gravity != capabilities.Gravity || node.Mounted != capabilities.Mounted ||
+                    VisitedOutlet(node) || IsRejected(approach.ReceivingEdge)) continue;
                 Vector2 point = traversal.Feet(node);
                 float distance = Vector2.DistanceSquared(feet, point);
                 if (distance >= closest || distance <= 20f * 20f) continue;
+                // A former endpoint is useful only if the current body can
+                // reconnect to its receiving edge or verified support run.
+                // Retrying a stale coordinate would just repeat its search.
+                bool walks = traversal.GroundGoalLink(start, node, out _, out var join, out _, feet, point);
+                if (!walks && !traversal.CanAttach(feet, approach.ReceivingEdge, out join)) continue;
+                head = join;
+                tail = !walks && join.Kind == NavigationAction.Walk && approach.ReceivingEdge.Kind != NavigationAction.Walk ?
+                    approach.ReceivingEdge : default;
                 alternate = point;
                 closest = distance;
                 selected = i;
             }
             if (selected >= 0)
             {
-                RememberOutlet(alternatives[selected]);
+                reconnectOutlet = alternatives[selected];
+                reconnectHead = head;
+                reconnectTail = tail;
                 alternatives.RemoveAt(selected);
                 return true;
             }
-            alternatives.Clear();
+            if (i == alternatives.Count && !traversal.Pending && !traversal.Unknown) alternatives.Clear();
             return false;
         }
 
@@ -264,11 +286,16 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!known || !capabilities.SameShape(current))
             {
-                if (known) ForgetCheckpoints();
+                // The original mount receipt advanced the planned graph
+                // edge already. Attach its successor with the actual body.
+                // An unrelated equipment/shape change still retires it.
+                bool expected = known && IsExpectedShape(current);
+                if (known && !expected) ForgetCheckpoints();
                 query = null;
                 waitingReads = null;
-                if (!committed) ClearCorridor();
+                if (!committed && !expected) ClearCorridor();
             }
+            shapeReceipt = null;
             capabilities = current;
             known = true;
             worldEpoch = world.Epoch;
@@ -290,13 +317,36 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
 
+            if (recheckRoot && query != null)
+            {
+                bool connected = SameGoal(query.Start, start, query.StartPose, feet);
+                if (traversal.Pending) return;
+                if (!connected) query = null;
+            }
+            recheckRoot = false;
+
             // The query's endpoint and heuristic are bound together. A live
             // positional drift can still use its old exit, while an obsolete
             // medium or different contacted floor cannot spend another slice.
             if (query != null && ObsoleteGoal(query.Goal, goal, query.GoalPose, goalPose))
             {
                 query = null;
-                nextRetry = 0;
+            }
+
+            if (!issued && reconnectOutlet is NavigationQuery.OutletApproach outlet)
+            {
+                // Carry the verified connection across adoption of the
+                // waypoint. Prepare still attaches and refines with live feet.
+                reconnectOutlet = null;
+                if (goal.EqualsRegion(outlet.Node) && outlet.Reads.Current())
+                {
+                    ClearCorridor();
+                    AddCorridorEdge(reconnectHead);
+                    if (reconnectTail.Kind != NavigationAction.Walk) AddCorridorEdge(reconnectTail);
+                    corridorFrontier = outlet.Node;
+                    corridorGoal = goal;
+                    corridorGoalPose = goalPose;
+                }
             }
 
             var localCandidate = localFixture;
@@ -324,6 +374,7 @@ namespace JueMingR.TerrariaHost.Companions
                     waitingCaps.SameFlightConditions(current) && WaitingFailuresCurrent(current) &&
                     clock < waitingRetry && !waitingReads.ProbeChange(budget))
                 {
+                    AwaitingCell = waitingReads.UnknownCell;
                     Status = waitingStatus;
                     return;
                 }
@@ -385,11 +436,6 @@ namespace JueMingR.TerrariaHost.Companions
                 query = null;
             if (query == null)
             {
-                if (clock < nextRetry && SameGoal(corridorGoal, goal, corridorGoalPose, goalPose))
-                {
-                    if (issued) Status = NavigationQueryStatus.ReadyPrefix;
-                    return;
-                }
                 query = new NavigationQuery(traversal, current, start, goal, facilityIndex, world, observed,
                     feet, target, visitedOutletFilter);
                 Generation++;
@@ -419,16 +465,18 @@ namespace JueMingR.TerrariaHost.Companions
             query = null;
             if (candidate.Count == 0)
             {
-                if (corridor.Count == 0 && currentGoal && (completedQuery.Status == NavigationQueryStatus.NoRouteInKnownGraph ||
-                    completedQuery.Status == NavigationQueryStatus.AwaitingWorldData))
+                if (corridor.Count == 0 && currentGoal && start.EqualsRegion(completedQuery.Start) &&
+                    (completedQuery.Status == NavigationQueryStatus.NoRouteInKnownGraph ||
+                    completedQuery.Status == NavigationQueryStatus.AwaitingWorldData ||
+                    completedQuery.Status == NavigationQueryStatus.NeedsMoreRegion))
                 {
                     // Retain only consulted chunks/conditions while a settled
                     // search waits. A scheduled terrain edit probe can wake
                     // this body without rebuilding the same A* labels.
                     waitingReads = completedQuery.Dependencies;
-                    waitingStart = start;
-                    waitingGoal = goal;
-                    waitingGoalPose = goalPose;
+                    waitingStart = completedQuery.Start;
+                    waitingGoal = completedQuery.Goal;
+                    waitingGoalPose = completedQuery.GoalPose;
                     waitingCaps = current;
                     waitingStatus = completedQuery.Status;
                     waitingRetry = int.MaxValue;
@@ -440,10 +488,8 @@ namespace JueMingR.TerrariaHost.Companions
                             if (!failure.Geometric && !failure.AwaitingTerrain)
                                 waitingNativeRetry = Math.Max(waitingNativeRetry, failure.Until);
                         }
-                    nextRetry = 0;
                     EvidenceRevision++;
                 }
-                else if (corridor.Count == 0) nextRetry = currentGoal ? clock + RetryWindow : 0;
                 return;
             }
             if (issued && !HasNearbyEntry(feet, candidate)) return;
@@ -452,11 +498,13 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 corridorFrontier = frontier;
                 completedQuery.CopyFrontierAlternatives(newOutlets);
-                foreach (var node in newOutlets)
+                foreach (var approach in newOutlets)
                 {
-                    if (VisitedOutlet(node) || alternatives.Contains(node)) continue;
+                    if (VisitedOutlet(approach.Node)) continue;
+                    for (int i = alternatives.Count - 1; i >= 0; i--)
+                        if (alternatives[i].Node.EqualsRegion(approach.Node)) alternatives.RemoveAt(i);
                     if (alternatives.Count == 24) alternatives.RemoveAt(0);
-                    alternatives.Add(node);
+                    alternatives.Add(approach);
                 }
             }
             foreach (var edge in candidate) AddCorridorEdge(edge);
@@ -574,15 +622,27 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else
             {
+                shapeReceipt = transition.Kind == NavigationAction.Mount || transition.Kind == NavigationAction.Dismount
+                    ? transition : (NavigationTransition?)null;
                 awaitingFacilityLanding = transition.Kind == NavigationAction.Facility &&
                     corridorIndex < corridor.Count && corridor[corridorIndex].Kind == NavigationAction.Walk;
                 ObserveCompletedStages();
                 if (corridorIndex >= corridor.Count)
                 {
                     ClearCorridor();
-                    nextRetry = 0;
                 }
             }
+        }
+
+        private bool IsExpectedShape(NavigationCapabilities current)
+        {
+            if (!(shapeReceipt is NavigationTransition action) || capabilities.Gravity != current.Gravity ||
+                capabilities.Geometry.BaseWidth != current.Geometry.BaseWidth || capabilities.Geometry.BaseHeight != current.Geometry.BaseHeight)
+                return false;
+            return action.Kind == NavigationAction.Dismount ? !current.Mounted && current.Width == current.Geometry.BaseWidth &&
+                current.Height == current.Geometry.BaseHeight : action.MountChoice.Valid && current.Mounted &&
+                action.MountChoice.Type == current.ActiveMountType && action.MountChoice.Width == current.Width &&
+                action.MountChoice.Height == current.Height;
         }
 
         private void ObserveCompletedStages()
@@ -653,7 +713,6 @@ namespace JueMingR.TerrariaHost.Companions
             ClearCorridor();
             if (geometric) query = null;
             waitingReads = null;
-            nextRetry = 0;
         }
 
         internal void Abandon(NavigationTransition transition)
@@ -662,7 +721,6 @@ namespace JueMingR.TerrariaHost.Companions
             ClearCorridor();
             query = null;
             waitingReads = null;
-            nextRetry = 0;
         }
 
         internal void ReleaseOffer(NavigationTransition transition)
@@ -676,11 +734,9 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal void ResumeFromActualBody()
         {
-            if (waitingReads != null)
-            {
-                waitingReads = null;
-                nextRetry = 0;
-            }
+            // Preserve the query only if its original root still connects
+            // from the actual body at the next budgeted observation.
+            recheckRoot = true;
             Status = NavigationQueryStatus.PendingBudget;
             AwaitingCell = null;
         }
@@ -690,7 +746,6 @@ namespace JueMingR.TerrariaHost.Companions
             if (!offered || !offer.SameEdge(transition)) return;
             ClearCorridor();
             waitingReads = null;
-            nextRetry = 0;
         }
 
         internal bool IsRejected(NavigationTransition transition)

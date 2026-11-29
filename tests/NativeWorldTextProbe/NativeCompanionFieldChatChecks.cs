@@ -231,7 +231,8 @@ namespace NativeWorldTextProbe
                     results[3].EvidenceChanged && results[3].Output != results[1].Output &&
                     results[3].RecoveryFact == results[1].RecoveryFact && Enumerable.Range(pool.X, pool.Width)
                         .Any(x => results[1].Output.Contains("(" + x + ",")) && Enumerable.Range(moved.X, moved.Width)
-                        .Any(x => results[3].Output.Contains("(" + x + ",")) && !results[4].IsError && chat.QueryReceipts == 2 &&
+                        .Any(x => results[3].Output.Contains("(" + x + ",")) && !results[4].IsError && chat.QueryReceipts == 1 &&
+                    chat.ActionReceipt("已接单") &&
                     chat.Current?.TaskId != before && chat.Current.State == "accepted",
                     "same-summary changed site evidence breaks the no-progress streak and admits the newly observed pool: " +
                     String.Join(" | ", results.Skip(1).Select(result => result.Repeated + " " + result.Output)));
@@ -309,6 +310,20 @@ namespace NativeWorldTextProbe
                 for (int i = 0; i < 16; i++) step();
                 Require(ReferenceEquals(fishing, GetOptional(chat.Actor, "Fishing")), "the real fishing activity continues after the finite chat receipt");
                 Console.WriteLine("PASS normal SendChat -> persistent desert fishing: " + heldOut + " / " + result.Detail);
+            }
+            using (var chat = new FieldChat(host, body, step))
+            {
+                var stand = body.Bottom;
+                const string onsite = "在沙漠水池钓鱼。";
+                var before = chat.Current?.TaskId;
+                var receipts = chat.Send(onsite, new[] { Goal("commission", "沙漠水池", onsite, "fish", liquid: "water", biome: "沙漠"), Sites() });
+                var result = chat.Finish(600);
+                Require(receipts.All(row => !row.IsError) && result?.TaskId != before && result?.State == "succeeded" &&
+                    Vector2.DistanceSquared(stand, body.Bottom) < 16 * 16 && body.ZoneDesert &&
+                    Main.projectile.Any(p => p.active && p.bobber && p.owner == body.whoAmI && p.wet),
+                    "the validated local commission uses the verified current desert bank without walking away: " +
+                    Details(result) + " at " + stand + " -> " + body.Bottom + " / " + chat.Transcript());
+                Console.WriteLine("PASS authorized current desert bank stays in place and confirms a real wet cast after query-only tool round.");
             }
         }
 
@@ -817,7 +832,7 @@ namespace NativeWorldTextProbe
                 var before = Current?.TaskId;
                 var results = Send(raw, new[] { goal, Sites(), Start() }, borrowSite: true);
                 Require(results.All(result => !result.IsError) && results[1].Output.Contains(expectedObservation) &&
-                    Current != null && Current.TaskId != before && Current.State == "accepted" && Receipt("query", "已接单"),
+                    Current != null && Current.TaskId != before && Current.State == "accepted" && ActionReceipt("已接单"),
                     "structured goal and actual site observation lead to a new native task: " + raw + " / " +
                     String.Join(" | ", results.Select(result => result.Output)));
             }

@@ -67,6 +67,8 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, read ? "这项调用会写入游戏状态，请使用 start_local_task。" : "这项能力只读，请使用 find_game。"); return; }
             if (!entry.Native)
             {
+                if (!read && command.Run.ResumeGoal != null)
+                { RejectChatTool(command, "后台规划只能提交当前目标的原版任务步骤。"); return; }
                 // Existing consumers retain their own parameter and native
                 // eligibility checks, including the write side of a report.
                 if ((operation == "write_world_memory" || operation == "query_world_materials") && !read && !command.Run.Authority.WriteMemory)
@@ -80,7 +82,10 @@ namespace JueMingR.TerrariaHost.Companions
                 { ["operation"] = operation, ["arguments"] = arguments }));
                 return;
             }
-            SubmitChatTask(command, TaskIdentity(command.Run.Boundary), entry.Tool.Description,
+            string description = entry.Tool.Description;
+            string title = operation == "return_to_spawn" ? "返回出生点" :
+                operation == "mine_area" ? "挖掘指定区域" : description.Substring(0, Math.Min(100, description.Length));
+            SubmitChatTask(command, TaskIdentity(command.Run.Boundary), title,
                 new[] { new CompanionTaskStep(operation, arguments) });
         }
     }

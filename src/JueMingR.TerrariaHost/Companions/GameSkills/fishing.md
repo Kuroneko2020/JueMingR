@@ -1,3 +1,3 @@
 ## 钓位、水和原版收线
 
-用 `observe_tiles` 或已确认地标找可站、能向水中抛竿的位置。池体大小、液体种类、群系、深度、钓力和天气都会影响鱼获。用 `query_inventory` 查队友的实际钓竿和钓饵，用 `observe_world` 查现场条件。钓位可以用发送点、地图标记或共享地点，但到场仍须确认水和安全落脚。用 `describe_capability` 核对 `fish_at`，真实浮漂入水只证明钓鱼已经开始，已收上岸的鱼才计入鱼获。要求交任务鱼时，用渔夫的当日要求及队友自己的任务鱼、资格和奖励确认。
+在当前岸边或明确地点钓鱼，用 `interpret_goal` 登记 commission、action=fish，再用 `start_local_task` 提交。只问地点用 locate 和 `find_game` 的 kind=sites。用 `find_game` 的 kind=tool、operation=query_inventory 查竿饵，kind=details 查 fish_at。原版钓位要站稳且能抛到合格的水域。浮漂实际入水才算开始，真实收线才计入鱼获。任务鱼以当日任务及队友自己的鱼、交付资格和奖励为准。

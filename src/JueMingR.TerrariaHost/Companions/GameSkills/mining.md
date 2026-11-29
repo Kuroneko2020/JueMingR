@@ -1,7 +1,7 @@
 ## 矿点、镐力与实得数量
 
-先用 `observe_game` 的 `observe_tiles` 查看现场，或用 `find_world_memory` 查已记矿点。矿石方块和它掉出的物品使用不同编号，用 `find_game_items` 和 `get_game_item_sources` 核对。镐力不够时，即使到了矿里也无法破坏某些方块。先用 `query_inventory` 查队友的可用工具，再用 `describe_capability` 核对 `mine_area` 的参数。要拿三块矿，确认任务选择收集模式并等待真实入包。方块破坏后可能落到别处、被其他玩家捡走或因背包已满而留在地上。只有入包增量可以计入收集结果。
+用 `find_game` 的 kind=observe、operation=observe_tiles 查看现场；kind=tool 可查询 find_world_memory、find_game_items、get_game_item_sources 和 query_inventory。确认图格类型、掉落物、镐力和许可数量。用 `find_game` 的 kind=details 查 mine_area，再用 `start_local_task` 提交。指定范围内全挖用 extent=all 和 mode=break，发话时的位置与证据限定区域。要带回矿石用 mode=collect，只有实际入包才计入收集。
 
 ## 放置、敲凿和拆墙
 
-用 `observe_tiles` 重新观察实际目标，再查看 `world_use`。放方块或墙应核对手上材料、空位和原版支撑条件。前景方块、背景墙、可砍树木和可锤物体用不同动作。到场后目标可能已经改变，等新的图格变化和实际用料结果。玩家说挖完等他时，可把 `stand_by` 放在作业之后。要求返回则按实际目的地规划。
+用 `find_game` 的 kind=observe、operation=observe_tiles 复核目标，kind=details 查看 world_use。放置前确认材料、空位与支撑条件。前景、墙、树木和可锤物采用不同动作。用 `start_local_task` 提交，等实际图格变化与用料回执。多步委托在作业后的 steps 保留返回或 stand_by。

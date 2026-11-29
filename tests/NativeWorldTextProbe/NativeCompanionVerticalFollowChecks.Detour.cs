@@ -9,6 +9,46 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeCompanionVerticalFollowChecks
     {
+        private static void FollowCentralOutlet(object context, object host, object profiles, Player human)
+        {
+            const int upper = 82, second = 90, floor = 100, center = 79;
+            using (var run = new NativeFollowWorld(context, host, profiles, human, "central-outlet",
+                new Vector2(RoomX(57), upper * 16), new Vector2(RoomX(72), upper * 16), () =>
+                {
+                    Fill(46, 76, upper, TileID.Stone);
+                    Fill(81, 113, upper, TileID.Stone);
+                    Fill(46, 76, second, TileID.Stone);
+                    Fill(81, 113, second, TileID.Stone);
+                    Fill(46, 113, floor, TileID.Stone);
+                    for (int y = 77; y < floor; y++)
+                    {
+                        Fill(46, 46, y, TileID.Stone);
+                        Fill(113, 113, y, TileID.Stone);
+                    }
+                    Main.tile[51, upper].slope(1);
+                    Main.tile[52, upper].halfBrick(true);
+                }))
+            {
+                int crossedUpper = -1, crossedSecond = -1, settled = -1;
+                bool ownerBelow = false;
+                var body = run.Body;
+                for (int t = 0; t < 560; t++)
+                {
+                    run.Step(NativeAxisTo(human, RoomX(ownerBelow ? 54 : center)));
+                    ownerBelow |= OnFloor(human, floor);
+                    if (crossedUpper < 0 && body.Bottom.Y > upper * 16 + 18 && body.Center.X > 76 * 16 && body.Center.X < 82 * 16)
+                        crossedUpper = t;
+                    if (crossedSecond < 0 && body.Bottom.Y > second * 16 + 18 && body.Center.X > 76 * 16 && body.Center.X < 82 * 16)
+                        crossedSecond = t;
+                    if (crossedSecond >= 0 && OnFloor(body, floor) && Math.Abs(human.Center.X - body.Center.X) < OrdinaryFollowSpacing &&
+                        body.Center.X < RoomX(58)) { settled = t; break; }
+                }
+                Console.WriteLine($"SYSTEM REPAIR central upper={crossedUpper} second={crossedSecond} settled={settled} body={body.Bottom} owner={human.Bottom} step={RouteStep(run.Actor)}");
+                Require(ownerBelow && crossedUpper >= 0 && crossedSecond > crossedUpper && settled > crossedSecond && run.NativeRelocations == 0,
+                    "both real bodies pass both center openings and turn back past the solid false shortcut on the lower floor");
+            }
+        }
+
         private static void LongAutonomousDetour(object context, object host, object profiles, Player human)
         {
             const int upper = 82, lower = 94, lip = 65, closeWall = 112;

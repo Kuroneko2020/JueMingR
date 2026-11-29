@@ -9,6 +9,16 @@ namespace JueMingR.Infrastructure.Llm
     internal sealed class ResponsesProtocol : LlmProtocol
     {
         private readonly SortedDictionary<int, object> finishedItems = new SortedDictionary<int, object>();
+        private readonly bool explainDsml;
+        private readonly LlmDsmlText streamFilter;
+
+        public ResponsesProtocol(bool explainDsml = false)
+        {
+            this.explainDsml = explainDsml;
+            streamFilter = new LlmDsmlText(explainDsml);
+        }
+
+        public override bool SuppressedToolMarkup => streamFilter.SuppressedOrPending;
 
         public override Dictionary<string, object> Encode(LlmConnectionSnapshot connection, LlmConnectionSettings settings, LlmRequest request)
         {
@@ -63,7 +73,7 @@ namespace JueMingR.Infrastructure.Llm
                 case "response.output_text.delta":
                 case "response.refusal.delta":
                     string visible = Text(frame, "delta");
-                    if (visible != null) delta(visible);
+                    if (visible != null) delta(streamFilter.Next(visible));
                     break;
                 case "response.output_item.done":
                     int index = Number(frame, "output_index");
@@ -75,8 +85,9 @@ namespace JueMingR.Infrastructure.Llm
                 case "response.incomplete":
                     ReadResponseUsage(Get(frame, "response"));
                     ThrowEmbeddedError(Get(frame, "response"));
-                    throw Incomplete();
+                    throw InvalidFinish();
                 case "response.completed":
+                    delta(streamFilter.Flush());
                     turn = Finish(Get(frame, "response"), finishedItems);
                     return true;
             }
@@ -87,7 +98,7 @@ namespace JueMingR.Infrastructure.Llm
         {
             ReadResponseUsage(response);
             ThrowEmbeddedError(response);
-            if (Text(response, "status") != "completed") throw Incomplete();
+            if (Text(response, "status") != "completed") throw InvalidFinish();
             object[] output = Array(Get(response, "output"));
             if (completedItems != null && completedItems.Count != 0)
             {
@@ -111,7 +122,7 @@ namespace JueMingR.Infrastructure.Llm
                     }
                 }
             }
-            var text = new System.Text.StringBuilder();
+            var blocks = new List<(Dictionary<string, object> Row, string Field)>();
             var calls = new List<LlmToolCall>();
             foreach (object item in output)
             {
@@ -120,17 +131,21 @@ namespace JueMingR.Infrastructure.Llm
                 switch (Text(item, "type"))
                 {
                     case "message":
-                        object content = Get(item, "content");
-                        text.Append(Texts(content, "output_text", "text"));
-                        text.Append(Texts(content, "refusal", "refusal"));
+                        foreach (object content in Array(Get(item, "content")))
+                        {
+                            string type = Text(content, "type");
+                            if (type == "output_text" || type == "refusal")
+                                blocks.Add((RequireMap(content), type == "output_text" ? "text" : "refusal"));
+                        }
                         break;
                     case "function_call":
                         calls.Add(Call(Text(item, "call_id"), Text(item, "name"), Text(item, "arguments")));
                         break;
                 }
             }
-            if (calls.Count == 0 && text.Length == 0) throw Incomplete();
-            return CompleteTurn(text.ToString(), calls, output);
+            string text = FilterTextBlocks(blocks, explainDsml, out bool suppressed);
+            if (calls.Count == 0 && text.Length == 0 && !suppressed) throw Incomplete();
+            return CompleteTurn(text, calls, output, suppressed);
         }
     }
 }

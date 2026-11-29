@@ -14,6 +14,18 @@ namespace NativeWorldTextProbe
     {
         internal static int Run(string content, string output, string scope)
         {
+            if (scope == "CompanionSpecialCold")
+            {
+                Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                string package = Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PACKAGE_ID") ?? "continuous-processing-s-" + new string('5', 40);
+                if (!package.StartsWith("continuous-processing-s-", StringComparison.Ordinal)) throw new InvalidOperationException("Special package identity required.");
+                NativeQuickItemChecks.Run(NativeCompanionChatUiChecks.RunSpecialCold, processing: true, shortFeedback: true,
+                    candidateAssembly: Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PACKAGE_HOST"), candidatePackageId: package);
+                NativeScopeDispatch.Enter("companions-special-cold");
+                return 0;
+            }
             if (scope == "CompanionEnvironmentCpu")
             {
                 string candidate = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_ENVIRONMENT_CANDIDATE");
@@ -158,8 +170,8 @@ namespace NativeWorldTextProbe
                         string focus = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_NAV_FOCUS");
                         if (!historical && (focus == "integration" || focus == "planned" || focus == "tail"))
                             NativeCompanionNavigationChecks.Run(context, plannedOnly: focus == "planned", facilityOnly: focus == "tail");
-                        else if (!historical && focus == "vertical-all")
-                            NativeCompanionVerticalFollowChecks.Run(context, "vertical-all");
+                        else if (!historical && (focus == "vertical-all" || focus == "system-repair"))
+                            NativeCompanionVerticalFollowChecks.Run(context, focus);
                         else if (!historical && focus == "timing")
                             NativeCompanionVerticalFollowChecks.Run(context, "timing");
                         else if (!historical && focus == "deep-route")

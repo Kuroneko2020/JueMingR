@@ -24,19 +24,20 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool CanRetarget => Id != 0 && !Committed &&
             (Edge.Kind == NavigationAction.Walk || Edge.Kind == NavigationAction.Dash ||
              Edge.Kind == NavigationAction.Jump || Edge.Kind == NavigationAction.Drop || Edge.Kind == NavigationAction.PlatformDrop ||
-             Edge.Kind == NavigationAction.Flight);
+             Edge.Kind == NavigationAction.Flight || Edge.Kind == NavigationAction.Swim);
         internal CompanionActionOutcome Outcome;
         private enum Phase { Approach, Release, Travel }
         private Phase phase;
         private float best, walkBand;
-        private int noProgress, waiting, elapsed, sequence, roofEscape, roofEscapeAge, roofEscapeRow, ledgeBrakeDirection;
+        private int noProgress, noVerticalProgress, waiting, elapsed, sequence, roofEscape, roofEscapeAge, roofEscapeRow, ledgeBrakeDirection;
         private Vector2 target, entry, roofEscapeStart;
         private CompanionMovementDelivery delivered;
         private bool hasDelivery, startedMovement, airborne, hookReleasing, dashIssued, dashBraking, unsafeRelease;
-        private bool cancellingDrop, crossedJumpHeight;
+        private bool cancellingDrop, crossedJumpHeight, upwardSwim;
         private bool observedInlet, groundedInlet, maintainingAirContact, clearedFlightBank, levelCruise, roofDropping;
         internal CompanionMovementDeferral Deferral { get; private set; }
         internal bool LosingProgress => noProgress >= 4;
+        internal bool LosingVerticalProgress => noVerticalProgress >= 8;
         internal bool Braking { get; private set; }
         internal Vector2 ProgressTarget => phase == Phase.Approach ? entry : target;
         internal bool InNativeMotion { get; private set; }
@@ -66,11 +67,11 @@ namespace JueMingR.TerrariaHost.Companions
             phase = direct ? Phase.Travel : Phase.Approach;
             Committed = false;
             best = float.NegativeInfinity;
-            noProgress = waiting = elapsed = sequence = observedToolRejection = 0;
+            noProgress = noVerticalProgress = waiting = elapsed = sequence = observedToolRejection = 0;
             roofEscape = roofEscapeAge = ledgeBrakeDirection = 0;
             roofDropping = false;
             hasDelivery = startedMovement = airborne = hookReleasing = dashIssued = dashBraking = unsafeRelease = false;
-            cancellingDrop = crossedJumpHeight = false;
+            cancellingDrop = crossedJumpHeight = upwardSwim = false;
             observedInlet = groundedInlet = maintainingAirContact = levelCruise = false;
             clearedFlightBank = FlightLanding = false;
             InNativeMotion = false;
@@ -270,14 +271,27 @@ namespace JueMingR.TerrariaHost.Companions
                     {
                         frame.Move = CompanionMotionProfile.Steer(body, state, target.X, velocity.X, spacing, true);
                         frame.Vertical = Math.Abs(target.Y - feet.Y) > 6f ? Math.Sign(target.Y - feet.Y) : 0;
-                        frame.Jump = (target.Y - feet.Y) * body.gravDir < -5f &&
-                            (state.CanSwim || state.MountSwim || state.JumpTime > 0 || supported && state.ReleaseJump) &&
+                        upwardSwim = (target.Y - feet.Y) * body.gravDir < -5f;
+                        // Original JumpMovement/WingMovement consume Jump
+                        // before WetCollision, including under ordinary
+                        // water. The actual wet physics still damps the step.
+                        bool strokeReady = !state.CanSwim || state.ReleaseJump || state.JumpTime > 0 ||
+                            state.MountSwim || !state.Lava && !state.Honey && CompanionMotionProfile.Wings(state);
+                        // Finite swim strokes need a released Jump edge
+                        // before the next stroke. Powered lift can stay held.
+                        frame.Jump = upwardSwim && strokeReady && CanClimbWater(state, supported) &&
                             ClearVertical(body, -(int)body.gravDir);
                     }
                     else
                     {
-                        frame.Move = Math.Sign(target.X - feet.X);
-                        frame.Jump = target.Y < feet.Y - 8 && Jump(body, state, supported);
+                        upwardSwim = false;
+                        if (state.WingAbilities && (feet.Y - target.Y) * body.gravDir > 8f && CompanionMotionProfile.Wings(state))
+                            Fly(body, state, feet, target, velocity, spacing, supported, ref frame);
+                        else
+                        {
+                            frame.Move = Math.Sign(target.X - feet.X);
+                            frame.Jump = (feet.Y - target.Y) * body.gravDir > 8f && Jump(body, state, supported);
+                        }
                     }
                     break;
                 case NavigationAction.Rope:
@@ -393,15 +407,12 @@ namespace JueMingR.TerrariaHost.Companions
                 if (body.gravDir * (feet.Y - entry.Y) > 4f && Math.Abs(feet.X - entry.X) < 16f) return true;
                 bool shifted = entry.X != Edge.From.X;
                 if (!Near(feet, entry, shifted ? 2f : 7f, 16f)) return false;
-                // The shifted approach may be within its position tolerance
-                // while one foot still rests on solid ground. A native Down
-                // sweep must use the first gravity step: a faster forecast
-                // can collide with the same platform despite holding Down.
-                if (!shifted) return true;
-                float fallSpeed = Math.Min(Math.Max(4f, body.maxFallSpeed), body.velocity.Y * body.gravDir + Math.Max(.05f, body.gravity));
-                return fallSpeed > 0f && CompanionNativeContact.TryMove(body, body.position, new Vector2(0f, fallSpeed * body.gravDir),
-                    CompanionNativeContact.PlatformContact.Native(body, true, true), false, out var release) &&
-                    !release.Ground && (release.Position.Y - body.position.Y) * body.gravDir > 0f;
+                // Nominal and shifted routes both reach the input gate at
+                // measured position and momentum, not the graph's pose.
+                if (!CompanionNativeContact.CanReleasePlatform(body, body.position, new Vector2(0f, body.velocity.Y), body.stairFall))
+                    return false;
+                return Math.Abs(body.velocity.X) <= .1f ||
+                    CompanionNativeContact.CanReleasePlatform(body, body.position, body.velocity, body.stairFall);
             }
             return Near(feet, entry, xTolerance, 14f);
         }
@@ -447,7 +458,9 @@ namespace JueMingR.TerrariaHost.Companions
         {
             int gravity = body.gravDir < 0 ? -1 : 1;
             bool platform = Edge.Kind == NavigationAction.PlatformDrop;
-            if (phase != Phase.Travel && (cancellingDrop || !FallRelease.CanRelease(body, feet, target, supported)))
+            bool lostDescentProtection = Edge.Detail == NavigationTraversalDetail.AirborneDescent &&
+                !CompanionMotionProfile.CanContinueDescent(body, state);
+            if (phase != Phase.Travel && (cancellingDrop || lostDescentProtection || !FallRelease.CanRelease(body, feet, target, supported)))
             {
                 // Damage and accessories can change while aligning. Never
                 // release the source support with stale survivability.
@@ -456,11 +469,11 @@ namespace JueMingR.TerrariaHost.Companions
                 unsafeRelease = Math.Abs(body.velocity.X) <= .25f || frame.Move == 0;
                 return;
             }
-            if (platform && (phase != Phase.Travel || (feet.Y - Edge.From.Y) * gravity < 6f))
+            float depth = (feet.Y - entry.Y) * gravity;
+            frame.Drop = CompanionNativeContact.DropDown(body, platform, depth, (target.Y - feet.Y) * gravity,
+                body.velocity.Y * gravity);
+            if (platform && (phase != Phase.Travel || depth <= 6f))
             {
-                // Down holds the source release through the native stairFall
-                // phase. Let go before approaching the destination platform.
-                frame.Drop = gravity > 0;
                 frame.Move = CompanionMotionProfile.Steer(body, state, entry.X, 0f, 2f, !supported);
             }
             else
@@ -478,7 +491,6 @@ namespace JueMingR.TerrariaHost.Companions
                     (feet.Y - Edge.From.Y) * gravity < body.height + 16f &&
                     !ClearAhead(body, frame.Move, Math.Max(3f, Math.Abs(body.velocity.X) + 1f), false)) frame.Move = 0;
             }
-            if (state.MountHover) frame.Vertical = gravity;
             if (phase == Phase.Travel && !frame.Drop && CanStartRam(body, state, supported) &&
                 (target.Y - feet.Y) * gravity > 40f && Math.Abs(target.X - feet.X) <= 12f &&
                 Math.Abs(body.velocity.X) < 1f && CanReleaseRam(body, feet, target))
@@ -494,6 +506,10 @@ namespace JueMingR.TerrariaHost.Companions
             !state.Wet && !state.Controlled && !state.GrappleAttached && !state.Pulley &&
             !body.canJumpAgain_Basilisk && !body.canJumpAgain_WallOfFleshGoat &&
             !body.canJumpAgain_Santank && !body.canJumpAgain_Unicorn;
+
+        internal static bool CanClimbWater(CompanionMobilitySnapshot state, bool supported) =>
+            state.MountSwim || state.CanSwim || state.JumpTime > 0 || supported && state.ReleaseJump ||
+            !state.Lava && !state.Honey && !state.Shimmer && CompanionMotionProfile.Wings(state);
 
         private static bool CanReleaseRam(Player body, Vector2 feet, Vector2 landing)
         {
@@ -597,7 +613,14 @@ namespace JueMingR.TerrariaHost.Companions
                 elevation = 1;
                 hover = false;
             }
-            if (state.MountHover) frame.Vertical = elevation * gravity;
+            if (state.MountHover)
+            {
+                // On the last few pixels above a real stop the usual hover
+                // deadband is too wide to establish support for dismount.
+                if (!supported && preferDescent && error > .1f && elevation >= 0 &&
+                    CompanionNativeContact.DropDown(body, false, 0f, error, body.velocity.Y * gravity)) elevation = 1;
+                frame.Vertical = elevation * gravity;
+            }
             if (elevation < 0)
             {
                 bool wing = CompanionMotionProfile.Wings(state);
@@ -692,13 +715,29 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool AirColumnClear(Player body, float x, int top, int bottom)
         {
             int left = (int)Math.Floor((x + .01f) / 16f), right = (int)Math.Floor((x + body.width - .01f) / 16f);
+            bool partial = false;
             for (int y = bottom; y >= top; y--)
                 for (int column = left; column <= right; column++)
                 {
                     if (!CompanionNativeContact.Loaded(column, y)) return false;
                     Tile tile = Main.tile[column, y];
-                    if (tile.nactive() && Main.tileSolid[tile.type] && !Main.tileSolidTop[tile.type]) return false;
+                    if (!tile.nactive() || !Main.tileSolid[tile.type] || Main.tileSolidTop[tile.type]) continue;
+                    if (!tile.halfBrick() && tile.slope() == 0) return false;
+                    partial = true;
                 }
+            if (!partial) return true;
+            // Full tile checks stay cheap. Only a partial shape needs the
+            // original collision sweep to establish open space at its edge.
+            var at = new Vector2(x, body.position.Y);
+            float target = top * 16f;
+            var contact = CompanionNativeContact.PlatformContact.Native(body, false, body.stairFall);
+            while (at.Y > target + .05f)
+            {
+                float to = Math.Max(target, at.Y - 16f);
+                if (!CompanionNativeContact.TryMove(body, at, new Vector2(0f, to - at.Y), contact, false, out var step) ||
+                    step.Position.Y > to + .05f) return false;
+                at = step.Position;
+            }
             return true;
         }
 
@@ -894,6 +933,11 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (CompletedFacilityReceipt(native)) return Outcome = CompanionActionOutcome.Complete;
             if (!deliveredNow) return Outcome;
+            // Only the original wet-to-dry result releases the direct Swim
+            // prefix. A planned liquid-to-air edge retains its endpoint and
+            // can hand the dry remainder to the same native Fly input.
+            if (Direct && Edge.Kind == NavigationAction.Swim && upwardSwim && !state.Wet)
+                return Outcome = CompanionActionOutcome.Complete;
             if (unsafeRelease) return Outcome = CompanionActionOutcome.Superseded;
             elapsed++;
             if (DashPlanRejected && !state.DashActive &&
@@ -932,7 +976,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (Edge.Kind == NavigationAction.Dash && dashIssued && !state.DashActive && supported)
                     return Outcome = CompanionActionOutcome.Complete;
-                if (atGoal && !Committed)
+                if (atGoal && !Committed && Edge.Kind != NavigationAction.Dismount)
                     return Outcome = CompanionActionOutcome.Complete;
                 // Completion of the horizontal prefix leaves the owner's Y
                 // outstanding. A settled body can now wait for its inlet
@@ -969,8 +1013,11 @@ namespace JueMingR.TerrariaHost.Companions
                 // Owner motion alone cannot make a stalled body progress.
                 var oldFeet = delivered.Position + new Vector2(body.width * .5f, body.gravDir > 0 ? body.height : 0);
                 float lateral = Math.Abs(oldFeet.X - target.X) - Math.Abs(feet.X - target.X);
+                float climb = Math.Abs(oldFeet.Y - target.Y) - Math.Abs(feet.Y - target.Y);
+                if (Math.Abs(feet.Y - target.Y) <= 17f || climb > .08f) noVerticalProgress = 0;
+                else if (noVerticalProgress < 8) noVerticalProgress++;
                 progress = Edge.Kind == NavigationAction.Walk || Edge.Kind == NavigationAction.Dash ? lateral :
-                    Math.Max(lateral, Math.Abs(oldFeet.Y - target.Y) - Math.Abs(feet.Y - target.Y));
+                    Math.Max(lateral, climb);
                 if (progress > .08f) noProgress = 0;
                 else if (!Braking || ledgeBrakeDirection == 0 && (target.X - oldFeet.X) * delivered.Move <= 0f)
                     noProgress++;
@@ -1032,9 +1079,11 @@ namespace JueMingR.TerrariaHost.Companions
                 case NavigationAction.Drop:
                     // An airborne connector can start immediately above its
                     // target shelf. Its real landing may travel under 6px.
+                    if (Edge.Detail == NavigationTraversalDetail.AirborneDescent) return !supported && vertical > 6f && near;
                     return supported && Math.Abs(body.velocity.Y) <= .2f &&
                         (!groundedInlet || vertical > 6f) && Near(feet, Edge.To, 24f, 12f);
                 case NavigationAction.PlatformDrop:
+                    if (Edge.Detail == NavigationTraversalDetail.AirborneDescent) return !supported && vertical > 6f && near;
                     return vertical > 6f && supported && Math.Abs(body.velocity.Y) <= .2f &&
                         Near(feet, Edge.To, 27f, 13f);
                 case NavigationAction.Jump:

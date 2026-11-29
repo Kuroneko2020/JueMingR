@@ -95,15 +95,18 @@ namespace JueMingR.TerrariaHost.Companions
                 RejectChatTool(command, "工具参数必须是完整对象。");
                 return;
             }
-            chat.Status = call.Name == "interpret_goal" ? "正在处理这句话。" :
+            if (run.ResumeGoal == null) chat.Status = call.Name == "interpret_goal" ? "正在处理这句话。" :
                 call.Name == "find_game" || IsReadChatTool(call.Name) ? "正在查看游戏信息。" : "正在等待游戏操作结果。";
             try
             {
-                if (DispatchGoalChatTool(command, actor)) return;
+                if (run.ResumeGoal != null && call.Name == "interpret_goal")
+                { RejectChatTool(command, "后台规划只能继续已受理目标。"); return; }
+                if ((call.Name == "find_game" || call.Name == "start_local_task") && DispatchGoalChatTool(command, actor)) return;
                 if (run.ResumeGoal != null && !IsReadChatTool(call.Name) &&
                     call.Name != "start_local_task" && call.Name != "submit_task" && call.Name != "execute_operation" &&
                     call.Name != "submit_strategy")
                 { RejectChatTool(command, "后台规划只能继续已受理目标。"); return; }
+                if (DispatchGoalChatTool(command, actor)) return;
                 switch (call.Name)
                 {
                     case "get_companion_state":
@@ -229,7 +232,11 @@ namespace JueMingR.TerrariaHost.Companions
         {
             string fact = publicText ?? PlayerChatFact(text);
             bool repeated = show && !command.Run.QueryFacts.Add(command.Call.Name + "\n" + fact);
-            if (show && !repeated) AddChatEntry(command.Run.Conversation, "query", fact, factOwner: command.Run);
+            var run = command.Run;
+            if (show && !repeated && (run.ResumeGoal == null || !error))
+                AddChatEntry(run.Conversation, "query", fact, factOwner: run, processId: run.ProcessId,
+                    presentation: error ? LlmHistoryPresentation.Result :
+                        run.ResumeGoal != null || run.AcceptedEffect != 0 ? LlmHistoryPresentation.Process : LlmHistoryPresentation.Direct);
             command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, text, error,
                 recoveryFact: ShortChatFact(privateFact ?? fact), repeated: repeated && !evidenceChanged,
                 evidenceChanged: evidenceChanged));
@@ -248,6 +255,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static void RejectChatTool(ChatCommand command, string text, bool repeated = false)
         {
+            if (!repeated && (command.Call.Name == "start_local_task" || command.Call.Name == "interpret_goal"))
+                command.Run.ActionRejection = text;
             if (command.Run.FieldWorkCandidate && !repeated &&
                 (command.Call.Name == "interpret_goal" || command.Call.Name == "start_local_task") &&
                 (text != ChatAuthority.Denied || command.Run.OnsiteRejection == null))
@@ -274,7 +283,9 @@ namespace JueMingR.TerrariaHost.Companions
             chat.Actions[result.Id] = result;
             chat.ActionOrder.Enqueue(result.Id);
             chat.PendingActions++;
-            AddChatEntry(chat, "action", result.Label(), Guid.ParseExact(result.Id, "N"));
+            MarkChatEffectAccepted(run);
+            AddChatEntry(chat, "action", result.Label(), Guid.ParseExact(result.Id, "N"),
+                presentation: LlmHistoryPresentation.Process, processId: run.ProcessId);
             if (dedup != null) run.Consumed.Add(dedup, result);
             return result;
         }
@@ -304,7 +315,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (run.Conversation.HistoryEpoch == run.HistoryEpoch)
             {
                 AddChatEntry(run.Conversation, "action", result.Label(), Guid.ParseExact(result.Id, "N"),
-                    recover || run.Conversation.Current != run, factOwner: run);
+                    recover || run.Conversation.Current != run, factOwner: run,
+                    presentation: state == "accepted" || state == "running" ? LlmHistoryPresentation.Process : LlmHistoryPresentation.Result,
+                    processId: run.ProcessId);
             }
         }
 

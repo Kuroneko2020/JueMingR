@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Terraria.ID;
@@ -338,36 +340,46 @@ namespace NativeWorldTextProbe
                     var beforeHuman = human.position;
                     int originalSelection = body.selectedItem;
                     float previousCameraX = Main.cameraX, previousCameraY = Main.cameraY;
-                    remote.Reply = request =>
+                    int spawnExchanges = 0;
+                    bool schema = false, linked = false;
+                    using (var http = new LlmHttpTransport(_ => new SpawnHttpFixture(request =>
                     {
-                        var last = request.Messages.Last();
-                        if (last.Kind != LlmMessageKind.ToolResults)
-                            return Task.FromResult(calls(tool("query-mirror", "query_inventory", new KeyValuePair<string, object>("offset", 47))));
-                        if (last.Results.Single().Id == "query-mirror")
+                        int exchange = Interlocked.Increment(ref spawnExchanges);
+                        schema |= request.Contains("\"name\":\"start_local_task\"") &&
+                            request.Contains("\"oneOf\"");
+                        linked |= request.Contains("\"tool_call_id\":\"spawn-once\"");
+                        return exchange == 1 ?
+                            "data: {\"choices\":[{\"finish_reason\":\"tool_calls\",\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"spawn-once\",\"type\":\"function\",\"function\":{\"name\":\"start_local_task\",\"arguments\":\"{\\\"steps\\\":[{\\\"operation\\\":\\\"return_to_spawn\\\",\\\"arguments\\\":{\\\"destination\\\":\\\"self\\\"}},{\\\"operation\\\":\\\"stand_by\\\"}]}\"}}]}}]}\n\ndata: [DONE]\n\n" :
+                            "data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{\"role\":\"assistant\",\"content\":\"<｜DSML｜function_calls>not a real call</｜DSML｜function_calls>\"}}]}\n\ndata: [DONE]\n\n";
+                    })))
+                    {
+                        Set(host, "chatTransport", http);
+                        try
                         {
-                            string row = last.Results.Single().Output.Split('\n')[0];
-                            Require(row.Contains("队友自身出生点"), "real mirror mode reports its native destination");
-                            return Task.FromResult(calls(tool("mirror-home", "use_item_once",
-                                new KeyValuePair<string, object>("source", SlotSource(row)),
-                                new KeyValuePair<string, object>("stay_after_teleport", true))));
+                            Sent("回到出生点，在那里等我。");
+                            NativeUseUntilReply();
                         }
-                        received = last.Results.ToArray();
-                        return Task.FromResult(textReply());
-                    };
-                    Sent("用魔镜回自己的出生点，在那里等我。");
-                    NativeUseUntilReply();
+                        finally { Set(host, "chatTransport", remote); }
+                    }
                     var mirrorTask = (CompanionTaskSnapshot)Get(View(), "Task");
-                    Require(received?.Length == 1 && !received[0].IsError && mirrorTask.Attempts.Any(row => row.Operation == "stand_by" && row.State == "succeeded") &&
-                        mirrorTask.Attempts.Any(row => row.Operation == "use_item" && row.Detail.Contains("出生点")) && body.position != beforeTeleport &&
+                    var returnHistory = Entries().Reverse().TakeWhile(row => row.Kind != "user").ToArray();
+                    Require(schema && linked && spawnExchanges == 2 &&
+                        returnHistory.Count(row => row.Presentation == LlmHistoryPresentation.Process && row.Text.Contains("已接单")) == 1 &&
+                        returnHistory.Count(row => row.Presentation == LlmHistoryPresentation.Result && row.Text.Contains("在抵达处等候")) == 1 &&
+                        !returnHistory.Any(row => row.Text.Contains("没有给出可以核实的新进展")) &&
+                        mirrorTask.Attempts.Any(row => row.Operation == "stand_by" && row.State == "succeeded") &&
+                        mirrorTask.Attempts.Count(row => row.Operation == "return_to_spawn" && row.Detail.Contains("出生点") && row.Issued) == 1 &&
+                        body.position != beforeTeleport &&
                         Math.Abs(body.Center.X - Main.spawnTileX * 16) < 64 && !(bool)Call(host, "FishingFollowsOwner", actor) &&
                         human.position == beforeHuman && Main.cameraX == previousCameraX && Main.cameraY == previousCameraY &&
                         body.inventory[47].type == ItemID.MagicMirror && body.selectedItem == originalSelection,
                         "real mirror reaches native spawn before confirmed stay, preserves owner and releases the original hand: " +
-                        String.Join(" | ", received?.Select(result => result.Output) ?? Array.Empty<string>()) +
+                        String.Join(" | ", returnHistory.Select(row => row.Text)) +
                         " / " + mirrorTask.State + " " + String.Join(" | ", mirrorTask.Attempts.Select(row => row.Operation + " " + row.State + " " + row.Detail)) +
                         " / body=" + beforeTeleport + " -> " + body.position + " owner=" + beforeHuman + " -> " + human.position +
                         " selected=" + originalSelection + " -> " + body.selectedItem + " spawn=" + Main.spawnTileX +
                         " follow=" + Call(host, "FishingFollowsOwner", actor) + " camera=" + Main.cameraX + "," + Main.cameraY);
+                    Console.WriteLine("PASS real HTTP tool schema and correlation through native home recall, standby and suppressed malformed finish.");
                 }
                 finally { body.statLife = life; body.inventory[49] = prior; body.inventory[48] = priorSecond; body.inventory[47] = priorThird; }
                 CheckColdKnowledgeAndStrategy(host, remote, human, body, profile, nativeStep, Ended, Sent);
@@ -974,6 +986,19 @@ namespace NativeWorldTextProbe
             NativeQuickItemChecks.Until(() => { Poll(); return pending == null; });
             Require(connections.GetBinding(profile.OwnerId, retired) == null && connections.DefaultId == link,
                 "retry finishes the same intent and removes the retired profile's explicit binding");
+        }
+    }
+
+    internal sealed class SpawnHttpFixture : HttpMessageHandler
+    {
+        private readonly Func<string, string> respond;
+        internal SpawnHttpFixture(Func<string, string> respond) { this.respond = respond; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string body = await request.Content.ReadAsStringAsync().ConfigureAwait(false);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent(respond(body), System.Text.Encoding.UTF8, "text/event-stream") };
         }
     }
 }

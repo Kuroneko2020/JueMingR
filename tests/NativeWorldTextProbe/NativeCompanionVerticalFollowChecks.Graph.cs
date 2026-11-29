@@ -19,6 +19,46 @@ namespace NativeWorldTextProbe
         private static Type NavigationType(Assembly assembly, string name) =>
             assembly.GetType("JueMingR.TerrariaHost.Companions." + name, true);
 
+        private static void EmptyCapacityWait(object host, object profiles, Player human)
+        {
+            Main.tile = new Tile[Width, Height];
+            for (int y = 0; y < Height; y++)
+                for (int x = 0; x < Width; x++) Main.tile[x, y] = new Tile();
+            PlaceFixtureStrip(48, 80, 82, TileID.Stone);
+            PlaceFixtureStrip(48, 80, 97, TileID.Stone);
+            var assembly = host.GetType().Assembly;
+            var budgetType = NavigationType(assembly, "NavigationBudget");
+            object Budget(int expansions) => Make(budgetType, 2600, expansions, expansions);
+            var world = Make(NavigationType(assembly, "NavigationWorld"));
+            var route = Make(NavigationType(assembly, "NavigationRoute"), world);
+            var caps = Make(NavigationType(assembly, "NavigationCapabilities"), 20, 42, 1, 80f, 112f,
+                0, 0, 0f, 0f, Enum.ToObject(NavigationType(assembly, "NavigationModes"), 0), true, false);
+            var start = new Vector2(RoomX(62), 82 * 16);
+            var goal = new Vector2(RoomX(62), 97 * 16);
+            var changed = new Point(62, 83);
+            Require((bool)Call(world, "Read", new object[] { changed, Budget(12), null }), "seed the consulted start chunk");
+            Call(route, "Advance", start, goal, caps, Budget(0));
+            var query = Get(route, "query");
+            int generation = (int)Get(route, "Generation");
+            Require(Get(route, "Status").ToString() == "PendingBudget" && query != null,
+                "a slice with no expansion retains OPEN");
+            // Inject only the capacity counter to force the otherwise rare
+            // empty-root terminal. Finish, Route and terrain wake are original.
+            int capacity = (int)query.GetType().GetField("NodeLimit", ReflectionMembers).GetRawConstantValue();
+            Set(query, "expanded", capacity);
+            for (int t = 0; t < 60; t++) Call(route, "Advance", start, goal, caps, Budget(12));
+            Require((bool)Get(route, "WaitingAtCapacity") && (int)Get(route, "Generation") == generation &&
+                (int)Get(route, "CorridorLength") == 0 && Get(route, "Status").ToString() == "NeedsMoreRegion",
+                "an empty capacity result retains evidence and never creates an identical root every slice");
+            PlaceFixtureTile(changed.X, changed.Y, TileID.Stone);
+            var verification = new object[] { changed, Budget(12), false };
+            Require((bool)Call(world, "TryVerify", verification) && (bool)verification[2], "the original cache observes the related lower tile edit");
+            Call(route, "Advance", start, goal, caps, Budget(12));
+            Console.WriteLine($"SYSTEM REPAIR capacity retained generation={generation} after edit={Get(route, "Generation")}");
+            Require((int)Get(route, "Generation") > generation && !(bool)Get(route, "WaitingAtCapacity"),
+                "a consulted terrain version change wakes that same capacity wait");
+        }
+
         private static void RouteGraphContracts(object host, object profiles, Player human)
         {
             Main.tile = new Tile[Width, Height];

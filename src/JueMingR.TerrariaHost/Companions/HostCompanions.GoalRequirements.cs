@@ -29,7 +29,7 @@ namespace JueMingR.TerrariaHost.Companions
                 !ChatString(args, "evidence", 400, out string evidence) || !run.Authority.GroundGoalSource(evidence) ||
                 !ChatBool(args, "forbid_wormhole", out bool? forbid) ||
                 !ChatString(args, "goal_id", 36, out var goalId) ||
-                !TryReadGoalRequirements(args, out var requirements))
+                !TryReadGoalRequirements(args, run.Authority, out var requirements))
             { RejectChatTool(command, "请提供已明确委托的目标，以及有序、已登记的要求和能力参数。"); return; }
             var prior = CurrentChatGoal(run);
             if (revision && (prior == null || prior.Cancelled || !Guid.TryParse(goalId, out var expected) || expected != prior.Id ||
@@ -56,7 +56,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 foreach (var alternative in stage.Options.Skip(1))
                 {
-                    if (!AuthorizeChatPlan(run, alternative, out cost, out _, declared: true))
+                    if (!AuthorizeChatPlan(run, alternative, out cost, out _, declared: true, staged: true))
                     { RejectChatTool(command, cost.Denial ?? "候选路线超出原委托的权限。"); return; }
                 }
             }
@@ -83,15 +83,15 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "指定要求已经受理或不存在，原有任务继续。"); return; }
             if (stages.Skip(index + 1).SelectMany(stage => stage.Options).SelectMany(option => option).Any(UsesStepReference) &&
                 change[0].Options.Any(option => option.Count != stages[index].Options[0].Count ||
-                    !PreservesStageRequirements(stages[index].Options[0], option)))
+                    !PreservesStageRequirements(stages[index].Options[0], option, goal.Permission)))
             { RejectChatTool(command, "后面的要求还引用这一步的结果，无法只修改这一项。"); return; }
             foreach (var option in change[0].Options)
             {
                 var original = stages[index].Options[0];
-                if (!PreservesStageRequirements(original, option) &&
+                if (!PreservesStageRequirements(original, option, goal.Permission) &&
                     !(SimpleFinish(original.Last()) && SimpleFinish(option.Last()) && original.Last().Operation != option.Last().Operation &&
                       run.Authority.GroundsFutureFinish(option.Last().Operation) &&
-                      PreservesStageRequirements(original.Take(original.Count - 1).Append(option.Last()).ToArray(), option)))
+                      PreservesStageRequirements(original.Take(original.Count - 1).Append(option.Last()).ToArray(), option, goal.Permission)))
                 { RejectChatTool(command, "这项调整丢失了原委托的地点、动作或数量。请保留未明确改变的要求。"); return; }
                 // Unchanged production effects keep the original grant. The revision only
                 // adds read-only prep or explicitly changes a resource-free finish.
@@ -121,7 +121,8 @@ namespace JueMingR.TerrariaHost.Companions
                 step.Arguments.Count == 0 && step.Each.Count == 0 && step.Repeat == 1 && step.Condition == null;
         }
 
-        private bool TryReadGoalRequirements(IReadOnlyDictionary<string, object> args, out IReadOnlyList<GoalRequirement> requirements)
+        private bool TryReadGoalRequirements(IReadOnlyDictionary<string, object> args, ChatAuthority permission,
+            out IReadOnlyList<GoalRequirement> requirements)
         {
             requirements = null;
             if (!args.TryGetValue("requirements", out var raw) || !(raw is IReadOnlyList<object> list) || list.Count == 0 || list.Count > 12)
@@ -141,7 +142,7 @@ namespace JueMingR.TerrariaHost.Companions
                     foreach (var alternative in listOfPlans)
                     {
                         if (!ReadTaskSteps(new Dictionary<string, object> { ["steps"] = alternative }, out var option) ||
-                            !ValidateTaskSteps(option, 0, out _) || !PreservesStageRequirements(primary, option)) return false;
+                            !ValidateTaskSteps(option, 0, out _) || !PreservesStageRequirements(primary, option, permission)) return false;
                         options.Add(option);
                     }
                 }
@@ -154,11 +155,12 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private bool PreservesStageRequirements(IReadOnlyList<CompanionTaskStep> required, IReadOnlyList<CompanionTaskStep> option)
+        private bool PreservesStageRequirements(IReadOnlyList<CompanionTaskStep> required, IReadOnlyList<CompanionTaskStep> option,
+            ChatAuthority permission)
         {
             // Every registered effect and position is required in order
-            // even when the stage ends in standby. A recipe may change if
-            // its product, quantity, source scope and condition are the same.
+            // even when the stage ends in standby. Replace only methods that
+            // were left open, retaining effect scope, reference and quantity.
             // Only independent read-only preparation can add a step.
             bool usesStepReference = required.Concat(option).Any(UsesStepReference);
             if (RequirementKey(required.Last()) != RequirementKey(option.Last())) return false;
@@ -172,11 +174,33 @@ namespace JueMingR.TerrariaHost.Companions
 
             string RequirementKey(CompanionTaskStep step)
             {
-                if (step.Operation != "craft_item" || !step.Arguments.ContainsKey("recipe_id") || step.Each.Count != 0 || usesStepReference)
+                if (step.Each.Count != 0 || usesStepReference)
                     return PlanFingerprint(new[] { step });
-                var args = step.Arguments.Where(pair => pair.Key != "recipe_id")
+                string operation = step.Operation;
+                if (permission?.SpawnDestination == "world" && !permission.NamesSpawnMethod && step.Repeat == 1 &&
+                    (operation == "move_to" && StepText(step.Arguments, "destination") == "world_spawn" ||
+                     operation == "return_to_spawn" && StepText(step.Arguments, "destination") == "world"))
+                    return PlanFingerprint(new[] { new CompanionTaskStep("return_to_spawn", new Dictionary<string, object>
+                        { ["destination"] = "world" }, 1, step.Condition) });
+                string methodField = operation == "craft_item" ? "recipe_id" :
+                    operation == "mine_area" && permission?.NamesMethod(step) == false ||
+                    operation == "return_to_spawn" && permission?.NamesSpawnMethod == false ? "item_type" : null;
+                var args = step.Arguments.Where(pair => pair.Key != methodField &&
+                    (operation != "mine_area" || pair.Key != "effect_evidence" && pair.Key != "scope_evidence" && pair.Key != "material_evidence"))
                     .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-                return PlanFingerprint(new[] { new CompanionTaskStep(step.Operation, args, step.Repeat, step.Condition) });
+                if (operation == "investigate_site" && StepText(args, "finish") == "fish" && StepText(args, "site") is string site ||
+                    operation == "fish_at" && StepText(args, "destination") == "site" && StepText(args, "reference") != null &&
+                    !args.ContainsKey("item_type") && !args.ContainsKey("quest_fish") && !args.ContainsKey("finish_if_blocked"))
+                {
+                    // Both native operations resolve the same authenticated
+                    // site witness. A different pond or catch goal stays distinct.
+                    var reference = StepText(args, operation == "fish_at" ? "reference" : "site");
+                    var quantity = args.TryGetValue("quantity", out var count) ? count : 0;
+                    return PlanFingerprint(new[] { new CompanionTaskStep("fish_at", new Dictionary<string, object>
+                        { ["destination"] = "site", ["reference"] = reference, ["quantity"] = quantity },
+                        step.Repeat, step.Condition) });
+                }
+                return PlanFingerprint(new[] { new CompanionTaskStep(operation, args, step.Repeat, step.Condition) });
             }
         }
 
@@ -189,16 +213,24 @@ namespace JueMingR.TerrariaHost.Companions
         private bool HasStageEffect(CompanionTaskStep step) => step.Operation != "move_to" &&
             (!taskOperations.TryGetValue(step.Operation, out var operation) || !operation.Observation);
 
-        private static int MatchGoalStages(ChatGoal goal, IReadOnlyList<CompanionTaskStep> steps)
+        private int MatchGoalStages(ChatGoal goal, IReadOnlyList<CompanionTaskStep> steps)
         {
             int stage = goal.NextStage;
             int offset = 0;
+            bool usesStageReferences = goal.Stages.Skip(stage).Any(requirement => requirement.Options[0].Any(UsesStepReference));
             while (stage < goal.Stages.Count && offset < steps.Count)
             {
-                var option = goal.Stages[stage].Options.FirstOrDefault(candidate => candidate.Count <= steps.Count - offset &&
-                    PlanFingerprint(candidate) == PlanFingerprint(steps.Skip(offset).Take(candidate.Count).ToArray()));
-                if (option == null) return 0;
-                offset += option.Count;
+                var requirement = goal.Stages[stage].Options[0];
+                int length = 0;
+                for (int count = 1; count <= steps.Count - offset; count++)
+                {
+                    if (usesStageReferences && count != requirement.Count) continue;
+                    if (!PreservesStageRequirements(requirement, steps.Skip(offset).Take(count).ToArray(), goal.Permission)) continue;
+                    length = count;
+                    break;
+                }
+                if (length == 0) return 0;
+                offset += length;
                 stage++;
             }
             return offset == steps.Count ? stage - goal.NextStage : 0;

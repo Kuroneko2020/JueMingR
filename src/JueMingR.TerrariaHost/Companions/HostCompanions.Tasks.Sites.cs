@@ -81,7 +81,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (purpose == "fish" && water < 0) water = 0;
             if (purpose == "fish" && water == 3) return false;
             Point center;
-            if (around == "companion" || around == "here" || around == "selected")
+            if (around == "companion" && anchor.CompanionPoint is Point origin)
+                center = origin;
+            else if (around == "companion" || around == "here" || around == "selected")
             {
                 if (!TryWorldMaterialOrigin(actor, anchor, around, out center, out _)) return false;
             }

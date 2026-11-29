@@ -17,12 +17,45 @@ namespace JueMingR.TerrariaHost.Companions
         internal static Vector2 TopLeft(Player body, Vector2 feet) =>
             feet - new Vector2(body.width * .5f, body.gravDir < 0 ? 0f : body.height);
 
+        internal static bool AlwaysIgnoresMountPlatforms(int mount) =>
+            mount >= 0 && (Terraria.ID.MountID.Sets.Cart[mount] || mount == 7 || mount == 8 || mount == 12 ||
+                mount == 23 || mount == 44 || mount == 48);
+
         internal struct Step
         {
             internal Vector2 Position, Velocity;
             internal bool Ground, Wall, Known, WaterSurface, StairFall;
         }
         private const float NativeSlopeRestSpeed = .0101f;
+
+        // Hover uses the same Down key as platform release. Keep just enough
+        // descent to coast into support with Down up, including one stairFall
+        // update while crossing the receiving platform's slope.
+        internal static bool DropDown(Player body, bool platform, float depth, float remaining, float descent)
+        {
+            if (body.gravDir < 0) return false;
+            if (platform && depth <= 6f) return true;
+            if (!body.mount.CanHover()) return false;
+            float acceleration = body.mount.Acceleration;
+            float coast = Math.Max(0f, descent - acceleration);
+            return remaining > Math.Max(.01f, coast + Math.Max(0f, coast - acceleration));
+        }
+
+        internal static float DropSpeed(Player body, float descent, bool down)
+        {
+            if (!body.mount.CanHover())
+                return Math.Min(descent + Math.Max(.05f, body.gravity), Math.Max(4f, body.maxFallSpeed));
+            if (down) return Math.Min(8f, descent + body.mount.Acceleration);
+            return Math.Max(0f, descent - body.mount.Acceleration);
+        }
+
+        internal static bool CanReleasePlatform(Player body, Vector2 position, Vector2 velocity, bool stairFall)
+        {
+            var contact = PlatformContact.Native(body, true, stairFall);
+            float stepY = DropSpeed(body, velocity.Y, true);
+            return stepY > 0f && TryMove(body, position, new Vector2(velocity.X, stepY), contact, false, out var release) &&
+                !release.Ground && release.Position.Y > position.Y;
+        }
         internal readonly struct PlatformContact
         {
             internal readonly bool FallThrough, IgnorePlatforms, StairFall;
@@ -38,8 +71,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 int mount = body.mount.Type;
                 bool forcedFall = body.gravDir < 0 || body.GoingDownWithGrapple || body.pulley ||
-                    body.mount.Active && (body.mount.Cart || mount == 7 || mount == 8 || mount == 12 || mount == 23 ||
-                        mount == 44 || mount == 48);
+                    body.mount.Active && AlwaysIgnoresMountPlatforms(mount);
                 bool ignorePlatforms = forcedFall || body.mount.Active && mount == 55 && body.slideDir != 0;
                 return new PlatformContact(down || forcedFall, ignorePlatforms, stairFall || ignorePlatforms || down ||
                     body.grappling[0] >= 0);
@@ -125,7 +157,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (body == null || body.shimmering || body.grappling[0] >= 0 || body.carpetFrame != -1 || body.IsRidingTracks)
                 return false;
             return TryMove(body, position, new Vector2(0f, body.gravDir < 0 ? -2 : 2),
-                PlatformContact.Geometry(platforms), false, out var contact) && contact.Ground;
+                platforms ? PlatformContact.Native(body, false, false) : PlatformContact.Geometry(false), false, out var contact) &&
+                contact.Ground;
         }
 
         internal static bool ObservedSupport(Player body) => TryObserveSupport(body, out bool supported) && supported;

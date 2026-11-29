@@ -1,6 +1,5 @@
 using System;
 using System.Text;
-using JueMingR.Features.Notes;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
 
@@ -15,7 +14,7 @@ namespace JueMingR.TerrariaHost.F5
         private F5Rect chatTaskHeading;
         private float chatTaskOffset, chatTaskMaximum, chatTaskDetailsWidth;
         private int chatTaskDetailsSkin = -1;
-        private F5Element[] chatTaskDetailLines = Array.Empty<F5Element>();
+        private ChatTextLayout chatTaskDetailLines;
 
         private void ObserveChatTask()
         {
@@ -52,7 +51,7 @@ namespace JueMingR.TerrariaHost.F5
             chatTaskStoppable = chatTaskPausable = chatTaskDetails = false;
             chatTaskOffset = chatTaskMaximum = 0;
             chatTaskHeading = default(F5Rect);
-            chatTaskDetailLines = Array.Empty<F5Element>();
+            chatTaskDetailLines = null;
         }
 
         private float BuildChatTask(float x, float top, float width, float row)
@@ -158,22 +157,37 @@ namespace JueMingR.TerrariaHost.F5
                     text.AppendLine().Append("第 ").Append(attempt.StepIndex + 1).Append(" 步 · ").AppendLine(TaskStatus(attempt.State));
                     if (!String.IsNullOrWhiteSpace(attempt.Detail)) text.AppendLine(attempt.Detail);
                 }
-                chatTaskDetailLines = ChatLines(new NotesTextLayout(text.ToString().TrimEnd(), width, ChatGlyphWidth), chatLineHeight, chatTaskDetailLines);
+                var oldLine = chatTaskDetailLines?.Lines[chatTaskDetailLines.FirstAt(chatTaskOffset)];
+                float inset = oldLine == null ? 0 : chatTaskOffset - oldLine.Label.Rect.Y;
+                chatTaskDetailLines = LayoutChatText(text.ToString().TrimEnd(), width);
+                if (oldLine != null) chatTaskOffset = Math.Max(0, chatTaskDetailLines.LineForOffset(oldLine.Start).Label.Rect.Y + inset);
                 chatTaskDetailsSource = chatTask;
                 chatTaskDetailsWidth = width;
                 chatTaskDetailsSkin = skin;
             }
-            chatTaskMaximum = Math.Max(0, chatTaskDetailLines.Length * chatLineHeight + 12 - chatHistoryView.Height);
+            chatTaskMaximum = Math.Max(0, chatTaskDetailLines.Height + 12 - chatHistoryView.Height);
             chatTaskOffset = Math.Min(chatTaskOffset, chatTaskMaximum);
         }
 
         private static bool SameTaskPresentation(CompanionTaskSnapshot left, CompanionTaskSnapshot right)
         {
             // A goal may project the same native receipt with a temporary
-            // state on every read. Only actual visible changes reflow details.
-            return ReferenceEquals(left, right) || left != null && right != null && left.TaskId == right.TaskId &&
-                left.Revision == right.Revision && left.State == right.State && left.Detail == right.Detail &&
-                left.Title == right.Title && left.StepIndex == right.StepIndex && left.StepCount == right.StepCount;
+            // state on every read. Prefer equal visible facts over equal native
+            // revisions, which can also carry a new goal phase or late result.
+            if (ReferenceEquals(left, right)) return true;
+            if (left == null || right == null || left.TaskId != right.TaskId || left.GoalId != right.GoalId ||
+                left.State != right.State || left.Detail != right.Detail || left.Title != right.Title ||
+                left.StepIndex != right.StepIndex || left.StepCount != right.StepCount) return false;
+            if (ReferenceEquals(left.Attempts, right.Attempts)) return true;
+            if (left.Attempts.Count != right.Attempts.Count) return false;
+            for (int i = 0; i < left.Attempts.Count; i++)
+            {
+                var before = left.Attempts[i];
+                var after = right.Attempts[i];
+                if (before.AttemptId != after.AttemptId || before.StepIndex != after.StepIndex || before.Operation != after.Operation ||
+                    before.State != after.State || before.Detail != after.Detail) return false;
+            }
+            return true;
         }
 
         private void DrawChatTaskHeading()
@@ -187,9 +201,7 @@ namespace JueMingR.TerrariaHost.F5
         private void DrawChatTaskDetails()
         {
             Fill(chatHistoryView, new Color(29, 42, 66, 230));
-            float top = chatHistoryView.Y + 6 - chatTaskOffset;
-            for (int i = Math.Max(0, (int)(chatTaskOffset / chatLineHeight)); i < chatTaskDetailLines.Length && top + i * chatLineHeight < chatHistoryView.Bottom; i++)
-                renderer.Label(Move(chatTaskDetailLines[i], chatHistoryView.X + 10, top));
+            DrawChatText(chatTaskDetailLines, chatHistoryView.X + 10, chatHistoryView.Y + 6 - chatTaskOffset);
         }
     }
 }

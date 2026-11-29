@@ -533,14 +533,15 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool PlatformDropOffer(NavigationNode from, Vector2 feet, int option, Vector2? inlet, out NavigationTransition edge)
         {
-            if (!inlet.HasValue) return Offer(from, 4 + option, out _, out edge, out _);
             edge = default;
-            if (!Drop(from, DropOffsets[option], out var to, out var kind, inlet) || Pending) return false;
+            if (!Drop(from, DropOffsets[option], out var to, out var kind, inlet, verifyHazard: true) || Pending) return false;
             Vector2 landing = Feet(to);
             // Refinement starts from the measured body. Its own live release
             // check records the shifted inlet and the actual landing proof.
-            edge = new NavigationTransition(kind, feet, landing, from.MountChoice, from.Cell, to.Cell,
-                world.Revision, (landing.Y - feet.Y) * from.Gravity > Math.Max(80f, caps.JumpHeight));
+            Vector2 entry = inlet.HasValue ? feet : Feet(from);
+            edge = new NavigationTransition(kind, entry, landing, from.MountChoice, from.Cell, to.Cell,
+                world.Revision, (landing.Y - feet.Y) * from.Gravity > Math.Max(80f, caps.JumpHeight),
+                to.Grounded ? NavigationTraversalDetail.None : NavigationTraversalDetail.AirborneDescent);
             return true;
         }
 
@@ -767,6 +768,7 @@ namespace JueMingR.TerrariaHost.Companions
                     preciseStart = inlet;
                 }
                 else if (!Drop(from, dx, out to, out kind)) return false;
+                else if (!to.Grounded) detail = NavigationTraversalDetail.AirborneDescent;
             }
             else if (option < 25)
             {
@@ -1066,7 +1068,8 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private bool Drop(NavigationNode from, int dx, out NavigationNode to, out NavigationAction kind, Vector2? inlet = null)
+        private bool Drop(NavigationNode from, int dx, out NavigationNode to, out NavigationAction kind, Vector2? inlet = null,
+            bool verifyHazard = false)
         {
             to = default;
             kind = NavigationAction.Drop;
@@ -1085,14 +1088,31 @@ namespace JueMingR.TerrariaHost.Companions
             // Choose the first usable support in the receiving column. If
             // its upper face is buried in a side wall, the body's descent
             // must stay outside that wall until there is full clearance.
-            int maxDepth = dx == 0 ? 48 : 24;
-            bool underWall = false;
+            bool canSegment = Math.Abs(dx) <= 2 && caps.Has(NavigationModes.ProtectedDescent);
+            int maxDepth = dx == 0 || canSegment ? 48 : 24;
+            bool skipsPlatforms = IgnoresPlatforms(from);
+            bool underWall = false, shaftHazard = false;
             for (int i = 1; i <= maxDepth; i++)
             {
                 var point = new Point(x, from.Cell.Y + i * from.Gravity);
                 var below = Read(point);
                 if (Pending || !below.Known) return false;
-                if (!Supports(below, from.Gravity)) continue;
+                bool hazardous = below.Hazard && !(caps.Has(NavigationModes.LavaImmune) && below.Liquid == LiquidID.Lava);
+                if (hazardous && verifyHazard)
+                {
+                    // A stopped body can retry this exact inlet while its
+                    // shaft is edited. Refresh only the blocking foot row,
+                    // within the local slice, before keeping it closed.
+                    int reach = (BodyWidth(from.MountMode, from.MountChoice) + 15) / 32;
+                    for (int side = -reach; side <= reach; side++)
+                        if (!world.TryVerify(new Point(x + side, point.Y), budget, out _)) { Pending = true; return false; }
+                    below = Read(point);
+                    if (Pending || !below.Known || below.Hazard &&
+                        !(caps.Has(NavigationModes.LavaImmune) && below.Liquid == LiquidID.Lava)) return false;
+                    hazardous = false;
+                }
+                shaftHazard |= hazardous;
+                if (!Supports(below, from.Gravity) || skipsPlatforms && below.Kind == NavigationCellKind.Platform) continue;
                 var landing = SupportFeet(point, below, from.Gravity, BodyWidth(from.MountMode, from.MountChoice));
                 int offsetX = dx == 0 ? from.OffsetX : 0;
                 if (dx == 0 && inlet.HasValue) offsetX = (int)Math.Round(inlet.Value.X - landing.X);
@@ -1111,14 +1131,25 @@ namespace JueMingR.TerrariaHost.Companions
                 to = Ground(point, from, offsetX);
                 return true;
             }
-            return false;
+            // The visible shaft can lead beyond one local landing search.
+            // Only a body with lasting native fall protection may release
+            // into an air waypoint, and it still needs a swept clear lane.
+            if (!canSegment || shaftHazard) return false;
+            var next = new Point(x, from.Cell.Y + 8 * from.Gravity);
+            if (MediumAt(next, from.Gravity) != NavigationMedium.Air) return false;
+            var stop = new NavigationNode(next, NavigationMedium.Air, from.Gravity, from.Mounted, from.Energy,
+                from.MountMode, offsetX: dx == 0 ? from.OffsetX : 0, mountChoice: from.MountChoice);
+            if (!DescentLane(from, inlet ?? Feet(from), Feet(stop), dx, platform)) return false;
+            to = stop;
+            return true;
         }
 
         private bool DescentLane(NavigationNode from, Vector2 start, Vector2 landing, int dx, bool platform)
         {
+            bool passesPlatforms = platform || IgnoresPlatforms(from);
             var lip = new Vector2(landing.X, start.Y + (from.Grounded ? from.Gravity : 0));
-            if ((dx == 0 || KnownClear(start, lip, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: platform)) &&
-                KnownClear(lip, landing, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: platform)) return true;
+            if ((dx == 0 || KnownClear(start, lip, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: passesPlatforms)) &&
+                KnownClear(lip, landing, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: passesPlatforms)) return true;
             if (Pending || dx == 0 || !from.Grounded) return false;
 
             Vector2 release = start;
@@ -1136,10 +1167,10 @@ namespace JueMingR.TerrariaHost.Companions
             for (float drop = Math.Min(16f, depth); drop > 0; drop = Math.Min(drop + 16f, depth))
             {
                 var below = release + new Vector2(0, drop * from.Gravity);
-                if (!KnownClear(previous, below, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: platform)) return false;
+                if (!KnownClear(previous, below, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: passesPlatforms)) return false;
                 var across = new Vector2(landing.X, below.Y);
                 if (KnownClear(below, across, from.Gravity, from.MountMode, 2, choice: from.MountChoice) &&
-                    KnownClear(across, landing, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: platform))
+                    KnownClear(across, landing, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: passesPlatforms))
                     // The graph established only a clear bent envelope.
                     // The local native refinement must still meet its timing.
                     return true;
@@ -1278,7 +1309,8 @@ namespace JueMingR.TerrariaHost.Companions
                 // transitions, even if the track tile is open air geometry.
                 return false;
             }
-            else if (Supports(landing, from.Gravity) && offset.Y * from.Gravity >= 0)
+            else if (Supports(landing, from.Gravity) && offset.Y * from.Gravity >= 0 &&
+                !(landing.Kind == NavigationCellKind.Platform && IgnoresPlatforms(from)))
             {
                 if (from.Grounded && from.OffsetX != 0 && offset.Y == 0 &&
                     ConnectGround(from, point.X, out var supportStep) && supportStep.Cell == point)
@@ -1778,6 +1810,9 @@ namespace JueMingR.TerrariaHost.Companions
         private bool Supports(NavigationCell cell, int gravity) => cell.Known &&
             (cell.Support && (gravity > 0 || cell.Kind != NavigationCellKind.Platform) ||
             gravity > 0 && caps.Has(NavigationModes.WaterWalk) && cell.Amount >= 32 && !cell.Hazard);
+
+        private bool IgnoresPlatforms(NavigationNode body) => body.Mounted &&
+            CompanionNativeContact.AlwaysIgnoresMountPlatforms(body.MountChoice.Valid ? body.MountChoice.Type : caps.ActiveMountType);
 
         internal static Point CellAt(Vector2 point) =>
             new Point((int)Math.Floor(point.X / 16f), (int)Math.Floor(point.Y / 16f));

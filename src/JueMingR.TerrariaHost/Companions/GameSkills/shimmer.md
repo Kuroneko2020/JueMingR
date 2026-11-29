@@ -1,6 +1,6 @@
 ## 用已记微光池处理手里的东西
 
-先核清“这件”指哪种物品和多少件。若以发消息时队友手里的物品为准，用 `get_companion_state` 和 `query_inventory` 核对，再给 `shimmer_item` 传 `held_at_send=true`。如果玩家未明确说“你手里的”，又没有同类型的主人持物或光标指代，先问清物品名称。用 `find_world_memory`（`kind=shimmer`）找此存档的池子，再 `read_world_memory` 看正文、位置和复核状态。“那个池”保持原位置。用 `get_game_item_sources` 查当前物品关系，再用 `describe_capability` 核对操作参数。使用该池的 `memory:` 引用，让队友接近并在投入前重新查水。
+先确认玩家指的是哪件物品、数量，以及发话时实际持物。用 `find_game` 的 kind=tool 查询 get_companion_state、query_inventory、find_world_memory 或 read_world_memory，其中 find_world_memory 的 arguments.kind=shimmer。用 kind=details 查询 shimmer_item，再用 `start_local_task` 提交，注明实际物品、数量与现场引用。使用发送时持物的委托保留 held_at_send=true，确认“那个池”的原位置并在投入前重新查水。
 
 ## 投入和转化是两个事实
 

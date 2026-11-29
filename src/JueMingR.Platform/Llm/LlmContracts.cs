@@ -164,17 +164,27 @@ namespace JueMingR.Platform.Llm
         public bool EvidenceChanged { get; }
     }
 
+    public enum LlmHistoryPresentation { Direct, Process, Result }
+
     public sealed class LlmHistoryEntry
     {
         public LlmHistoryEntry(Guid id, string kind, string text, DateTimeOffset time)
+            : this(id, kind, text, time, LlmHistoryPresentation.Direct, null)
+        { }
+
+        public LlmHistoryEntry(Guid id, string kind, string text, DateTimeOffset time,
+            LlmHistoryPresentation presentation, Guid? processId)
         {
             Id = id; Kind = kind; Text = text; Time = time;
+            Presentation = presentation; ProcessId = processId;
         }
 
         public Guid Id { get; }
         public string Kind { get; }
         public string Text { get; }
         public DateTimeOffset Time { get; }
+        public LlmHistoryPresentation Presentation { get; }
+        public Guid? ProcessId { get; }
     }
 
     public sealed class LlmConnectionTest

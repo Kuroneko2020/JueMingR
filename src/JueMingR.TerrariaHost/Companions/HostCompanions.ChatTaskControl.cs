@@ -26,7 +26,15 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 chat.Goal.PlanningPaused = paused;
                 chat.ControlEpoch++;
-                if (chat.Current?.ResumeGoal == chat.Goal) StopChat(chat, "已暂停后续规划。", keepNotice: true, requeuePlan: true);
+                if (paused) StopGoalPlan(chat, retry: true);
+                else if (chat.Goal.PlanningProblem != null)
+                {
+                    chat.Goal.Version++;
+                    chat.Goal.PlanningProblem = null;
+                    chat.Goal.DiagnosticPlanningCount = 0;
+                    chat.Goal.PlanPending = true;
+                }
+                PublishGoalChatState(chat, chat.Goal, CurrentGoalTask(chat, job.View));
             }
             return true;
         }

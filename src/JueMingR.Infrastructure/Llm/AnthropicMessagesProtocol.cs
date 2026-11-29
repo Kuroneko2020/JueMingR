@@ -11,9 +11,19 @@ namespace JueMingR.Infrastructure.Llm
     internal sealed class AnthropicMessagesProtocol : LlmProtocol
     {
         private readonly SortedDictionary<int, Block> blocks = new SortedDictionary<int, Block>();
+        private readonly bool explainDsml;
+        private readonly LlmDsmlText streamFilter;
         private bool started;
         private string stopReason;
         private long? uncachedInput, cacheRead, cacheWrite, output;
+
+        public AnthropicMessagesProtocol(bool explainDsml = false)
+        {
+            this.explainDsml = explainDsml;
+            streamFilter = new LlmDsmlText(explainDsml);
+        }
+
+        public override bool SuppressedToolMarkup => streamFilter.SuppressedOrPending;
 
         public override Dictionary<string, object> Encode(LlmConnectionSnapshot connection, LlmConnectionSettings settings, LlmRequest request)
         {
@@ -88,7 +98,7 @@ namespace JueMingR.Infrastructure.Llm
                 if (index < 0 || index >= 256 || blocks.ContainsKey(index)) throw Protocol();
                 var block = new Block(RequireMap(Get(frame, "content_block")));
                 blocks.Add(index, block);
-                if (block.Type == "text" && Text(block.Wire, "text") is string visible) delta(visible);
+                if (block.Type == "text" && Text(block.Wire, "text") is string visible) delta(streamFilter.Next(visible));
             }
             else if (type == "content_block_delta")
             {
@@ -104,7 +114,7 @@ namespace JueMingR.Infrastructure.Llm
                         if (block.Type != "text") throw Protocol();
                         string text = Text(update, "text");
                         block.Append("text", text);
-                        if (text != null) delta(text);
+                        if (text != null) delta(streamFilter.Next(text));
                         break;
                     case "thinking_delta":
                         block.Append("thinking", Text(update, "thinking"));
@@ -140,6 +150,7 @@ namespace JueMingR.Infrastructure.Llm
             else if (type == "message_stop")
             {
                 if (blocks.Values.Any(block => !block.Closed)) throw Incomplete();
+                delta(streamFilter.Flush());
                 turn = Finish(blocks.Values.Select(block => (object)block.Wire).ToArray(), stopReason);
                 return true;
             }
@@ -168,7 +179,7 @@ namespace JueMingR.Infrastructure.Llm
         private LlmTurn Finish(object[] content, string reason)
         {
             if (reason != "end_turn" && reason != "tool_use" && reason != "stop_sequence")
-                throw Incomplete();
+                throw InvalidFinish();
             var calls = new List<LlmToolCall>();
             foreach (object block in content)
             {
@@ -176,10 +187,11 @@ namespace JueMingR.Infrastructure.Llm
                 object arguments = Get(block, "input");
                 calls.Add(Call(Text(block, "id"), Text(block, "name"), Write(arguments), arguments));
             }
-            if ((reason == "tool_use") != (calls.Count != 0)) throw Incomplete();
-            string text = Texts(content, "text", "text");
-            if (text.Length == 0 && calls.Count == 0) throw Incomplete();
-            return CompleteTurn(text, calls, content);
+            if ((reason == "tool_use") != (calls.Count != 0)) throw InvalidFinish();
+            string text = FilterTextBlocks(content.Where(block => Text(block, "type") == "text")
+                .Select(block => (RequireMap(block), "text")).ToArray(), explainDsml, out bool suppressed);
+            if (text.Length == 0 && calls.Count == 0 && !suppressed) throw Incomplete();
+            return CompleteTurn(text, calls, content, suppressed);
         }
 
         private sealed class Block

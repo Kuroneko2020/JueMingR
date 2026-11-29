@@ -84,7 +84,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly Dictionary<Point, Queue<Point>> Deferred = new Dictionary<Point, Queue<Point>>();
             internal readonly HashSet<Vector2> Offered = new HashSet<Vector2>();
             internal HashSet<Point> RejectedBiomeOrigins;
-            internal bool RejectedRoute;
+            internal bool RejectedRoute, UnprovenRoute;
             internal string Name, Reference;
             internal NPC Npc;
             internal int NpcGeneration;
@@ -275,9 +275,14 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!FindTaskFooting(actor, site, out var feet, out bool exhausted))
                 {
-                    if (exhausted) return site.RejectedRoute ?
-                        TaskOutcome("failed", "已知通路未能抵达此地点的可用落脚点。", reason: "route_unreachable") :
-                        TaskOutcome("failed", "已知目标附近未找到可站立的落脚点。");
+                    if (exhausted)
+                    {
+                        if (site.UnprovenRoute)
+                            return TaskOutcome("failed", "已核对附近站位，仍未取得可通行的路线。", reason: "route_unconfirmed");
+                        if (site.RejectedRoute)
+                            return TaskOutcome("failed", "已知通路未能抵达此地点的可用落脚点。", reason: "route_unreachable");
+                        return TaskOutcome("failed", "已知目标附近未找到可站立的落脚点。");
+                    }
                     return TaskFootingWait(site);
                 }
                 SetTaskTravel(actor, new TaskTravel { Feet = feet, Name = site.Name });
@@ -413,6 +418,7 @@ namespace JueMingR.TerrariaHost.Companions
             area.Deferred.Clear();
             area.Offered.Clear();
             area.RejectedRoute = false;
+            area.UnprovenRoute = false;
         }
 
         private void RotateTaskFooting(Actor actor, ArrivalSearch area, bool arrivedOutsideReach = false)
@@ -420,9 +426,11 @@ namespace JueMingR.TerrariaHost.Companions
             var travel = actor.TaskTravel;
             if (travel == null || travel.Temporary) return;
             var route = actor.Behavior.Navigator.ReadTaskProgress(travel.Feet);
-            if (!arrivedOutsideReach && (route.QueryStatus != NavigationQueryStatus.NoRouteInKnownGraph ||
-                route.Scope != CompanionNavigationFailureScope.Standpoint)) return;
-            area.RejectedRoute = true;
+            if (!arrivedOutsideReach && route.Scope != CompanionNavigationFailureScope.Standpoint) return;
+            // Capacity without a connecting prefix may justify testing a
+            // different surveyed stand. It cannot rule out this route.
+            if (route.QueryStatus == NavigationQueryStatus.NeedsMoreRegion) area.UnprovenRoute = true;
+            else area.RejectedRoute = true;
             SetTaskTravel(actor, null);
         }
 

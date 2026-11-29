@@ -540,6 +540,7 @@ namespace JueMingR.TerrariaHost.F5
             }
             Control hit = null;
             if (ready) foreach (var c in controls) if (c.Enabled && c.Rect.Contains(point.X, point.Y)) { hit = c; break; }
+            if (hit == null && ready && page == ChatPage) hit = HitChatProcess(point);
             ProcessItemInput(hit, keys, left, right, wasDragging,resources);
             if (left && !previousLeft && !wasDragging && !(hit?.IsSlot ?? false))
             {
@@ -552,8 +553,11 @@ namespace JueMingR.TerrariaHost.F5
                     requestedPosition = new Vector2(panel.X, panel.Y); grabOffset = point - requestedPosition;
                     dragging = userPositioned = true; armedKey = null;
                 }
-                else { armedKey = hit?.Key; armedGeneration = generation; }
-                if (hit == null && aiInput.Editor != null) BlurAiInput();
+                else
+                {
+                    armedKey = hit?.Key; armedGeneration = generation;
+                    if (hit == null && aiInput.Editor != null) BlurAiInput();
+                }
             }
             if (!wasDragging && !left && previousLeft && armedKey != null && armedGeneration == generation && hit?.Key == armedKey)
             {

@@ -38,8 +38,8 @@ namespace JueMingR.TerrariaHost.Companions
                 case "这里": case "这儿": case "我脚边": case "我脚下": case "我身边": case "我旁边": case "我附近": case "我刚才那里":
                     authority.WorldSite=new ChatWorldSite { Destination="here",Point=anchor.Feet.ToTileCoordinates() };
                     return;
-                case "原地": case "你脚边": case "你脚下": case "你身边": case "你旁边": case "你附近": case "队友脚边": case "队友附近":
-                    authority.WorldSite=new ChatWorldSite { Destination="companion" };
+                case "脚下": case "原地": case "你脚边": case "你脚下": case "你身边": case "你旁边": case "你附近": case "队友脚边": case "队友附近":
+                    authority.WorldSite=new ChatWorldSite { Destination="companion", Point=anchor.CompanionPoint };
                     return;
                 case "指定位置": case "指定的地点": case "选中的标记": case "选中的位置": case "地图选点": case "定位的标记":
                     var selected=TaskMarkers()?.FirstOrDefault(marker=>marker.Id==anchor.SelectedMarkerId);
@@ -97,6 +97,14 @@ namespace JueMingR.TerrariaHost.Companions
                     // while its shared document is still being saved.
                     anchor = new FishingAnchor(anchor, null, surveyed, survey.SurveyOre);
                 }
+                if (anchor.WorkPoint == null)
+                {
+                    var mining = steps.FirstOrDefault(step => step.Operation == "mine_area");
+                    if (mining != null && StepText(mining.Arguments, "destination") == "companion" && anchor.CompanionPoint is Point origin)
+                        anchor = new FishingAnchor(anchor, null, origin);
+                    else if (mining != null && StepText(mining.Arguments, "destination") == "here" && run.Anchor.Valid)
+                        anchor = new FishingAnchor(anchor, null, run.Anchor.Feet.ToTileCoordinates());
+                }
                 if (!steps.Any(step=>step.Operation=="mine_area" && (step.Each.Count!=0 ||
                     StepText(step.Arguments,"destination")!="here" && StepText(step.Arguments,"destination")!="companion"))) return true;
                 cost.Denial="本条消息没有明确指定远处矿点。请指定已保存的地点或从当前位置查找。";
@@ -116,8 +124,6 @@ namespace JueMingR.TerrariaHost.Companions
                 point=remembered.Point;
                 oreType=tileType;
             }
-            else if (site.Destination=="companion" && actors.TryGetValue(run.Boundary.Profile,out var mover))
-                point=CompanionNativeContact.Feet(mover.Body).ToTileCoordinates();
             if (!point.HasValue || reference?.StartsWith("marker:",StringComparison.Ordinal)==true && !MarkerWorkSiteCurrent(reference,point.Value))
             { cost.Denial="发话时指定的位置无法确认，请重新指定。"; return false; }
 
@@ -126,7 +132,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (step.Operation=="follow_owner" && (!beganWork || !run.Authority.ReturnsToOwner))
                 { cost.Denial="当前指令没有要求在作业前后切换为跟随主人。"; return false; }
-                if (step.Operation=="move_to" && beganWork && run.Authority.ReturnsToOwner && StepText(step.Arguments,"destination")=="owner" &&
+                if (step.Operation=="move_to" && (beganWork || run.ResumeGoal != null) &&
+                    run.Authority.RequestsQuestReturn && StepText(step.Arguments,"destination")=="owner" &&
                     step.Each.Count==0) continue;
                 if (step.Operation=="move_to" || step.Operation=="mine_area")
                 {

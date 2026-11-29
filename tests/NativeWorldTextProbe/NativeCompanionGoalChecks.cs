@@ -237,14 +237,45 @@ namespace NativeWorldTextProbe
                 TestPlan("把后续跟随改为先查一下地标，再跟着我。", Revise("然后跟随", revisedSteps));
                 Require(replies?.Single().IsError == false && Card()?.TaskId == started.TaskId,
                     "a single named future requirement can change while the admitted first stage retains its task identity");
-                fixture.Remote.Reply = revisionReply;
+                int plannerRequests = 0;
+                var plannerReply = new TaskCompletionSource<LlmTurn>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var playerReply = new TaskCompletionSource<LlmTurn>(TaskCreationOptions.RunContinuationsAsynchronously);
+                fixture.Remote.Reply = request =>
+                {
+                    if (request.PlayerText != null) return playerReply.Task;
+                    if (request.Messages.Last().Kind == LlmMessageKind.User &&
+                        System.Threading.Interlocked.Increment(ref plannerRequests) == 1) return plannerReply.Task;
+                    return revisionReply(request);
+                };
+                NativeQuickItemChecks.Until(() =>
+                {
+                    tick();
+                    return System.Threading.Volatile.Read(ref plannerRequests) == 1;
+                });
+                Require(Idle(), "after the real first stage, background planning owns a distinct mailbox");
+                Send("当前进行到哪里了？");
+                Require(!Idle(), "a new question can use the player reply while the next stage waits");
+                Call(host, "StopChatReply", profile.OwnerId, profile.Id);
+                Require(Idle() && Card()?.TaskId == started.TaskId && Card()?.State == "blocked",
+                    "stopping the player reply preserves the same admitted goal and pending stage");
+                playerReply.TrySetResult(Calls(Tool("late-player-goal", "interpret_goal", ("intent", "chat"))));
+                plannerReply.SetException(new LlmException(LlmFailure.Network, "模拟后台网络回复失败。"));
+                Poll(() => Card()?.Detail.Contains("暂时无法确定下一步") == true);
+                for (int next = 0; next < 320; next++) tick();
+                Require(plannerRequests == 1 && Card()?.TaskId == started.TaskId,
+                    "a sent exchange with no decision retains the stage without repeatedly consuming model requests");
+                Require((bool)Call(host, "SetChatTaskPaused", profile.OwnerId, profile.Id, started.TaskId, true) &&
+                    Card()?.State == "paused" && (bool)Call(host, "SetChatTaskPaused", profile.OwnerId, profile.Id, started.TaskId, false),
+                    "explicit task pause and resume can reopen the pending stage at the same native revision");
                 NativeQuickItemChecks.Until(() =>
                 {
                     tick();
                     var task = Card();
                     return task?.GoalId == started.GoalId && task.TaskId != started.TaskId && task.State == "succeeded";
                 });
-                Require(replanned && Card().GoalId == started.GoalId, "the native success starts the next ordered requirement under the same goal");
+                Require(replanned && plannerRequests == 2 && Card().GoalId == started.GoalId &&
+                    Card().Attempts.Count(row => row.Operation == "follow_owner" && row.State == "succeeded") == 1,
+                    "the resumed native requirement executes once under the original goal");
                 Require(Call(host, "RestartChatContext", profile.OwnerId, profile.Id) is bool restarted && restarted &&
                     Card()?.GoalId == started.GoalId, "a new model context retains the current native goal facts");
 

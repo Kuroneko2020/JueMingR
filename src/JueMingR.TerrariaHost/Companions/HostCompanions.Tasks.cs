@@ -62,7 +62,12 @@ namespace JueMingR.TerrariaHost.Companions
             internal Guid Id = Guid.NewGuid();
             internal Guid Command;
             internal Guid GoalId;
+            internal Guid? ChatProcess;
+            internal long ChatHistoryEpoch;
+            internal (long Revision, int Version, int Stage, string State, string Detail)? PublishedChatState;
             internal bool ForbidWormhole;
+            internal bool RequireWorldSpawn;
+            internal bool PreferObservedShore;
             internal long Revision;
             internal long? CopperNeeded;
             internal ChatSource? ExactFirstItem;
@@ -127,7 +132,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             string schema = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" +
                 String.Join(",", fields.Select(field => field.Schema)) + "},\"required\":[" +
-                String.Join(",", fields.Where(field => field.Required).Select(field => SchemaLiteral(field.Name))) + "]}";
+                String.Join(",", fields.Where(field => field.Required).Select(field => SchemaLiteral(field.Name))) + "]" +
+                (id == "mine_area" ? MineAreaArgumentsShape : "") + "}";
             taskOperations.Add(id, new TaskOperation
             {
                 Tool = new LlmToolDefinition(id, description, schema), Fields = fields, Run = run,
@@ -181,7 +187,8 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskSnapshot SubmitGoalTask(CompanionTaskIdentity identity, string title,
             IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, Guid commandId,
             Guid goalId, bool forbidWormhole, ChatSource? exactFirstItem = null, CompanionTaskAttempt priorStageReceipt = null,
-            int goalStepOffset = 0, IReadOnlyDictionary<int, CompanionTaskAttempt> priorGoalReceipts = null)
+            int goalStepOffset = 0, IReadOnlyDictionary<int, CompanionTaskAttempt> priorGoalReceipts = null,
+            Guid? chatProcess = null, long chatHistoryEpoch = 0, bool requireWorldSpawn = false, bool preferObservedShore = false)
         {
             if (!TaskActor(identity, out var actor)) return TaskRejected(title, "队友未加入、世界已退出或身体已更换。");
             if (commandId == Guid.Empty) return TaskRejected(title, "缺少玩家指令身份。");
@@ -193,6 +200,9 @@ namespace JueMingR.TerrariaHost.Companions
             var job = new TaskJob
             {
                 Command = commandId, GoalId = goalId, ForbidWormhole = forbidWormhole, Identity = identity, ExactFirstItem = exactFirstItem,
+                ChatProcess = chatProcess, ChatHistoryEpoch = chatHistoryEpoch,
+                RequireWorldSpawn = requireWorldSpawn,
+                PreferObservedShore = preferObservedShore,
                 PriorStageReceipt = priorStageReceipt, GoalStepOffset = goalStepOffset, PriorGoalReceipts = priorGoalReceipts,
                 Title = String.IsNullOrWhiteSpace(title) ? "队友任务" : title.Trim(),
                 Steps = new List<CompanionTaskStep>(steps), StepAnchors = Enumerable.Repeat(sendAnchor, steps.Count).ToList(),
@@ -215,7 +225,7 @@ namespace JueMingR.TerrariaHost.Companions
             return job.View;
         }
 
-        private static bool IndependentTaskStep(CompanionTaskStep step) => step.Operation == "move_to" ||
+        private static bool IndependentTaskStep(CompanionTaskStep step) => step.Operation == "move_to" || step.Operation == "return_to_spawn" ||
             step.Operation == "use_item" && step.Arguments.TryGetValue("item_type", out var used) && used is int type &&
                 ItemTeleportKind(type) != ChatItemTeleport.None ||
             step.Operation == "investigate_site" && StepText(step.Arguments, "finish") != "observe" ||
@@ -396,6 +406,9 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (field.Required) { reason = "缺少参数：" + field.Name; return false; }
             }
+            if (op.Tool.Name == "mine_area" && (args.ContainsKey("amount") == args.ContainsKey("extent") ||
+                args.ContainsKey("extent") && !Equals(StepText(args, "mode"), "break")))
+            { reason = "请填写挖掘数量，或用 extent=all 与 mode=break 指定全挖。"; return false; }
             reason = null;
             return true;
         }
@@ -576,7 +589,8 @@ namespace JueMingR.TerrariaHost.Companions
                     job.Detail = outcome.Detail;
                 }
                 PublishTask(job, false);
-                PublishChatTaskFact(job.Identity.OwnerId, job.Identity.ProfileId, job.Title + " · " + outcome.Detail);
+                if (job.ChatProcess.HasValue) PublishTaskChatState(job, job.Title + " · " + outcome.Detail, execution.AttemptId);
+                else PublishChatTaskFact(job.Identity.OwnerId, job.Identity.ProfileId, job.Title + " · " + outcome.Detail);
                 return;
             }
             switch (outcome.State)
@@ -591,8 +605,11 @@ namespace JueMingR.TerrariaHost.Companions
                     // A field commission publishes its actual arrival or
                     // wet-float receipt. Pure site observations never store
                     // SiteWork and keep their private reference rows scoped.
-                    string fieldReceipt = job.Steps.Count == 1 && execution.Operation == "investigate_site" &&
-                        execution.State is SiteWork ? outcome.Detail : null;
+                    string fieldReceipt = execution.Operation == "investigate_site" && execution.State is SiteWork ||
+                        execution.Operation == "mine_area" || execution.Operation == "return_to_spawn" ? outcome.Detail : null;
+                    if (execution.Operation == "stand_by" && job.Receipts.LastOrDefault(row => row.Operation == "return_to_spawn" &&
+                        row.State == "succeeded") is CompanionTaskAttempt spawn)
+                        fieldReceipt = spawn.Detail + "队友在抵达处等候。";
                     if (job.SurveyPoint.HasValue && execution.Operation == "stand_by" &&
                         job.Receipts.LastOrDefault(row => row.Operation == "investigate_site" && row.State == "succeeded") is CompanionTaskAttempt survey)
                         fieldReceipt = survey.Detail + "队友正在该处等候。";
@@ -649,7 +666,9 @@ namespace JueMingR.TerrariaHost.Companions
             job.View = new CompanionTaskSnapshot(job.Id, job.State, job.Title, job.Cursor, job.Steps.Count,
                 job.Detail, Array.AsReadOnly(job.Receipts.ToArray()), ++job.Revision, job.GoalId);
             ObserveGoalTask(job);
-            if (announce) PublishChatTaskFact(job.Identity.OwnerId, job.Identity.ProfileId, job.Title + " · " + job.Detail);
+            if (!announce) return;
+            if (job.ChatProcess.HasValue) PublishTaskChatState(job);
+            else PublishChatTaskFact(job.Identity.OwnerId, job.Identity.ProfileId, job.Title + " · " + job.Detail);
         }
     }
 }

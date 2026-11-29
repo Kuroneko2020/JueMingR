@@ -17,6 +17,9 @@ namespace JueMingR.TerrariaHost.Companions
         internal static bool CanFly(CompanionMobilitySnapshot state) => Wings(state) || state.RocketAvailable ||
             state.CarpetReady || MountFlight(state);
 
+        internal static bool CanContinueDescent(Player body, CompanionMobilitySnapshot state) =>
+            !body.stoned && (CompanionFallRisk.ImmuneToDrop(body) || state.UnlimitedMountHover);
+
         internal static NavigationCapabilities Read(Player body, CompanionMobilitySnapshot state, bool supported)
         {
             float gravity = Math.Max(.05f, body.gravity);
@@ -31,6 +34,7 @@ namespace JueMingR.TerrariaHost.Companions
             float range = speed * (state.JumpHeight + jump / gravity + (float)Math.Sqrt(2f * height / gravity)) + body.width * .5f;
             if (state.ExtraJumps > 0) height += jump * jump / gravity;
             var modes = NavigationModes.Rope | NavigationModes.Swim | NavigationModes.Facility;
+            if (CanContinueDescent(body, state)) modes |= NavigationModes.ProtectedDescent;
             if (!body.mount.Active && !state.Wet && body.gravDir > 0 &&
                 body.width == Player.defaultWidth && body.height == Player.defaultHeight && !state.GrappleAttached)
                 modes |= NavigationModes.Hoik;

@@ -139,7 +139,7 @@ namespace JueMingR.Infrastructure.Llm
             var filter = new LlmDsmlText(explainDsml);
             string safe = filter.Next(text) + filter.Flush();
             bool complete = (reason == "tool_calls" && tools.Count != 0) || (reason == "stop" && tools.Count == 0);
-            if (!complete && !(filter.Suppressed && tools.Count == 0)) throw Incomplete();
+            if (!complete && !(filter.Suppressed && tools.Count == 0)) throw InvalidFinish();
             if (filter.Suppressed)
             {
                 // Drop the leaked content from model replay too, while keeping

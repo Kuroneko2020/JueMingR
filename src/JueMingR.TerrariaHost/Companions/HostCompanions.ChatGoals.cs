@@ -56,6 +56,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal Guid ResourceEvidenceTask;
             internal int ResourceEvidenceStep, ResourceEvidence = -1;
             internal bool PlanPending;
+            internal string RetryPlanningEvent;
+            internal uint RetryPlanningAt;
+            internal string PlanningProblem;
             internal bool PlanningPaused;
             internal bool AwaitingBody;
             internal int BodyVersion;
@@ -91,12 +94,21 @@ namespace JueMingR.TerrariaHost.Companions
             ChatTool("find_game", "查询现场与知识。sites 按已登记目标找地点；capabilities 给简要概览；details 按 operation 查能力参数；" +
                 "observe 按 operation 做登记的现场观察；tool 用 operation 指定其他只读工具，arguments 传它的参数。",
                 "\"kind\":{\"type\":\"string\",\"enum\":[\"sites\",\"capabilities\",\"details\",\"observe\",\"tool\"]}," +
-                OperationField + ",\"arguments\":{\"type\":\"object\"}", ",\"required\":[\"kind\"]"),
+                OperationField + ",\"arguments\":{\"type\":\"object\"}", ",\"required\":[\"kind\"]," + FindGameShape),
             ChatTool("start_local_task", "按玩家委托提交实际动作。operation 使用 details 给出的能力 ID，arguments 直接传该能力参数。" +
                 "多步委托提交有序 steps，保留数量、顺序和返回等收尾安排。已登记地点目标可用 site 凭据执行，未查实时可留空。",
                 "\"site\":{\"type\":\"string\"}," + OperationField + ",\"arguments\":{\"type\":\"object\"}," +
-                "\"title\":{\"type\":\"string\",\"maxLength\":100}," + StepsField)
+                "\"title\":{\"type\":\"string\",\"maxLength\":100}," + StepsField, "," + StartLocalTaskShape)
         };
+
+        private const string FindGameShape = "\"oneOf\":[" +
+            "{\"properties\":{\"kind\":{\"enum\":[\"sites\",\"capabilities\"]},\"arguments\":{\"maxProperties\":0}},\"not\":{\"required\":[\"operation\"]}}," +
+            "{\"properties\":{\"kind\":{\"enum\":[\"details\"]},\"arguments\":{\"maxProperties\":0}},\"required\":[\"operation\"]}," +
+            "{\"properties\":{\"kind\":{\"enum\":[\"observe\",\"tool\"]}},\"required\":[\"operation\"]}]";
+        private const string StartLocalTaskShape = "\"oneOf\":[" +
+            "{\"required\":[\"operation\"],\"not\":{\"anyOf\":[{\"required\":[\"site\"]},{\"required\":[\"steps\"]},{\"required\":[\"title\"]}]}}," +
+            "{\"required\":[\"steps\"],\"not\":{\"anyOf\":[{\"required\":[\"site\"]},{\"required\":[\"operation\"]},{\"required\":[\"arguments\"]}]}}," +
+            "{\"not\":{\"anyOf\":[{\"required\":[\"operation\"]},{\"required\":[\"steps\"]},{\"required\":[\"arguments\"]},{\"required\":[\"title\"]}]}}]";
 
         private bool DispatchGoalChatTool(ChatCommand command, Actor actor)
         {
@@ -207,7 +219,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (intent != GoalIntent.Locate && !PreserveRequestedSiteFinish(run.Authority, ref finish))
             { RejectChatTool(command, "本条委托要求完成后返回，不能改为留在原处。"); return; }
             string groundedOcean = ChatAuthority.ChatOceanDestination(subject);
-            if (String.IsNullOrWhiteSpace(subject) || !revised && !run.Authority.ContainsRaw(subject) ||
+            if (String.IsNullOrWhiteSpace(subject) || !revised && !(intent == GoalIntent.Locate ?
+                    run.Authority.ContainsRaw(subject) : run.Authority.GroundEffectReference(subject)) ||
                 action != "arrive" && action != "stay" && action != "fish" && action != "observe" && action != "survey" ||
                 finish == "stay" && (action == "fish" && quantity == 0 || action == "observe") ||
                 action != "fish" && quantity != 0 || action == "fish" && !revised && !run.Authority.FishingQuantity(quantity) ||
@@ -287,6 +300,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (intent != GoalIntent.Locate) run.Conversation.PendingGoal = goal;
             if (intent == GoalIntent.Commission)
             {
+                run.SemanticSiteCommission = cue == null && endCue == null;
                 run.OnsiteRejection = null;
                 Volatile.Write(ref run.OnsiteReady, 1);
             }
@@ -352,7 +366,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             if (args.ContainsKey("steps"))
             {
-                if (site != null || operation != null || arguments.Count != 0 || !ReadTaskSteps(args, out var plan) ||
+                if (args.ContainsKey("site") || args.ContainsKey("operation") || args.ContainsKey("arguments") || !ReadTaskSteps(args, out var plan) ||
                     !ChatString(args, "title", 100, out var titleText))
                 { RejectChatTool(command, "请提交一组有效的计划步骤。"); return; }
                 SubmitChatTask(command, TaskIdentity(run.Boundary), titleText ?? "队友任务", plan);
@@ -360,13 +374,14 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (operation != null)
             {
-                if (site != null) { RejectChatTool(command, "地点凭据请放入该能力的参数。"); return; }
+                if (args.ContainsKey("site") || args.ContainsKey("title")) { RejectChatTool(command, "地点凭据请放入该能力的参数。"); return; }
                 InvokeChatCapability(command, operation, arguments, read: false);
                 return;
             }
 
             var goal = run.Goal;
-            if (arguments.Count != 0 || !run.Anchor.Valid || goal == null || goal.Cancelled ||
+            if (args.ContainsKey("arguments") || args.ContainsKey("title") || args.ContainsKey("operation") ||
+                !run.Anchor.Valid || goal == null || goal.Cancelled ||
                 String.IsNullOrWhiteSpace(goal.RawEvidence) || run.Intent != GoalIntent.Commission && run.Intent != GoalIntent.Revise &&
                     run.Intent != GoalIntent.Investigate && run.Intent != GoalIntent.Return)
             { RejectChatTool(command, ChatAuthority.Denied); return; }
@@ -473,7 +488,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var progress = run.Conversation.Progress;
             var goal = run.Goal;
-            // Formatting can interrupt a completed structured declaration before submission.
+            // A text-only finish can follow a validated structured commission.
             // Use the same live admission once, without replaying a receipt or decoding response text.
             if (Volatile.Read(ref run.OnsiteReady) == 0 || Volatile.Read(ref run.OnsiteAttempted) != 0 ||
                 Volatile.Read(ref run.OnsiteNeedsChoice) != 0 || goal == null || goal.Cancelled || goal.TaskId != Guid.Empty ||
@@ -1012,8 +1027,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (registered.Contains("clear_area")) categories.Add("按指定范围清理可攻击目标");
             if (registered.Contains("craft_item")) categories.Add("检查材料和工作站后制作物品");
             return "我能查看现场、装备和背包，也能" + String.Join("，", categories) + "。具体行动以当前世界和可用物品为准。" +
-                "\n可按需要查询背包(query_inventory)、配方(get_game_item_sources)、存档(find_world_memory)、玩法(find_game_skills)。" +
-                "\n想查哪项的参数，用 details。玩家明确要完整清单时，才读取 list_capabilities。";
+                "\n用 find_game 的 kind=tool 查询背包、配方、存档或玩法，operation 依次为 query_inventory、get_game_item_sources、find_world_memory、find_game_skills。" +
+                "\n用 find_game 的 kind=details 加 operation 查参数。完整清单用 kind=tool、operation=list_capabilities。";
         }
 
         private static ChatCommand ForwardChatTool(ChatCommand command, string operation, IReadOnlyDictionary<string, object> args) =>
@@ -1041,6 +1056,7 @@ namespace JueMingR.TerrariaHost.Companions
             run.StatusTask = task.TaskId;
             run.StatusRevision = task.Revision;
             run.StatusState = task.State;
+            run.StatusDetail = task.Detail;
         }
 
         private static void CancelUnstartedGoal(ChatSession chat, string progress)

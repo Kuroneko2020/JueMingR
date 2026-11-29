@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
-using JueMingR.Features.Notes;
 using JueMingR.Features.Text;
 using JueMingR.Platform.Llm;
 using JueMingR.TerrariaHost.Companions;
@@ -11,7 +10,6 @@ using Microsoft.Xna.Framework.Input;
 using ReLogic.Graphics;
 using Terraria;
 using Terraria.GameContent;
-using TextElements = JueMingR.Features.Text.TextElements;
 
 namespace JueMingR.TerrariaHost.F5
 {
@@ -29,11 +27,15 @@ namespace JueMingR.TerrariaHost.F5
         private sealed class ChatBlock
         {
             internal LlmHistoryEntry Entry;
-            internal F5Element[] Lines;
-            internal float Top, Bottom;
+            internal ChatTextLayout Lines;
+            internal Guid? ProcessId;
+            internal Control Toggle;
+            internal float Top, Bottom, HeaderHeight;
         }
         private readonly Dictionary<Tuple<Guid, Guid>, ChatDraft> chatDrafts = new Dictionary<Tuple<Guid, Guid>, ChatDraft>();
         private readonly List<ChatBlock> chatBlocks = new List<ChatBlock>();
+        private Dictionary<Guid, ChatBlock> chatEntryBlocks = new Dictionary<Guid, ChatBlock>();
+        private readonly HashSet<Guid> expandedChatProcesses = new HashSet<Guid>();
         private Guid chatOwner, chatProfile;
         private ChatDraft currentChatDraft;
         private CompanionChatView chatView;
@@ -43,8 +45,10 @@ namespace JueMingR.TerrariaHost.F5
         private DynamicSpriteFont chatDraftFont;
         private F5Element chatCompositionLabel, chatPlaceholder;
         private float chatCompositionPen;
-        private NotesTextLayout chatStreamLayout;
-        private F5Element[] chatStreamLines = Array.Empty<F5Element>();
+        private ChatTextLayout chatStreamLayout;
+        private float chatStreamHeaderHeight;
+        private DynamicSpriteFont chatHistoryFont;
+        private bool chatHistoryReflow;
         private F5Rect chatHistoryView, chatDraftRect, chatUsageFooter;
         // Only the outer rectangle owns the click target. The content rectangle
         // is the shared origin and viewport for drawing, hit testing and IME.
@@ -108,9 +112,10 @@ namespace JueMingR.TerrariaHost.F5
             chatDraftOffset = 0;
             chatStream = null;
             chatStreamLayout = null;
-            chatStreamLines = Array.Empty<F5Element>();
             chatEntries = null;
             chatBlocks.Clear();
+            chatEntryBlocks.Clear();
+            expandedChatProcesses.Clear();
         }
 
         private void BuildChat(float row)
@@ -329,13 +334,10 @@ namespace JueMingR.TerrariaHost.F5
             }
         }
 
-        private float ChatGlyphWidth(string value)
-        {
-            var font = FontAssets.MouseText?.Value;
-            return font == null ? MeasureOutlined(value, ChatScale).Width : font.MeasureString(value).X * ChatScale;
-        }
-
         private float GetChatLineHeight() => Math.Max(21, (FontAssets.MouseText?.Value?.LineSpacing ?? rowHeight) * ChatScale + 2);
+
+        private ChatTextLayout LayoutChatText(string text, float width, ChatTextLayout previous = null) =>
+            new ChatTextLayout(text, FontAssets.MouseText?.Value, ChatScale, width, chatLineHeight, MeasureOutlined, previous);
 
         private void PrepareChatPresentation()
         {
@@ -344,37 +346,40 @@ namespace JueMingR.TerrariaHost.F5
             PrepareChatTaskDetails();
             PrepareChatUsage();
             float historyWidth = Math.Max(1, chatHistoryView.Width - 20);
-            if (chatHistoryWidth != historyWidth || chatHistorySkin != skin)
+            var font = FontAssets.MouseText?.Value;
+            if (chatHistoryWidth != historyWidth || chatHistorySkin != skin || !ReferenceEquals(chatHistoryFont, font))
             {
-                chatBlocks.Clear(); chatEntries = null; chatStream = null; chatStreamLayout = null;
-                chatStreamLines = Array.Empty<F5Element>();
-                chatDraftLayout = null; chatHistoryWidth = historyWidth; chatHistorySkin = skin;
+                chatHistoryReflow = true;
+                chatHistoryWidth = historyWidth; chatHistorySkin = skin; chatHistoryFont = font;
             }
             var entries = chatView?.Entries;
-            if (!ReferenceEquals(chatEntries, entries)) UpdateChatHistory(entries);
+            float streamInset = chatOffset - ChatStreamTop - chatStreamHeaderHeight;
+            var streamAnchor = !followChat && streamInset >= 0 && chatStreamLayout != null
+                ? chatStreamLayout.Lines[chatStreamLayout.FirstAt(streamInset)] : null;
+            bool reflow = chatHistoryReflow;
+            if (reflow || !ReferenceEquals(chatEntries, entries)) UpdateChatHistory(entries);
             string stream = chatView?.DraftReply ?? "";
-            if (stream != chatStream)
+            if (reflow || stream != chatStream)
             {
                 // The completed cards keep their layout. A stream normally only
                 // lengthens its last lines, so keep the previous metrics prefix.
-                string display = FormatChatReply(stream);
-                string previous = chatStreamLayout?.Text;
-                int prefix = previous != null && display.StartsWith(previous, StringComparison.Ordinal) ? previous.Length : 0;
-                chatStreamLayout = display.Length == 0 ? null : new NotesTextLayout(display, historyWidth, ChatGlyphWidth,
-                    Array.AsReadOnly(TextElements.Boundaries(display)), chatStreamLayout, prefix);
+                chatStreamLayout = stream.Length == 0 ? null : LayoutChatText(FormatChatReply(stream), historyWidth, reflow ? null : chatStreamLayout);
                 chatStream = stream;
-                if (chatStreamLayout != null) while (!chatStreamLayout.Complete) chatStreamLayout.Continue(8192);
-                chatStreamLines = ChatLines(chatStreamLayout, chatLineHeight, chatStreamLines);
+                if (streamAnchor != null && chatStreamLayout != null)
+                {
+                    var line = chatStreamLayout.LineForOffset(streamAnchor.Start).Label.Rect;
+                    chatOffset = ChatStreamTop + chatLineHeight + line.Y + Math.Min(streamInset - streamAnchor.Label.Rect.Y, line.Height - 1);
+                }
+                chatStreamHeaderHeight = chatLineHeight;
             }
-            float below = chatBlocks.Count == 0 ? 0 : chatBlocks[chatBlocks.Count - 1].Bottom;
-            if (chatStreamLines.Length > 0) below += (chatStreamLines.Length + 1) * chatLineHeight + 11;
+            float below = chatBlocks.Count == 0 ? 5 : chatBlocks[chatBlocks.Count - 1].Bottom;
+            if (chatStreamLayout != null) below += chatStreamLayout.Height + chatLineHeight + 11;
             chatMaximum = Math.Max(0, below + 5 - chatHistoryView.Height);
             chatOffset = followChat ? chatMaximum : Math.Min(chatMaximum, chatOffset);
 
             TextEditBuffer draft = currentChatDraft.Text;
             var draftContent = ChatDraftContent;
             float draftWidth = draftContent.Width;
-            var font = FontAssets.MouseText?.Value;
             if (font != chatDraftFont || chatDraftWidth != draftWidth || chatDraftLineHeight != chatLineHeight || chatDraftUiScale != matrix.M11)
             { chatDraftLayout = null; chatCompositionLabel = null; chatPlaceholder = null; }
             if (chatPlaceholder == null)
@@ -409,43 +414,130 @@ namespace JueMingR.TerrariaHost.F5
 
         private void UpdateChatHistory(IReadOnlyList<LlmHistoryEntry> entries)
         {
-            if (entries == null) { chatBlocks.Clear(); chatEntries = null; return; }
+            bool reflow = chatHistoryReflow;
+            chatHistoryReflow = false;
+            if (entries == null)
+            {
+                chatEntries = null;
+                chatBlocks.Clear();
+                chatEntryBlocks.Clear();
+                expandedChatProcesses.Clear();
+                return;
+            }
             int anchorIndex = followChat ? chatBlocks.Count : FirstChatBlockAt(chatOffset);
             ChatBlock anchor = anchorIndex < chatBlocks.Count ? chatBlocks[anchorIndex] : null;
-            Guid anchorId = anchor?.Entry.Id ?? Guid.Empty;
-            float anchorInset = anchor == null ? 0 : chatOffset - anchor.Top;
-            var previous = new Dictionary<Guid, ChatBlock>(chatBlocks.Count);
-            foreach (ChatBlock block in chatBlocks) previous[block.Entry.Id] = block;
-            chatBlocks.Clear();
-            float top = 5;
-            bool restoredAnchor = false;
+            float inset = anchor == null ? 0 : chatOffset - anchor.Top;
+            float bodyInset = inset - (anchor?.HeaderHeight ?? 0);
+            var anchorLine = anchor?.Lines != null && bodyInset >= 0 ? anchor.Lines.Lines[anchor.Lines.FirstAt(bodyInset)] : null;
+            Guid? previousTail = chatEntries?.Count > 0 ? chatEntries[chatEntries.Count - 1].Id : (Guid?)null;
+            bool streamAnchor = !followChat && anchor == null && chatStreamLayout != null;
+            float streamTop = ChatStreamTop;
+            float streamInset = chatOffset - streamTop;
+            ChatBlock fallback = null, restored = null, completedStream = null;
+            var previous = chatEntryBlocks;
+            chatEntryBlocks = new Dictionary<Guid, ChatBlock>(entries.Count);
+            var processes = new Dictionary<Guid, List<LlmHistoryEntry>>();
             foreach (var entry in entries)
             {
-                previous.TryGetValue(entry.Id, out ChatBlock block);
-                // An oldest-row trim or an activity update changes offsets,
-                // but only changed public text needs fresh glyph work.
-                F5Element[] lines = block?.Lines;
-                if (block == null || block.Entry.Text != entry.Text || block.Entry.Kind != entry.Kind)
+                if (entry.Presentation != LlmHistoryPresentation.Process || !entry.ProcessId.HasValue) continue;
+                Guid id = entry.ProcessId.Value;
+                if (!processes.TryGetValue(id, out var process)) processes.Add(id, process = new List<LlmHistoryEntry>());
+                process.Add(entry);
+            }
+            expandedChatProcesses.RemoveWhere(id => !processes.ContainsKey(id));
+            chatBlocks.Clear();
+            float top = 5;
+            bool afterTail = !previousTail.HasValue;
+            foreach (var entry in entries)
+            {
+                if (entry.Presentation == LlmHistoryPresentation.Process && entry.ProcessId.HasValue)
                 {
-                    string display = entry.Text ?? "";
-                    if (entry.Kind == "assistant") display = FormatChatReply(display);
-                    var layout = new NotesTextLayout(display, chatHistoryWidth, ChatGlyphWidth);
-                    lines = ChatLines(layout, chatLineHeight, lines);
+                    Guid id = entry.ProcessId.Value;
+                    List<LlmHistoryEntry> process = processes[id];
+                    if (entry.Id != process[0].Id) continue;
+                    bool expanded = expandedChatProcesses.Contains(id);
+                    string label = expanded ? "▾ 处理过程" : "▸ 处理过程";
+                    F5Size size = MeasureCached(label, ChatStatusScale);
+                    var rect = new F5Rect(0, 0, Math.Min(chatHistoryWidth, size.Width + 18), chatLineHeight + 2);
+                    var element = new F5Element(F5ElementKind.Button, rect, label, size, ChatStatusScale, F5Command.None);
+                    var group = new ChatBlock
+                    {
+                        ProcessId = id,
+                        Toggle = new Control { Key = "chat-process:" + id, Enabled = true, Element = element, Execute = () => ToggleChatProcess(id) }
+                    };
+                    Add(group, chatLineHeight + 8);
+                    if (anchor?.Entry?.ProcessId == id) fallback = group;
+                    foreach (var step in process) AddEntry(step, expanded);
                 }
-                block = block ?? new ChatBlock();
-                block.Entry = entry;
-                block.Lines = lines;
-                block.Top = top;
-                top = block.Bottom = top + (lines.Length + 1) * chatLineHeight + 11;
-                chatBlocks.Add(block);
-                if (anchor != null && entry.Id == anchorId)
+                else AddEntry(entry, true);
+            }
+            if (anchor != null)
+            {
+                if (restored == null) chatOffset = fallback?.Top ?? 0;
+                else if (anchorLine == null) chatOffset = restored.Top + Math.Min(inset, restored.Bottom - restored.Top - 1);
+                else
                 {
-                    chatOffset = block.Top + Math.Min(anchorInset, block.Bottom - block.Top - 1);
-                    restoredAnchor = true;
+                    var line = restored.Lines.LineForOffset(anchorLine.Start).Label.Rect;
+                    chatOffset = restored.Top + chatLineHeight + line.Y + Math.Min(bodyInset - anchorLine.Label.Rect.Y, line.Height - 1);
                 }
             }
-            if (anchor != null && !restoredAnchor) chatOffset = 0;
+            else if (streamAnchor && completedStream != null)
+            {
+                float formerBody = streamInset - chatStreamHeaderHeight;
+                if (formerBody < 0) chatOffset = completedStream.Top + streamInset;
+                else
+                {
+                    var oldLine = chatStreamLayout.Lines[chatStreamLayout.FirstAt(formerBody)];
+                    var line = completedStream.Lines.LineForOffset(oldLine.Start).Label.Rect;
+                    chatOffset = completedStream.Top + completedStream.HeaderHeight + line.Y + Math.Min(formerBody - oldLine.Label.Rect.Y, line.Height - 1);
+                }
+            }
             chatEntries = entries;
+
+            void Add(ChatBlock block, float height)
+            {
+                block.Top = top;
+                top = block.Bottom = top + height;
+                chatBlocks.Add(block);
+                if (anchor != null && anchor.Entry?.Id == block.Entry?.Id && anchor.ProcessId == block.ProcessId) restored = block;
+            }
+
+            void AddEntry(LlmHistoryEntry entry, bool visible)
+            {
+                previous.TryGetValue(entry.Id, out ChatBlock old);
+                var lines = !reflow && old != null && old.Entry.Text == entry.Text && old.Entry.Kind == entry.Kind ? old.Lines : null;
+                var block = new ChatBlock { Entry = entry, Lines = lines, HeaderHeight = chatLineHeight };
+                chatEntryBlocks[entry.Id] = block;
+                if (visible)
+                {
+                    string text = entry.Text ?? "";
+                    if (block.Lines == null) block.Lines = LayoutChatText(entry.Kind == "assistant" ? FormatChatReply(text) : text, chatHistoryWidth);
+                    Add(block, block.Lines.Height + chatLineHeight + 11);
+                    if (afterTail && completedStream == null && entry.Kind == "assistant") completedStream = block;
+                }
+                if (entry.Id == previousTail) afterTail = true;
+            }
+        }
+
+        private float ChatStreamTop => chatBlocks.Count == 0 ? 5 : chatBlocks[chatBlocks.Count - 1].Bottom;
+
+        private void ToggleChatProcess(Guid id)
+        {
+            if (!expandedChatProcesses.Add(id)) expandedChatProcesses.Remove(id);
+            followChat = false;
+            contentInvalidated = true;
+            UpdateChatHistory(chatEntries);
+        }
+
+        private F5Rect ChatProcessRect(ChatBlock block) => block.Toggle.Element.Rect.Offset(chatHistoryView.X + 10, chatHistoryView.Y + block.Top - chatOffset);
+
+        private Control HitChatProcess(Vector2 point)
+        {
+            if (chatTaskDetails || !chatHistoryView.Contains(point.X, point.Y)) return null;
+            int index = FirstChatBlockAt(chatOffset + point.Y - chatHistoryView.Y);
+            if (index >= chatBlocks.Count) return null;
+            ChatBlock block = chatBlocks[index];
+            return block.Toggle != null && ChatProcessRect(block).Contains(point.X, point.Y) ? block.Toggle : null;
         }
 
         // Display simple prose formatting. Raw history and clipboard text retain
@@ -497,28 +589,6 @@ namespace JueMingR.TerrariaHost.F5
             return result.ToString();
         }
 
-        private F5Element[] ChatLines(NotesTextLayout layout, float lineHeight, F5Element[] previous = null)
-        {
-            if (layout == null) return Array.Empty<F5Element>();
-            var lines = new F5Element[layout.Lines.Count];
-            for (int i = 0; i < lines.Length; i++)
-            {
-                var line = layout.Lines[i];
-                F5Element prior = previous != null && i < previous.Length ? previous[i] : null;
-                if (prior != null && prior.Rect.Height == lineHeight && prior.Text.Length == line.End - line.Start &&
-                    String.CompareOrdinal(prior.Text, 0, layout.Text, line.Start, prior.Text.Length) == 0)
-                {
-                    lines[i] = prior;
-                    continue;
-                }
-                string value = layout.Text.Substring(line.Start, line.End - line.Start);
-                var size = MeasureOutlined(value, ChatScale);
-                lines[i] = new F5Element(F5ElementKind.Text, new F5Rect(0, i * lineHeight, size.Width, lineHeight),
-                    value, size, ChatScale, F5Command.None);
-            }
-            return lines;
-        }
-
         private void DrawChat()
         {
             if (currentChatDraft == null || chatDraftRect.Width <= 16) return;
@@ -539,6 +609,14 @@ namespace JueMingR.TerrariaHost.F5
             for (int i = FirstChatBlockAt(chatOffset); i < chatBlocks.Count && chatBlocks[i].Top < end; i++)
             {
                 var block = chatBlocks[i];
+                if (block.Toggle != null)
+                {
+                    F5Rect rect = ChatProcessRect(block);
+                    bool hover = chatHistoryView.Contains(pointer.X, pointer.Y) && rect.Contains(pointer.X, pointer.Y);
+                    renderer.Button(Move(block.Toggle.Element, rect.X, rect.Y), expandedChatProcesses.Contains(block.ProcessId.Value), true, false,
+                        hover, hover && armedKey == block.Toggle.Key);
+                    continue;
+                }
                 bool action = block.Entry.Kind == "action" || block.Entry.Kind == "status";
                 Color tint = action ? new Color(70, 66, 48, 210) : new Color(41, 55, 80, 205);
                 if (block.Entry.Kind == "user") tint = new Color(52, 72, 111, 225);
@@ -546,9 +624,9 @@ namespace JueMingR.TerrariaHost.F5
                 DrawChatBlock(block.Top, block.Bottom, ChatEntryName(block.Entry.Kind) + " · " + block.Entry.Time.ToLocalTime().ToString("HH:mm"), block.Lines,
                     tint);
             }
-            if (chatStreamLines.Length == 0) return;
-            float top = chatBlocks.Count == 0 ? 5 : chatBlocks[chatBlocks.Count - 1].Bottom;
-            if (top < end) DrawChatBlock(top, top + (chatStreamLines.Length + 1) * chatLineHeight + 11, "队友正在回复…", chatStreamLines, new Color(51, 74, 93, 220));
+            if (chatStreamLayout == null) return;
+            float top = ChatStreamTop;
+            if (top < end) DrawChatBlock(top, top + chatStreamLayout.Height + chatLineHeight + 11, "队友正在回复…", chatStreamLayout, new Color(51, 74, 93, 220));
         }
 
         private int FirstChatBlockAt(float offset)
@@ -563,17 +641,22 @@ namespace JueMingR.TerrariaHost.F5
             return low;
         }
 
-        private void DrawChatBlock(float top, float bottom, string header, F5Element[] lines, Color tint)
+        private void DrawChatBlock(float top, float bottom, string header, ChatTextLayout text, Color tint)
         {
             float y = chatHistoryView.Y + top - chatOffset;
             float x = chatHistoryView.X + 10;
             Fill(new F5Rect(x - 5, y, chatHistoryView.Width - 10, bottom - top - 5), tint);
             if (y + chatLineHeight >= chatHistoryView.Y)
                 renderer.Text(header, new F5Rect(x, y, chatHistoryView.Width - 20, chatLineHeight), Color.LightSteelBlue, ChatStatusScale);
-            y += chatLineHeight;
-            int start = Math.Max(0, (int)((chatHistoryView.Y - y) / chatLineHeight));
-            for (int i = start; i < lines.Length && y + i * chatLineHeight < chatHistoryView.Bottom; i++)
-                renderer.Label(Move(lines[i], x, y));
+            DrawChatText(text, x, y + chatLineHeight);
+        }
+
+        private void DrawChatText(ChatTextLayout text, float x, float y)
+        {
+            if (text == null) return;
+            var lines = text.Lines;
+            for (int i = text.FirstAt(chatHistoryView.Y - y); i < lines.Count && y + lines[i].Label.Rect.Y < chatHistoryView.Bottom; i++)
+                renderer.Label(lines[i].Label, x, y);
         }
 
         private void DrawChatDraft()
@@ -582,7 +665,7 @@ namespace JueMingR.TerrariaHost.F5
             var draft = currentChatDraft.Text;
             var content = ChatDraftContent;
             float x = content.X, y = content.Y - chatDraftOffset;
-            bool editingChat = aiInput.Chat;
+            bool editingChat = aiInput.Chat && CanDrawAiEdit(draft);
             if (!editingChat && draft.Text.Length == 0)
             {
                 renderer.Label(chatPlaceholder, x, content.Y, Color.LightSteelBlue);
@@ -615,16 +698,7 @@ namespace JueMingR.TerrariaHost.F5
                 // Its end is the visible caret while the candidate is edited.
                 caretX = left + chatCompositionPen;
             }
-            // The native scissor rounds inward at fractional scale. Keep the
-            // visible caret and its IME anchor within that same pixel boundary.
-            float topPixel = (float)Math.Ceiling(content.Y * matrix.M22 + matrix.M42);
-            float leftPixel = (float)Math.Ceiling(content.X * matrix.M11 + matrix.M41);
-            float rightPixel = (float)Math.Floor(content.Right * matrix.M11 + matrix.M41);
-            var caret = new F5Rect(Math.Max((leftPixel - matrix.M41) / matrix.M11,
-                    Math.Min(caretX, (rightPixel - matrix.M41) / matrix.M11 - 1)),
-                Math.Max(caretY, (topPixel - matrix.M42) / matrix.M22), 1, chatLineHeight - 2);
-            Fill(caret, Color.White);
-            PublishAiImeAnchor(draft, content, caret);
+            renderer.ImeCaret(content, new F5Rect(caretX, caretY, 1, chatLineHeight - 2), pinHorizontal: true);
             if (!String.IsNullOrEmpty(aiInput.Error)) renderer.Text(aiInput.Error,
                 new F5Rect(x, content.Bottom - chatLineHeight, content.Width, chatLineHeight), Color.Gold, ChatScale);
         }

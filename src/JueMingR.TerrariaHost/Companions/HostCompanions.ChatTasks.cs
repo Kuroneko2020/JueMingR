@@ -284,7 +284,7 @@ namespace JueMingR.TerrariaHost.Companions
                 stageCount = MatchGoalStages(goal, steps);
                 if (stageCount == 0)
                 { RejectChatTool(command, "计划必须从第一个未完成的要求开始，并保留已登记的操作、对象与顺序。"); return; }
-                if (!AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true))
+                if (!AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true))
                 { RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied); return; }
             }
             else if (goal != null)
@@ -326,7 +326,10 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             goal.Requirements = steps.ToArray();
-            var result = SubmitGoalTask(identity, title.Trim(), steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole, exactItem);
+            var result = SubmitGoalTask(identity, title.Trim(), steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole, exactItem,
+                chatProcess: run.ProcessId, chatHistoryEpoch: run.HistoryEpoch,
+                requireWorldSpawn: run.Authority.SpawnDestination == "world",
+                preferObservedShore: goal.Action == "fish" && !goal.Nearest && goal.RelativeTo == "companion");
             if (result.TaskId != Guid.Empty)
             {
                 if (cost != null) run.Authority.Commit(cost);
@@ -339,10 +342,11 @@ namespace JueMingR.TerrariaHost.Companions
                 chat.PendingGoal = null;
                 chat.ControlEpoch++;
                 run.SubmittedPlans.Add(key, result.TaskId);
+                MarkChatEffectAccepted(run);
             }
             else if (run.OnsiteRequested) run.OnsiteRejection = FormatTaskPublic(result);
             string receipt = FormatTask(result);
-            CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result.TaskId == Guid.Empty, privateFact: receipt);
+            CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result.TaskId == Guid.Empty, show: false, privateFact: receipt);
         }
 
         private bool ReportLegacySiteFishingAdmission(ChatCommand command, IReadOnlyList<CompanionTaskStep> proposed)
@@ -386,13 +390,13 @@ namespace JueMingR.TerrariaHost.Companions
         private const string SiteStandbyRegistrationRequired = "请先登记实际要去等候的现场地点，再提交保留该地点和等候安排的步骤。";
 
         private bool AuthorizeChatPlan(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,out ChatAuthority.Cost cost,out FishingAnchor anchor,
-            bool declared = false)
+            bool declared = false, bool staged = false, bool remainingEffect = false)
         {
-            anchor=run.Anchor;
+            anchor=run.ResumeGoal?.Anchor ?? run.Anchor;
             if (run.Authority.RefersSurveyedOre && run.Authority.WorldSite == null && run.SurveyTaskAtSend == Guid.Empty &&
                 steps.Any(step => step.Operation == "mine_area"))
             { cost = new ChatAuthority.Cost { Denial = SurveyOreUnavailable }; return false; }
-            if (!run.Authority.Plan(steps,out cost,declared) || !AuthorizeChatWorldSite(run,steps,cost,ref anchor)) return false;
+            if (!run.Authority.Plan(steps,out cost,declared,staged,remainingEffect) || !AuthorizeChatWorldSite(run,steps,cost,ref anchor)) return false;
             foreach (var step in steps.Where(step=>step.Operation=="shimmer_item"))
             {
                 if (step.Each.Count!=0) return false;
@@ -557,6 +561,45 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (chats.TryGetValue((ownerId, profileId), out var chat))
                 AddChatEntry(chat, "action", PlayerChatFact(fact), recover: true);
+        }
+
+        private void PublishTaskChatState(TaskJob job, string lateReceipt = null, Guid? attempt = null)
+        {
+            if (!chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) ||
+                chat.HistoryEpoch != job.ChatHistoryEpoch) return;
+            if (lateReceipt != null)
+            {
+                AddChatEntry(chat, "action", PlayerChatFact(lateReceipt), attempt, recover: true,
+                    presentation: LlmHistoryPresentation.Result, processId: job.ChatProcess);
+                return;
+            }
+            PublishGoalChatState(chat, chat.Goal, CurrentGoalTask(chat, job.View));
+        }
+
+        private void PublishTaskChatProgress(TaskJob job, string detail)
+        {
+            if (!job.ChatProcess.HasValue)
+            {
+                PublishChatTaskFact(job.Identity.OwnerId, job.Identity.ProfileId, job.Title + " · " + detail);
+                return;
+            }
+            if (chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) &&
+                chat.HistoryEpoch == job.ChatHistoryEpoch)
+                AddChatEntry(chat, "action", PlayerChatFact(job.Title + " · " + detail), recover: true,
+                    presentation: LlmHistoryPresentation.Process, processId: job.ChatProcess);
+        }
+
+        private void PublishGoalChatState(ChatSession chat, ChatGoal goal, CompanionTaskSnapshot view)
+        {
+            if (view == null || !taskLedger.TryGetValue(view.TaskId, out var job) ||
+                !job.ChatProcess.HasValue || chat.HistoryEpoch != job.ChatHistoryEpoch) return;
+            bool sameGoal = goal?.TaskId == job.Id;
+            var state = (view.Revision, sameGoal ? goal.Version : 0, sameGoal ? goal.NextStage : 0, view.State, view.Detail);
+            if (job.PublishedChatState is var prior && prior.HasValue && prior.Value == state) return;
+            job.PublishedChatState = state;
+            AddChatEntry(chat, "action", FormatTaskPublic(view), recover: true,
+                presentation: view.State == "accepted" ? LlmHistoryPresentation.Process : LlmHistoryPresentation.Result,
+                processId: job.ChatProcess);
         }
     }
 }

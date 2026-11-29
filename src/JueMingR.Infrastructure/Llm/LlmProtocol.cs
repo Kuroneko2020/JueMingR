@@ -15,8 +15,8 @@ namespace JueMingR.Infrastructure.Llm
             switch (protocol)
             {
                 case "openai_chat": return new ChatCompletionsProtocol(explainDsml);
-                case "openai_responses": return new ResponsesProtocol();
-                case "anthropic_messages": return new AnthropicMessagesProtocol();
+                case "openai_responses": return new ResponsesProtocol(explainDsml);
+                case "anthropic_messages": return new AnthropicMessagesProtocol(explainDsml);
                 default: throw new LlmException(LlmFailure.Configuration, "未选择受支持的协议。");
             }
         }
@@ -27,6 +27,21 @@ namespace JueMingR.Infrastructure.Llm
         public LlmUsageSample ObservedUsage { get; protected set; }
         public virtual bool SuppressedToolMarkup => false;
         public abstract void ReadResponseUsage(object response);
+
+        protected static string FilterTextBlocks(IReadOnlyList<(Dictionary<string, object> Row, string Field)> blocks,
+            bool explainDsml, out bool suppressed)
+        {
+            var filter = new LlmDsmlText(explainDsml);
+            var text = blocks.Select(block => filter.Next(Text(block.Row, block.Field))).ToArray();
+            string tail = filter.Flush();
+            if (text.Length != 0) text[text.Length - 1] += tail;
+            suppressed = filter.Suppressed;
+            // Change only public text/refusal fields. Reasoning, private
+            // signatures and structured calls keep their original shape.
+            if (suppressed)
+                for (int i = 0; i < text.Length; i++) blocks[i].Row[blocks[i].Field] = text[i];
+            return String.Concat(text);
+        }
 
         protected void ObserveUsage(LlmUsageSample sample)
         {

@@ -58,7 +58,7 @@ namespace JueMingR.Infrastructure.Llm
             while (true)
             {
                 string line = await ReadLineAsync().ConfigureAwait(false);
-                if (line == null) throw LlmJson.Incomplete();
+                if (line == null) throw new LlmException(LlmFailure.Incomplete, "模型回复流在结束信号前中断，游戏没有执行这批调用。");
                 if (line.Length == 0)
                 {
                     if (data.Length != 0 && protocol.Accept(eventName, data.ToString(), delta, out LlmTurn turn))

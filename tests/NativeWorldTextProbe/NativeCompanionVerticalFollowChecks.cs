@@ -53,6 +53,13 @@ namespace NativeWorldTextProbe
                 var practicalFollow = new Action<object, object, Player>[]
                     { AdjacentPlatforms, ControlledDrop, TolerableFalls, TrailFollow, DelayedTrailFollow };
                 var longerFollow = new Action<object, object, Player>[] { (h, p, owner) => LongAutonomousDetour(context, h, p, owner), RouteGraphContracts };
+                var systemRepair = new Action<object, object, Player>[]
+                {
+                    (h, p, owner) => MountedPlatformLanding(context, h, p, owner),
+                    (h, p, owner) => FollowWaterToWingFlight(context, h, p, owner),
+                    (h, p, owner) => FollowCentralOutlet(context, h, p, owner),
+                    EmptyCapacityWait
+                };
                 var contact = new Action<object, object, Player>[] { NativeContactAndDescent, RunUpJumpAndHighExit };
                 var edgeTrials = new Action<object, object, Player>[]
                 {
@@ -147,6 +154,7 @@ namespace NativeWorldTextProbe
                     System.Linq.Enumerable.Concat(edgeTrials, System.Linq.Enumerable.Concat(shaped,
                         System.Linq.Enumerable.Concat(dashSources, warpReturn))));
                 var scenarios = comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :
+                    comparisonFocus == "system-repair" ? systemRepair :
                     comparisonFocus == "wormhole-follow" ? practicalFollow :
                     comparisonFocus == "detour-descent" ? longerFollow : comparisonFocus == "contact-descent" ? contact :
                     comparisonFocus == "hoik-baseline" ? hoik : comparisonFocus == "movement-structure" ? structure :

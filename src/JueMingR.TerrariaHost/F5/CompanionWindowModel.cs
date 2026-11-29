@@ -49,14 +49,14 @@ namespace JueMingR.TerrariaHost.F5
         private int modelTextSkin = -1;
         private F5Rect modelScrollView, modelFooterView;
         private readonly List<ModelFieldView> modelFields = new List<ModelFieldView>();
-        private readonly Dictionary<string, F5Element[]> modelParagraphs = new Dictionary<string, F5Element[]>();
+        private readonly Dictionary<string, ChatTextLayout> modelParagraphs = new Dictionary<string, ChatTextLayout>();
         private readonly List<F5Element> modelRevealLabels = new List<F5Element>();
         private SingleLineEditView modelEditView = new SingleLineEditView();
         private TextEditBuffer modelPresentedEditor;
         private long modelEditRevision, modelCaretRevision;
         private float modelEditWidth;
         private string modelComposition;
-        private F5Element[] modelRevealLines;
+        private ChatTextLayout modelRevealLines;
         private float modelRevealWidth;
 
         private void ObserveModel()

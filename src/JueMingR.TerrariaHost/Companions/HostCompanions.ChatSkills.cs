@@ -10,7 +10,7 @@ namespace JueMingR.TerrariaHost.Companions
     internal sealed partial class HostCompanions
     {
         private const string GameSkillTerrariaVersion = "1.4.6.1";
-        private const string GameSkillRevision = "1";
+        private const string GameSkillRevision = "2";
         private const int MaxGameSkillSectionLength = 620;
 
         private sealed class GameSkill
@@ -86,7 +86,8 @@ namespace JueMingR.TerrariaHost.Companions
             var rows = GameSkills.Where(skill => query.Length == 0 || skill.Matches(query))
                 .Select(skill => skill.Key + " · " + skill.Title + " · " + skill.Summary).ToArray();
             return rows.Length == 0 ? "没有匹配的内置指南。可留空查询已有主题。" :
-                SkillVersion + "\n" + String.Join("\n", rows) + "\n用 read_game_skill 指定 key 取正文。";
+                SkillVersion + "\n" + String.Join("\n", rows) +
+                "\n使用 find_game，kind=tool、operation=read_game_skill，在 arguments 中填写 key。";
         }
 
         private static string ReadGameSkill(string key, int section)
@@ -96,7 +97,8 @@ namespace JueMingR.TerrariaHost.Companions
             var pages = skill.Sections.Value;
             if (section < 1 || section > pages.Length) return null;
             return skill.Title + " · " + SkillVersion + " · " + section + "/" + pages.Length + "\n" + pages[section - 1] +
-                (section == pages.Length ? "" : "\n下一节：read_game_skill key=" + skill.Key + " section=" + (section + 1));
+                (section == pages.Length ? "" : "\n下一节用 find_game {\"kind\":\"tool\",\"operation\":\"read_game_skill\",\"arguments\":{\"key\":\"" +
+                    skill.Key + "\",\"section\":" + (section + 1) + "}}");
         }
 
         private static string SkillVersion => "Terraria " + GameSkillTerrariaVersion + " · 指南第 " + GameSkillRevision + " 版";

@@ -1,3 +1,4 @@
+using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ReLogic.Graphics;
@@ -35,6 +36,35 @@ namespace JueMingR.TerrariaHost.F5
             // The native candidate panel applies its 32-unit offset in UI coordinates.
             anchor = new Vector2(logical.X, logical.Y + 32);
             return !float.IsNaN(anchor.X) && !float.IsNaN(anchor.Y) && !float.IsInfinity(anchor.X) && !float.IsInfinity(anchor.Y);
+        }
+        internal static bool ProjectImeCaret(F5Rect field, F5Rect caret, Rectangle scissor, Matrix drawn, Matrix native,
+            bool pinHorizontal, out F5Rect visible, out Vector2 anchor)
+        {
+            visible = default(F5Rect);
+            anchor = default(Vector2);
+            if (!(caret.Width > 0 && caret.Height > 0 && drawn.M11 > 0 && drawn.M22 > 0 && native.M11 > 0 && native.M22 > 0)) return false;
+            var clip = ContentClip(field, drawn, scissor);
+            if (clip.Width <= 0 || clip.Height <= 0) return false;
+            var start = Vector2.Transform(new Vector2(caret.X, caret.Y), drawn);
+            var end = Vector2.Transform(new Vector2(caret.Right, caret.Bottom), drawn);
+            int x = (int)Math.Floor(start.X), top = (int)Math.Floor(start.Y);
+            int width = Math.Max(1, (int)Math.Ceiling(end.X - start.X));
+            if (pinHorizontal)
+            {
+                // An end-of-line caret may reach its own field edge. Pin to the
+                // field, never to the edge of a parent which obscures the caret.
+                int left = (int)Math.Ceiling(field.X * drawn.M11 + drawn.M41);
+                int right = (int)Math.Floor(field.Right * drawn.M11 + drawn.M41);
+                x = Math.Max(left, Math.Min(x, right - width));
+            }
+            var pixels = Rectangle.Intersect(clip, new Rectangle(x, top, width, (int)Math.Ceiling(end.Y) - top));
+            if (pixels.Width <= 0 || pixels.Height <= 0) return false;
+            visible = new F5Rect((pixels.Left - drawn.M41) / drawn.M11, (pixels.Top - drawn.M42) / drawn.M22,
+                pixels.Width / drawn.M11, pixels.Height / drawn.M22);
+            // Native candidate placement consumes current UI units, even if the
+            // prepared draw pass still uses the previous scale after a resize.
+            anchor = new Vector2((pixels.Left - native.M41) / native.M11, (pixels.Bottom - native.M42) / native.M22 + 32);
+            return true;
         }
         internal static void Panel(SpriteBatch batch, Texture2D pixel, Texture2D skin, F5Rect rect)
         { UiSurface.Panel(batch, pixel, rect, skin, new Color(232, 232, 232)); }

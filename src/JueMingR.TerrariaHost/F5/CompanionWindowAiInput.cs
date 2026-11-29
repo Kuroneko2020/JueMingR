@@ -39,12 +39,15 @@ namespace JueMingR.TerrariaHost.F5
             string[] names = { "背包", "配置", "聊天", "模型" };
             string[] keys = { "inventory", "configuration", "chat", "model" };
             int count = showCompanionAiPages ? names.Length : ChatPage;
-            float left = panel.Right - (42 + count * 66);
-            for (int value = 0; value < count; value++)
+            float right = panel.Right - 48;
+            for (int value = count - 1; value >= 0; value--)
             {
                 int target = value;
-                Button(keys[value], names[value], new F5Rect(left + value * 66, panel.Y + 4, 60, row),
+                float width = ConfigurationWidth(names[value]);
+                right -= width;
+                Button(keys[value], names[value], new F5Rect(right, panel.Y + 4, width, row),
                     () => SelectPage(target), true, page == target);
+                right -= 6;
             }
         }
 
@@ -141,15 +144,7 @@ namespace JueMingR.TerrariaHost.F5
             else DrawModel();
         }
 
-        private void PublishAiImeAnchor(TextEditBuffer editor, F5Rect field, F5Rect caret)
-        {
-            var currentUi = Main.UIScaleMatrix;
-            if (preparedGeneration != generation || matrix != currentUi || !aiInput.CanPresentEditor(editor) || Main.instance == null) return;
-            // This runs inside the editor's actual render pass (including the
-            // dropdown search). The active scissor includes the caller's clip.
-            var clip = F5HintLayout.Intersect(field, F5ControlRenderer.LogicalClip(Main.spriteBatch.GraphicsDevice.ScissorRectangle, matrix));
-            if (F5ControlRenderer.TryImeAnchor(caret, clip, matrix, currentUi, out var anchor)) Main.instance.SetIMEPanelAnchor(anchor, 0);
-        }
+        private bool CanDrawAiEdit(TextEditBuffer editor) => preparedGeneration == generation && aiInput.CanPresentEditor(editor);
 
         private sealed class CompanionAiInput : ITextEditSession, INotesClipboard
         {

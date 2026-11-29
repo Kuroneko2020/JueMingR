@@ -140,8 +140,8 @@ namespace JueMingR.TerrariaHost.Companions
                 // prove the current owner is airborne.
                 if (hasPose && body.gravDir == pose.Gravity)
                 {
-                    if ((pose.Mode & CompanionOwnerTrail.Contact.Supported) != 0) goal = pose.Feet;
-                    else followInAir = pose.SupportKnown && !mediumObserved;
+                    goal = CompanionOwnerTrail.FollowFeet(body, pose);
+                    followInAir = CompanionOwnerTrail.FollowInAir(body, pose);
                 }
             }
             Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);

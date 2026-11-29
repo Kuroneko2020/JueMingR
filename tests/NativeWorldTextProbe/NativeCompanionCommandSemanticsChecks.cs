@@ -317,6 +317,74 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS original Cobalt Drill channels through normal task and actually breaks the witnessed tile.");
 
                 Put(body,58); Put(human,58);
+                string slush = Lang.GetItemNameValue(ItemID.SlushBlock);
+                NativeToolsChecks.Tile(58,55,TileID.Slush);
+                NativeToolsChecks.Tile(58,56,TileID.Slush);
+                NativeToolsChecks.Tile(59,55,TileID.Slush);
+                NativeToolsChecks.Tile(61,55,TileID.Slush);
+                var clearFootprint = Node("mine_area", ("destination","companion"), ("mode","break"), ("extent","all"),
+                    ("tile_type",(int)TileID.Slush), ("material_evidence",slush), ("scope_evidence","站立点下面"),
+                    ("effect_evidence","清干净"));
+                Guid beforeSlush = View().TaskId;
+                Plan("怎么把站立点下面的" + slush + "清干净？", null, clearFootprint);
+                Require(toolReply?.IsError == true && View().TaskId == beforeSlush && Main.tile[58,55].active(),
+                    "a question containing the same typed material and location does not authorize terrain edits");
+                Plan("请将站立点下面的" + slush + "清干净。", () => Put(body,61), clearFootprint);
+                Require(toolReply?.IsError == false && Finish(520).State == "succeeded" &&
+                    !Main.tile[58,55].active() && !Main.tile[58,56].active() && !Main.tile[59,55].active() &&
+                    Main.tile[61,55].active() && Main.tile[61,55].type == TileID.Slush &&
+                    View().Attempts.Single().Completed == 3,
+                    "a typed whole-area effect anchors to send-time feet and counts real layered slush breaks only: " +
+                    Snapshot() + " / " + Receipts());
+                NativeToolsChecks.Tile(58,55,TileID.Stone);
+                NativeToolsChecks.Tile(58,56,TileID.Stone);
+                NativeToolsChecks.Tile(59,55,TileID.Stone);
+                NativeToolsChecks.Tile(61,55,TileID.Stone);
+
+                Put(body,58);
+                NativeToolsChecks.Tile(59,55,TileID.Slush);
+                var hold = Node("stand_by");
+                var stages = new object[]
+                {
+                    new Dictionary<string,object> { ["id"] = "稍等", ["steps"] = new object[] { hold } },
+                    new Dictionary<string,object> { ["id"] = "清理", ["steps"] = new object[] { clearFootprint } }
+                };
+                var ground = new LlmToolCall("stage-goal", "interpret_goal", "{}", new Dictionary<string,object>
+                { ["intent"] = "plan", ["subject"] = "等候和清理", ["requirements"] = stages });
+                LlmToolCall Submit(string id, IReadOnlyDictionary<string,object> step) =>
+                    new LlmToolCall(id, "start_local_task", "{}", new Dictionary<string,object> { ["steps"] = new object[] { step } });
+                IReadOnlyDictionary<string,object> ChooseMiningMethod(int? radius)
+                {
+                    var fields = ((Dictionary<string,object>)clearFootprint["arguments"]).ToDictionary(row => row.Key, row => row.Value);
+                    fields["item_type"] = (int)ItemID.CobaltDrill;
+                    if (radius.HasValue) fields["radius"] = radius.Value;
+                    return new Dictionary<string,object> { ["operation"] = "mine_area", ["arguments"] = fields };
+                }
+                LlmToolResult[] backgroundReceipts = null;
+                fixture.Remote.Reply = request =>
+                {
+                    if (request.Messages.Last().Kind != LlmMessageKind.ToolResults)
+                        return Task.FromResult(new LlmTurn("", request.PlayerText != null ? new[] { ground, Submit("hold", hold) } :
+                            new[] { Submit("would-expand", ChooseMiningMethod(9)), Submit("same-footprint-drill", ChooseMiningMethod(null)) }, "{}"));
+                    if (request.PlayerText == null) backgroundReceipts = request.Messages.Last().Results.ToArray();
+                    return Task.FromResult(new LlmTurn("已查看游戏回执。", Array.Empty<LlmToolCall>(), "{}"));
+                };
+                var stagedArgs = new object[] { profile.OwnerId, profile.Id, "先原地等一下，再把站立点下面的" + slush + "清干净。", null };
+                Require((bool)Call(host, "SendChat", stagedArgs), "admit an ordered local whole-area goal");
+                Pump(() => !(bool)Get(Chat(), "IsRunning"));
+                var firstStage = View();
+                NativeQuickItemChecks.Until(() =>
+                {
+                    tick();
+                    return backgroundReceipts != null && !View().IsActive && View().TaskId != firstStage.TaskId;
+                });
+                Require(backgroundReceipts[0].IsError && !backgroundReceipts[1].IsError && View().GoalId == firstStage.GoalId &&
+                    View().State == "succeeded" && !Main.tile[59,55].active() && View().Attempts.Single().Completed == 1,
+                    "a later stage can switch to a real native drill but cannot expand the authorized footprint: " + Snapshot());
+                NativeToolsChecks.Tile(59,55,TileID.Stone);
+                Console.WriteLine("PASS anchored full slush with native layered breaks, out-of-scope protection and same-effect staged drill substitution.");
+
+                Put(body,58); Put(human,58);
                 body.inventory[38]=new Item(ItemID.StoneBlock){stack=2};
                 int Stones()=>body.inventory.Where(item=>item?.type==ItemID.StoneBlock).Sum(item=>item.stack);
                 int priorStones=Stones();

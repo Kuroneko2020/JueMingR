@@ -444,14 +444,22 @@ namespace JueMingR.TerrariaHost.Companions
 
             internal bool ContainsRaw(string text) => !String.IsNullOrWhiteSpace(text) && raw.IndexOf(text, StringComparison.Ordinal) >= 0;
 
+            // A reference belongs to the acting clause, not to an example,
+            // attributed speech or a second clause that gave no instruction.
+            internal bool GroundEffectReference(string text) => !String.IsNullOrWhiteSpace(text) &&
+                clauses.Any(clause => !Narration.IsMatch(clause) && !Advisory.IsMatch(clause) && !IsTextClause(clause) &&
+                    clause.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    (!QuotedClause.IsMatch(clause) || IsDirectedQuotedObject(clause)));
+
             // The model proposes the action. Only the current player's own
             // words may ground it, and quoted or text transformation operands
             // never confer permission. A restriction clause is not a veto.
             internal bool GroundGoalSource(string evidence, string cue = null)
             {
                 if (IsSocial || clauses.Length == 0 || !String.IsNullOrWhiteSpace(evidence) && !ContainsRaw(evidence)) return false;
-                if (!clauses.Any(clause => !Advisory.IsMatch(clause) && !Narration.IsMatch(clause) && !IsTextClause(clause) &&
-                    !QuotedClause.IsMatch(clause) || IsDirectedQuotedObject(clause))) return false;
+                if (!clauses.Any(clause => !ReadOnly.IsMatch(Prefix.Replace(clause, "")) && !Question.IsMatch(clause) &&
+                    !Advisory.IsMatch(clause) && !Narration.IsMatch(clause) && !IsTextClause(clause) &&
+                    (!QuotedClause.IsMatch(clause) || IsDirectedQuotedObject(clause)))) return false;
                 if (String.IsNullOrWhiteSpace(cue) || cue == raw || cue == evidence) return true;
                 int position = raw.IndexOf(cue, StringComparison.Ordinal);
                 if (evidence != null)
@@ -653,6 +661,9 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     var spatial=SpatialWork.Match(clause);
                     if (spatial.Success) return spatial.Groups["site"].Value.Trim().Trim('“','”','"','「','」','『','』');
+                    var feet = Regex.Match(clause, @"(?:[你我]?)脚下");
+                    if (feet.Success && clause.IndexOf("挖", StringComparison.Ordinal) >= 0)
+                        return feet.Value;
                 }
                 // A comma may separate the travel clause from the mining verb.
                 if (Mine)
@@ -713,9 +724,13 @@ namespace JueMingR.TerrariaHost.Companions
 
             internal bool Item(int type)
             {
-                if (!ContentSamples.ItemsByType.TryGetValue(type, out var item) ||
-                    !(Use || !item.consumable && ItemTeleportKind(type) != ChatItemTeleport.None &&
-                        Move && Contains("回家", "出生点", "go home", "spawn"))) return false;
+                if (!ContentSamples.ItemsByType.TryGetValue(type, out var item)) return false;
+                if (SpawnDestination != null)
+                    return (ItemTeleportKind(type) == ChatItemTeleport.Home || SpawnDestination == "world" &&
+                        ItemTeleportKind(type) == ChatItemTeleport.WorldSpawn) &&
+                        (!item.consumable || type == ItemID.RecallPotion || Use && NamedItem(type)) &&
+                        (!Use || NamedItem(type));
+                if (!Use) return false;
                 if (EventLabel(type) != null || type == ItemID.MechdusaSummon) return false;
                 // Rare consumables and permanent upgrades need the actual
                 // item name, rather than an inferred item or substitute.
@@ -726,6 +741,11 @@ namespace JueMingR.TerrariaHost.Companions
                     type == ItemID.ManaCrystal && Contains("魔力水晶", "mana crystal") ||
                     type == ItemID.LifeFruit && Contains("生命果", "life fruit");
             }
+
+            internal string SpawnDestination => !CanInterpretLocalAction ? null :
+                GroundEffectReference("世界出生点") || GroundEffectReference("world spawn") ? "world" :
+                GroundEffectReference("出生点") || GroundEffectReference("重生点") || GroundEffectReference("回家") ||
+                GroundEffectReference("spawn point") || GroundEffectReference("go home") ? "self" : null;
 
             private static bool IsRareUse(Item item) => item.consumable && (item.rare >= (int)ItemRarityColor.LightRed4 ||
                 item.type == ItemID.LifeCrystal || item.type == ItemID.LifeFruit || item.type == ItemID.ManaCrystal);
@@ -765,7 +785,8 @@ namespace JueMingR.TerrariaHost.Companions
                 return answer;
             }
 
-            internal bool Plan(IReadOnlyList<CompanionTaskStep> steps, out Cost cost, bool declared = false)
+            internal bool Plan(IReadOnlyList<CompanionTaskStep> steps, out Cost cost, bool declared = false, bool staged = false,
+                bool remainingEffect = false)
             {
                 cost = new Cost();
                 if (LocalSearchRadius.HasValue && (steps.Any(step => step.Operation == "move_to" || step.Operation == "fish_at") ||
@@ -786,17 +807,17 @@ namespace JueMingR.TerrariaHost.Companions
                     { returned = true; continue; }
                     if (step.Each.Count == 0)
                     {
-                        if (!Step(step.Operation, step.Arguments, step.Repeat, cost, declared)) return false;
+                        if (!Step(step.Operation, step.Arguments, step.Repeat, cost, declared, remainingEffect)) return false;
                     }
                     else foreach (var binding in step.Each)
-                        if (!Step(step.Operation, MergeTaskArguments(step.Arguments, binding), 1, cost, declared)) return false;
+                        if (!Step(step.Operation, MergeTaskArguments(step.Arguments, binding), 1, cost, declared, remainingEffect)) return false;
                     mined |= step.Operation == "mine_area";
                 }
                 if (Mine && steps.Any(step=>step.Operation=="mine_area" || step.Operation=="world_use"))
                 {
-                    if (mined && needsWorkReturn && !returned) return false;
-                    if (Contains("在那里等","在那等","留在那里") && steps.Last().Operation!="stand_by") return false;
-                    if (Contains("回来跟我","回来跟着我") && (steps.Count<2 || steps.Last().Operation!="follow_owner" ||
+                    if (!staged && mined && needsWorkReturn && !returned) return false;
+                    if (!staged && Contains("在那里等","在那等","留在那里") && steps.Last().Operation!="stand_by") return false;
+                    if (!staged && Contains("回来跟我","回来跟着我") && (steps.Count<2 || steps.Last().Operation!="follow_owner" ||
                         steps[steps.Count-2].Operation!="move_to" || !steps[steps.Count-2].Arguments.TryGetValue("destination",out var back) ||
                         (back as string)!="owner")) return false;
                 }
@@ -819,12 +840,14 @@ namespace JueMingR.TerrariaHost.Companions
                 foreach (var item in cost.Items) committed.Items[item.Key] -= item.Value;
             }
 
-            private bool Step(string operation, IReadOnlyDictionary<string, object> args, int repeats, Cost cost, bool declared)
+            private bool Step(string operation, IReadOnlyDictionary<string, object> args, int repeats, Cost cost, bool declared, bool remainingEffect)
             {
                 switch (operation)
                 {
                     case "move_to":
-                        return (declared || Move || Fish || Prepare) && (NamedCoast == null || StepText(args, "destination") == NamedCoast);
+                        return (SpawnDestination == null ? declared || Move || Fish || Prepare :
+                            SpawnDestination == "world" && !Use && StepText(args, "destination") == "world_spawn") &&
+                            (NamedCoast == null || StepText(args, "destination") == NamedCoast);
                     case "follow_owner": return declared || Follow;
                     case "stand_by": return declared || Wait;
                     case "fish_at": return (declared || Fish) && repeats == 1 &&
@@ -843,9 +866,15 @@ namespace JueMingR.TerrariaHost.Companions
                         return ClearArea && repeats==1 && RadiusWithin(args,"radius",require:true) &&
                             Flag(args,"include_friendly")==IncludeFriendly && Reserve(cost,"area clear",0,1,1);
                     case "cease_fire": return Stop || Starts("停火", "cease fire", "hold fire");
-                    case "recall_to_owner": return !ForbidsWormhole && Recall && Reserve(cost, "recall", 0, repeats, 1);
+                    case "recall_to_owner": return SpawnDestination == null && !ForbidsWormhole && Recall && Reserve(cost, "recall", 0, repeats, 1);
+                    case "return_to_spawn":
+                        return SpawnDestination != null && StepText(args, "destination") == SpawnDestination &&
+                            (!args.TryGetValue("item_type", out var spawnMethod) ? !Use :
+                                spawnMethod is int requestedItem && Item(requestedItem) && NamedItem(requestedItem)) &&
+                            Reserve(cost, "spawn travel", 0, repeats, 1);
                     case "use_item":
                         return args.TryGetValue("item_type", out var item) && item is int type && Item(type) &&
+                            (SpawnDestination == null || Reserve(cost, "spawn travel", 0, repeats, 1)) &&
                             (!IsRareUse(ContentSamples.ItemsByType[type]) || Reserve(cost, "consume", type, repeats, AuthorizedCount(NamedUse, type, 1)));
                     case "summon_duke": return Summon && Contains("猪鲨", "duke fishron") && Reserve(cost, "event", 0, repeats, 1);
                     case "trigger_event": return Summon && Event(args) && Reserve(cost, "event", 0, repeats, 1);
@@ -891,7 +920,7 @@ namespace JueMingR.TerrariaHost.Companions
                     case "nurse_heal": return Starts("治疗", "找护士", "去找护士", "去护士", "heal", "visit the nurse") && Spend(args, repeats, cost);
                     case "turn_in_angler": return Starts("交任务", "交鱼", "提交", "找渔夫", "turn in") || Contains("交给渔夫", "提交给渔夫");
                     case "build_projection": return Starts("建", "施工", "照蓝图", "按蓝图", "build", "construct");
-                    case "mine_area": return AuthorizedMining(args,repeats,cost,declared);
+                    case "mine_area": return AuthorizedMining(args,repeats,cost,declared,remainingEffect);
                     case "world_use":
                         return args.TryGetValue("action",out var action) && action is string verb && World(verb) &&
                             (verb!="place_tile" && verb!="place_wall" || AuthorizedPlacementMaterial(args)) &&
@@ -946,6 +975,11 @@ namespace JueMingR.TerrariaHost.Companions
 
             private bool NamedItem(int type) => type > 0 && type < ItemID.Count &&
                 Contains(Lang.GetItemNameValue(type), ItemID.Search.GetName(type), type == ItemID.CopperOre ? "铜矿" : null);
+
+            internal bool NamesMethod(CompanionTaskStep step) =>
+                step.Arguments.TryGetValue("item_type", out var value) && value is int type && NamedItem(type);
+
+            internal bool NamesSpawnMethod => Use;
 
             private static readonly string[] EquipWords = { "装上", "装备", "换上", "equip" };
             private static readonly string[] UnequipWords = { "卸下", "unequip" };
@@ -1042,11 +1076,38 @@ namespace JueMingR.TerrariaHost.Companions
                 return true;
             }
 
-            private bool AuthorizedMining(IReadOnlyDictionary<string,object> args,int repeats,Cost cost,bool declared)
+            private bool AuthorizedMining(IReadOnlyDictionary<string,object> args,int repeats,Cost cost,bool declared,bool remainingEffect)
             {
-                if (!declared && !Mine || repeats!=1 || !args.TryGetValue("amount",out var raw) || !(raw is int amount) || amount!=RequestedNumber(WorkCount,1) ||
-                    !args.TryGetValue("tile_type",out var tile) || !(tile is int tileType)) return false;
+                if (repeats!=1 || !args.TryGetValue("tile_type",out var tile) || !(tile is int tileType)) return false;
                 bool collect=args.TryGetValue("mode",out var mode) && (mode as string)=="collect";
+                bool all = StepText(args, "extent") == "all";
+                if (all)
+                {
+                    string destination = StepText(args, "destination");
+                    string scopeRef = StepText(args, "scope_evidence");
+                    string materialRef = StepText(args, "material_evidence");
+                    string effectRef = StepText(args, "effect_evidence");
+                    bool local = destination == "here" || destination == "companion";
+                    bool named = ContentSamples.ItemsByType.Values.Any(sample => sample.createTile == tileType &&
+                        (materialRef != null ? GroundEffectReference(materialRef) && NameMatches(sample.type, materialRef) :
+                            NamedItem(sample.type)));
+                    int? scope = LocalSearchRadius;
+                    bool feasible = scope.HasValue ? scope.Value <= 12 && args.TryGetValue("radius", out var proposed) &&
+                        Equals(proposed, scope.Value) : !args.ContainsKey("radius") &&
+                        (GroundEffectReference(scopeRef) || WorldSite?.Destination == destination);
+                    bool grounded = effectRef != null ? GroundGoalSource(effectRef) && GroundEffectReference(effectRef) :
+                        declared || WorldSite?.Destination == destination;
+                    if (!GroundGoalSource(null) || !grounded || !local || !named || !feasible || collect ||
+                        WorkCount.IsMatch(LocalRadiusPhrase.Replace(GameRequestText, "")) || args.ContainsKey("amount"))
+                    {
+                        cost.Denial = "请确认要全部挖除的方块和局部范围。脚下按发话时站位附近处理，较大的区域请给出不超过 12 格的半径。";
+                        return false;
+                    }
+                    return Reserve(cost, "whole local area", tileType, 1, 1);
+                }
+                int requested = RequestedNumber(WorkCount,1);
+                if (!declared && !Mine || !args.TryGetValue("amount",out var raw) || !(raw is int amount) ||
+                    (remainingEffect ? amount > requested : amount != requested)) return false;
                 bool wantsBlocks=Contains("挖掉","破坏","拆掉","清掉") && !Contains("带回","拿到","收集","入包");
                 if (collect==wantsBlocks) return false;
                 if (collect && (!args.TryGetValue("product_type",out var item) || !(item is int product) ||

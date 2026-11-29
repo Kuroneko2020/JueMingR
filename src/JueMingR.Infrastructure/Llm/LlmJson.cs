@@ -73,5 +73,6 @@ namespace JueMingR.Infrastructure.Llm
         public static string[] Strings(object value) => Array(value).OfType<string>().ToArray();
         public static LlmException Protocol() => new LlmException(LlmFailure.Protocol, "模型返回的数据与所选协议不符。");
         public static LlmException Incomplete() => new LlmException(LlmFailure.Incomplete, "模型未完整结束本次回复，未提交新的工具动作。");
+        public static LlmException InvalidFinish() => new LlmException(LlmFailure.Incomplete, "模型以异常状态结束，游戏没有执行这批调用。");
     }
 }

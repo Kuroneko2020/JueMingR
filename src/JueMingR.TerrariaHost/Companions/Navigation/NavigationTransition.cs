@@ -9,7 +9,8 @@ namespace JueMingR.TerrariaHost.Companions
         None = 0, Wing = 1, Rocket = 2, Carpet = 4, Hover = 8, Rope = 16,
         Track = 32, Swim = 64, Hook = 128, Mount = 256, Dash = 512,
         Gravity = 1024, Facility = 2048, Hoik = 4096, WaterWalk = 8192,
-        LavaImmune = 16384, GroundMount = 32768, FlightMount = 65536, WaterMount = 131072, NarrowMount = 262144
+        LavaImmune = 16384, GroundMount = 32768, FlightMount = 65536, WaterMount = 131072, NarrowMount = 262144,
+        ProtectedDescent = 524288
     }
 
     internal enum NavigationAction
@@ -21,7 +22,7 @@ namespace JueMingR.TerrariaHost.Companions
     internal enum NavigationTraversalDetail
     {
         None, MountGround, MountFlight, MountWater, Teleporter, Portal, Pylon, Rod, GravitySwitch, MountNarrow,
-        TrackBoard, TrackRide, CarpetGlide, RunningJump, FlightDash
+        TrackBoard, TrackRide, CarpetGlide, RunningJump, FlightDash, AirborneDescent
     }
 
     internal enum NavigationQueryStatus

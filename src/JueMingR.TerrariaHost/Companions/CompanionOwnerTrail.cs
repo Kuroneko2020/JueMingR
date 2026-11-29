@@ -39,6 +39,16 @@ namespace JueMingR.TerrariaHost.Companions
             return hasObservation;
         }
 
+        // A supported owner contributes the contact plane; airborne and
+        // medium-specific poses use the same center-relative body target
+        // everywhere, including automatic return eligibility.
+        internal static Vector2 FollowFeet(Player body, Sample pose) =>
+            body.gravDir == pose.Gravity && (pose.Mode & Contact.Supported) != 0 ? pose.Feet :
+                pose.Center + new Vector2(0, body.height * .5f * body.gravDir);
+
+        internal static bool FollowInAir(Player body, Sample pose) => body.gravDir == pose.Gravity && pose.SupportKnown &&
+            (pose.Mode & (Contact.Supported | Contact.Wet | Contact.Rope | Contact.Rail)) == 0;
+
         internal void BreakSegment()
         {
             if (!hasObservation) return;
@@ -48,7 +58,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal bool TryConnection(Vector2 from, Vector2 goal, float gravity, long after,
-            bool departureOnly, uint now, Predicate<Sample> eligible, out Sample witness)
+            bool departureOnly, uint now, Predicate<Sample> eligible, out Sample witness, bool recentDeparture = false)
         {
             const Contact usableContact = Contact.Supported | Contact.Wet | Contact.Rope | Contact.Rail | Contact.Door;
             const Contact departure = Contact.Ledge | Contact.Rope | Contact.Rail | Contact.Door;
@@ -61,7 +71,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (point.Sequence <= after || point.Gravity != gravity ||
                     (point.Mode & usableContact) == 0 ||
                     departureOnly && ((point.Mode & departure) == 0 || Math.Abs(from.Y - point.Feet.Y) > 22f ||
-                        unchecked(now - point.Tick) < 150u || ownerDistance <= 256f * 256f) ||
+                        (recentDeparture ? unchecked(now - point.Tick) > 120u :
+                            unchecked(now - point.Tick) < 150u || ownerDistance <= 256f * 256f)) ||
                     ownerDistance <= 28f * 28f || !eligible(point)) continue;
                 float distance = Vector2.DistanceSquared(from, point.Feet);
                 // After the first attachment, preserve the witnessed

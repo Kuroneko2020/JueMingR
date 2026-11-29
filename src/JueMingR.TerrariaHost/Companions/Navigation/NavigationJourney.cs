@@ -87,17 +87,17 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal bool Advance(CompanionOwnerTrail trail, NavigationWorld terrain, NavigationRoute route,
-            Vector2 from, Vector2 destination, float gravity, uint now, bool reached, bool noUsefulControl)
+            Vector2 from, Vector2 destination, float gravity, uint now, bool reached, bool noUsefulControl, NavigationBudget budget)
         {
             world = terrain;
             var status = route.Status;
-            bool settled = status == NavigationQueryStatus.NoRouteInKnownGraph && !route.RetryingActions;
+            bool settled = (status == NavigationQueryStatus.NoRouteInKnownGraph || route.WaitingAtCapacity) && !route.RetryingActions;
             if (alternate.HasValue)
             {
                 if (!reached && !settled) return false;
                 alternate = null;
                 if (reached) return true;
-                if (route.TryTakeAlternative(from, out var further)) alternate = further;
+                if (route.TryTakeAlternative(from, budget, out var further)) alternate = further;
                 return true;
             }
             bool removed = false;
@@ -117,9 +117,14 @@ namespace JueMingR.TerrariaHost.Companions
             }
             // A fast safe live control prefix can still work when the local
             // graph's coarse media cannot describe it, such as water walking.
-            bool needsConnection = noUsefulControl && route.CorridorLength == 0 && settled;
+            // While a body is failing to change floor, the observed departure
+            // is useful before OPEN exhausts. The new query still proves the
+            // entire attachment with this body's dimensions and abilities.
+            bool recentDescent = trail != null && (destination.Y - from.Y) * gravity >= 48f &&
+                status == NavigationQueryStatus.PendingBudget;
+            bool needsConnection = noUsefulControl && route.CorridorLength == 0 && (settled || recentDescent);
             if (!removed && !needsConnection) return false;
-            if (settled && route.TryTakeAlternative(from, out var replacement))
+            if (settled && route.TryTakeAlternative(from, budget, out var replacement))
             {
                 alternate = replacement;
                 return true;
@@ -128,7 +133,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!removed && consideredAt == trail.Latest && unchecked((int)(now - reconsiderAt)) < 0) return false;
             consideredAt = trail.Latest;
             reconsiderAt = now + 60;
-            if (settled && trail.TryConnection(from, destination, gravity, passed, false, now, canTry, out current)) return true;
+            if (trail.TryConnection(from, destination, gravity, passed, !settled, now, canTry, out current,
+                recentDeparture: !settled)) return true;
             // At the end of the witnessed segment, try the live destination
             // again. A teleport has already retired this segment upstream.
             return removed;
