@@ -760,8 +760,9 @@ namespace JueMingR.TerrariaHost.Companions
                     run.Intent != GoalIntent.Locate && run.Intent != GoalIntent.Chat &&
                     (run.Goal == null || run.Goal.TaskId == Guid.Empty))
                 {
-                    string reason = run.OnsiteRejection ?? run.OnsiteUnavailable;
-                    AddChatEntry(chat, "status", String.IsNullOrWhiteSpace(reason) ? "这次现场委托尚未受理。" : reason);
+                    string reason = run.OnsiteRejection ?? run.OnsiteUnavailable ??
+                        (run.Goal == null ? Volatile.Read(ref run.OfficialProgress) : ExplainChatGoal(run, run.Goal));
+                    AddChatEntry(chat, "status", String.IsNullOrWhiteSpace(reason) ? "这次现场委托尚未受理，队友还没出发。" : reason);
                 }
                 chat.Current = null;
                 if (!String.IsNullOrWhiteSpace(finalText)) AddChatEntry(chat, "assistant", PlayerChatFact(finalText));
