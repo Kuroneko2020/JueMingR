@@ -184,6 +184,7 @@ namespace NativeWorldTextProbe
                 chat.Send(craft, (_, round) => round == 1 ? Tools(Tool("start_local_task", "exact-craft",
                     ("operation", "craft_item"), ("arguments", new Dictionary<string, object>
                     { ["item_type"] = (int)ItemID.Torch, ["amount"] = 3 }))) : Reply());
+                chat.Close();
                 var crafted = Finish(chat, step, 40);
                 Require(!chat.Result("exact-craft").IsError && crafted?.State == "succeeded" && chat.NewTasks(before) == 1 &&
                     crafted.Attempts.Single().Operation == "craft_item" && crafted.Attempts.Single().Completed == 3 &&
@@ -192,6 +193,7 @@ namespace NativeWorldTextProbe
             }
             finally { Array.Copy(inventory, body.inventory, inventory.Length); }
             var afterCraft = chat.TaskIds();
+            chat.Open();
 
             // The structured reply only identifies the previous target and requested action. No
             // coordinate, liquid kind or survey directive is supplied by the controlled provider.
