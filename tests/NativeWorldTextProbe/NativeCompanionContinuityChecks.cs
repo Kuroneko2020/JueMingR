@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using HarmonyLib;
 using JueMingR.Features.Llm;
 using JueMingR.Infrastructure.Llm;
 using JueMingR.Platform.Companions;
@@ -178,14 +177,20 @@ namespace NativeWorldTextProbe
                 "quoting the same commission inside a question does not inherit the prior location's authority: " + chat.Text);
             var inventory = body.inventory.ToArray();
             var actor = Call(host, "Owned", body);
-            var faultProbe = new Harmony("JueMingR.Tests.PreviousSiteCraftBody");
-            faultProbe.Patch(AccessTools.Method(host.GetType(), "CloseFaultedBody"),
-                prefix: new HarmonyMethod(AccessTools.Method(typeof(NativeCompanionContinuityChecks), nameof(ObserveCraftBodyFault))));
+            int selected = body.selectedItem;
+            var held = body.HeldItem;
+            int torches = inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack);
             try
             {
-                for (int slot = 0; slot < body.inventory.Length; slot++) body.inventory[slot] = new Item();
-                body.inventory[10] = new Item(ItemID.Wood);
-                body.inventory[11] = new Item(ItemID.Gel);
+                // Keep the native held item and hotbar setup of the fishing scene. Crafting
+                // can fill the first empty slot and would otherwise equip a new light source.
+                var materialSlots = Enumerable.Range(10, 40).Where(slot => inventory[slot].IsAir && slot != selected).Take(2).ToArray();
+                Require(!held.IsAir && materialSlots.Length == 2, "the crafting specimen has a real held item and two empty bag slots");
+                for (int slot = 0; slot < inventory.Length; slot++)
+                    if (inventory[slot].type == ItemID.Wood || inventory[slot].type == ItemID.Gel || inventory[slot].type == ItemID.Torch)
+                        body.inventory[slot] = inventory[slot].Clone();
+                body.inventory[materialSlots[0]] = new Item(ItemID.Wood);
+                body.inventory[materialSlots[1]] = new Item(ItemID.Gel);
                 chat.Send(craft, (_, round) => round == 1 ? Tools(Tool("start_local_task", "exact-craft",
                     ("operation", "craft_item"), ("arguments", new Dictionary<string, object>
                     { ["item_type"] = (int)ItemID.Torch, ["amount"] = 3 }))) : Reply());
@@ -193,15 +198,15 @@ namespace NativeWorldTextProbe
                 var crafted = Finish(chat, step, 40);
                 Require(!chat.Result("exact-craft").IsError && crafted?.State == "succeeded" && chat.NewTasks(before) == 1 &&
                     crafted.Attempts.Single().Operation == "craft_item" && crafted.Attempts.Single().Completed == 3 &&
-                    body.inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack) == 3,
+                    body.inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack) == torches + 3,
                     "the same fresh instruction still executes its exact original three-torch recipe: " + Details(crafted));
-                Require(body.active && !body.dead && !(bool)Get(actor, "Faulted"),
+                Require(body.active && !body.dead && !(bool)Get(actor, "Faulted") &&
+                    body.selectedItem == selected && ReferenceEquals(body.HeldItem, held),
                     "the same body remains available after crafting: " + GetOptional(actor, "TerminalFailure") + " / " + GetOptional(actor, "Status") +
                     " / selected " + body.selectedItem + " / feet " + body.Bottom);
             }
             finally
             {
-                faultProbe.UnpatchAll(faultProbe.Id);
                 Array.Copy(inventory, body.inventory, inventory.Length);
             }
             var afterCraft = chat.TaskIds();
@@ -237,9 +242,6 @@ namespace NativeWorldTextProbe
             Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
             chat.Open();
         }
-
-        private static void ObserveCraftBodyFault(Exception failure) =>
-            Console.WriteLine("Native update after real previous-site fixture craft: " + failure);
 
         private static void CheckSurveyStay(object host, PhysicalChat chat, Player body, Action step, Rectangle pool)
         {
