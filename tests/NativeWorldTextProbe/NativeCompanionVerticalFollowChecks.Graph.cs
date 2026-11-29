@@ -107,9 +107,96 @@ namespace NativeWorldTextProbe
                 "a rejected platform action does not block descent from a different entry");
             VerifyLateMovementReceipt(assembly, offer, start);
             ReopenKnownPassage(assembly, world, caps, transitionType);
+            LateSectionAfterEviction(assembly, caps, transitionType);
             EnumerateJumpLandings(assembly, caps, transitionType);
             CumulativeDropLife(assembly, transitionType, actionType);
             Console.WriteLine($"NAV GRAPH independentChunks=True generation={generation}->{Get(route, "Generation")} status={Get(route, "Status")} next={Get(offer, "Kind")}");
+        }
+
+        private static void LateSectionAfterEviction(Assembly assembly, object caps, Type transitionType)
+        {
+            Tile[,] tiles = Main.tile;
+            int width = Main.maxTilesX, height = Main.maxTilesY, mode = Main.netMode;
+            var sections = Main.sectionManager;
+            var map = Main.Map;
+            float right = Main.rightWorld, bottom = Main.bottomWorld;
+            try
+            {
+                Main.maxTilesX = 400;
+                Main.maxTilesY = 300;
+                Main.tile = new Tile[400, 300];
+                Main.Map = new Terraria.Map.WorldMap(400, 300);
+                Main.rightWorld = 400 * 16;
+                Main.bottomWorld = 300 * 16;
+                for (int x = 0; x < 400; x++)
+                    for (int y = 0; y < 300; y++)
+                        Main.tile[x, y] = new Tile();
+                const int upper = 80, lower = 94, column = 195;
+                // Install the source geometry before the guest acknowledges
+                // any section. The section manager owns its later visibility.
+                void Stone(int x, int y)
+                {
+                    Main.tile[x, y].active(true);
+                    Main.tile[x, y].type = TileID.Stone;
+                }
+                for (int x = 188; x <= 202; x++) Stone(x, upper);
+                for (int x = 188; x <= 220; x++) Stone(x, lower);
+                for (int y = 42; y <= lower; y++) Stone(188, y);
+                Main.netMode = 1;
+                Main.sectionManager = new WorldSections(2, 2);
+                Main.sectionManager.SetSectionLoaded(0, 0);
+                var start = new Vector2(RoomX(column), upper * 16);
+                var goal = new Vector2(RoomX(column), lower * 16);
+                var world = Make(NavigationType(assembly, "NavigationWorld"));
+                var route = Make(NavigationType(assembly, "NavigationRoute"), world);
+                Type budgetType = NavigationType(assembly, "NavigationBudget");
+                object Budget(int tileAllowance = 320) => Make(budgetType, tileAllowance, 32, 8);
+                for (int slice = 0; slice < 230 && GetOptional(route, "waitingReads") == null; slice++)
+                    Call(route, "Advance", start, goal, caps, Budget());
+                object recordedWait = Get(route, "waitingReads");
+                var frontier = (Point)Get(recordedWait, "UnknownCell");
+                Require(Get(route, "Status").ToString() == "AwaitingWorldData" && frontier.X >= 200 &&
+                    !Main.sectionManager.TileLoaded(frontier.X, frontier.Y),
+                    "the production query retains the unloaded section at the far outlet while both endpoints stay in known terrain");
+                int generation = (int)Get(route, "Generation");
+                for (int i = 0; i < 240; i++)
+                    Call(world, "Discover", new Point(i % 28 * 8, 144 + i / 28 * 8), Budget(1));
+                var lookup = new[] { (object)frontier, Point.Zero, 0 };
+                Require(!(bool)Call(world, "TryVersion", lookup),
+                    "another body-sized workload evicts the waiting query's cached frontier");
+                for (int slice = 0; slice < 5; slice++) Call(route, "Advance", start, goal, caps, Budget());
+                Require((int)Get(route, "Generation") == generation && GetOptional(route, "waitingReads") == recordedWait,
+                    "cache churn by itself leaves the original same-pose waiting query parked");
+                Main.sectionManager.SetSectionLoaded(Netplay.GetSectionX(frontier.X), Netplay.GetSectionY(frontier.Y));
+                var evictedProbe = new[] { (object)frontier, Budget(1), false };
+                Require((bool)Call(world, "TryVerify", evictedProbe) && !(bool)evictedProbe[2] &&
+                    !(bool)Call(world, "TryVersion", lookup),
+                    "a verifier restricted to cached geometry still sees no edit after the original section ack");
+                bool resumed = false;
+                for (int slice = 0; slice < 230 && !resumed; slice++)
+                {
+                    Call(route, "Advance", start, goal, caps, Budget());
+                    var candidate = new[] { (object)start, Activator.CreateInstance(transitionType) };
+                    if (!(bool)Call(route, "TrySelect", candidate)) continue;
+                    var routeEdges = (IList)Get(route, "corridor");
+                    foreach (var edge in routeEdges)
+                        resumed |= Get(edge, "Kind").ToString() == "Drop" && ((Vector2)Get(edge, "To")).Y >= lower * 16 - 2;
+                }
+                Require(resumed && (int)Get(route, "Generation") > generation,
+                    "original section acknowledgement wakes the same query and publishes the physical descent beyond the former seam");
+                Console.WriteLine($"NAV GRAPH late section frontier={frontier} generation={generation}->{Get(route, "Generation")} turn-to-descent={resumed}");
+            }
+            finally
+            {
+                Main.tile = tiles;
+                Main.maxTilesX = width;
+                Main.maxTilesY = height;
+                Main.netMode = mode;
+                Main.sectionManager = sections;
+                Main.Map = map;
+                Main.rightWorld = right;
+                Main.bottomWorld = bottom;
+            }
         }
 
         private static void EnumerateJumpLandings(Assembly assembly, object caps, Type transitionType)

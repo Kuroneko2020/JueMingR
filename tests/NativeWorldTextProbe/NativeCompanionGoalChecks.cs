@@ -2,11 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using JueMingR.Features.MapMarkers;
 using JueMingR.Infrastructure.Llm;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
+using Microsoft.Xna.Framework;
 using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
@@ -64,11 +67,20 @@ namespace NativeWorldTextProbe
                 Poll(Idle);
                 Require(replies[0].IsError && Card()?.TaskId == previous, "quoted words are not a gameplay commission");
 
-                var coastGoal = Tool("fish-goal", "interpret_goal", ("intent", "commission"), ("subject", "左海岸"),
-                    ("action", "fish"), ("quantity", 3), ("finish", "return"), ("forbid_wormhole", true));
-                fixture.Remote.Reply = request => Task.FromResult(Reply(request, new[] { coastGoal, Tool("start-fish", "start_local_task") },
+                LlmToolCall CoastGoal(string finish) => Tool("fish-goal", "interpret_goal", ("intent", "commission"), ("subject", "左海岸"),
+                    ("action", "fish"), ("quantity", 3), ("finish", finish), ("forbid_wormhole", true));
+                const string fishingRequest = "去左海岸钓三条鱼，然后回来，别用虫洞药水。";
+                fixture.Remote.Reply = request => Task.FromResult(Reply(request,
+                    new[] { CoastGoal("stay"), Tool("start-fish", "start_local_task") }, result => replies = result));
+                Send(fishingRequest);
+                Poll(Idle);
+                Require(replies?.Length == 2 && replies.All(result => result.IsError) && Card()?.TaskId == previous,
+                    "a model's stay decision cannot swallow the player's explicit return: " +
+                    String.Join(" | ", replies?.Select(reply => reply.IsError + " " + reply.Output) ?? Array.Empty<string>()) +
+                    " / " + Card()?.TaskId + " / " + previous);
+                fixture.Remote.Reply = request => Task.FromResult(Reply(request, new[] { CoastGoal("return"), Tool("start-fish", "start_local_task") },
                     result => replies = result));
-                Send("去左海岸钓三条鱼，然后回来，别用虫洞药水。");
+                Send(fishingRequest);
                 Poll(Idle);
                 var actor = Call(host, "Owned", body);
                 object coastalWork = Get(actor, "TaskWork");
@@ -84,7 +96,7 @@ namespace NativeWorldTextProbe
                 var make = Tool("make-direct", "start_local_task", ("operation", "craft_item"),
                     ("arguments", Args(("item_type", (int)ItemID.WoodenSword), ("amount", 1))));
                 fixture.Remote.Reply = request => Task.FromResult(Reply(request, new[] { make }, result => replies = result));
-                Send("制作一把木剑。");
+                Send("制作一把" + Lang.GetItemNameValue(ItemID.WoodenSword) + "。");
                 Poll(Idle);
                 Require(replies?.Length == 1 && !replies[0].IsError && Card()?.State == "accepted",
                     "the resource capability from details submits directly to its real native task: " +
@@ -106,6 +118,30 @@ namespace NativeWorldTextProbe
                     Poll(Idle);
                 }
                 var lastAdmission = Card()?.TaskId;
+                LlmToolCall OneRequirement(object required) => Tool("single-requirement", "interpret_goal",
+                    ("intent", "plan"), ("subject", "执行明确要求"),
+                    ("requirements", new object[] { Args(("id", "完成该动作"), ("steps", new[] { required })) }));
+                var incorrectCraft = Args(("operation", "craft_item"), ("arguments", Args(("item_type", (int)ItemID.WoodenSword), ("amount", 1))));
+                var correctCraft = Args(("operation", "craft_item"), ("arguments", Args(("item_type", (int)ItemID.Torch), ("amount", 1))));
+                var equip = Args(("operation", "equip_item"), ("arguments", Args(("item_type", (int)ItemID.WoodHelmet))));
+                TestPlan("不要装备这件盔甲。", OneRequirement(equip));
+                Require(replies?.Single().IsError == true && Card()?.TaskId == lastAdmission,
+                    "a negative statement does not authorize an equipment requirement");
+                TestPlan("怎么装备这件盔甲？", OneRequirement(equip));
+                Require(replies?.Single().IsError == true && Card()?.TaskId == lastAdmission,
+                    "an equipment question does not authorize an equipment requirement");
+                foreach (var wrongCraft in new[] { incorrectCraft, craftThree })
+                {
+                    TestPlan("制作一支火把。", OneRequirement(wrongCraft));
+                    Require(replies?.Single().IsError == true && Card()?.TaskId == lastAdmission,
+                        "a structured plan cannot substitute the native crafting product or exceed the named quantity");
+                }
+                TestPlan("制作一支火把。", OneRequirement(correctCraft));
+                Require(replies?.Single().IsError == false && Card()?.TaskId == lastAdmission,
+                    "the same request authorizes the actual native Torch and its requested quantity");
+                TestPlan("制作三支火把。", OneRequirement(correctCraft));
+                Require(replies?.Single().IsError == true && Card()?.TaskId == lastAdmission,
+                    "a declared full goal cannot quietly finish after only one of the three requested torches");
                 TestPlan("去左海岸等我。", WithAlternative(new object[] { left, wait }, new object[] { wait }));
                 Require(replies?.Single().IsError == true && Card()?.TaskId == lastAdmission,
                     "an alternate that finishes waiting here cannot meet the registered left-ocean requirement");
@@ -164,14 +200,17 @@ namespace NativeWorldTextProbe
                 Poll(Idle);
                 var started = Card();
                 Require(started?.GoalId != Guid.Empty && started?.State == "accepted", "an ordered goal has a native task identity");
-                LlmToolCall Revise(string id) => Tool("revise-future", "interpret_goal", ("intent", "revise"),
+                LlmToolCall Revise(string id, object[] proposal) => Tool("revise-future", "interpret_goal", ("intent", "revise"),
                     ("goal_id", started.GoalId.ToString("N")), ("subject", "修改后续要求"),
-                    ("requirements", new object[] { Args(("id", id), ("steps", revisedSteps)) }));
+                    ("requirements", new object[] { Args(("id", id), ("steps", proposal)) }));
                 var revisionReply = fixture.Remote.Reply;
-                TestPlan("后续先看一下地标，再跟着我。", Revise("替换整个任务"));
+                TestPlan("后续先看一下地标，再跟着我。", Revise("替换整个任务", revisedSteps));
                 Require(replies?.Single().IsError == true && Card()?.TaskId == started.TaskId,
                     "a revision cannot replace unnamed future requirements or release admitted work");
-                TestPlan("把后续跟随改为先查一下地标，再跟着我。", Revise("然后跟随"));
+                TestPlan("把后续跟随改为先查一下地标，再跟着我。", Revise("然后跟随", new object[] { checkLandmark, wait }));
+                Require(replies?.Single().IsError == true && Card()?.TaskId == started.TaskId,
+                    "naming a future stage does not let the model delete its unchanged follow requirement");
+                TestPlan("把后续跟随改为先查一下地标，再跟着我。", Revise("然后跟随", revisedSteps));
                 Require(replies?.Single().IsError == false && Card()?.TaskId == started.TaskId,
                     "a single named future requirement can change while the admitted first stage retains its task identity");
                 fixture.Remote.Reply = revisionReply;
@@ -204,12 +243,141 @@ namespace NativeWorldTextProbe
                 Require(Card()?.State == "cancelled" && history.Any(entry => entry.Kind == "action" && entry.Text.Contains("已停止")) &&
                     history.Any(entry => entry.Kind == "assistant" && entry.Text.Contains("因为刚才的任务安排了跟随") && entry.Text.Contains("回复生成时的状态")),
                     "the final explanation survives while the authoritative task card refreshes across delayed model output");
+                CheckStageReference(host, body, fixture.Remote, tick, Poll, Idle, Card, Send);
                 CheckMaterialWake(body, fixture.Remote, tick, Poll, Idle, Card, Send);
+                CheckBodyContinuation(host, profile, body, fixture.Remote, tick, Poll, Idle, Card, Send);
             }
             finally
             {
                 Call(host, "SetBehavior", profile.Id, behavior);
                 fixture.Restore();
+            }
+        }
+
+        private static void CheckStageReference(object host, Player body, NativeCompanionChatChecks.Transport transport, Action tick,
+            Action<Func<bool>> poll, Func<bool> idle, Func<CompanionTaskSnapshot> card, Action<string> send)
+        {
+            var markers = Get(host, "TaskMarkers");
+            var tiles = Main.tile;
+            var previousFeet = body.Bottom;
+            var previousVelocity = body.velocity;
+            var actor = Call(host, "Owned", body);
+            var marker = new MarkerRecord(Guid.NewGuid().ToString("N"), 71.5, 55, 8, "跨阶段落脚点");
+            Set(host, "TaskMarkers", (Func<IReadOnlyList<MarkerRecord>>)(() => new[] { marker }));
+            try
+            {
+                // Use the ordinary task fixture's supported dry corridor. The original
+                // fishing scene restores this actor beside a pool and cannot promise a walk.
+                Main.tile = (Tile[,])tiles.Clone();
+                for (int x = 53; x <= 84; x++)
+                    for (int y = 46; y <= 56; y++)
+                    {
+                        Main.tile[x, y] = new Tile();
+                        if (y == 55) NativeToolsChecks.Tile(x, y, TileID.Stone);
+                    }
+                body.Bottom = new Vector2(62 * 16 + 8, 55 * 16);
+                body.velocity = Vector2.Zero;
+                Call(Get(actor, "Behavior"), "PositionChanged", body);
+                var observation = Args(("operation", "observe_destinations"), ("arguments", Args(("filter", marker.Name))));
+                object Move(string reference) => Args(("operation", "move_to"), ("arguments", Args(("destination", "reference"), ("reference", reference))));
+                LlmToolCall Submit(string id, object step) => Tool(id, "start_local_task", ("steps", new[] { step }));
+                LlmToolCall Declare(params object[] stages) => Tool("declare-references", "interpret_goal", ("intent", "plan"),
+                    ("subject", marker.Name), ("requirements", stages));
+                object Stage(string id, object step) => Args(("id", id), ("steps", new[] { step }));
+                var move = Move("$step.0");
+                var future = Move("$step.1");
+                LlmToolResult[] replies = null;
+                transport.Reply = request => Task.FromResult(Reply(request,
+                    new[] { Declare(Stage("引用别的目标结果", move)), Submit("wrong-goal-reference", move) }, result => replies = result));
+                var before = card()?.TaskId;
+                send("去跨阶段落脚点。");
+                poll(idle);
+                Require(replies?.Length == 2 && replies[1].IsError && card()?.TaskId == before,
+                    "a fresh goal cannot read step zero from a different goal");
+
+                LlmToolResult[] followup = null;
+                bool sawMarker = false;
+                int modelEvents = 0;
+                transport.Reply = request =>
+                {
+                    if (request.Messages.Last().Kind == LlmMessageKind.ToolResults)
+                        return Task.FromResult(Reply(request, null, result => { if (request.PlayerText == null) followup = result; }));
+                    if (request.PlayerText != null) return Task.FromResult(Calls(
+                        Declare(Stage("核实地标", observation), Stage("前往查到的地标", move)), Submit("observe-first", observation)));
+                    System.Threading.Interlocked.Increment(ref modelEvents);
+                    sawMarker = request.Instructions.Contains("marker:" + marker.Id);
+                    return Task.FromResult(Calls(Submit("future-reference", future), Submit("rewritten-reference", Move("marker:" + Guid.NewGuid().ToString("N"))),
+                        Submit("go-to-first-result", move)));
+                };
+                send("先查跨阶段落脚点，再去这个点。");
+                poll(idle);
+                var first = card();
+                NativeQuickItemChecks.Until(() =>
+                {
+                    tick();
+                    return idle() && card()?.TaskId != first.TaskId && GetOptional(actor, "TaskTravel") != null;
+                });
+                var walking = card();
+                ObserveLocalRecovery(host, actor, walking.TaskId, card);
+                Require(idle() && System.Threading.Volatile.Read(ref modelEvents) == 1,
+                    "the production scheduler retains native route recovery without a second model request");
+                NativeQuickItemChecks.Until(() =>
+                {
+                    tick();
+                    var current = card();
+                    return idle() && current?.GoalId == first.GoalId && current.TaskId != first.TaskId &&
+                        (current.State == "succeeded" || current.State == "failed");
+                });
+                var arrived = card();
+                Require(sawMarker && followup?.Length == 3 && followup[0].IsError && followup[1].IsError && !followup[2].IsError &&
+                    arrived.TaskId == walking.TaskId && arrived.State == "succeeded" && arrived.Attempts.LastOrDefault()?.Operation == "move_to" &&
+                    arrived.Attempts.Last().Detail.Contains(marker.Name),
+                    "a separately admitted second phase consumes the first goal step's real marker and reaches it: " +
+                    arrived.State + " " + arrived.Detail + " / feet " + body.Bottom +
+                    " / " + String.Join(" | ", followup?.Select(result => result.Output) ?? Array.Empty<string>()));
+                Console.WriteLine("PASS companion numeric goal references and local route receipt retain the same native movement task.");
+            }
+            finally
+            {
+                Set(host, "TaskMarkers", markers);
+                Main.tile = tiles;
+                body.Bottom = previousFeet;
+                body.velocity = previousVelocity;
+                Call(Get(actor, "Behavior"), "PositionChanged", body);
+            }
+        }
+
+        private static void ObserveLocalRecovery(object host, object actor, Guid taskId, Func<CompanionTaskSnapshot> card)
+        {
+            var navigator = Get(Get(actor, "Behavior"), "Navigator");
+            var route = Get(navigator, "persistentRoute");
+            var oldStatus = Get(route, "Status");
+            var oldReads = GetOptional(route, "waitingReads");
+            var retry = Get(route, "waitingNativeRetry");
+            var world = Get(route, "world");
+            var readType = route.GetType().Assembly.GetType(route.GetType().Namespace + ".NavigationReadSet", true);
+            var read = Activator.CreateInstance(readType, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+                null, new[] { world }, null);
+            try
+            {
+                // Supply the navigator's transient retry evidence on the live route.
+                // The original task loop still classifies and publishes its real outcome.
+                Set(route, "waitingReads", read);
+                Set(route, "waitingNativeRetry", (int)Get(route, "clock") + 60);
+                Set(route, "Status", Enum.Parse(oldStatus.GetType(), "NoRouteInKnownGraph"));
+                NativeQuickItemChecks.BeginWorldStep();
+                Call(host, "PumpTask", actor);
+                Call(host, "PumpChat");
+                var recovery = card();
+                Require(recovery?.TaskId == taskId && recovery.State == "blocked" &&
+                    recovery.Attempts.LastOrDefault()?.Reason == "route_recovery",
+                    "the real task observes a local route retry under the same native identity: " + recovery?.Detail);
+            }
+            finally
+            {
+                Set(route, "Status", oldStatus);
+                Set(route, "waitingReads", oldReads);
+                Set(route, "waitingNativeRetry", retry);
             }
         }
 
@@ -219,6 +387,88 @@ namespace NativeWorldTextProbe
             if (last.Kind != LlmMessageKind.ToolResults) return Calls(calls);
             receive(last.Results.ToArray());
             return new LlmTurn("已读取队友情况。", Array.Empty<LlmToolCall>(), "{}");
+        }
+
+        private static void CheckBodyContinuation(object host, CompanionProfile profile, Player body,
+            NativeCompanionChatChecks.Transport transport, Action tick, Action<Func<bool>> poll, Func<bool> idle,
+            Func<CompanionTaskSnapshot> card, Action<string> send)
+        {
+            var inventory = body.inventory.ToArray();
+            var feet = body.Bottom;
+            var velocity = body.velocity;
+            int life = body.statLife, selected = body.selectedItem;
+            var actor = Call(host, "Owned", body);
+            try
+            {
+                for (int i = 0; i < body.inventory.Length; i++) body.inventory[i] = new Item();
+                body.inventory[0] = new Item(ItemID.Wood) { stack = 2 };
+                body.inventory[1] = new Item(ItemID.Gel) { stack = 2 };
+                var craft = Args(("operation", "craft_item"), ("arguments", Args(("item_type", (int)ItemID.Torch), ("amount", 3))));
+                var wait = Args(("operation", "stand_by"), ("condition", Args(("observation", "has_item"),
+                    ("arguments", Args(("item_type", (int)ItemID.DirtBlock))), ("expected", true), ("wait", true), ("timeout_ticks", 1800))));
+                var stage = new object[] { craft, wait };
+                int newBodyRequests = 0;
+                LlmToolResult[] resumed = null;
+                transport.Reply = request =>
+                {
+                    if (request.Messages.Last().Kind == LlmMessageKind.ToolResults)
+                        return Task.FromResult(Reply(request, null, results => { if (request.PlayerText == null) resumed = results; }));
+                    if (request.PlayerText != null) return Task.FromResult(Calls(
+                        Tool("craft-then-wait", "interpret_goal", ("intent", "plan"), ("subject", "制作后等材料"),
+                            ("requirements", new object[] { Args(("id", "制作后待命"), ("steps", stage)) })),
+                        Submit("initial-body", stage)));
+                    System.Threading.Interlocked.Increment(ref newBodyRequests);
+                    return Task.FromResult(Calls(Submit("try-whole-stage-again", stage), Submit("only-remaining-condition", new object[] { wait })));
+                };
+                send("制作三支火把，等你的背包有泥土块后原地待命。");
+                poll(idle);
+                var admitted = card();
+                NativeQuickItemChecks.Until(() =>
+                {
+                    tick();
+                    return card()?.TaskId == admitted.TaskId && card().State == "waiting" && card().Attempts.Any(row =>
+                        row.Operation == "craft_item" && row.State == "succeeded" && row.Completed == 3);
+                });
+                var craftReceipt = card().Attempts.Single(row => row.Operation == "craft_item");
+                Require(Torches() == 3 && Pause(true), "the native stage crafted once and can be paused while its actual condition is false");
+
+                var generation = (long)Get(actor, "Generation");
+                body.KillMe(PlayerDeathReason.ByCustomReason("isolated companion goal continuation"), 999, 0);
+                Require(body.dead && (long)Get(actor, "Generation") != generation && card()?.TaskId == admitted.TaskId &&
+                    card().State == "paused", "a real original-game death renews body authority while preserving the paused goal and completed craft");
+                body.respawnTimer = 1;
+                NativeQuickItemChecks.Until(() => { tick(); return !body.dead; });
+                for (int i = 0; i < 4; i++) tick();
+                Require(Pause(false) && System.Threading.Volatile.Read(ref newBodyRequests) == 0 && Torches() == 3,
+                    "revival alone retains the pause and pays no additional recipe costs");
+                body.inventory[2] = new Item(ItemID.DirtBlock);
+                NativeQuickItemChecks.Until(() =>
+                {
+                    tick();
+                    return idle() && card()?.GoalId == admitted.GoalId && card().TaskId != admitted.TaskId && card().State == "succeeded";
+                });
+                var old = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, (Guid?)admitted.TaskId);
+                Require(resumed?.Length == 2 && resumed[0].IsError && !resumed[1].IsError && resumed[0].Output.Contains("保留") &&
+                    System.Threading.Volatile.Read(ref newBodyRequests) == 1 && Torches() == 3 &&
+                    old.Attempts.Single(row => row.Operation == "craft_item").AttemptId == craftReceipt.AttemptId &&
+                    card().Attempts.Single().Operation == "stand_by",
+                    "the rebuilt body resumes only the original pending condition and never repeats a settled crafting effect");
+                Console.WriteLine("PASS native companion goal revival preserves pause, attempt identity, and exact real craft.");
+
+                int Torches() => body.inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack);
+                bool Pause(bool pause) => (bool)Call(host, "SetChatTaskPaused", profile.OwnerId, profile.Id, admitted.TaskId, pause);
+                LlmToolCall Submit(string id, object[] steps) => Tool(id, "start_local_task", ("steps", steps));
+            }
+            finally
+            {
+                Array.Copy(inventory, body.inventory, inventory.Length);
+                body.statLife = life;
+                body.Bottom = feet;
+                body.velocity = velocity;
+                body.selectedItemState.Select(selected);
+                body.selectedItemState.Update();
+                Call(Get(actor, "Behavior"), "PositionChanged", body);
+            }
         }
 
         private static void CheckMaterialWake(Player body, NativeCompanionChatChecks.Transport transport, Action tick,

@@ -23,7 +23,7 @@ namespace JueMingR.TerrariaHost.Companions
             var run = command.Run;
             var args = command.Call.Arguments;
             if (!ChatFields(args, "intent", "subject", "evidence", "requirements", "forbid_wormhole", "goal_id") ||
-                !ChatString(args, "subject", 96, out string subject) || String.IsNullOrWhiteSpace(subject) ||
+                !ChatString(args, "subject", 96, out string subject) || !revision && String.IsNullOrWhiteSpace(subject) ||
                 !ChatString(args, "evidence", 400, out string evidence) || !run.Authority.GroundGoalSource(evidence) ||
                 !ChatBool(args, "forbid_wormhole", out bool? forbid) ||
                 !ChatString(args, "goal_id", 36, out var goalId) ||
@@ -48,6 +48,8 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "登记内容遗漏了原委托的收尾，或选择了明确禁止的交通方式。"); return; }
             if (!AuthorizeChatPlan(run, basis, out var cost, out var anchor, declared: true))
             { RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied); return; }
+            if (!run.Authority.CompletesCraftRequirements(basis, cost))
+            { RejectChatTool(command, "登记的步骤没有保留要求制作的完整数量。"); return; }
             foreach (var stage in requirements)
             {
                 foreach (var alternative in stage.Options.Skip(1))
@@ -83,8 +85,15 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "后面的要求还引用这一步的结果，无法只修改这一项。"); return; }
             foreach (var option in change[0].Options)
             {
-                if (!AuthorizeChatPlan(run, option, out var revisedCost, out _, declared: true) ||
-                    !goal.Permission.Plan(option, out _, declared: true))
+                var original = stages[index].Options[0];
+                if (!PreservesStageRequirements(original, option) &&
+                    !(SimpleFinish(original.Last()) && SimpleFinish(option.Last()) && original.Last().Operation != option.Last().Operation &&
+                      run.Authority.GroundsFutureFinish(option.Last().Operation) &&
+                      PreservesStageRequirements(original.Take(original.Count - 1).Append(option.Last()).ToArray(), option)))
+                { RejectChatTool(command, "这项调整丢失了原委托的地点、动作或数量。请保留未明确改变的要求。"); return; }
+                // Unchanged production effects keep the original grant. The revision only
+                // adds read-only prep or explicitly changes a resource-free finish.
+                if (!goal.Permission.Plan(option, out var revisedCost, declared: true))
                 { RejectChatTool(command, revisedCost.Denial ?? "此修改超出原委托的地点或资源权限。"); return; }
             }
             stages[index] = change[0];
@@ -105,6 +114,9 @@ namespace JueMingR.TerrariaHost.Companions
             run.Intent = GoalIntent.Revise;
             run.Goal = goal;
             ReplyToGoal(command, "已更新后续要求「" + change[0].Id + "」。当前已受理任务继续。");
+
+            bool SimpleFinish(CompanionTaskStep step) => (step.Operation == "stand_by" || step.Operation == "follow_owner") &&
+                step.Arguments.Count == 0 && step.Each.Count == 0 && step.Repeat == 1 && step.Condition == null;
         }
 
         private bool TryReadGoalRequirements(IReadOnlyDictionary<string, object> args, out IReadOnlyList<GoalRequirement> requirements)

@@ -8,8 +8,6 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal static class CompanionNavigationFacilities
     {
-        private const int ActiveLinks = 12;
-
         internal static bool HasNearbyTrack(Vector2 feet, NavigationBudget budget)
         {
             var tile = feet.ToTileCoordinates();
@@ -23,16 +21,16 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        internal static Point? Collect(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 target,
+        internal static void Collect(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 target,
             NavigationWorld world, NavigationBudget budget, List<NavigationTransition> links)
         {
             float distance = Vector2.DistanceSquared(feet, target);
-            if (distance < 160f * 160f || state.Controlled) return null;
-            Point? pylon = CompanionMobilityGeometry.ReadPylonLinks(body, feet, target, budget, links);
-            Point? portal = CompanionMobilityGeometry.ReadPortalLinks(body, feet, target, budget, links);
-            CompanionMobilityWiring.ReadLinks(body, feet, target, world, budget, links);
+            if (state.Controlled) return;
+            CompanionMobilityGeometry.ReadPylonLinks(body, budget, links);
+            CompanionMobilityGeometry.ReadPortalLinks(body, budget, links);
+            CompanionMobilityWiring.ReadLinks(body, target, world, budget, links);
 
-            if (body.gravDir >= 0 && state.CanUseRod && state.RodSlot >= 0 && distance <= 500f * 500f &&
+            if (body.gravDir >= 0 && state.CanUseRod && state.RodSlot >= 0 && distance >= 160f * 160f && distance <= 500f * 500f &&
                 budget.TryTiles(256))
             {
                 var pose = CompanionNativeContact.TopLeft(body, target);
@@ -40,25 +38,57 @@ namespace JueMingR.TerrariaHost.Companions
                     links.Add(new NavigationTransition(NavigationAction.Facility, feet, target,
                         irreversible: true, detail: NavigationTraversalDetail.Rod));
             }
-            if (links.Count > ActiveLinks)
-            {
-                links.Sort((a, b) => ConnectionDistance(feet, target, a).CompareTo(ConnectionDistance(feet, target, b)));
-                links.RemoveRange(ActiveLinks, links.Count - ActiveLinks);
-            }
-            return pylon ?? portal;
         }
 
-        private static float ConnectionDistance(Vector2 feet, Vector2 target, NavigationTransition edge) =>
+        internal static float ConnectionDistance(Vector2 feet, Vector2 target, NavigationTransition edge) =>
             Vector2.Distance(feet, edge.From) + Vector2.Distance(edge.To, target);
+    }
 
-        internal static bool PotentialConnection(Vector2 feet, Vector2 target, Vector2 inlet, Vector2 outlet)
+    // A node only needs facility inlets that its ordinary local edges can
+    // approach. Graph slices continue through every such inlet without a
+    // world-wide top-N or term based on the direction of the final goal.
+    internal sealed class NavigationFacilityIndex
+    {
+        private const int Band = 128;
+        private readonly Dictionary<Point, List<NavigationTransition>> byInlet =
+            new Dictionary<Point, List<NavigationTransition>>();
+
+        internal NavigationFacilityIndex(IReadOnlyList<NavigationTransition> facilities)
         {
-            // Lower-bound comparison only. A positively oriented connection
-            // can be useful even when its exit is many screens from the goal.
-            float portal = Vector2.Distance(inlet, outlet);
-            return Vector2.Distance(feet, inlet) + Vector2.Distance(outlet, target) <=
-                Vector2.Distance(feet, target) + Math.Min(192f, portal * .35f) &&
-                Vector2.Distance(outlet, target) + Math.Min(48f, portal * .2f) < Vector2.Distance(inlet, target);
+            foreach (var link in facilities)
+            {
+                Point band = BandAt(link.From);
+                if (!byInlet.TryGetValue(band, out var links)) byInlet.Add(band, links = new List<NavigationTransition>());
+                links.Add(link);
+            }
         }
+
+        internal void ReadNearby(Vector2 point, List<NavigationTransition> nearby)
+        {
+            nearby.Clear();
+            if (byInlet.Count == 0) return;
+            // The graph cell can differ from the physical rail/foot anchor
+            // carried by a traversal. TryFacility still checks actual range.
+            var margin = new Vector2(160f);
+            Point first = BandAt(point - margin), last = BandAt(point + margin);
+            for (int y = first.Y; y <= last.Y; y++)
+                for (int x = first.X; x <= last.X; x++)
+                    if (byInlet.TryGetValue(new Point(x, y), out var links)) nearby.AddRange(links);
+        }
+
+        internal float DistanceToAnyInletBand(Vector2 point)
+        {
+            float best = float.PositiveInfinity;
+            foreach (Point band in byInlet.Keys)
+            {
+                var corner = new Vector2(band.X * Band, band.Y * Band);
+                float distance = Vector2.Distance(point, Vector2.Clamp(point, corner, corner + new Vector2(Band)));
+                best = Math.Min(best, distance);
+            }
+            return best;
+        }
+
+        private static Point BandAt(Vector2 point) =>
+            new Point((int)Math.Floor(point.X / Band), (int)Math.Floor(point.Y / Band));
     }
 }

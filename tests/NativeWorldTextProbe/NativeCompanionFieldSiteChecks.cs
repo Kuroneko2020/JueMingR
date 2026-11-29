@@ -488,6 +488,74 @@ namespace NativeWorldTextProbe
                     "the persisted platform is tried, its unavailable path yields to a different bank, and the real body rests on the second platform: " +
                     platforms.State + " " + platforms.Detail + " preferred=" + preferredWasOffered + " other=" + alternativeWasOffered +
                     " feet=" + body.Bottom);
+                Console.WriteLine("PASS field sites: the persisted preferred platform was tried and the body reached real dry support on its alternative.");
+
+                // Both platforms are inside one broad surface at equal
+                // elevation. Shifting the native scene rectangle a few tiles
+                // crosses its real desert threshold.
+                RebuildField(350, 165);
+                var wide = new Rectangle(140, floor + 1, 46, 3);
+                Fill(wide, 0);
+                for (int x = 138; x <= 188; x++) Main.tile[x, floor] = Solid(TileID.Platforms);
+                for (int x = 207; x <= 270; x++)
+                    for (int y = 90; y < 142; y++) Main.tile[x, y] = Solid(TileID.HallowHardenedSand);
+                PutBody(human, null, 150); PutBody(body, actor, 150); PutBody(sibling, other, 109);
+                Index();
+                var wideCriteria = Criteria("沙漠", "水", "stand");
+                wideCriteria["radius"] = 80;
+                var samePool = Start("同池同高换至原版沙漠平台", wideCriteria, "stay");
+                bool rejectedInterior = false;
+                for (int frame = 0; frame < 1800 && samePool.IsActive; frame++)
+                {
+                    step();
+                    samePool = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, samePool.TaskId);
+                    rejectedInterior |= !body.ZoneDesert && samePool.Detail.Contains("原版没有判定为沙漠") &&
+                        body.Bottom.X >= wide.Left * 16 && body.Bottom.X < wide.Right * 16 && Math.Abs(body.Bottom.Y - floor * 16) < 2f;
+                }
+                Require(rejectedInterior && samePool.State == "succeeded" && body.ZoneDesert && body.Bottom.X > 150 * 16 + 8 &&
+                    body.Bottom.X < wide.Right * 16 && Math.Abs(body.Bottom.Y - floor * 16) < 2f && !body.wet && (bool)Get(navigator, "Supported"),
+                    "real same-height interior platform A was not Desert, but a separate stand on the same pool was: " +
+                    samePool.State + "/" + samePool.Detail + " A=" + rejectedInterior + " feet=" + body.Bottom);
+                Console.WriteLine("PASS field sites: one pool and one elevation, first native scene rejected, another interior platform reaches actual Desert.");
+
+                RebuildField(585, 385);
+                const int searchFloor = 275;
+                var corner = new Rectangle(74, floor - 1, 4, 1);
+                var axial = new Rectangle(452, searchFloor - 1, 6, 1);
+                Fill(corner, 0); Fill(axial, 0);
+                for (int x = 230; x < 480; x++) Main.tile[x, searchFloor] = Solid(TileID.Stone);
+                PutBody(human, null, 275); PutBody(body, actor, 275); PutBody(sibling, other, 255);
+                foreach (var player in new[] { human, body, sibling })
+                {
+                    // This is the synthetic world's initial spawn pose.
+                    // Keep vanilla fall tracking at that same elevation.
+                    player.Bottom = new Vector2(player.Bottom.X, searchFloor * 16);
+                    player.fallStart = player.fallStart2 = player.position.ToTileCoordinates().Y;
+                }
+                Call(Get(actor, "Behavior"), "PositionChanged", body); Call(Get(other, "Behavior"), "PositionChanged", sibling);
+                Index();
+                var paging = Criteria(null, "水", "stand");
+                paging.Remove("biome"); paging["radius"] = 340;
+                var proof = Read(paging);
+                Require(TokenAt(proof, corner.Left, corner.Right - 1) != null && TokenAt(proof, axial.Left, axial.Right - 1) != null,
+                    "both pools exist in the verified index before starting the ordinary task: " + proof.Detail);
+                var nextPage = Start("比较分页中真正最近的水池", paging, "stay");
+                Point? firstChoice = null;
+                for (int frame = 0; frame < 2900 && nextPage.IsActive; frame++)
+                {
+                    step();
+                    var task = GetOptional(actor, "TaskWork");
+                    var current = task == null ? null : GetOptional(task, "Current");
+                    var siteWork = current == null ? null : GetOptional(current, "State");
+                    var pick = siteWork == null ? null : GetOptional(siteWork, "Chosen");
+                    if (!firstChoice.HasValue && pick != null && !(bool)Get(pick, "Clue")) firstChoice = (Point)Get(pick, "Point");
+                    nextPage = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, nextPage.TaskId);
+                }
+                Require(firstChoice.HasValue && axial.Contains(firstChoice.Value) && nextPage.State == "succeeded" &&
+                    Math.Abs(body.Bottom.X / 16f - axial.Left) < 12f && Math.Abs(body.Bottom.Y - searchFloor * 16) < 2f,
+                    "an earlier-read diagonal pool cannot take precedence over the nearer verified axial pool in a later page: " +
+                    nextPage.State + "/" + nextPage.Detail + " first=" + firstChoice + " feet=" + body.Bottom);
+                Console.WriteLine("PASS field sites: the first admitted water destination is the nearer later-page axial pool, followed by real arrival.");
             }
             finally
             {

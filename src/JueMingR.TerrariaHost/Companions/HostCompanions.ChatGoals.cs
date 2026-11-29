@@ -25,9 +25,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal SiteSpec? Scope;
             internal SiteCandidate[] Options;
             internal SiteCandidate FirstChoice, SecondChoice;
-            internal string ChoiceAction, ChoiceFinish;
+            internal string ChoiceAction, ChoiceFinish, ChoiceSource;
+            internal Guid ChoiceMessageId;
             internal int ChoiceQuantity;
-            internal bool DepartureDeclined;
+            internal bool DepartureDeclined, ChoiceForbidWormhole;
         }
 
         // Game-thread goal state outlives the model call and its wire history.
@@ -195,6 +196,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!CompatibleSitePurpose(action, purpose, intent == GoalIntent.Locate))
             { RejectChatTool(command, "purpose 与行动不一致。钓鱼用 fish，调查用 observe，前往或等待用 stand，也可以省略。"); return; }
+            if (intent != GoalIntent.Locate && !PreserveRequestedSiteFinish(run.Authority, ref finish))
+            { RejectChatTool(command, "本条委托要求完成后返回，不能改为留在原处。"); return; }
             string groundedOcean = ChatAuthority.ChatOceanDestination(subject);
             if (String.IsNullOrWhiteSpace(subject) || !revised && !run.Authority.ContainsRaw(subject) ||
                 action != "arrive" && action != "stay" && action != "fish" && action != "observe" && action != "survey" ||
@@ -203,7 +206,7 @@ namespace JueMingR.TerrariaHost.Companions
                 intent != GoalIntent.Locate && (action == "observe" ||
                     !run.Authority.GroundGoalSource(evidence, cue) ||
                     !revised && (cue != null || endCue != null) && !run.Authority.GroundLocalGoal(evidence, subject,
-                        cue, finish == "stay" ? endCue ?? "" : null, false, out _) ||
+                        cue, action, finish == "stay" ? endCue ?? "" : null, false, out _) ||
                     run.Authority.WorldSite != null))
             { RejectChatTool(command, ChatAuthority.Denied); return; }
 
@@ -255,8 +258,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Id = previous?.Id ?? Guid.NewGuid(),
                 Anchor = revised && !args.ContainsKey("relative_to") ? previous.Anchor : run.Anchor,
                 Subject = subject, RawEvidence = run.PlayerText, Action = action,
-                Finish = run.Authority.WaitAfterReturn && (finish == null || finish == "return") ? "return_and_stay" :
-                    finish ?? previous?.Finish ?? (run.Authority.RequestsQuestReturn && action != "observe" ? "return" : null),
+                Finish = finish ?? previous?.Finish,
                 ForbidWormhole = forbidWormhole == true || run.Authority.ForbidsWormhole || previous?.ForbidWormhole == true,
                 QuestFish = run.Authority.RequestsCoastalQuestFishing,
                 Biome = biome, Liquid = liquid, Ore = ore, RelativeTo = relative, Coast = coast,
@@ -505,10 +507,11 @@ namespace JueMingR.TerrariaHost.Companions
             var args = command.Call.Arguments;
             if (intent != GoalIntent.Commission || !ChatString(args, "target", 8, out string target) || target != null && target != "previous" ||
                 !ChatFields(args, "intent", "target", "action", "subject", "evidence", "action_evidence", "finish", "finish_evidence", "selection", "purpose", "quantity",
-                    "biome", "liquid", "material") ||
+                    "biome", "liquid", "material", "forbid_wormhole") ||
                 !ChatString(args, "action", 8, out string action) ||
                 !ChatString(args, "subject", 96, out string subject) || !ChatString(args, "evidence", 400, out string evidence) ||
                 !ChatString(args, "action_evidence", 80, out string cue) || !ChatString(args, "finish", 16, out string finish) ||
+                !ChatBool(args, "forbid_wormhole", out bool? restriction) ||
                 finish != null && finish != "stay" && !FinishesWithReturn(finish) ||
                 !ChatString(args, "finish_evidence", 80, out string finishCue) || !ChatString(args, "selection", 8, out string selection) ||
                 !PreviousSelection(selection) || !ChatString(args, "purpose", 8, out string purpose) ||
@@ -520,6 +523,7 @@ namespace JueMingR.TerrariaHost.Companions
             string ordinal = OrdinalSelection(selection) ? selection : null;
             bool shortChoice = run.Authority.BarePreviousOrdinal != null;
             if (shortChoice && !InheritSiteChoice(command, ordinal, evidence, cue, finishCue, ref action, ref finish, ref quantity)) return;
+            if (!ReadPreviousTravelRestriction(command, restriction, out bool forbidWormhole)) return;
             if (action != "arrive" && action != "stay" && action != "survey" && action != "fish")
             { RejectChatTool(command, "请说明本次是前往、等候、调查还是钓鱼。队友还没出发。"); return; }
             if (!MatchPreviousSiteConditions(command, prior)) return;
@@ -527,7 +531,6 @@ namespace JueMingR.TerrariaHost.Companions
                 action == "fish" && (!shortChoice && !run.Authority.FishingQuantity(quantity) || prior.Liquid == "shimmer" || prior.Ore >= 0 || finish != null && quantity == 0) ||
                 action != "fish" && quantity != 0 || run.Authority.LocalSearchRadius.HasValue)
             { RejectChatTool(command, "本次行动或条件与刚才的地点不匹配。请保留该地点，或明确交代新的目标和条件。"); return; }
-            string grounded = evidence ?? run.Authority.GameRequestText;
             if (!shortChoice && (!run.Authority.GroundGoalSource(evidence, cue) ||
                 (cue != null || finishCue != null) && !run.Authority.GroundPreviousSite(evidence, cue, action,
                     finish == "stay" ? finishCue ?? "" : null, out _, ordinal)))
@@ -536,9 +539,10 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (finish == null && action == "arrive" && run.Authority.GroundPreviousSite(evidence, null, "stay", null, out _, ordinal)) action = "stay";
             if (finish == null && action == "survey" && run.Authority.GroundPreviousSite(evidence, cue, "survey", "", out _, ordinal)) finish = "stay";
-            if (run.Authority.WaitAfterReturn && (finish == null || finish == "return")) finish = "return_and_stay";
-            if (!ConfirmProposalSelection(command, actor, action, finish, quantity, ordinal, out string chosen)) return;
-            PreparePreviousGoal(command, actor, prior, action, finish, grounded, quantity, GoalIntent.Commission, selection == "nearest", chosen);
+            if (!PreserveRequestedSiteFinish(run.Authority, ref finish))
+            { RejectChatTool(command, "本条委托要求完成后返回，不能改为留在原处。"); return; }
+            if (!ConfirmProposalSelection(command, actor, action, finish, quantity, ordinal, forbidWormhole, out string chosen)) return;
+            PreparePreviousGoal(command, actor, prior, action, finish, quantity, GoalIntent.Commission, selection == "nearest", chosen, forbidWormhole);
         }
 
         private void InterpretSurvey(ChatCommand command, Actor actor)
@@ -546,32 +550,56 @@ namespace JueMingR.TerrariaHost.Companions
             var run = command.Run;
             var args = command.Call.Arguments;
             var proposal = run.Proposal;
-            if (!ChatFields(args, "intent", "target", "evidence", "action_evidence", "selection", "finish", "finish_evidence", "biome", "liquid", "material") ||
+            if (!ChatFields(args, "intent", "target", "evidence", "action_evidence", "selection", "finish", "finish_evidence", "biome", "liquid", "material",
+                    "forbid_wormhole") ||
                 !ChatString(args, "target", 8, out string target) || target != null && target != "previous" ||
                 !ChatString(args, "evidence", 400, out string evidence) || !ChatString(args, "action_evidence", 80, out string cue) ||
                 !ChatString(args, "selection", 8, out string selection) || !PreviousSelection(selection) ||
-                !ChatString(args, "finish", 8, out string finish) || finish != null && finish != "stay" || !ChatString(args, "finish_evidence", 80, out string finishCue))
+                !ChatString(args, "finish", 16, out string finish) || finish != null && finish != "stay" && !FinishesWithReturn(finish) ||
+                !ChatString(args, "finish_evidence", 80, out string finishCue) || !ChatBool(args, "forbid_wormhole", out bool? restriction))
             { RejectChatTool(command, ChatAuthority.Denied); return; }
             if (!ChatProposalCurrent(proposal, run.Boundary))
             { RejectChatTool(command, "刚才的地点线索已经无法确认，请说一下要去查什么。队友还没出发。"); return; }
             if (proposal.DepartureDeclined)
             { RejectChatTool(command, "先前的调查已取消。仍保留地点线索，请明确这次要去做什么。"); return; }
             string ordinal = OrdinalSelection(selection) ? selection : null;
-            bool stays = finish == "stay";
             if (run.Authority.BarePreviousOrdinal != null)
             {
                 string action = "survey";
                 int count = 0;
                 if (!InheritSiteChoice(command, ordinal, evidence, cue, finishCue, ref action, ref finish, ref count)) return;
-                stays = finish == "stay";
             }
-            else if (!(ordinal == null ? run.Authority.GroundsSurvey(evidence, cue, finish, finishCue, out stays) :
-                run.Authority.GroundPreviousSite(evidence, cue, "survey", stays ? finishCue ?? "" : null, out _, ordinal)))
-            { RejectChatTool(command, ChatAuthority.Denied); return; }
-            finish = stays ? "stay" : null;
-            if (!MatchPreviousSiteConditions(command, proposal.Goal) || !ConfirmProposalSelection(command, actor, "survey", finish, 0, ordinal, out string chosen)) return;
-            PreparePreviousGoal(command, actor, proposal.Goal, "survey", finish, evidence ?? run.Authority.GameRequestText, 0,
-                GoalIntent.Investigate, selection == "nearest", chosen);
+            else
+            {
+                bool stays = finish == "stay";
+                bool returns = FinishesWithReturn(finish);
+                bool grounded = ordinal == null ? run.Authority.GroundsSurvey(evidence, cue, returns ? null : finish,
+                    returns ? null : finishCue, out stays) : run.Authority.GroundPreviousSite(evidence, cue, "survey", stays ? finishCue ?? "" : null, out _, ordinal);
+                if (!grounded || returns && !run.Authority.RequestsQuestReturn)
+                { RejectChatTool(command, ChatAuthority.Denied); return; }
+                if (!returns) finish = stays ? "stay" : null;
+                if (!PreserveRequestedSiteFinish(run.Authority, ref finish))
+                { RejectChatTool(command, "本条委托要求完成后返回，不能改为留在原处。"); return; }
+            }
+            if (!ReadPreviousTravelRestriction(command, restriction, out bool forbidWormhole)) return;
+            if (!MatchPreviousSiteConditions(command, proposal.Goal) ||
+                !ConfirmProposalSelection(command, actor, "survey", finish, 0, ordinal, forbidWormhole, out string chosen)) return;
+            PreparePreviousGoal(command, actor, proposal.Goal, "survey", finish, 0,
+                GoalIntent.Investigate, selection == "nearest", chosen, forbidWormhole);
+        }
+
+        private static bool ReadPreviousTravelRestriction(ChatCommand command, bool? supplied, out bool forbidWormhole)
+        {
+            var run = command.Run;
+            if (run.Authority.BarePreviousOrdinal == null)
+            {
+                forbidWormhole = supplied == true || run.Authority.ForbidsWormhole || run.Proposal.Goal.ForbidWormhole;
+                return true;
+            }
+            forbidWormhole = run.Proposal.ChoiceForbidWormhole;
+            if (!supplied.HasValue || supplied.Value == forbidWormhole) return true;
+            RejectChatTool(command, "只回答选项会沿用原委托的限制。队友还没出发。");
+            return false;
         }
 
         private static bool InheritSiteChoice(ChatCommand command, string ordinal, string evidence, string cue, string finishCue,
@@ -593,6 +621,15 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool OrdinalSelection(string selection) => selection == "first" || selection == "second";
+
+        private static bool PreserveRequestedSiteFinish(ChatAuthority authority, ref string finish)
+        {
+            if (!authority.RequestsQuestReturn) return true;
+            if (finish == "stay") return false;
+            if (authority.WaitAfterReturn) finish = "return_and_stay";
+            else if (finish == null) finish = "return";
+            return true;
+        }
         private static bool PreviousSelection(string selection) => selection == null || selection == "nearest" || OrdinalSelection(selection);
 
         private static bool MatchPreviousSiteConditions(ChatCommand command, ChatGoal prior)
@@ -608,7 +645,8 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private bool ConfirmProposalSelection(ChatCommand command, Actor actor, string action, string finish, int quantity, string ordinal, out string chosen)
+        private bool ConfirmProposalSelection(ChatCommand command, Actor actor, string action, string finish, int quantity, string ordinal,
+            bool forbidWormhole, out string chosen)
         {
             var run = command.Run;
             var proposal = run.Proposal;
@@ -638,7 +676,8 @@ namespace JueMingR.TerrariaHost.Companions
                 Volatile.Write(ref run.OnsiteNeedsChoice, 1);
                 run.Conversation.Proposal = new ChatSiteProposal { Goal = proposal.Goal,
                     Scope = proposal.Scope, Options = proposal.Options,
-                    FirstChoice = choices.First, SecondChoice = choices.Second, ChoiceAction = action, ChoiceFinish = finish, ChoiceQuantity = quantity };
+                    FirstChoice = choices.First, SecondChoice = choices.Second, ChoiceAction = action, ChoiceFinish = finish, ChoiceQuantity = quantity,
+                    ChoiceMessageId = run.Id, ChoiceSource = run.PlayerText, ChoiceForbidWormhole = forbidWormhole };
                 RejectChatTool(command, "已经核实两处相互独立的地点。" + ChoiceLocations(run.Conversation.Proposal) +
                     "你是指哪一处？队友还没出发。");
                 return false;
@@ -650,13 +689,15 @@ namespace JueMingR.TerrariaHost.Companions
             proposal.FirstChoice.Point.Y + "），第二处在图格（" + proposal.SecondChoice.Point.X + "，" + proposal.SecondChoice.Point.Y + "）。";
 
         private void PreparePreviousGoal(ChatCommand command, Actor actor, ChatGoal prior, string action, string finish,
-            string evidence, int quantity, GoalIntent intent, bool nearest, string chosen)
+            int quantity, GoalIntent intent, bool nearest, string chosen, bool forbidWormhole)
         {
             var run = command.Run;
+            // Selecting a point fixes the reference. Permission still comes from the commission that opened the choice.
+            bool shortChoice = run.Authority.BarePreviousOrdinal != null;
             var goal = new ChatGoal
             {
-                Boundary = run.Boundary, MessageId = run.Id, Anchor = prior.Anchor, Subject = prior.Subject, RawEvidence = run.PlayerText,
-                ForbidWormhole = run.Authority.ForbidsWormhole || prior.ForbidWormhole,
+                Boundary = run.Boundary, MessageId = shortChoice ? run.Proposal.ChoiceMessageId : run.Id, Anchor = prior.Anchor, Subject = prior.Subject,
+                RawEvidence = shortChoice ? run.Proposal.ChoiceSource : run.PlayerText, ForbidWormhole = forbidWormhole,
                 Action = action, Finish = finish, Biome = prior.Biome, Liquid = prior.Liquid, Ore = prior.Ore, FromProposal = true, Quantity = quantity,
                 RelativeTo = prior.RelativeTo, Reference = prior.Reference, Radius = prior.Radius,
                 SearchPurpose = action == "fish" ? "fish" : prior.Purpose, SiteObservation = prior.SiteObservation,
@@ -948,6 +989,9 @@ namespace JueMingR.TerrariaHost.Companions
                 chat.Proposal.ChoiceAction = null;
                 chat.Proposal.ChoiceFinish = null;
                 chat.Proposal.ChoiceQuantity = 0;
+                chat.Proposal.ChoiceMessageId = Guid.Empty;
+                chat.Proposal.ChoiceSource = null;
+                chat.Proposal.ChoiceForbidWormhole = false;
             }
             if (chat.PendingGoal == null) return;
             chat.PendingGoal.Cancelled = true;

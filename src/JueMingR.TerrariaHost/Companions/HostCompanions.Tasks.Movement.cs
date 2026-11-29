@@ -83,7 +83,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool PreferredChecked;
             internal readonly Dictionary<Point, Queue<Point>> Deferred = new Dictionary<Point, Queue<Point>>();
             internal readonly HashSet<Vector2> Offered = new HashSet<Vector2>();
-            internal HashSet<Point> CheckedBiomeBands;
+            internal HashSet<Point> RejectedBiomeOrigins;
             internal bool RejectedRoute;
             internal string Name, Reference;
             internal NPC Npc;
@@ -535,24 +535,15 @@ namespace JueMingR.TerrariaHost.Companions
                 !CompanionNativeContact.TryMove(body, start, new Vector2(0, reversed ? -18 : 18),
                     CompanionNativeContact.PlatformContact.Geometry(!reversed), false, out var contact) || !contact.Ground) return false;
             feet = contact.Position + new Vector2(body.width / 2f, reversed ? 0 : body.height);
-            if (area.CheckedBiomeBands?.Contains(FootingBiomeBand(area, feet)) == true) return false;
+            if (area.RejectedBiomeOrigins?.Contains(SiteBiomeScanOrigin(body, feet)) == true) return false;
             if (area.NearWater && !CoastalWaterNear(point.X, point.Y, area.Side)) return false;
             if (area.SiteWater.HasValue && !SiteFootingNearWater(body, feet, area.SiteWater.Value, area.ResourceBounds,
                 area.CastWater)) return false;
             return area.Offered.Add(feet);
         }
 
-        private static Point FootingBiomeBand(ArrivalSearch area, Vector2 feet)
-        {
-            // A wrong biome on a real stand retires that part of the shore.
-            // The opposite side and other elevations remain separate because
-            // the native biome can change across that terrain.
-            var span = area.ResourceBounds ?? new Rectangle(area.X, area.Y, 1, 1);
-            var point = feet.ToTileCoordinates();
-            int side = point.X < span.Left ? -1 : point.X >= span.Right ? 1 : 0;
-            int elevation = (int)Math.Floor((point.Y - area.Y) / 6f);
-            return new Point(side, elevation);
-        }
+        private static Point SiteBiomeScanOrigin(Player body, Vector2 feet) =>
+            (CompanionNativeContact.TopLeft(body, feet) + new Vector2(body.width / 2f, body.height / 2f)).ToTileCoordinates();
 
         private static bool CoastalWaterNear(int x, int y, int side)
         {

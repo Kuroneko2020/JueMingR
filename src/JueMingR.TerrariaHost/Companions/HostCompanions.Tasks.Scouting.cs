@@ -13,9 +13,9 @@ namespace JueMingR.TerrariaHost.Companions
     {
         private sealed class SiteWork
         {
-            internal SiteSpec Spec;
+            internal readonly SiteSpec Spec;
             internal readonly Queue<SiteCandidate> Choices = new Queue<SiteCandidate>();
-            internal readonly Queue<SiteCandidate> Observed = new Queue<SiteCandidate>();
+            internal readonly SortedSet<SiteCandidate> Observed;
             internal int CandidateCount => Choices.Count + Observed.Count;
             internal readonly HashSet<Point> Tried = new HashSet<Point>();
             internal readonly Dictionary<(Point, bool), long> CandidateVersions = new Dictionary<(Point, bool), long>();
@@ -40,8 +40,33 @@ namespace JueMingR.TerrariaHost.Companions
             internal uint? SurveySaveStarted;
             internal uint NextSurveySave;
 
-            internal void Add(SiteCandidate site) => (site.Clue ? Choices : Observed).Enqueue(site);
-            internal SiteCandidate Next() => (Observed.Count == 0 ? Choices : Observed).Dequeue();
+            internal SiteWork(SiteSpec spec)
+            {
+                Spec = spec;
+                Observed = new SortedSet<SiteCandidate>(Comparer<SiteCandidate>.Create((left, right) =>
+                {
+                    int distance = SiteDistance(spec.Center, left.Point).CompareTo(SiteDistance(spec.Center, right.Point));
+                    if (distance != 0) return distance;
+                    int biome = right.BiomeClue.CompareTo(left.BiomeClue);
+                    if (biome != 0) return biome;
+                    int row = left.Point.Y.CompareTo(right.Point.Y);
+                    if (row != 0) return row;
+                    int column = left.Point.X.CompareTo(right.Point.X);
+                    return column != 0 ? column : right.ObservedAt.CompareTo(left.ObservedAt);
+                }));
+            }
+
+            internal void Add(SiteCandidate site)
+            {
+                if (site.Clue) Choices.Enqueue(site); else Observed.Add(site);
+            }
+
+            internal SiteCandidate Peek() => Observed.Count == 0 ? Choices.Peek() : Observed.Min;
+
+            internal void Take(SiteCandidate site)
+            {
+                if (Observed.Count == 0) Choices.Dequeue(); else Observed.Remove(site);
+            }
         }
 
         private CompanionTaskOutcome TaskInvestigateSite(TaskExecution execution)
@@ -65,7 +90,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (finish == "fish" && (spec.Purpose != "fish" || spec.Liquid < 0 || spec.Liquid == 3))
                     return TaskOutcome("failed", "此地点未以实际钓鱼用途查询。");
                 if (finish == "fish" && !SiteFishingReady(actor, spec.Liquid, out string equipment)) return TaskOutcome("failed", equipment);
-                work = new SiteWork { Spec = spec, Finish = finish, MemoryEpoch = SharedWorldMemory?.Epoch ?? 0,
+                work = new SiteWork(spec) { Finish = finish, MemoryEpoch = SharedWorldMemory?.Epoch ?? 0,
                     SurveyJob = finish == "survey" ? execution.Job : null,
                     FixedOption = witness?.FixedOption == true || witness != null && execution.Operation != "investigate_site" };
                 if (!work.FixedOption)
@@ -101,24 +126,33 @@ namespace JueMingR.TerrariaHost.Companions
             if (work.Fish != null) return ReadSiteFishing(execution, work);
             if (work.Chosen == null)
             {
-                if (!work.FixedOption && work.Observed.Count < 4 && SharedWorldMemory?.HasSiteSearchWork(work.Index) == true)
+                if (!work.FixedOption && SharedWorldMemory?.HasSiteSearchWork(work.Index) == true &&
+                    (work.Observed.Count < 4 || NeedsCloserSitePages(work, work.Observed.Min)))
                 {
                     foreach (var candidate in ReadSiteCandidates(actor, work.Spec, work.Index, local: false))
                         work.Add(candidate);
                 }
-                for (int i = 0; i < work.Deferred.Count && work.Chosen == null; i++)
+                for (int i = work.Deferred.Count - 1; i >= 0; i--)
                 {
                     var deferred = work.Deferred[i];
                     if (!WorldTileKnowledge.CellKnown(deferred.Missing.X, deferred.Missing.Y)) continue;
                     work.Deferred.RemoveAt(i);
-                    work.Chosen = deferred.Candidate;
+                    work.CandidateVersions.Remove((deferred.Candidate.Point, deferred.Candidate.Clue));
+                    work.Add(deferred.Candidate);
                 }
                 for (int budget = 24; budget > 0 && work.CandidateCount != 0 && work.Chosen == null; budget--)
                 {
-                    var next = work.Next();
+                    var next = work.Peek();
                     var key = (next.Point, next.Clue);
                     if (work.CandidateVersions.TryGetValue(key, out long tried) && tried >= next.ObservedAt ||
-                        SitePoolRejected(work, next.Point)) continue;
+                        SitePoolRejected(work, next.Point))
+                    {
+                        work.Take(next);
+                        continue;
+                    }
+                    if (NeedsCloserSitePages(work, next))
+                        return TaskOutcome("running", "正在分批比较更近的已知地点。", reason: "search_budget");
+                    work.Take(next);
                     work.CandidateVersions[key] = next.ObservedAt;
                     work.Tried.Add(next.Point);
                     work.Chosen = next;
@@ -216,13 +250,20 @@ namespace JueMingR.TerrariaHost.Companions
             if (actor.TaskTravel.Temporary || !actor.TaskTravel.Arrived && !AcceptObservedSiteStand(actor, work))
                 return TaskTravelProgress(actor, "正在前往" + chosen.Name + "核实。");
             if (chosen.Clue && needsResource) return ReconnoiterSite(actor, work, fishing);
+            if (work.Spec.Biome != null && !ReadActorEnvironment(actor, exactOrigin: true))
+                return TaskOutcome("waiting", "正在等实际落脚点附近的原版群系资料。", reason: "waiting_for_world");
             if (!OriginalSiteBiome(actor.Body, work.Spec.Biome))
             {
-                // A lake can cross a biome boundary. Interior stands far
-                // enough to have other native scene metrics remain eligible.
                 work.BiomeRejected = true;
-                work.Arrival.CheckedBiomeBands = work.Arrival.CheckedBiomeBands ?? new HashSet<Point>();
-                work.Arrival.CheckedBiomeBands.Add(FootingBiomeBand(work.Arrival, CompanionNativeContact.Feet(actor.Body)));
+                if (work.Spec.Biome == "desert" && SharedWorldMemory?.SiteSceneCannotBeDesert(SiteSceneSearchBounds(actor.Body, work.Arrival)) == true)
+                {
+                    if (work.Pond != null) RejectPool(work);
+                    return RejectSiteCandidate(actor, work, "已核的站位原版没有判定为沙漠，附近已知地形也不足以形成沙漠。");
+                }
+                // A native rejection is valid only for the same sample
+                // origin. Interior stands at the same height can differ.
+                work.Arrival.RejectedBiomeOrigins = work.Arrival.RejectedBiomeOrigins ?? new HashSet<Point>();
+                work.Arrival.RejectedBiomeOrigins.Add(actor.Environment.Center);
                 RotateTaskFooting(actor, work.Arrival, arrivedOutsideReach: true);
                 return TaskOutcome("running", "到场后原版没有判定为" + SiteBiomeName(work.Spec.Biome) + "，正在核对同一处其他站位。");
             }
@@ -249,6 +290,18 @@ namespace JueMingR.TerrariaHost.Companions
             work.Fish.Activity.RequiredSiteWater = chosen.Point;
             SetTaskTravel(actor, null);
             return TaskOutcome("running", "已核实池边，正在使用队友自己的钓具。");
+        }
+
+        private bool NeedsCloserSitePages(SiteWork work, SiteCandidate candidate) => !work.FixedOption && work.Spec.NeedsResource &&
+            SharedWorldMemory?.UnreadSitePagesMayBeCloser(work.Index, work.Spec.Center, work.Spec.Radius,
+                candidate == null || candidate.Clue ? Int64.MaxValue : SiteDistance(work.Spec.Center, candidate.Point)) == true;
+
+        private static Rectangle SiteSceneSearchBounds(Player body, ArrivalSearch arrival)
+        {
+            var stands = arrival.ResourceBounds ?? new Rectangle(arrival.X, arrival.Y, 1, 1);
+            stands.Inflate(arrival.HorizontalRadius + 2, arrival.VerticalRadius + (body.height + 31) / 32 + 2);
+            return Rectangle.Union(Utils.CenteredRectangle(new Point(stands.Left, stands.Top), SceneMetrics.ZoneScanSize),
+                Utils.CenteredRectangle(new Point(stands.Right - 1, stands.Bottom - 1), SceneMetrics.ZoneScanSize));
         }
 
         private bool AcceptObservedSiteStand(Actor actor, SiteWork work)

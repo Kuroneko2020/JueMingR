@@ -58,6 +58,7 @@ namespace NativeWorldTextProbe
         private static void CheckPriorSiteChoices(object host, FieldChat chat, Player body, Rectangle pool)
         {
             const string where = "微光在哪？", wait = "你去那里等我", second = "第二处";
+            const string constrainedWait = "你去那里等我，别用虫洞药水。";
             var initialFeet = body.Bottom;
             var initialVelocity = body.velocity;
             int other = body.Bottom.ToTileCoordinates().X - 5;
@@ -86,21 +87,27 @@ namespace NativeWorldTextProbe
                 Require(quoted.Concat(stale).All(result => result.IsError) && chat.TaskIds().SetEquals(before),
                     "a quotation/question or an ordinal after an intervening turn cannot use the old choice");
                 Ask();
-                chat.Send(wait, new[] { Prior("commission", "shimmer"), Start() });
+                var constrained = chat.Send(constrainedWait, new[] { Tool("interpret_goal", ("intent", "commission"), ("target", "previous"),
+                    ("action", "stay"), ("forbid_wormhole", true)), Start() });
+                Require(constrained[0].IsError && constrained[0].Output.Contains("你是指哪一处"),
+                    "the typed previous-location entry registers a choice without dropping the travel restriction");
                 IReadOnlyList<LlmToolResult> selected = null;
                 chat.Replay(second, (_, request, round) =>
                 {
                     if (round == 1) return NativeCompanionContinuityChecks.ProtocolReply(null,
                         Wire("wrong-option", Prior("commission", "shimmer", "first")),
                         Wire("wrong-action", Tool("interpret_goal", ("intent", "commission"), ("target", "previous"), ("action", "arrive"), ("selection", "second"))),
+                        Wire("wrong-transport", Tool("interpret_goal", ("intent", "commission"), ("target", "previous"), ("selection", "second"), ("forbid_wormhole", false))),
                         Wire("correct-answer", Tool("interpret_goal", ("intent", "commission"), ("target", "previous"), ("selection", "second"))),
                         Wire("actual-stay", Start()));
                     selected = request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results;
                     return new LlmTurn("收到。", Array.Empty<LlmToolCall>(), "{}");
                 });
+                bool nativeWormholeBan = GetOptional(chat.Actor, "TaskWork") is object work && (bool)Get(work, "ForbidWormhole");
                 var arrival = chat.Finish(850);
                 int actualX = body.Bottom.ToTileCoordinates().X;
-                Require(selected != null && selected[0].IsError && selected[1].IsError && !selected[2].IsError && !selected[3].IsError && arrival?.State == "succeeded" &&
+                Require(selected != null && selected[0].IsError && selected[1].IsError && selected[2].IsError && !selected[3].IsError && !selected[4].IsError &&
+                    nativeWormholeBan && arrival?.State == "succeeded" &&
                     Math.Abs(actualX - pool.Left) < Math.Abs(actualX - other) && chat.ActionReceipt("图格（" + pool.Left + "，") &&
                     chat.ActionReceipt("该处等候") && chat.TaskIds().Count(id => !before.Contains(id)) == 1,
                     "the raw second ordinal admits precisely that native place, reaches it, and waits there instead of re-ranking to the first: " + Details(arrival));
@@ -113,7 +120,7 @@ namespace NativeWorldTextProbe
                 var connected = chat.Send("你去找找", new[] { Prior("investigate", "shimmer"), Start() });
                 Require(connected.All(result => !result.IsError) && chat.TaskIds().Count(id => !before.Contains(id)) == 1,
                     "multiple real samples in one connected pool do not stop a valid compatible previous lookup");
-                Console.WriteLine("PASS prior-site choices: bare second-place answer retains the original wait, wrong option/action and old choice blocked, connected pool retains compatible details.");
+                Console.WriteLine("PASS prior-site choices: bare second-place answer retains the original wait and no-wormhole rule, wrong selections are refused.");
             }
             finally
             {
@@ -560,9 +567,9 @@ namespace NativeWorldTextProbe
         };
         private static string Details(CompanionTaskSnapshot task) => task.Detail + " " +
             String.Join(" | ", task.Attempts.Select(attempt => attempt.Detail));
-        private static ScriptedTool Tool(string name, params (string Key, string Value)[] fields) =>
+        private static ScriptedTool Tool(string name, params (string Key, object Value)[] fields) =>
             new ScriptedTool { Name = name, Arguments = fields.Where(field => field.Value != null)
-                .ToDictionary(field => field.Key, field => (object)field.Value) };
+                .ToDictionary(field => field.Key, field => field.Value) };
 
         private sealed class ScriptedTool
         {

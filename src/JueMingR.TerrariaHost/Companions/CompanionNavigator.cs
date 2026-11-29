@@ -55,7 +55,6 @@ namespace JueMingR.TerrariaHost.Companions
         private int noUsefulProgress, nextStallCheck = StallUpdates;
         private bool hasPersistentGoal, temporaryControl, controlWithheld, resumeDeparturePending;
         private Vector2 persistentGoal;
-        private Point? facilityTerrain;
         private Vector2? offeredTemporaryFeet;
         private float offeredTemporarySpacing;
         private long passageSequence;
@@ -71,22 +70,14 @@ namespace JueMingR.TerrariaHost.Companions
         // for a different action's native receipt or physical handoff.
         internal bool RetiringIntent => retiringAction != 0 && action.Id == retiringAction;
         internal CompanionMovementDeferral LastDeferral => action.Deferral;
-        internal NavigationQueryStatus QueryStatus
-        {
-            get
-            {
-                var status = persistentRoute?.Status ?? NavigationQueryStatus.Idle;
-                return status == NavigationQueryStatus.NoRouteInKnownGraph && facilityTerrain.HasValue ?
-                    NavigationQueryStatus.AwaitingWorldData : status;
-            }
-        }
+        internal NavigationQueryStatus QueryStatus => persistentRoute?.Status ?? NavigationQueryStatus.Idle;
         internal int QueryGeneration => persistentRoute?.Generation ?? 0;
         internal uint QueryPendingAge => pendingSince == 0 ? 0 : Main.GameUpdateCount - pendingSince;
         internal Vector2 Target => target;
         internal bool Supported => supported;
         internal bool TemporaryControl => temporaryControl || route != persistentRoute;
         internal Point? AwaitingCell => !TemporaryControl && !controlWithheld && hasPersistentGoal ?
-            persistentRoute?.AwaitingCell ?? facilityTerrain : null;
+            persistentRoute?.AwaitingCell : null;
 
         internal CompanionNavigationProgress ReadTaskProgress(Vector2 feetGoal)
         {
@@ -185,7 +176,6 @@ namespace JueMingR.TerrariaHost.Companions
             route = persistentRoute;
             journey.Reset();
             hasPersistentGoal = temporaryControl = controlWithheld = resumeDeparturePending = false;
-            facilityTerrain = null;
             passageSequence = 0;
             action.Reset();
             refine.Reset();
@@ -215,7 +205,6 @@ namespace JueMingR.TerrariaHost.Companions
             hasTarget = false;
             hasPersistentGoal = false;
             resumeDeparturePending = false;
-            facilityTerrain = null;
             targetChanged = true;
             ClearPrefix();
             persistentRoute?.Reset();
@@ -937,14 +926,14 @@ namespace JueMingR.TerrariaHost.Companions
                 pylonCount = registeredPylons;
                 nextFacilities = Main.GameUpdateCount + 45;
                 facilities.Clear();
-                facilityTerrain = CompanionNavigationFacilities.Collect(body, state, feet, target, world, budget, facilities);
-                route.SetFacilities(facilities);
+                CompanionNavigationFacilities.Collect(body, state, feet, target, world, budget, facilities);
+                route.SetFacilities(facilities, feet, target);
             }
             // Keep ordinary walking cheap. A known utility or an actual
             // nearby rail may justify comparing a second legal route while
             // the local walking prefix still moves the body.
             if (directPrefix && !groundMount.HasValue && !selectedApproach && !needFlightMount && !needsDifferentFloor &&
-                !route.HasFacilities && (action.Edge.Kind != NavigationAction.Walk ||
+                !route.MayImproveDirect && (action.Edge.Kind != NavigationAction.Walk ||
                     Vector2.DistanceSquared(feet, target) <= 100f * 100f ||
                     !state.CanUseCart || !CompanionNavigationFacilities.HasNearbyTrack(feet, budget))) return;
             targetChanged = false;

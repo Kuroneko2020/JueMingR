@@ -67,6 +67,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal long? CopperNeeded;
             internal ChatSource? ExactFirstItem;
             internal CompanionTaskAttempt PriorStageReceipt;
+            internal int GoalStepOffset;
+            internal IReadOnlyDictionary<int, CompanionTaskAttempt> PriorGoalReceipts;
             internal CompanionTaskIdentity Identity;
             internal string Title, State = "accepted", Detail = "任务已受理。";
             internal int Cursor, Iteration;
@@ -178,7 +180,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionTaskSnapshot SubmitGoalTask(CompanionTaskIdentity identity, string title,
             IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, Guid commandId,
-            Guid goalId, bool forbidWormhole, ChatSource? exactFirstItem = null, CompanionTaskAttempt priorStageReceipt = null)
+            Guid goalId, bool forbidWormhole, ChatSource? exactFirstItem = null, CompanionTaskAttempt priorStageReceipt = null,
+            int goalStepOffset = 0, IReadOnlyDictionary<int, CompanionTaskAttempt> priorGoalReceipts = null)
         {
             if (!TaskActor(identity, out var actor)) return TaskRejected(title, "队友未加入、世界已退出或身体已更换。");
             if (commandId == Guid.Empty) return TaskRejected(title, "缺少玩家指令身份。");
@@ -190,7 +193,7 @@ namespace JueMingR.TerrariaHost.Companions
             var job = new TaskJob
             {
                 Command = commandId, GoalId = goalId, ForbidWormhole = forbidWormhole, Identity = identity, ExactFirstItem = exactFirstItem,
-                PriorStageReceipt = priorStageReceipt,
+                PriorStageReceipt = priorStageReceipt, GoalStepOffset = goalStepOffset, PriorGoalReceipts = priorGoalReceipts,
                 Title = String.IsNullOrWhiteSpace(title) ? "队友任务" : title.Trim(),
                 Steps = new List<CompanionTaskStep>(steps), StepAnchors = Enumerable.Repeat(sendAnchor, steps.Count).ToList(),
                 Departure = CompanionNativeContact.Feet(actor.Body), Independent = steps.Any(IndependentTaskStep)
@@ -229,7 +232,7 @@ namespace JueMingR.TerrariaHost.Companions
             EditTaskTail(identity, taskId, steps, sendAnchor, replace: true);
 
         private CompanionTaskSnapshot EditTaskTail(CompanionTaskIdentity identity, Guid taskId,
-            IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, bool replace, bool forbidWormhole = false)
+            IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, bool replace)
         {
             if (!TaskActor(identity, out var actor) || actor.TaskWork?.Id != taskId)
                 return TaskRejected("", "任务已结束或不属于这名队友。");
@@ -240,7 +243,6 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskRejected(job.Title, error ?? "任务尝试次数超出上限。");
             // An admitted native action keeps its inputs. Only new steps
             // receive the new message's here anchor; task_target is explicit.
-            job.ForbidWormhole |= forbidWormhole;
             if (replace)
             {
                 job.Steps.RemoveRange(retained, job.Steps.Count - retained);
@@ -451,13 +453,15 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     string text = (string)value;
                     bool adjacent = text == "$previous";
-                    int index = adjacent ? job.Cursor - 1 : Int32.Parse(text.Substring(6), CultureInfo.InvariantCulture);
+                    int index = adjacent ? job.Cursor - 1 :
+                        Int32.Parse(text.Substring(6), CultureInfo.InvariantCulture) - job.GoalStepOffset;
                     // Select the step and its last attempt before considering
                     // success for $previous. Explicit selection can still retrieve
                     // an earlier successful iteration of the named step.
                     var prior = index < job.Cursor ? job.Receipts.LastOrDefault(item => item.StepIndex == index &&
                         (adjacent || item.State == "succeeded" && item.Value != null)) : null;
                     if (adjacent && index == -1) prior = job.PriorStageReceipt;
+                    if (!adjacent && index < 0) job.PriorGoalReceipts?.TryGetValue(index + job.GoalStepOffset, out prior);
                     value = prior?.State == "succeeded" ? prior.Value : null;
                     if (operation.Fields.Any(field => field.Name == pair.Key && field.Kind == "integer") &&
                         Int32.TryParse(value as string, NumberStyles.Integer, CultureInfo.InvariantCulture, out int count)) value = count;

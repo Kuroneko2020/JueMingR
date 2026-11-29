@@ -152,7 +152,7 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex Currency = new Regex(
                 @"([0-9一二两三四五六七八九十百零]+)\s*(?:个)?(铂金币|金币|银币|铜币|铂金|金|银|铜|platinum|gold|silver|copper)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-            private const string QuantityPattern = @"(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:个|块|根|支|瓶|颗|份|只|条|组)?\s*";
+            private const string QuantityPattern = @"(?<count>[0-9一二两三四五六七八九十百零]+)\s*(?:个|块|根|支|瓶|颗|份|只|条|组|把)?\s*";
             private static readonly Regex OwnerTake = new Regex(
                 @"^(?:从我(?:的)?(?:背包|身上)\s*(?:拿|取出?|搬|转移)\s*" + QuantityPattern + @"(?<name>[^。！？]+?)(?:给队友|给你|到队友背包)?|"
                     + @"(?:take|transfer|withdraw)\s+" + QuantityPattern + @"(?<name>.+?)\s+from my (?:inventory|backpack))[。.!]?$",
@@ -209,6 +209,12 @@ namespace JueMingR.TerrariaHost.Companions
                 clauses = asserted.Select(line => Prefix.Replace(line, ""))
                     .Where(line => !ReadOnly.IsMatch(line) && !Question.IsMatch(line) && !Negative.IsMatch(line)).ToArray();
                 budget = ReadBudget(asserted);
+                foreach (var direction in CraftStatements())
+                {
+                    // Resolve alternate native language names off the game thread while the model reads the commission.
+                    NativeItemAliases.IsPending(direction.CountedItem ?? direction.Item);
+                    break;
+                }
                 if (CanInterpretLocalAction)
                 {
                     foreach (Match match in QuestCatch.Matches(raw))
@@ -445,6 +451,12 @@ namespace JueMingR.TerrariaHost.Companions
                     !QuotedClause.IsMatch(clause) || IsDirectedQuotedObject(clause))) return false;
                 if (String.IsNullOrWhiteSpace(cue) || cue == raw || cue == evidence) return true;
                 int position = raw.IndexOf(cue, StringComparison.Ordinal);
+                if (evidence != null)
+                {
+                    int local = evidence.IndexOf(cue, StringComparison.Ordinal);
+                    if (local < 0) return false;
+                    position = raw.IndexOf(evidence, StringComparison.Ordinal) + local;
+                }
                 return position >= 0 && !IsQuoted(position) && !IsTextObject(position);
             }
 
@@ -523,7 +535,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal string QuestFishingOcean { get; }
             internal int QuestFishingQuantity { get; }
             internal bool RequestsCoastalQuestFishing => QuestFishingOcean != null;
-            internal bool RequestsQuestReturn => ReturnsToOwner || Contains("然后回来", "再回来", "然后回到我身边", "then come back", "then return");
+            internal bool RequestsQuestReturn => ReturnsToOwner || WaitAfterReturn || clauses.Any(WorkReturnClause.IsMatch) ||
+                Contains("然后回来", "再回来", "然后回到我身边", "then come back", "then return");
             internal bool RequestsQuestWait => Wait;
             internal bool WaitAfterReturn => Contains("回来等我", "回到我身边等", "come back and wait", "return and wait", "return to me and wait");
             internal bool RequestsReturn => CanInterpretLocalAction && ReturnDirective.IsMatch(raw);
@@ -688,6 +701,9 @@ namespace JueMingR.TerrariaHost.Companions
                 movement == "stay" && Wait) && (!attack.HasValue ||
                 (attack.Value ? Attack : Stop || Starts("停火", "cease fire", "hold fire")));
 
+            internal bool GroundsFutureFinish(string operation) => operation == "follow_owner" ? Follow :
+                operation == "stand_by" && (Wait || clauses.Any(clause => WaitEffect.IsMatch(clause)));
+
             internal bool Item(int type)
             {
                 if (!ContentSamples.ItemsByType.TryGetValue(type, out var item) ||
@@ -841,10 +857,11 @@ namespace JueMingR.TerrariaHost.Companions
                             (to != "owner_inventory" || Deliver || declared && args.TryGetValue("item_type", out var delivery) &&
                                 delivery is int deliveryType && NamedItem(deliveryType));
                     case "equip_item": case "unequip_item": case "switch_loadout":
-                        return declared || Starts("装上", "装备", "换上", "卸下", "切换配装", "equip", "unequip", "switch loadout") ||
+                        return Starts("装上", "装备", "换上", "卸下", "切换配装", "equip", "unequip", "switch loadout") ||
+                            declared && Contains("装上", "装备", "换上", "卸下", "切换配装", "equip", "unequip", "switch loadout") ||
                             operation == "equip_item" && Prepare;
                     case "craft_item":
-                        return (declared || Starts("做", "制作", "合成", "制造", "craft", "make") ||
+                        return (declared || Starts(CraftVerbs) ? ScopedCraft(args, repeats, cost) :
                             (Use || Transfer) && Contains("制作", "合成", "craft") || Prepare && PreparationSupply(args)) &&
                             (!args.TryGetValue("allow_nearby", out var nearby) || nearby is bool permitted && (!permitted || SpendNearby));
                     case "buy_item": return Starts("买", "购买", "buy", "purchase") && Spend(args, repeats, cost);
@@ -918,6 +935,60 @@ namespace JueMingR.TerrariaHost.Companions
 
             private bool NamedItem(int type) => type > 0 && type < ItemID.Count &&
                 Contains(Lang.GetItemNameValue(type), ItemID.Search.GetName(type), type == ItemID.CopperOre ? "铜矿" : null);
+
+            private static readonly string[] CraftVerbs = { "制作", "合成", "制造", "做", "craft", "make" };
+
+            private IEnumerable<(string Item, string CountedItem, int Amount)> CraftStatements()
+            {
+                foreach (string clause in clauses)
+                {
+                    string verb = CraftVerbs.FirstOrDefault(word => StartsWith(clause, word));
+                    if (verb == null) continue;
+                    string item = clause.Substring(verb.Length).Trim().TrimEnd(LocalClauseStops);
+                    int then = item.IndexOf("然后", StringComparison.Ordinal);
+                    if (then > 0) item = item.Substring(0, then).TrimEnd();
+                    var count = NamedUse.Match(item);
+                    yield return count.Success && count.Index == 0
+                        ? (CraftObjectName(item), CraftObjectName(count.Groups["name"].Value), CoinNumber(count.Groups["count"].Value))
+                        : (CraftObjectName(item), null, 0);
+                }
+            }
+
+            private static string CraftObjectName(string text) =>
+                text.Trim().Trim('"', '\'', '“', '”', '‘', '’', '「', '」', '『', '』', '`');
+
+            private bool ScopedCraft(IReadOnlyDictionary<string, object> args, int repeats, Cost cost)
+            {
+                if (!args.TryGetValue("item_type", out var item) || !(item is int type) ||
+                    !args.TryGetValue("amount", out var units) || !(units is int amount)) return false;
+                var directions = CraftStatements().ToArray();
+                if (directions.Length == 0) return NamedItem(type) || Prepare && PreparationSupply(args);
+                if (directions.Any(direction => NameMatches(type, direction.Item))) return true;
+                int requested = directions.Where(direction => NameMatches(type, direction.CountedItem))
+                    .Select(direction => direction.Amount).DefaultIfEmpty().Max();
+                return requested > 0 && Reserve(cost, "craft output", type, (long)amount * repeats, requested);
+            }
+
+            // Only the original complete plan is checked for the full quantity. A subsequent
+            // native phase or recovery can legitimately complete just its outstanding share.
+            internal bool CompletesCraftRequirements(IReadOnlyList<CompanionTaskStep> plan, Cost cost)
+            {
+                var directions = CraftStatements().Where(direction => direction.Amount > 0).ToArray();
+                if (directions.Length == 0) return true;
+                var products = plan.Where(step => step.Operation == "craft_item")
+                    .SelectMany(step => step.Each.Count == 0 ? new[] { step.Arguments } :
+                        step.Each.Select(binding => MergeTaskArguments(step.Arguments, binding)))
+                    .Select(args => args.TryGetValue("item_type", out var value) && value is int type ? type : 0)
+                    .Where(type => type > 0).Distinct().ToArray();
+                foreach (var direction in directions)
+                {
+                    // A name can start with a number without specifying a count (e.g. a timer).
+                    if (products.Any(type => NameMatches(type, direction.Item))) continue;
+                    if (!products.Any(type => NameMatches(type, direction.CountedItem) &&
+                        cost.Items.TryGetValue(("craft output", type), out long quantity) && quantity >= direction.Amount)) return false;
+                }
+                return true;
+            }
 
             private bool AuthorizedMining(IReadOnlyDictionary<string,object> args,int repeats,Cost cost,bool declared)
             {

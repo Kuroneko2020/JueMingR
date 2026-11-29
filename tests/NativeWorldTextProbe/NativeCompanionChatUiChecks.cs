@@ -250,7 +250,7 @@ namespace NativeWorldTextProbe
             finally { Call(window, "Close"); NativeToolsUiChecks.Mouse(Vector2.Zero, false); }
         }
 
-        internal static void CheckTaskControls(object context, object host, CompanionProfile first, CompanionProfile second)
+        internal static void CheckTaskControls(object context, object host, CompanionProfile first, CompanionProfile second, bool stagedOnly = false)
         {
             var shell = Get(context, "Shell"); var window = Get(shell, "CompanionUi");
             var layout = Get(Get(shell, "State"), "Layout");
@@ -273,6 +273,58 @@ namespace NativeWorldTextProbe
             }
             Vector2 At(string key) => NativeToolsUiChecks.Point(Get(Control(key) ?? throw new InvalidOperationException("Task fixture control absent: " + key), "Rect"));
             void Click(string key) { var at = At(key); Sample(at); Sample(at, true); Sample(at); }
+            void CheckStaged()
+            {
+                Click("profile:" + first.Id); Click("chat");
+                var staged = NativeCompanionChatChecks.Attach(host);
+                try
+                {
+                    object Chat() => Call(host, "GetChat", first.OwnerId, first.Id);
+                    CompanionTaskSnapshot Card() => (CompanionTaskSnapshot)Get(Chat(), "Task");
+                    object Step(string operation) => new Dictionary<string, object> { ["operation"] = operation };
+                    object Stage(string name, object step) => new Dictionary<string, object> { ["id"] = name, ["steps"] = new[] { step } };
+                    var stay = Step("stand_by");
+                    var plan = new LlmToolCall("plan-ui", "interpret_goal", "{}", new Dictionary<string, object>
+                    {
+                        ["intent"] = "plan", ["subject"] = "先等再跟随",
+                        ["requirements"] = new[] { Stage("先等", stay), Stage("然后跟随", Step("follow_owner")) }
+                    });
+                    var start = new LlmToolCall("start-ui", "start_local_task", "{}",
+                        new Dictionary<string, object> { ["steps"] = new[] { stay } });
+                    staged.Remote.Reply = request => Task.FromResult(request.Messages.Last().Kind == LlmMessageKind.ToolResults ?
+                        new LlmTurn("已收到。", Array.Empty<LlmToolCall>(), "{}") : new LlmTurn("", new[] { plan, start }, "{}"));
+                    NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return (bool)Get(Chat(), "CanSend"); });
+                    Require((bool)Call(host, "SendChat", new object[] { first.OwnerId, first.Id, "你先在原地等一下，再跟着我。", null }),
+                        "the staged goal is admitted through the normal chat message");
+                    NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return !(bool)Get(Chat(), "IsRunning"); });
+                    var stage = Card();
+                    Require(stage.State == "accepted" && stage.GoalId != Guid.Empty, "the first stage is an actual accepted native task");
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "PumpTask", Call(host, "Owned", Call(host, "GetBody", first.Id)));
+                    Require(View(first).State == "succeeded" && Card().State == "blocked" && Card().TaskId == stage.TaskId,
+                        "native stage completed while the same live goal awaits its next plan");
+                    Call(window, "PrepareLayout", Matrix.Identity, screen);
+                    string pause = "chat-pause-task:" + stage.TaskId;
+                    Require((string)Get(Control(pause), "Text") == "暂停任务", "an awaiting goal offers pause");
+                    Click("chat-task-details");
+                    Click(pause);
+                    Call(window, "PrepareLayout", Matrix.Identity, screen);
+                    Require(Card().State == "paused" && (string)Get(Control(pause), "Text") == "继续任务",
+                        "the same physical button pauses background planning and refreshes its label");
+                    var stableDetailLines = Get(window, "chatTaskDetailLines");
+                    int layouts = (int)Get(window, "LayoutBuilds");
+                    for (int i = 0; i < 60; i++) Call(window, "PrepareLayout", Matrix.Identity, screen);
+                    Require((int)Get(window, "LayoutBuilds") == layouts && ReferenceEquals(stableDetailLines, Get(window, "chatTaskDetailLines")),
+                        "temporary paused projections retain task details and layout across stable frames");
+                    Click(pause);
+                    Call(window, "PrepareLayout", Matrix.Identity, screen);
+                    Require(Card().TaskId == stage.TaskId && Card().State == "blocked" && (string)Get(Control(pause), "Text") == "暂停任务",
+                        "the same button resumes future planning without replaying the completed stage");
+                    Click("chat-stop-task:" + stage.TaskId);
+                }
+                finally { staged.Restore(); }
+                Console.WriteLine("PASS real goal toolbar: between-stage pause, stable detail frames, current-state resume without native replay.");
+            }
             try
             {
                 if (originalFont?.Value == null) FiniteCostChecks.SetCpuFont(8);
@@ -282,6 +334,7 @@ namespace NativeWorldTextProbe
                 NativeToolsUiChecks.Mouse(Vector2.Zero, false);
                 Call(window, "Toggle", Get(layout, "Viewport"));
                 Call(window, "PrepareLayout", Matrix.Identity, screen);
+                if (stagedOnly) { CheckStaged(); return; }
                 var a = View(first); var b = View(second);
                 Require(a.State == "paused" && b.State == "succeeded", "task UI uses independently observed running and completed task states");
                 Click("profile:" + first.Id); Click("chat"); Click("chat-draft");
@@ -328,6 +381,7 @@ namespace NativeWorldTextProbe
                 if (!follow) Call(host, "SetManualFollow", second.OwnerId, second.Id, false);
                 Click("profile:" + first.Id);
                 Require(ReferenceEquals(editor, Get(Get(window, "currentChatDraft"), "Text")), "reselecting the first companion restores its own unsent draft");
+
                 Console.WriteLine("PASS real task toolbar: progress, details, draft and scroll, no steady rebuild, stable owner-selected stop after standby completion, preserved Follow.");
             }
             finally

@@ -46,6 +46,8 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly Predicate<NavigationTransition> rejectFilter;
         private readonly Predicate<NavigationNode> visitedOutletFilter;
         private IReadOnlyList<NavigationTransition> facilities = Array.Empty<NavigationTransition>();
+        private NavigationFacilityIndex facilityIndex;
+        internal bool MayImproveDirect { get; private set; }
         private NavigationQuery query;
         private NavigationNode? corridorFrontier;
         private NavigationReadSet waitingReads;
@@ -75,7 +77,6 @@ namespace JueMingR.TerrariaHost.Companions
         internal Vector2? StageTarget => corridorIndex >= corridor.Count ? (Vector2?)null :
             corridor[stageIndex < stageEnds.Count ? stageEnds[stageIndex] : corridor.Count - 1].To;
         internal bool RetryingActions => waitingReads != null && clock < waitingNativeRetry;
-        internal bool HasFacilities => facilities.Count != 0;
         internal bool HasAlternative => alternatives.Count != 0;
         internal int EvidenceRevision { get; private set; }
         internal long ProvenStages { get; private set; }
@@ -105,6 +106,8 @@ namespace JueMingR.TerrariaHost.Companions
             skipFlightMerge = false;
             awaitingFacilityLanding = false;
             facilities = Array.Empty<NavigationTransition>();
+            facilityIndex = null;
+            MayImproveDirect = false;
             facilitiesChanged = false;
             needFlightMount = false;
             targetMotion = default;
@@ -206,13 +209,21 @@ namespace JueMingR.TerrariaHost.Companions
             unchecked(world.EditVersion(node.Cell) * 397 ^
                 world.EditVersion(new Point(node.Cell.X, node.Cell.Y - 3 * node.Gravity)));
 
-        internal void SetFacilities(IReadOnlyList<NavigationTransition> offers)
+        internal void SetFacilities(IReadOnlyList<NavigationTransition> offers, Vector2 feet, Vector2 target)
         {
+            // Estimate only whether to spend slices while native ground
+            // control already has a usable path. A blockage opens the full
+            // indexed facility search regardless of Euclidean direction.
+            MayImproveDirect = false;
+            float direct = Vector2.Distance(feet, target);
+            for (int i = 0; i < offers.Count && !MayImproveDirect; i++)
+                MayImproveDirect = CompanionNavigationFacilities.ConnectionDistance(feet, target, offers[i]) + 48f < direct;
             if (SameFacilities(facilities, offers)) return;
             int length = offers?.Count ?? 0;
             var snapshot = length == 0 ? Array.Empty<NavigationTransition>() : new NavigationTransition[length];
             for (int i = 0; i < length; i++) snapshot[i] = offers[i];
             facilities = snapshot;
+            facilityIndex = length == 0 ? null : new NavigationFacilityIndex(snapshot);
             facilitiesChanged = true;
         }
 
@@ -244,8 +255,12 @@ namespace JueMingR.TerrariaHost.Companions
             if (known && worldEpoch != world.Epoch)
             {
                 var snapshot = facilities;
+                var index = facilityIndex;
+                bool shortcut = MayImproveDirect;
                 Reset();
                 facilities = snapshot;
+                facilityIndex = index;
+                MayImproveDirect = shortcut;
             }
             if (!known || !capabilities.SameShape(current))
             {
@@ -337,7 +352,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!issued && (corridor.Count == 0 || !sameCorridorGoal))
             {
                 NavigationTransition local = default;
-                bool localTerminal = facilities.Count == 0 && traversal.LocalLevel(feet, start, goal, out local) && !IsRejected(local);
+                bool localTerminal = !MayImproveDirect && traversal.LocalLevel(feet, start, goal, out local) && !IsRejected(local);
                 if (localTerminal || traversal.LocalDoor(feet, target, start, out local) && !IsRejected(local) ||
                     traversal.LocalTrack(feet, target, start, out local) && !IsRejected(local))
                 {
@@ -375,7 +390,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (issued) Status = NavigationQueryStatus.ReadyPrefix;
                     return;
                 }
-                query = new NavigationQuery(traversal, current, start, goal, facilities, world, observed,
+                query = new NavigationQuery(traversal, current, start, goal, facilityIndex, world, observed,
                     feet, target, visitedOutletFilter);
                 Generation++;
             }
@@ -925,9 +940,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (old.Count != (current?.Count ?? 0)) return false;
             for (int i = 0; i < old.Count; i++)
             {
-                bool found = false;
-                for (int j = 0; j < current.Count && !found; j++) found = old[i].SameEdge(current[j]);
-                if (!found) return false;
+                if (!old[i].SameEdge(current[i])) return false;
             }
             return true;
         }

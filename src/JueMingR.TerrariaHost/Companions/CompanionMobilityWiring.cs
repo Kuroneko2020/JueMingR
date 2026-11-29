@@ -61,12 +61,12 @@ namespace JueMingR.TerrariaHost.Companions
                 else circuits.Remove(trigger);
             }
 
-            internal void Read(Player body, Vector2 feet, Vector2 target, List<NavigationTransition> links)
+            internal void Read(Player body, List<NavigationTransition> links)
             {
                 foreach (var entry in circuits)
                 {
-                    Offer(body, feet, target, entry.Key, entry.Value.First, entry.Value.Second, links);
-                    Offer(body, feet, target, entry.Key, entry.Value.Second, entry.Value.First, links);
+                    Offer(body, entry.Key, entry.Value.First, entry.Value.Second, links);
+                    Offer(body, entry.Key, entry.Value.Second, entry.Value.First, links);
                 }
             }
         }
@@ -165,7 +165,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static int Wires(Tile tile) => (tile.wire() ? 1 : 0) | (tile.wire2() ? 2 : 0) |
             (tile.wire3() ? 4 : 0) | (tile.wire4() ? 8 : 0);
 
-        internal static void ReadLinks(Player body, Vector2 feet, Vector2 targetFeet, NavigationWorld world,
+        internal static void ReadLinks(Player body, Vector2 targetFeet, NavigationWorld world,
             NavigationBudget budget, List<NavigationTransition> links)
         {
             if (body.gravDir < 0 || body.mount.Cart) return;
@@ -180,7 +180,7 @@ namespace JueMingR.TerrariaHost.Companions
                     ObserveSwitch(world.Wiring, target.X - xLimit / 2 + x, target.Y - yLimit / 2 + y);
                 }
             world.Wiring.Probe(budget);
-            world.Wiring.Read(body, feet, targetFeet, links);
+            world.Wiring.Read(body, links);
         }
 
         private static void ObserveSwitch(Witnesses witnesses, int x, int y)
@@ -190,7 +190,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (tile.nactive() && tile.type == TileID.Switches) witnesses.Observe(new Point(x, y));
         }
 
-        private static void Offer(Player body, Vector2 feet, Vector2 targetFeet, Point trigger, Point source, Point destination,
+        private static void Offer(Player body, Point trigger, Point source, Point destination,
             List<NavigationTransition> links)
         {
             TileReachCheckSettings.Simple.GetRanges(out int horizontal, out int vertical);
@@ -198,8 +198,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Math.Abs(trigger.Y - source.Y + body.height / 32) > vertical) return;
             var from = new Vector2(source.X * 16f + 24f, source.Y * 16f);
             var to = new Vector2(destination.X * 16f + 24f, destination.Y * 16f);
-            if (!CompanionNavigationFacilities.PotentialConnection(feet, targetFeet, from, to) ||
-                !CompanionMobilityGeometry.ClearBody(CompanionNativeContact.TopLeft(body, to), body.width, body.height)) return;
+            if (!CompanionMobilityGeometry.ClearBody(CompanionNativeContact.TopLeft(body, to), body.width, body.height)) return;
             links.Add(new NavigationTransition(NavigationAction.Facility, from, to, entryTile: trigger, exitTile: destination,
                 irreversible: true, detail: NavigationTraversalDetail.Teleporter));
         }

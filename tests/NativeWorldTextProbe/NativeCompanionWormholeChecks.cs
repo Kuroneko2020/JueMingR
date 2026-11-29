@@ -425,9 +425,13 @@ namespace NativeWorldTextProbe
                             NativeQuickItemChecks.Until(() => { Call(host, "PumpConnection", actor); return windows.Count == 1; });
                             Require(feedback.Count(entry => entry.Text.Contains("已传送")) == completed && body.Bottom == human.Bottom,
                                 "late same-generation movement can occur, but it never completes the newer same-position request");
-                            Require(RecallCard()?.Attempts.Single().AttemptId == oldReceipt && RecallCard().Detail.Contains("已传送到玩家附近") &&
+                            var lateCard = RecallCard();
+                            var lateReceipt = lateCard?.Attempts.Single();
+                            Require(lateCard?.State == "cancelled" && lateReceipt?.AttemptId == oldReceipt &&
+                                lateReceipt.State == "succeeded" && lateReceipt.Detail.Contains("已传送到玩家附近") &&
                                 reply.Length == 1 && reply[0].Output.Contains("accepted") && body.inventory[PotionSlot].IsAir,
-                                "the original card settles on the late native move and ACK without repeating the paid call or its model result");
+                                "the stopped goal stays stopped and its original attempt settles on the late native move and ACK: " +
+                                lateCard?.State + " / " + lateReceipt?.AttemptId + " / " + lateReceipt?.State + " / " + lateReceipt?.Detail);
                             var mobility = Get(actor, "Mobility");
                             int movedRevision = (int)Get(mobility, "PositionRevision");
                             ack = NativeCompanionTeamChecks.ReadKind(stream, 65);

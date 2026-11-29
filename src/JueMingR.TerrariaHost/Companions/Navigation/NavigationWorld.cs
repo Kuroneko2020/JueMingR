@@ -267,6 +267,9 @@ namespace JueMingR.TerrariaHost.Companions
         internal static bool InWorld(Point point) =>
             point.X >= 0 && point.Y >= 0 && point.X < Main.maxTilesX && point.Y < Main.maxTilesY;
 
+        internal bool HasNativeCell(Point point) => source.Current &&
+            WorldTileKnowledge.CellKnown(point.X, point.Y) && Main.tile[point.X, point.Y] != null;
+
         internal bool TryVersion(Point point, out Point origin, out int version)
         {
             origin = OriginOf(point);

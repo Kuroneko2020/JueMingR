@@ -27,8 +27,9 @@ namespace JueMingR.TerrariaHost.F5
                 ResetChatTask();
                 contentInvalidated = true;
             }
-            if (chatTaskStoppable != stoppable || chatTaskPausable != pausable) contentInvalidated = true;
-            if (!ReferenceEquals(task, chatTask) || chatTaskStoppable != stoppable)
+            if (chatTaskStoppable != stoppable || chatTaskPausable != pausable ||
+                (chatTask?.State == "paused") != (task?.State == "paused")) contentInvalidated = true;
+            if (!SameTaskPresentation(task, chatTask) || chatTaskStoppable != stoppable)
             {
                 chatTask = task;
                 if (task != null)
@@ -68,7 +69,9 @@ namespace JueMingR.TerrariaHost.F5
             var profile = chatProfile;
             var pause = ChatAction("pause-task:" + taskId, pauseLabel, () =>
             {
-                if (!host.SetChatTaskPaused(owner, profile, taskId, !paused)) ShowNotice("任务已变化，请查看当前进度。");
+                var current = host.GetChat(owner, profile).Task;
+                if (current?.TaskId != taskId || !host.SetChatTaskPaused(owner, profile, taskId, current.State != "paused"))
+                    ShowNotice("任务已变化，请查看当前进度。");
             }, blur: false);
             var stop = ChatAction("stop-task:" + taskId, "停止任务", () =>
             {
@@ -144,7 +147,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (!chatTaskDetails || chatTask == null) return;
             float width = Math.Max(1, chatHistoryView.Width - 22);
-            if (!ReferenceEquals(chatTaskDetailsSource, chatTask) || chatTaskDetailsWidth != width || chatTaskDetailsSkin != skin)
+            if (!SameTaskPresentation(chatTaskDetailsSource, chatTask) || chatTaskDetailsWidth != width || chatTaskDetailsSkin != skin)
             {
                 // Task progress belongs to this separate bounded view. No
                 // receipt is appended to, or remeasures, the chat history.
@@ -162,6 +165,15 @@ namespace JueMingR.TerrariaHost.F5
             }
             chatTaskMaximum = Math.Max(0, chatTaskDetailLines.Length * chatLineHeight + 12 - chatHistoryView.Height);
             chatTaskOffset = Math.Min(chatTaskOffset, chatTaskMaximum);
+        }
+
+        private static bool SameTaskPresentation(CompanionTaskSnapshot left, CompanionTaskSnapshot right)
+        {
+            // A goal may project the same native receipt with a temporary
+            // state on every read. Only actual visible changes reflow details.
+            return ReferenceEquals(left, right) || left != null && right != null && left.TaskId == right.TaskId &&
+                left.Revision == right.Revision && left.State == right.State && left.Detail == right.Detail &&
+                left.Title == right.Title && left.StepIndex == right.StepIndex && left.StepCount == right.StepCount;
         }
 
         private void DrawChatTaskHeading()

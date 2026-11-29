@@ -241,6 +241,7 @@ namespace NativeWorldTextProbe
                         "same original slot and wrapped generation cannot authorize the replacement NPC");
                 }
                 finally { Main.npc[npcSlot]=oldNpc; }
+                NativeCompanionChatUiChecks.CheckTaskControls(context,host,a,b,stagedOnly:true);
                 Console.WriteLine("PASS companion tasks: native send-time walk and return, condition, repeat, replacement, pause, two-body identity, placement, paint, wire, mining and projected furniture.");
             }
             finally

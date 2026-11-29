@@ -58,6 +58,35 @@ namespace JueMingR.TerrariaHost.World
             return latest;
         }
 
+        private static readonly int[] DesertSandInputs =
+        {
+            TileID.Sand, TileID.Ebonsand, TileID.Pearlsand, TileID.Crimsand,
+            TileID.HardenedSand, TileID.CorruptHardenedSand, TileID.HallowHardenedSand, TileID.CrimsonHardenedSand,
+            TileID.Sandstone, TileID.CorruptSandstone, TileID.HallowSandstone, TileID.CrimsonSandstone
+        };
+
+        internal bool SiteSceneCannotBeDesert(Rectangle scan)
+        {
+            if (!Ready || !live.IndexLoaded || Main.dualDungeonsSeed) return false;
+            var area = Rectangle.Intersect(scan, new Rectangle(0, 0, live.Width, live.Height));
+            if (area.Width <= 0 || area.Height <= 0) return false;
+            // Every possible native scan fits inside this union. Whole pages
+            // may count surplus sand and coastal subtraction only lowers the
+            // native count, so only a verified upper bound can retire it.
+            int upper = 0, threshold = SceneMetrics.DesertTileThreshold;
+            for (int row = area.Top / Side; row <= (area.Bottom - 1) / Side; row++)
+                for (int column = area.Left / Side; column <= (area.Right - 1) / Side; column++)
+                {
+                    int id = row * live.Columns + column;
+                    if (!live.VerifiedPages.Contains(id) || !live.Pages.TryGetValue(id, out var page) ||
+                        page.Revision != Version(live, id)) return false;
+                    foreach (int type in DesertSandInputs)
+                        if (page.Counts.TryGetValue(type, out int count)) upper += count;
+                    if (upper >= threshold) return false;
+                }
+            return true;
+        }
+
         // A blocked goal can listen for its own material near its admitted
         // reference without waking on each unrelated index publish.
         internal bool ReadRelevantSiteEvidence(ref long cursor, Point origin, int radius, int liquid, int ore)
@@ -82,7 +111,8 @@ namespace JueMingR.TerrariaHost.World
 
         internal sealed class SiteSearchCursor
         {
-            internal IEnumerator<int> Initial;
+            internal IEnumerator<(int Id, int Ring)> Initial;
+            internal int InitialRing;
             internal IEnumerator<Place> Catalog;
             internal readonly Dictionary<int, long> ReadVersions = new Dictionary<int, long>();
             internal readonly HashSet<int> Unverified = new HashSet<int>();
@@ -93,6 +123,27 @@ namespace JueMingR.TerrariaHost.World
         internal bool HasSiteSearchWork(SiteSearchCursor cursor) => Ready &&
             (live.IndexLoaded && (!cursor.Started || cursor.Scanning || cursor.ChangeSequence != live.SitePageSequence) ||
             live.Saved != null && (cursor.Catalog != null || cursor.CatalogSequence != live.SiteCatalogSequence));
+
+        internal bool UnreadSitePagesMayBeCloser(SiteSearchCursor cursor, Point origin, int radius, long candidateDistance)
+        {
+            if (!Ready || !live.IndexLoaded) return false;
+            if (cursor.Catalog != null || cursor.ChangeSequence < live.SitePageSequence) return true;
+            if (cursor.Initial == null) return false;
+            if (cursor.InitialRing == 0) return true;
+            // Everything inside the preceding full ring has been visited.
+            // The partially read ring is not ordered by Euclidean distance;
+            // its unread axis pages may be closer than an already seen corner.
+            int ring = cursor.InitialRing - 1;
+            int column = origin.X / Side, row = origin.Y / Side;
+            int left = (column - ring) * Side - 1, right = (column + ring + 1) * Side;
+            int top = (row - ring) * Side - 1, bottom = (row + ring + 1) * Side;
+            long minimum = Int64.MaxValue;
+            if (left >= 0) minimum = Math.Min(minimum, origin.X - left);
+            if (right < live.Width) minimum = Math.Min(minimum, right - origin.X);
+            if (top >= 0) minimum = Math.Min(minimum, origin.Y - top);
+            if (bottom < live.Height) minimum = Math.Min(minimum, bottom - origin.Y);
+            return minimum != Int64.MaxValue && (radius == 0 || minimum <= radius) && minimum * minimum <= candidateDistance;
+        }
 
         internal IReadOnlyList<SiteSeed> SiteSeeds(Point origin, int radius, int liquid, string biome, int ore = -1)
             => ReadSiteSeeds(new SiteSearchCursor(), origin, radius, liquid, biome, ore, 192);
@@ -110,6 +161,7 @@ namespace JueMingR.TerrariaHost.World
             int material = ore >= 0 ? ore : LiquidBase + liquid;
             bool anyOre = ore == TileID.Count;
             bool needsMaterial = liquid >= 0 || ore >= 0;
+            bool takePublished = true;
             var seeds = new List<SiteSeed>();
             if (!cursor.Started || session.SitePageSequence - cursor.ChangeSequence >= SitePageHistory)
             {
@@ -117,6 +169,7 @@ namespace JueMingR.TerrariaHost.World
                 // only the cursor. Previously read page versions still suppress
                 // work and the task retains its resource and route witnesses.
                 cursor.Initial = SitePageOrder(session, origin, radius).GetEnumerator();
+                cursor.InitialRing = 0;
                 cursor.ChangeSequence = session.SitePageSequence;
                 cursor.Started = true;
             }
@@ -163,14 +216,30 @@ namespace JueMingR.TerrariaHost.World
 
             bool NextPageId(out int id)
             {
-                // Finish the bounded initial spatial pass before processing
-                // later publishes. Each publish supplies only the changed page.
+                // Keep advancing the spatial lower bound while reading new
+                // publishes. A far edit does not hold up a close destination
+                // until the rest of the initial world pass has finished.
+                if (takePublished && NextPublished(out id))
+                {
+                    takePublished = false;
+                    return true;
+                }
                 if (cursor.Initial != null)
                 {
-                    if (cursor.Initial.MoveNext()) { id = cursor.Initial.Current; return true; }
+                    if (cursor.Initial.MoveNext())
+                    {
+                        (id, cursor.InitialRing) = cursor.Initial.Current;
+                        takePublished = true;
+                        return true;
+                    }
                     cursor.Initial.Dispose();
                     cursor.Initial = null;
                 }
+                return NextPublished(out id);
+            }
+
+            bool NextPublished(out int id)
+            {
                 if (cursor.ChangeSequence < session.SitePageSequence)
                 {
                     id = session.ChangedSitePages[(int)(++cursor.ChangeSequence % SitePageHistory)];
@@ -181,27 +250,27 @@ namespace JueMingR.TerrariaHost.World
             }
         }
 
-        private static IEnumerable<int> SitePageOrder(Session session, Point origin, int radius)
+        private static IEnumerable<(int Id, int Ring)> SitePageOrder(Session session, Point origin, int radius)
         {
             int x = origin.X / Side, y = origin.Y / Side;
             int span = Math.Max(Math.Max(x, session.Columns - x - 1), Math.Max(y, session.Rows - y - 1));
             if (radius > 0) span = Math.Min(span, radius / Side + 1);
-            yield return y * session.Columns + x;
+            yield return (y * session.Columns + x, 0);
             for (int ring = 1; ring <= span; ring++)
             {
                 int left = Math.Max(0, x - ring), right = Math.Min(session.Columns - 1, x + ring);
                 int top = y - ring, bottom = y + ring;
                 for (int col = left; col <= right; col++)
                 {
-                    if (top >= 0) yield return top * session.Columns + col;
-                    if (bottom < session.Rows) yield return bottom * session.Columns + col;
+                    if (top >= 0) yield return (top * session.Columns + col, ring);
+                    if (bottom < session.Rows) yield return (bottom * session.Columns + col, ring);
                 }
                 top = Math.Max(0, top + 1);
                 bottom = Math.Min(session.Rows - 1, bottom - 1);
                 for (int row = top; row <= bottom; row++)
                 {
-                    if (x - ring >= 0) yield return row * session.Columns + x - ring;
-                    if (x + ring < session.Columns) yield return row * session.Columns + x + ring;
+                    if (x - ring >= 0) yield return (row * session.Columns + x - ring, ring);
+                    if (x + ring < session.Columns) yield return (row * session.Columns + x + ring, ring);
                 }
             }
         }

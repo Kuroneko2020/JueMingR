@@ -98,6 +98,76 @@ namespace NativeWorldTextProbe
                 Main.worldSurface = savedSurface;
                 Main.PylonSystem = savedSystem;
             }
+            ReversePylonFollow(host, profiles, human);
+        }
+
+        private static void ReversePylonFollow(object host, object profiles, Player human)
+        {
+            const int source = 63, goal = 56, exit = 78, upper = 73, lower = 87;
+            var previousSystem = Main.PylonSystem;
+            double previousSurface = Main.worldSurface;
+            var guide = Main.npc[0];
+            var merchant = Main.npc[1];
+            try
+            {
+                Main.PylonSystem = new TeleportPylonsSystem();
+                Main.worldSurface = upper - 16;
+                using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human,
+                    "reverse-pylon-route", source * 16 + 8, upper, () =>
+                    {
+                        Floor(43, 74, upper);
+                        Floor(43, 110, lower);
+                        for (int y = 42; y < upper; y++)
+                        {
+                            TileAt(43, y, TileID.Stone);
+                            TileAt(74, y, TileID.Stone);
+                        }
+                    }))
+                {
+                    human.Bottom = new Vector2(goal * 16 + 8, lower * 16);
+                    Vector2 terminal = human.Bottom, start = run.Body.Bottom;
+                    for (int i = 0; i < 90; i++) run.StepOwner(Vector2.Zero);
+                    Require(run.Body.Bottom.Y <= upper * 16 + 1,
+                        "the original walking and jumping controls cannot leave the upper chamber");
+
+                    PlacePylon(source, upper - 4, TeleportPylonType.Victory);
+                    PlacePylon(exit, lower - 4, TeleportPylonType.Underground);
+                    Main.npc[0] = PylonResident(NPCID.Guide, 0, exit + 4, lower);
+                    Main.npc[1] = PylonResident(NPCID.Merchant, 1, exit + 5, lower);
+                    var mobility = Get(run.Actor, "Mobility");
+                    Vector2 receiptFeet = default;
+                    int crossings = 0, reached = -1;
+                    for (int tick = 0; tick < 620; tick++)
+                    {
+                        Vector2 before = run.Body.Bottom;
+                        run.StepOwner(Vector2.Zero);
+                        if (Vector2.DistanceSquared(before, run.Body.Bottom) > 120f * 120f &&
+                            Get(mobility, "Action").ToString() == "Pylon" && Get(mobility, "Result").ToString() == "Completed")
+                        {
+                            receiptFeet = run.Body.Bottom;
+                            crossings++;
+                        }
+                        if (crossings == 1 && Math.Abs(run.Body.Bottom.X - terminal.X) <= 34f &&
+                            Math.Abs(run.Body.Bottom.Y - terminal.Y) <= 2f)
+                        {
+                            reached = tick;
+                            break;
+                        }
+                    }
+                    Require(crossings == 1 && reached >= 0 && human.Bottom == terminal &&
+                        Vector2.DistanceSquared(receiptFeet, terminal) > Vector2.DistanceSquared(start, terminal) + 50f * 50f,
+                        $"the only legal route first sends the original body away from the destination, then walks back on the lower floor: " +
+                        $"receipts={crossings} exit={receiptFeet} final={run.Body.Bottom} reached={reached}");
+                    Console.WriteLine($"FOLLOW reverse pylon carried the original body farther from {terminal} to {receiptFeet}, then walked back in {reached} steps.");
+                }
+            }
+            finally
+            {
+                Main.npc[0] = guide;
+                Main.npc[1] = merchant;
+                Main.worldSurface = previousSurface;
+                Main.PylonSystem = previousSystem;
+            }
         }
 
         private static TeleportPylonInfo PlacePylon(int x, int y, TeleportPylonType style)

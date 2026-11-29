@@ -279,7 +279,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (goal != null)
             {
-                if (!AllowedSitePlan(run, goal, steps, siteGoal != null))
+                if (!AllowedSitePlan(run, goal, steps, siteGoal != null) ||
+                    !CompleteRequestedFinish(run.Authority, steps))
                 { RejectChatTool(command, "计划与已登记的地点、动作、数量或收尾安排不一致。"); return; }
                 anchor = siteAnchor ?? goal.Anchor;
             }
@@ -289,6 +290,8 @@ namespace JueMingR.TerrariaHost.Companions
                 { RejectChatTool(command, ChatAuthority.Denied); return; }
                 if (!AuthorizeChatPlan(run, steps, out cost, out anchor))
                 { RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied); return; }
+                if (!run.Authority.CompletesCraftRequirements(steps, cost))
+                { RejectChatTool(command, "计划没有保留要求制作的完整数量。"); return; }
                 if (!CompleteRequestedFinish(run.Authority, steps))
                 { RejectChatTool(command, "计划没有保留本条委托要求的收尾动作。"); return; }
                 goal = new ChatGoal
@@ -299,31 +302,26 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (goal.ForbidWormhole && steps.Any(WormholeStep))
             { RejectChatTool(command, "当前委托禁止使用虫洞药水。"); return; }
+            if (!ReferencesEarlierGoalSteps(steps, 0))
+            { RejectChatTool(command, "步骤只能引用同一目标中位于它之前的实际回执。"); return; }
 
             var prior = chat.Goal;
-            if (goal.Stages != null && goal.RevisionTaskId != Guid.Empty &&
-                (prior?.TaskId != goal.RevisionTaskId || prior.Id != goal.Id || prior.Version + 1 != goal.Version))
-            { RejectChatTool(command, "待修订的目标已发生变化。"); return; }
-            TaskJob revisionJob = null;
             if (prior != null && SameGoalWorld(prior.Boundary, run.Boundary) &&
                 taskLedger.TryGetValue(prior.TaskId, out var previousJob))
             {
-                if (goal.Stages != null && goal.RevisionTaskId == previousJob.Id && previousJob.Active) revisionJob = previousJob;
-                if (revisionJob == null && OverlapsUnsettledResource(previousJob, steps))
+                if (OverlapsUnsettledResource(previousJob, steps))
                 { RejectChatTool(command, "上一项资源操作尚未核对结果，等待原版回执后才能提交新操作。"); return; }
                 if (previousJob.Active && prior.RawEvidence == run.PlayerText && PlanFingerprint(previousJob.Steps) == key)
                 { CompleteChatQuery(command, FormatTask(previousJob.View), FormatTaskPublic(previousJob.View), show: false); return; }
             }
 
             goal.Requirements = steps.ToArray();
-            var result = revisionJob == null ? SubmitGoalTask(identity, title.Trim(), steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole, exactItem) :
-                EditTaskTail(identity, revisionJob.Id, steps, anchor, replace: true, forbidWormhole: goal.ForbidWormhole);
+            var result = SubmitGoalTask(identity, title.Trim(), steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole, exactItem);
             if (result.TaskId != Guid.Empty)
             {
                 if (cost != null) run.Authority.Commit(cost);
                 goal.CurrentCost = cost;
                 goal.TaskId = result.TaskId;
-                if (revisionJob != null) goal.PreviousTasks.Remove(revisionJob.Id);
                 goal.AdmittedStages = stageCount;
                 goal.SiteCursor = SharedWorldMemory?.SitePageVersion ?? 0;
                 goal.Progress = FormatTaskPublic(result);
@@ -346,6 +344,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool CompleteRequestedFinish(ChatAuthority authority, IReadOnlyList<CompanionTaskStep> steps)
         {
             if (!authority.RequestsQuestReturn) return true;
+            if (authority.RequestsReturn && steps.Count == 1) return ReturnsToOwnerStep(steps[0]);
             if (authority.WaitAfterReturn) return steps.Count > 2 &&
                 steps.Last().Operation == "stand_by" && ReturnsToOwnerStep(steps[steps.Count - 2]);
             return steps.Count > 1 && (ReturnsToOwnerStep(steps.Last()) ||

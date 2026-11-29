@@ -26,7 +26,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal ulong PublishedZones;
         }
 
-        internal bool RefreshActorEnvironment(Actor actor)
+        internal bool RefreshActorEnvironment(Actor actor) => ReadActorEnvironment(actor, exactOrigin: false);
+
+        private bool ReadActorEnvironment(Actor actor, bool exactOrigin)
         {
             var body = actor.Body;
             if (actor.Closing || body.dead || body.ghost) return false;
@@ -35,7 +37,8 @@ namespace JueMingR.TerrariaHost.Companions
             Point center = body.Center.ToTileCoordinates();
             uint now = Main.GameUpdateCount;
             bool sameWorld = ReferenceEquals(tiles, environment.Tiles);
-            if (sameWorld && environment.CheckedAt == now && environment.CheckedCenter == center) return environment.Known;
+            if (sameWorld && environment.CheckedAt == now && environment.CheckedCenter == center &&
+                (!exactOrigin || !environment.Known || environment.Center == center)) return environment.Known;
             if (!environment.Known && sameWorld && environment.Center == center && now < environment.RetryAt) return false;
             environment.CheckedAt = now;
             environment.CheckedCenter = center;
@@ -70,7 +73,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool moved = Math.Abs(center.X - environment.Center.X) >= 8 || Math.Abs(center.Y - environment.Center.Y) >= 8;
             bool sectionChanged = Netplay.GetSectionX(center.X) != Netplay.GetSectionX(environment.Center.X) ||
                 Netplay.GetSectionY(center.Y) != Netplay.GetSectionY(environment.Center.Y);
-            if (environment.Known && sameWorld && !moved && !sectionChanged && wall == environment.Wall &&
+            if (environment.Known && sameWorld && (!exactOrigin || environment.Center == center) && !moved && !sectionChanged && wall == environment.Wall &&
                 candle == environment.HeldCandle && Main.raining == environment.Rain && sandstorm == environment.Sandstorm &&
                 now - environment.ScanAt < 60 && SameEnvironmentDepth(environment.Scene, center.Y)) return true;
 
