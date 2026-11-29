@@ -85,6 +85,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal List<LlmMessage> Wire = new List<LlmMessage>();
             internal long WireSize;
             internal Guid LatestRun;
+            internal Guid LatestPlayerRun;
             internal long UsageEpoch;
             internal LlmChatUsage Usage = LlmChatUsage.Empty;
             internal LlmChatProgress Progress;
@@ -338,6 +339,9 @@ namespace JueMingR.TerrariaHost.Companions
                 (boundary.CanAct ? "需要现场资料时按目标查询。" : actionReason + "当前无法观察实时状态或执行游戏行动。");
             var authority = new ChatAuthority(text);
             var proposal = ChatProposalCurrent(chat.Proposal, boundary) ? chat.Proposal : null;
+            // Background planning can run between the question and the player's answer.
+            if (proposal?.ChoiceAction != null && (authority.BarePreviousOrdinal == null || proposal.ChoiceMessageId != chat.LatestPlayerRun))
+                ClearSiteChoice(proposal);
             bool continuesSite = proposal != null && (authority.MayContinueSite || proposal.ChoiceAction != null && authority.BarePreviousOrdinal != null);
             var anchor = boundary.CanAct && owner.active && !owner.dead ? CaptureChatTaskAnchor(owner, boundary.Profile) : default(FishingAnchor);
             bool onsiteRequested = authority.RequestsSurvey || authority.MayCommissionFishing || continuesSite ||
@@ -350,7 +354,7 @@ namespace JueMingR.TerrariaHost.Companions
                 instructions += "\n" + GoalFacts(chat.Goal, currentTask);
             if (proposal != null && !authority.IsSocial)
                 instructions += "\n刚才实际查过「" + proposal.Goal.Subject + "」。这是可供当前明确委托使用的调查对象。";
-            if (proposal?.SecondChoice != null && !authority.IsSocial)
+            if (proposal?.ChoiceAction != null && proposal.SecondChoice != null && !authority.IsSocial)
                 instructions += "\n目前待玩家从实际地点中选择。" + ChoiceLocations(proposal) +
                     "如果本句只选其中一处，使用 commission、target=previous 和相应 selection，省略动作参数以沿用已授权的委托。";
             IReadOnlyList<LlmToolDefinition> offered = boundary.CanAct && !authority.IsSocial ? GoalChatTools :
@@ -417,6 +421,7 @@ namespace JueMingR.TerrariaHost.Companions
                 run.OfficialProgress = proposal == null ? "这次没有能确认的调查对象，队友还没出发。" :
                     SurveyNotDeparted(proposal.Goal);
             chat.LatestRun = run.Id;
+            chat.LatestPlayerRun = run.Id;
             chat.Usage = new LlmChatUsage(chat.Usage.TrackingStartedAt ?? DateTimeOffset.UtcNow,
                 new LlmConnectionUsage(connection.Id, connection.DisplayName, connection.Model, run.Usage),
                 chat.Usage.Connections, chat.Usage.PriorUsageUnknown);

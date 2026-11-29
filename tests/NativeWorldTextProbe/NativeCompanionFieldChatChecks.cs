@@ -85,7 +85,8 @@ namespace NativeWorldTextProbe
                 var quoted = chat.Send("‘去第二处等我’这句话是什么意思？", new[] { Prior("commission", "shimmer", "second"), Start() });
                 var stale = chat.Send(second, new[] { Prior("commission", "shimmer", "second"), Start() });
                 Require(quoted.Concat(stale).All(result => result.IsError) && chat.TaskIds().SetEquals(before),
-                    "a quotation/question or an ordinal after an intervening turn cannot use the old choice");
+                    "a quotation/question or an ordinal after an intervening turn cannot use the old choice: " +
+                    String.Join(" | ", quoted.Concat(stale).Select(result => result.Output)));
                 Ask();
                 var constrained = chat.Send(constrainedWait, new[] { Tool("interpret_goal", ("intent", "commission"), ("target", "previous"),
                     ("action", "stay"), ("forbid_wormhole", true)), Start() });

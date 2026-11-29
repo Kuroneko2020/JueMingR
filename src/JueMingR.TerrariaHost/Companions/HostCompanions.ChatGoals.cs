@@ -772,6 +772,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             run.Intent = intent;
             run.Goal = run.Conversation.PendingGoal = goal;
+            if (shortChoice) ClearSiteChoice(run.Proposal);
             run.OnsiteRejection = null;
             Volatile.Write(ref run.OnsiteReady, 1);
             ReplyToGoal(command, goal.Progress, official: true);
@@ -1020,16 +1021,22 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 // Manual control retires the proposal's permission to depart while keeping its factual clue.
                 chat.Proposal.DepartureDeclined = true;
-                chat.Proposal.ChoiceAction = null;
-                chat.Proposal.ChoiceFinish = null;
-                chat.Proposal.ChoiceQuantity = 0;
-                chat.Proposal.ChoiceMessageId = Guid.Empty;
-                chat.Proposal.ChoiceSource = null;
-                chat.Proposal.ChoiceForbidWormhole = false;
+                ClearSiteChoice(chat.Proposal);
             }
             if (chat.PendingGoal == null) return;
             chat.PendingGoal.Cancelled = true;
             chat.PendingGoal.Progress = progress;
+        }
+
+        private static void ClearSiteChoice(ChatSiteProposal proposal)
+        {
+            // A short ordinal only answers the adjacent question. The factual sites remain available.
+            proposal.ChoiceAction = null;
+            proposal.ChoiceFinish = null;
+            proposal.ChoiceQuantity = 0;
+            proposal.ChoiceMessageId = Guid.Empty;
+            proposal.ChoiceSource = null;
+            proposal.ChoiceForbidWormhole = false;
         }
 
         private static void ReplyToGoal(ChatCommand command, string text, bool official = false, bool repeated = false)
