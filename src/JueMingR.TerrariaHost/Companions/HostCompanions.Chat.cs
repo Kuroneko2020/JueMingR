@@ -741,6 +741,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (run.Task.Status == TaskStatus.RanToCompletion)
             {
                 var turn = run.Task.GetAwaiter().GetResult();
+                int formatTurn = Volatile.Read(ref run.OnsiteFormatTurn);
+                if (turn.LocalNotice != null && formatTurn > 0 && chat.Progress?.ModelTurns == formatTurn)
+                    FinishValidatedSiteSubmission(run);
                 string finalText = turn.Text;
                 var latest = run.StatusTask == Guid.Empty ? run.Goal == null || run.Goal.TaskId == Guid.Empty ? null :
                     GetTask(chat.Owner, chat.Profile, run.Goal.TaskId) : GetTask(chat.Owner, chat.Profile, run.StatusTask);

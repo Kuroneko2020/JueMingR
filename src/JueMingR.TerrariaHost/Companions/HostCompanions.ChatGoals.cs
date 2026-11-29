@@ -124,16 +124,20 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!ChatFields(args, "intent")) { RejectChatTool(command, "普通聊天与追问无需登记新目标。"); return; }
                 run.Intent = intent;
-                var prior = CurrentChatGoal(run);
-                if (intent == GoalIntent.Status)
+                if (intent == GoalIntent.Chat)
                 {
-                    var task = GetTask(run.Boundary.Owner, run.Boundary.Profile,
-                        prior != null && prior.TaskId != Guid.Empty ? prior.TaskId : (Guid?)null);
-                    if (task != null) RememberStatusBasis(run, CurrentGoalTask(run.Conversation, task));
+                    ReplyToGoal(command, "直接回复玩家。");
+                    return;
                 }
-                string summary = intent == GoalIntent.Chat ? "直接回复玩家。" : prior != null ? ExplainChatGoal(run, prior) :
-                    run.Proposal?.Goal.Progress ?? FormatTaskPublic(GetTask(run.Boundary.Owner, run.Boundary.Profile));
-                ReplyToGoal(command, summary, official: intent == GoalIntent.Status);
+                // An unsubmitted commission can be newer than the retained native card.
+                // Its status has no native task revision and cannot speak for that card.
+                var pending = run.Conversation.PendingGoal;
+                var prior = pending != null && SameGoalWorld(pending.Boundary, run.Boundary) ? pending : CurrentChatGoal(run);
+                var task = prior == null ? GetTask(run.Boundary.Owner, run.Boundary.Profile) :
+                    prior.TaskId == Guid.Empty ? null : GetTask(run.Boundary.Owner, run.Boundary.Profile, prior.TaskId);
+                if (task != null) RememberStatusBasis(run, CurrentGoalTask(run.Conversation, task));
+                ReplyToGoal(command, prior != null ? ExplainChatGoal(run, prior) :
+                    run.Proposal?.Goal.Progress ?? FormatTaskPublic(task), official: true);
                 return;
             }
             if (intent == GoalIntent.Investigate) { InterpretSurvey(command, actor); return; }
@@ -461,6 +465,30 @@ namespace JueMingR.TerrariaHost.Companions
             if (goal.Finish == "return_and_stay")
                 steps = steps.Concat(new[] { new CompanionTaskStep("stand_by", NoOperationArguments) }).ToArray();
             SubmitChatTask(command, TaskIdentity(run.Boundary), title, steps, goal, taskAnchor);
+        }
+
+        private void FinishValidatedSiteSubmission(ChatRun run)
+        {
+            var progress = run.Conversation.Progress;
+            var goal = run.Goal;
+            // Formatting can interrupt a completed structured declaration before submission.
+            // Use the same live admission once, without replaying a receipt or decoding response text.
+            if (Volatile.Read(ref run.OnsiteReady) == 0 || Volatile.Read(ref run.OnsiteAttempted) != 0 ||
+                Volatile.Read(ref run.OnsiteNeedsChoice) != 0 || goal == null || goal.Cancelled || goal.TaskId != Guid.Empty ||
+                !ReferenceEquals(run.Conversation.PendingGoal, goal) || run.Conversation.ControlEpoch != run.StartingControlEpoch ||
+                run.Stop.IsCancellationRequested || progress == null || progress.ToolCalls >= progress.ToolCallLimit ||
+                !ChatIdentityCurrent(run) || !ChatConnectionCurrent(run) ||
+                goal.FromProposal && !ChatProposalCurrent(run.Proposal, run.Boundary) ||
+                !TryFishingActor(run.Boundary.Owner, run.Boundary.Profile, out _)) return;
+
+            DispatchChatTool(new ChatCommand
+            {
+                Run = run, Call = new LlmToolCall("local-site-submit", "start_local_task", "{}", NoOperationArguments),
+                Cancellation = run.Stop.Token
+            });
+            run.Conversation.Progress = new LlmChatProgress(progress.EstimatedInput, progress.InputLimit, progress.ModelTurns,
+                progress.ModelTurnLimit, progress.ToolCalls + 1, progress.ToolCallLimit, progress.Compactions, progress.LastInputTokens,
+                progress.ContextWindowTokens, progress.SuppressedToolMarkup);
         }
 
         private static bool TryChatOre(string name, out int type)
