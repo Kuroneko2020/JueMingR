@@ -363,7 +363,8 @@ namespace JueMingR.TerrariaHost.Companions
                     // This original movement stage precedes UpdateBuffs.
                     // A newly received disabling buff may already own this
                     // body even though Player.CCed updates later this step.
-                    if (body.HasBuff(BuffID.Frozen) || body.HasBuff(BuffID.Webbed) || body.HasBuff(BuffID.Stoned))
+                    if (body.FindBuffIndex(BuffID.Frozen) >= 0 || body.FindBuffIndex(BuffID.Webbed) >= 0 ||
+                        body.FindBuffIndex(BuffID.Stoned) >= 0)
                     {
                         state.Result = CompanionMobilityResult.Deferred;
                         break;
