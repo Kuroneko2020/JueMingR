@@ -1,0 +1,84 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using JueMingR.Platform.Companions;
+using JueMingR.Platform.Llm;
+
+namespace JueMingR.TerrariaHost.Companions
+{
+    internal sealed partial class HostCompanions
+    {
+        private enum ChatCapabilityKind { Observation, Action, Control, Conditional }
+
+        private sealed class ChatCapability
+        {
+            internal LlmToolDefinition Tool;
+            internal ChatCapabilityKind Kind;
+            internal bool Native;
+            internal ChatCapabilityKind Effect(IReadOnlyDictionary<string, object> args) => Kind != ChatCapabilityKind.Conditional ? Kind :
+                args.TryGetValue("report", out var report) && Equals(report, true) ? ChatCapabilityKind.Action : ChatCapabilityKind.Observation;
+
+            internal string Details()
+            {
+                string call = Kind == ChatCapabilityKind.Observation ? ReadInvocation() : WriteInvocation();
+                if (Kind == ChatCapabilityKind.Conditional)
+                    call = ReadInvocation() + "（report=false 或省略）\n" + WriteInvocation() + "（report=true，会写入世界记忆）";
+                return Tool.Name + " · " + LocalTaskLabel(Tool.Name).TrimStart(' ', '·') + " " + Tool.Description +
+                    "\n类别：" + Kind + "\n调用结构：" + call +
+                    "\n发起调用前按下面的 schema 填齐 arguments 中的 required 字段。没有必填字段时可用空对象。\n" + Tool.SchemaJson +
+                    (Kind == ChatCapabilityKind.Observation ? "\n结果：实际现场或知识查询回执。" :
+                        "\n结果：受理或拒绝。游戏效果与完成状态以原生回执为准。");
+            }
+
+            private string ReadInvocation() => "find_game {\"kind\":\"" + (Native ? "observe" : "tool") +
+                "\",\"operation\":\"" + Tool.Name + "\",\"arguments\":{}}";
+            private string WriteInvocation() => "start_local_task {\"operation\":\"" + Tool.Name + "\",\"arguments\":{}}";
+        }
+
+        private Dictionary<string, ChatCapability> chatCapabilities;
+
+        private static ChatCapability Capability(ChatCapabilityKind kind, string name, string description, string fields = "", string required = "") =>
+            new ChatCapability { Kind = kind, Tool = ChatTool(name, description, fields, required) };
+
+        private IReadOnlyDictionary<string, ChatCapability> ChatCapabilities()
+        {
+            if (chatCapabilities != null) return chatCapabilities;
+            EnsureTaskRegistry();
+            var registered = new Dictionary<string, ChatCapability>(StringComparer.Ordinal);
+            foreach (var entry in taskOperations.Values)
+                registered.Add(entry.Tool.Name, new ChatCapability { Tool = entry.Tool, Native = true,
+                    Kind = entry.Observation ? ChatCapabilityKind.Observation : ChatCapabilityKind.Action });
+            foreach (var entry in ChatTools.Concat(TaskChatTools).Concat(KnowledgeChatTools).Concat(WorldMemoryTools).Concat(GameSkillTools))
+                registered.Add(entry.Tool.Name, entry);
+            return chatCapabilities = registered;
+        }
+
+        private bool IsReadChatTool(string name) => name != null && ChatCapabilities().TryGetValue(name, out var entry) &&
+            (entry.Kind == ChatCapabilityKind.Observation || entry.Kind == ChatCapabilityKind.Conditional);
+
+        private void InvokeChatCapability(ChatCommand command, string operation, IReadOnlyDictionary<string, object> arguments, bool read)
+        {
+            if (!ChatCapabilities().TryGetValue(operation, out var entry))
+            { RejectChatTool(command, "没有登记这项能力，请查看 capabilities 或 details。"); return; }
+            if ((entry.Effect(arguments) == ChatCapabilityKind.Observation) != read)
+            { RejectChatTool(command, read ? "这项调用会写入游戏状态，请使用 start_local_task。" : "这项能力只读，请使用 find_game。"); return; }
+            if (!entry.Native)
+            {
+                // Existing consumers retain their own parameter and native
+                // eligibility checks, including the write side of a report.
+                if ((operation == "write_world_memory" || operation == "query_world_materials") && !read && !command.Run.Authority.WriteMemory)
+                { RejectChatTool(command, ChatAuthority.Denied); return; }
+                DispatchChatTool(ForwardChatTool(command, operation, arguments));
+                return;
+            }
+            if (read)
+            {
+                DispatchChatTaskTool(ForwardChatTool(command, "observe_game", new Dictionary<string, object>
+                { ["operation"] = operation, ["arguments"] = arguments }));
+                return;
+            }
+            SubmitChatTask(command, TaskIdentity(command.Run.Boundary), entry.Tool.Description,
+                new[] { new CompanionTaskStep(operation, arguments) });
+        }
+    }
+}

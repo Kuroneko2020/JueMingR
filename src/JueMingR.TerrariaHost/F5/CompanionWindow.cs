@@ -572,7 +572,10 @@ namespace JueMingR.TerrariaHost.F5
         public bool RequestFinish()
         {
             if (editor == null) return true;
-            textInput.FinishComposition(false); if (textInput.HasComposition) return false;
+            return textInput.Submit(SubmitPassword);
+        }
+        private bool SubmitPassword()
+        {
             if (!host.SubmitPassword(passwordToken, editor.Text))
             { passwordError = host.Feedback; return false; }
             RetirePasswordPrompt();

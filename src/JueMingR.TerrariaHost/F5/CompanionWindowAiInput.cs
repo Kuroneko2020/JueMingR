@@ -179,23 +179,22 @@ namespace JueMingR.TerrariaHost.F5
 
             internal void EditChat(TextEditBuffer draft)
             {
-                if (Chat && ReferenceEquals(Editor, draft)) return;
+                if (Chat && ReferenceEquals(Editor, draft)) { input.ActivateEditor(window.input); return; }
                 End(false);
                 Chat = true;
                 Editor = draft;
-                input.PrepareEditor();
-                input.ClaimPreparedEditorOnRelease(window.input);
+                input.ActivateEditor(window.input);
             }
 
             internal bool EditField(string id, string value, bool secret, int maximum, Func<string, bool> commit)
             {
-                if (Editor != null && Field == id) return true;
+                if (Editor != null && Field == id) { input.ActivateEditor(window.input); return true; }
                 if (!CommitField()) return false;
                 Field = id;
                 Secret = secret;
                 apply = commit;
                 Editor = new TextEditBuffer(value ?? "", true, maximum, maximum, "此处的内容过长。");
-                input.PrepareEditor();
+                input.ActivateEditor(window.input);
                 return true;
             }
 
@@ -205,10 +204,13 @@ namespace JueMingR.TerrariaHost.F5
             {
                 if (Editor == null) return true;
                 if (Chat) { End(false); return true; }
-                input.FinishComposition(false);
-                if (input.HasComposition || Editor.Dirty && !apply(Editor.Text)) return false;
-                End(false);
-                return true;
+                return input.Submit(() =>
+                {
+                    var editor = Editor;
+                    if (editor.Dirty && !apply(editor.Text)) return false;
+                    if (ReferenceEquals(Editor, editor)) End(false);
+                    return true;
+                });
             }
 
             internal void End(bool cancel)
@@ -222,11 +224,7 @@ namespace JueMingR.TerrariaHost.F5
                 window.DropModelEditView();
             }
 
-            internal bool CompleteChatComposition()
-            {
-                input.FinishComposition(false);
-                return !input.HasComposition;
-            }
+            internal bool SubmitChat(Func<bool> submit) => Chat ? input.Submit(submit) : submit();
 
             public bool RequestFinish() => Chat ? window.SendChat() : CommitField();
             public void CancelEdit() => End(true);

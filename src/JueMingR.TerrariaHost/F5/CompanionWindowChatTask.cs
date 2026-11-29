@@ -11,7 +11,7 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly char[] TaskLineBreaks = { '\r', '\n' };
         private CompanionTaskSnapshot chatTask, chatTaskDetailsSource;
         private string chatTaskSummary, chatTaskReason;
-        private bool chatTaskDetails, chatTaskStoppable;
+        private bool chatTaskDetails, chatTaskStoppable, chatTaskPausable;
         private F5Rect chatTaskHeading;
         private float chatTaskOffset, chatTaskMaximum, chatTaskDetailsWidth;
         private int chatTaskDetailsSkin = -1;
@@ -19,14 +19,15 @@ namespace JueMingR.TerrariaHost.F5
 
         private void ObserveChatTask()
         {
-            var task = host.GetTask(chatOwner, chatProfile);
+            var task = chatView?.Task;
             bool stoppable = task != null && host.CanStopTask(chatOwner, chatProfile, task.TaskId);
+            bool pausable = task != null && host.CanPauseChatTask(chatOwner, chatProfile, task.TaskId);
             if (task?.TaskId != chatTask?.TaskId)
             {
                 ResetChatTask();
                 contentInvalidated = true;
             }
-            if (chatTaskStoppable != stoppable) contentInvalidated = true;
+            if (chatTaskStoppable != stoppable || chatTaskPausable != pausable) contentInvalidated = true;
             if (!ReferenceEquals(task, chatTask) || chatTaskStoppable != stoppable)
             {
                 chatTask = task;
@@ -40,13 +41,14 @@ namespace JueMingR.TerrariaHost.F5
                 }
             }
             chatTaskStoppable = stoppable;
+            chatTaskPausable = pausable;
         }
 
         private void ResetChatTask()
         {
             chatTask = chatTaskDetailsSource = null;
             chatTaskSummary = chatTaskReason = null;
-            chatTaskStoppable = chatTaskDetails = false;
+            chatTaskStoppable = chatTaskPausable = chatTaskDetails = false;
             chatTaskOffset = chatTaskMaximum = 0;
             chatTaskHeading = default(F5Rect);
             chatTaskDetailLines = Array.Empty<F5Element>();
@@ -55,18 +57,26 @@ namespace JueMingR.TerrariaHost.F5
         private float BuildChatTask(float x, float top, float width, float row)
         {
             string disclosure = chatTaskDetails ? "返回聊天" : "任务详情";
-            float actionsWidth = ConfigurationWidth(disclosure) + (chatTaskStoppable ? ConfigurationWidth("停止任务") + 8 : 0);
+            bool paused = chatTask.State == "paused";
+            string pauseLabel = paused ? "继续任务" : "暂停任务";
+            float actionsWidth = ConfigurationWidth(disclosure) + (chatTaskStoppable ? ConfigurationWidth("停止任务") + 8 : 0) +
+                (chatTaskPausable ? ConfigurationWidth(pauseLabel) + 8 : 0);
             chatTaskHeading = new F5Rect(x, top, width - actionsWidth - 8, Math.Max(34, row));
             var details = ChatAction("task-details", disclosure, () => { chatTaskDetails = !chatTaskDetails; Invalidate(); }, blur: false);
             var taskId = chatTask.TaskId;
             var owner = chatOwner;
             var profile = chatProfile;
+            var pause = ChatAction("pause-task:" + taskId, pauseLabel, () =>
+            {
+                if (!host.SetChatTaskPaused(owner, profile, taskId, !paused)) ShowNotice("任务已变化，请查看当前进度。");
+            }, blur: false);
             var stop = ChatAction("stop-task:" + taskId, "停止任务", () =>
             {
                 if (!host.StopChatTask(owner, profile, taskId)) ShowNotice("任务已变化，请查看当前进度。");
             }, blur: false);
             return Math.Max(chatTaskHeading.Bottom, BuildAiActions(x + width - actionsWidth, top, actionsWidth, bodyView,
-                chatTaskStoppable ? new[] { details, stop } : new[] { details }, alignLastRight: true)) + 2;
+                chatTaskPausable ? new[] { details, pause, stop } : chatTaskStoppable ? new[] { details, stop } : new[] { details },
+                alignLastRight: true)) + 2;
         }
 
         private static string TaskProgress(CompanionTaskSnapshot task)

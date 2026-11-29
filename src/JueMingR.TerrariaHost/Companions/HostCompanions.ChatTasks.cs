@@ -25,28 +25,28 @@ namespace JueMingR.TerrariaHost.Companions
             StepFields + "},\"required\":[\"operation\"],\"additionalProperties\":false}}";
         private const string EditStepsField = "\"steps\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"object\"}}";
 
-        private static readonly LlmToolDefinition[] TaskChatTools =
+        private static readonly ChatCapability[] TaskChatTools =
         {
-            ChatTool("list_capabilities", "List registered real game operations and observations. Use filter, offset and pagination.",
+            Capability(ChatCapabilityKind.Observation, "list_capabilities", "List registered real game operations and observations. Use filter, offset and pagination.",
                 "\"filter\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\",\"minimum\":0}"),
-            ChatTool("describe_capability", "Read a registered operation's usage and typed parameter schema before planning.",
+            Capability(ChatCapabilityKind.Observation, "describe_capability", "Read a registered operation's usage and typed parameter schema before planning.",
                 OperationField, ",\"required\":[\"operation\"]"),
-            ChatTool("submit_task", "After an explicit player request, start a durable sequence of registered operations. " +
+            Capability(ChatCapabilityKind.Action, "submit_task", "After an explicit player request, start a durable sequence of registered operations. " +
                 "Use registered IDs and strong parameters. Steps may repeat, bind each member of a resolved set, or use conditions. Return status later with get_task.",
                 "\"title\":{\"type\":\"string\",\"maxLength\":100}," + StepsField, ",\"required\":[\"title\",\"steps\"]"),
-            ChatTool("append_task", "Append future steps using submit_task's step shape.",
+            Capability(ChatCapabilityKind.Control, "append_task", "Append future steps using submit_task's step shape.",
                 TaskIdField + "," + EditStepsField, ",\"required\":[\"task_id\",\"steps\"]"),
-            ChatTool("replace_task_tail", "Replace future steps using submit_task's step shape. The current native action is preserved.",
+            Capability(ChatCapabilityKind.Control, "replace_task_tail", "Replace future steps using submit_task's step shape. The current native action is preserved.",
                 TaskIdField + "," + EditStepsField, ",\"required\":[\"task_id\",\"steps\"]"),
-            ChatTool("set_task_paused", "Pause or resume the identified task while retaining actual progress.",
+            Capability(ChatCapabilityKind.Control, "set_task_paused", "Pause or resume the identified task while retaining actual progress.",
                 TaskIdField + ",\"paused\":{\"type\":\"boolean\"}", ",\"required\":[\"task_id\",\"paused\"]"),
-            ChatTool("execute_operation", "Execute a single registered operation through the same task admission path.",
+            Capability(ChatCapabilityKind.Action, "execute_operation", "Execute a single registered operation through the same task admission path.",
                 "\"title\":{\"type\":\"string\",\"maxLength\":100}," + OperationField + ",\"arguments\":{\"type\":\"object\"}",
                 ",\"required\":[\"title\",\"operation\"]"),
-            ChatTool("observe_game", "Read a registered live observation using its typed parameters. This does not replace the current task.",
+            Capability(ChatCapabilityKind.Observation, "observe_game", "Read a registered live observation using its typed parameters. This does not replace the current task.",
                 OperationField + ",\"arguments\":{\"type\":\"object\"}", ",\"required\":[\"operation\"]"),
-            ChatTool("get_task", "Read actual task status and recent real native operation outcomes.", TaskIdField),
-            ChatTool("stop_task", "Stop an existing task and retire actions that have not reached a native consumer.", TaskIdField)
+            Capability(ChatCapabilityKind.Observation, "get_task", "Read actual task status and recent real native operation outcomes.", TaskIdField),
+            Capability(ChatCapabilityKind.Control, "stop_task", "Stop an existing task and retire actions that have not reached a native consumer.", TaskIdField)
         };
 
         private static readonly IReadOnlyDictionary<string, object> NoOperationArguments = new Dictionary<string, object>();
@@ -66,7 +66,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case "list_capabilities":
                     if (!ChatFields(args, "filter", "offset") || !ChatString(args, "filter", 48, out var filter) ||
                         !ReadChatInt(args, "offset", 0, 0, 1000, out int offset)) break;
-                    var capabilities = GetTaskCapabilities().Where(tool => String.IsNullOrEmpty(filter) ||
+                    var capabilities = ChatCapabilities().Values.Select(capabilityRow => capabilityRow.Tool).Where(tool => String.IsNullOrEmpty(filter) ||
                         tool.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 ||
                         tool.Description.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 || LocalTaskLabel(tool.Name).Contains(filter))
                         .Select(tool=>tool.Name+LocalTaskLabel(tool.Name)).Concat(GetTaskCapabilities().Any(tool=>tool.Name=="world_use") ?
@@ -80,8 +80,9 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!ChatFields(args, "operation") || !ChatString(args, "operation", 64, out var requested) || requested == null) break;
                     var actionInfo = WorldActions.FirstOrDefault(action=>requested=="world_use/"+action.Id ||
                         action.Id==requested || action.Label.Split('、').Contains(requested));
-                    var capability = GetTaskCapabilities().FirstOrDefault(tool => tool.Name == (actionInfo.Id!=null?"world_use":requested) ||
-                        actionInfo.Id==null && LocalTaskLabel(tool.Name)==" · "+requested);
+                    var entry = ChatCapabilities().Values.FirstOrDefault(value => value.Tool.Name == (actionInfo.Id!=null?"world_use":requested) ||
+                        actionInfo.Id==null && LocalTaskLabel(value.Tool.Name)==" · "+requested);
+                    var capability = entry?.Tool;
                     if (capability == null)
                         RejectChatTool(command, "没有登记该能力。使用 list_capabilities 查找当前候选。");
                     else
@@ -99,7 +100,7 @@ namespace JueMingR.TerrariaHost.Companions
                             details += pick>0?" 当前已可选镐力最高为 "+pick+"，还需根据所选矿物检查可挖条件。":" 当前队友没有可用的镐力工具。";
                         }
                         CompleteCapabilityQuery(command,"describe:"+capability.Name+":"+actionInfo.Id,
-                            label+" · "+details+"\n参数："+capability.SchemaJson,"查看 "+label+" 的原生执行条件。");
+                            entry.Details() + (actionInfo.Id == null ? "" : "\n" + details),"查看 "+label+" 的原生执行条件。");
                     }
                     return true;
                 case "get_task":
@@ -107,7 +108,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!ChatFields(args, "task_id") || !ReadTaskGuid(args, out var taskId)) break;
                     if (command.Call.Name == "get_task")
                     {
-                        var current = GetTask(run.Boundary.Owner, run.Boundary.Profile, taskId);
+                        var current = CurrentGoalTask(run.Conversation, GetTask(run.Boundary.Owner, run.Boundary.Profile, taskId));
+                        if (current != null) RememberStatusBasis(run, current);
                         CompleteChatQuery(command, FormatTask(current), FormatTaskPublic(current), show: false);
                     }
                     else
@@ -116,6 +118,7 @@ namespace JueMingR.TerrariaHost.Companions
                         CancelUnstartedGoal(run.Conversation, "玩家已停止这次委托，队友还没出发。");
                         if (!taskId.HasValue && run.Proposal != null && run.Authority.DeclinesDeparture)
                         {
+                            run.Proposal.DepartureDeclined = true;
                             const string cancelled = "这次调查已取消，队友还没出发。";
                             Volatile.Write(ref run.OfficialProgress, cancelled);
                             CompleteChatQuery(command, cancelled);
@@ -150,6 +153,8 @@ namespace JueMingR.TerrariaHost.Companions
                 case "replace_task_tail":
                     if (!ChatFields(args, "task_id", "steps") || !ReadTaskGuid(args, out var existing) || !existing.HasValue ||
                         !ReadTaskSteps(args, out var extra)) break;
+                    if (run.Conversation.Goal?.TaskId == existing.Value)
+                    { RejectChatTool(command, "此任务属于已登记的目标。请通过 revise 保留已结算进度并登记调整。"); return true; }
                     string appendKey = command.Call.Name + ":" + existing.Value.ToString("N") + ":" + PlanFingerprint(extra);
                     if (run.SubmittedPlans.TryGetValue(appendKey, out _))
                     {
@@ -173,8 +178,9 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!ChatFields(args, "task_id", "paused") || !ReadTaskGuid(args, out var pauseId) || !pauseId.HasValue ||
                         !ChatBool(args, "paused", out bool? paused) || !paused.HasValue) break;
                     if (!run.Authority.Pause(paused.Value)) { RejectChatTool(command, ChatAuthority.Denied); return true; }
-                    var state = PauseTask(identity, pauseId.Value, paused.Value);
-                    CompleteChatQuery(command, FormatTask(state), FormatTaskPublic(state), error: state == null || state.State == "rejected");
+                    bool changed = SetChatTaskPaused(run.Boundary.Owner, run.Boundary.Profile, pauseId.Value, paused.Value);
+                    var state = CurrentGoalTask(run.Conversation, GetTask(run.Boundary.Owner, run.Boundary.Profile, pauseId));
+                    CompleteChatQuery(command, FormatTask(state), FormatTaskPublic(state), error: !changed);
                     return true;
                 default: return false;
             }
@@ -216,67 +222,145 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private void SubmitChatTask(ChatCommand command, CompanionTaskIdentity identity, string title,
-            IReadOnlyList<CompanionTaskStep> steps)
+            IReadOnlyList<CompanionTaskStep> steps, ChatGoal siteGoal = null, FishingAnchor? siteAnchor = null, ChatSource? exactItem = null)
         {
             var run = command.Run;
-            if (run.OnsiteRequested && run.Authority.RequestsCoastalQuestFishing && run.Authority.QuestFishingQuantity != 1)
-            { RejectChatTool(command, CoastalQuestQuantityLimit); return; }
-            if (run.OnsiteRequested && !IsCoastalQuestPlan(run.Authority, steps))
-            { RejectChatTool(command, "这组旧任务步骤与本条渔夫任务鱼委托不符。"); return; }
-            if (run.OnsiteRequested && Volatile.Read(ref run.OnsiteAttempted) != 0)
-            { RejectChatTool(command, run.OnsiteRejection ?? "本条渔夫任务未受理。", repeated: true); return; }
-            string key = PlanFingerprint(steps);
-            if (run.SubmittedPlans.TryGetValue(key, out Guid previous))
+            var chat = run.Conversation;
+            if (run.RevisedGoal)
             {
-                var existing = GetTask(run.Boundary.Owner, run.Boundary.Profile, previous);
+                var snapshot = CurrentGoalTask(chat);
+                CompleteChatQuery(command, FormatTask(snapshot), FormatTaskPublic(snapshot), show: false);
+                return;
+            }
+            if (!ValidateTaskSteps(steps, 0, out var invalid))
+            { RejectChatTool(command, invalid); return; }
+            if (run.ResumeGoal == null && run.Authority.MayCommissionFishing &&
+                !steps.Any(step => step.Operation == "fish_at" || step.Operation == "investigate_site" && StepText(step.Arguments, "finish") == "fish"))
+            { RejectChatTool(command, "计划没有保留本次委托的钓鱼要求。"); return; }
+            if (run.Intent == GoalIntent.Chat || run.Intent == GoalIntent.Status || run.Intent == GoalIntent.Locate)
+            { RejectChatTool(command, "本轮只查看信息，未受理游戏动作。"); return; }
+
+            string key = PlanFingerprint(steps);
+            if (run.SubmittedPlans.Count != 0)
+            {
+                if (!run.SubmittedPlans.TryGetValue(key, out var priorAdmission))
+                {
+                    // Preserve a specific exhausted item or currency grant
+                    // on legacy input. The receipt still belongs to the first
+                    // plan, and a differently shaped call cannot resubmit it.
+                    string reason = "本条委托已经受理，当前请求与已登记计划不同。";
+                    if (run.ResumeGoal == null && run.Goal?.Action == null && run.Goal?.Stages == null &&
+                        !run.Authority.Plan(steps, out var consumed) && consumed.Denial != ChatAuthority.Denied)
+                        reason = consumed.Denial;
+                    RejectChatTool(command, reason);
+                    return;
+                }
+                var existing = GetTask(chat.Owner, chat.Profile, priorAdmission);
                 CompleteChatQuery(command, FormatTask(existing), FormatTaskPublic(existing), show: false);
                 return;
             }
-            if (!AuthorizeChatPlan(run, steps, out var cost, out var authorizedAnchor)) { RejectChatTool(command, cost.Denial); return; }
-            if (run.FieldWorkCandidate) Volatile.Write(ref run.OnsiteAttempted, 1);
-            var result = SubmitTask(identity, title.Trim(), steps, authorizedAnchor, Guid.ParseExact(OperationId(command), "N"));
-            if (result != null && result.TaskId != Guid.Empty)
+            if (run.ResumeGoal != null)
             {
+                SubmitReplannedGoal(command, identity, steps);
+                return;
+            }
+
+            var goal = siteGoal ?? run.Goal;
+            ChatAuthority.Cost cost = null;
+            var anchor = siteAnchor ?? run.Anchor;
+            int stageCount = 0;
+            if (goal?.Stages != null)
+            {
+                stageCount = MatchGoalStages(goal, steps);
+                if (stageCount == 0)
+                { RejectChatTool(command, "计划必须从第一个未完成的要求开始，并保留已登记的操作、对象与顺序。"); return; }
+                if (!AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true))
+                { RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied); return; }
+            }
+            else if (goal != null)
+            {
+                if (!AllowedSitePlan(run, goal, steps, siteGoal != null))
+                { RejectChatTool(command, "计划与已登记的地点、动作、数量或收尾安排不一致。"); return; }
+                anchor = siteAnchor ?? goal.Anchor;
+            }
+            else
+            {
+                if (!run.Authority.GroundGoalSource(null))
+                { RejectChatTool(command, ChatAuthority.Denied); return; }
+                if (!AuthorizeChatPlan(run, steps, out cost, out anchor))
+                { RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied); return; }
+                if (!CompleteRequestedFinish(run.Authority, steps))
+                { RejectChatTool(command, "计划没有保留本条委托要求的收尾动作。"); return; }
+                goal = new ChatGoal
+                {
+                    Boundary = run.Boundary, Anchor = anchor, Subject = title, RawEvidence = run.PlayerText,
+                    MessageId = run.Id, ForbidWormhole = run.Authority.ForbidsWormhole
+                };
+            }
+            if (goal.ForbidWormhole && steps.Any(WormholeStep))
+            { RejectChatTool(command, "当前委托禁止使用虫洞药水。"); return; }
+
+            var prior = chat.Goal;
+            if (goal.Stages != null && goal.RevisionTaskId != Guid.Empty &&
+                (prior?.TaskId != goal.RevisionTaskId || prior.Id != goal.Id || prior.Version + 1 != goal.Version))
+            { RejectChatTool(command, "待修订的目标已发生变化。"); return; }
+            TaskJob revisionJob = null;
+            if (prior != null && SameGoalWorld(prior.Boundary, run.Boundary) &&
+                taskLedger.TryGetValue(prior.TaskId, out var previousJob))
+            {
+                if (goal.Stages != null && goal.RevisionTaskId == previousJob.Id && previousJob.Active) revisionJob = previousJob;
+                if (revisionJob == null && OverlapsUnsettledResource(previousJob, steps))
+                { RejectChatTool(command, "上一项资源操作尚未核对结果，等待原版回执后才能提交新操作。"); return; }
+                if (previousJob.Active && prior.RawEvidence == run.PlayerText && PlanFingerprint(previousJob.Steps) == key)
+                { CompleteChatQuery(command, FormatTask(previousJob.View), FormatTaskPublic(previousJob.View), show: false); return; }
+            }
+
+            goal.Requirements = steps.ToArray();
+            var result = revisionJob == null ? SubmitGoalTask(identity, title.Trim(), steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole, exactItem) :
+                EditTaskTail(identity, revisionJob.Id, steps, anchor, replace: true, forbidWormhole: goal.ForbidWormhole);
+            if (result.TaskId != Guid.Empty)
+            {
+                if (cost != null) run.Authority.Commit(cost);
+                goal.CurrentCost = cost;
+                goal.TaskId = result.TaskId;
+                if (revisionJob != null) goal.PreviousTasks.Remove(revisionJob.Id);
+                goal.AdmittedStages = stageCount;
+                goal.SiteCursor = SharedWorldMemory?.SitePageVersion ?? 0;
+                goal.Progress = FormatTaskPublic(result);
+                run.Goal = chat.Goal = goal;
+                chat.PendingGoal = null;
+                chat.ControlEpoch++;
                 run.SubmittedPlans.Add(key, result.TaskId);
-                run.Authority.Commit(cost);
-                run.Conversation.ControlEpoch++;
-                run.Conversation.Goal = null;
-                run.Conversation.PendingGoal = null;
-                run.Conversation.Proposal = null;
             }
             else if (run.OnsiteRequested) run.OnsiteRejection = FormatTaskPublic(result);
             string receipt = FormatTask(result);
-            CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result == null || result.State == "rejected", privateFact: receipt);
+            CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result.TaskId == Guid.Empty, privateFact: receipt);
         }
 
-        // The established Angler objective has a native quest-fish mode.
-        // Preserve that exact owner-requested operation and ordered finish
-        // without opening the general plan endpoint for ordinary fishing.
-        private static bool IsCoastalQuestPlan(ChatAuthority authority, IReadOnlyList<CompanionTaskStep> steps)
+        private static CompanionTaskStep ReturnToOwnerStep() =>
+            new CompanionTaskStep("move_to", new Dictionary<string, object> { ["destination"] = "owner" });
+
+        private static bool ReturnsToOwnerStep(CompanionTaskStep step) =>
+            step.Operation == "move_to" && StepText(step.Arguments, "destination") == "owner";
+
+        private static bool CompleteRequestedFinish(ChatAuthority authority, IReadOnlyList<CompanionTaskStep> steps)
         {
-            if (!authority.RequestsCoastalQuestFishing || steps.Count == 0 ||
-                steps.Any(step => step.Repeat != 1 || step.Each.Count != 0 || step.Condition != null)) return false;
-            var fish = steps[0];
-            if (fish.Operation != "fish_at" || StepText(fish.Arguments, "destination") != authority.QuestFishingOcean ||
-                !fish.Arguments.TryGetValue("quest_fish", out var quest) || !Equals(quest, true) ||
-                fish.Arguments.TryGetValue("quantity", out var quantity) && !Equals(quantity, 1) ||
-                fish.Arguments.ContainsKey("finish_if_blocked")) return false;
-            int next = 1;
-            if (authority.RequestsQuestReturn && (next >= steps.Count || steps[next].Operation != "move_to" ||
-                StepText(steps[next++].Arguments, "destination") != "owner")) return false;
-            if (authority.RequestsQuestWait && (next >= steps.Count || steps[next++].Operation != "stand_by")) return false;
-            return next == steps.Count;
+            if (!authority.RequestsQuestReturn) return true;
+            if (authority.WaitAfterReturn) return steps.Count > 2 &&
+                steps.Last().Operation == "stand_by" && ReturnsToOwnerStep(steps[steps.Count - 2]);
+            return steps.Count > 1 && (ReturnsToOwnerStep(steps.Last()) ||
+                steps.Last().Operation == "follow_owner" && ReturnsToOwnerStep(steps[steps.Count - 2]));
         }
-
         private const string CoastalQuestQuantityLimit = "原版每日渔夫任务只需要一条任务鱼。这次没有接单。";
 
-        private bool AuthorizeChatPlan(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,out ChatAuthority.Cost cost,out FishingAnchor anchor)
+        private bool AuthorizeChatPlan(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,out ChatAuthority.Cost cost,out FishingAnchor anchor,
+            bool declared = false)
         {
             anchor=run.Anchor;
             if (run.Authority.RefersSurveyedOre && run.Authority.WorldSite == null && run.SurveyTaskAtSend == Guid.Empty &&
                 steps.Any(step => step.Operation == "mine_area"))
             { cost = new ChatAuthority.Cost { Denial = SurveyOreUnavailable }; return false; }
-            if (!run.Authority.Plan(steps,out cost) || !AuthorizeChatWorldSite(run,steps,cost,ref anchor)) return false;
+            if (!run.Authority.Plan(steps,out cost,declared) || !AuthorizeChatWorldSite(run,steps,cost,ref anchor)) return false;
             foreach (var step in steps.Where(step=>step.Operation=="shimmer_item"))
             {
                 if (step.Each.Count!=0) return false;
@@ -407,11 +491,12 @@ namespace JueMingR.TerrariaHost.Companions
         private static string FormatTask(CompanionTaskSnapshot task)
         {
             if (task == null) return "没有符合查询范围的当前或最近任务。";
-            return "任务 " + task.TaskId.ToString("N") + " · " + task.Title + " · " + task.State +
+            return "任务 " + task.TaskId.ToString("N") + " · " + task.Title + " · " + task.State + " · 版本 " + task.Revision +
                 " · 步骤 " + task.StepIndex + "/" + task.StepCount + " · " + task.Detail +
                 String.Concat(task.Attempts.Skip(Math.Max(0, task.Attempts.Count - 6))
                     .Select(attempt => "\n" + attempt.Operation + " " + attempt.State + " · 操作 " + attempt.AttemptId.ToString("N") +
                         " · 完成 " + attempt.Completed + " · " + attempt.Detail +
+                        (attempt.Reason == null ? "" : " · 原因 " + attempt.Reason) +
                         (String.IsNullOrEmpty(attempt.Value) ? "" : " · 结果引用 " + attempt.Value)));
         }
 
@@ -424,6 +509,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case "accepted": state = "已接单"; break;
                 case "running": state = "正在进行"; break;
                 case "waiting": state = "正在等待"; break;
+                case "blocked": state = "等待下一步"; break;
                 case "paused": state = "已暂停"; break;
                 case "succeeded": state = "已完成"; break;
                 case "cancelled": state = "已停止"; break;

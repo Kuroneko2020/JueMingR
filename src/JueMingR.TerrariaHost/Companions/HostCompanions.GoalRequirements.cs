@@ -1,0 +1,193 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using JueMingR.Platform.Companions;
+
+namespace JueMingR.TerrariaHost.Companions
+{
+    internal sealed partial class HostCompanions
+    {
+        private const string GoalRequirementsField = "\"requirements\":{\"type\":\"array\",\"maxItems\":12,\"items\":{" +
+            "\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"maxLength\":48}," + StepsField +
+            ",\"alternatives\":{\"type\":\"array\",\"maxItems\":3,\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}}}}," +
+            "\"required\":[\"id\",\"steps\"],\"additionalProperties\":false}}";
+
+        private sealed class GoalRequirement
+        {
+            internal string Id;
+            internal IReadOnlyList<CompanionTaskStep>[] Options;
+        }
+
+        private void InterpretGoalRequirements(ChatCommand command, bool revision)
+        {
+            var run = command.Run;
+            var args = command.Call.Arguments;
+            if (!ChatFields(args, "intent", "subject", "evidence", "requirements", "forbid_wormhole", "goal_id") ||
+                !ChatString(args, "subject", 96, out string subject) || String.IsNullOrWhiteSpace(subject) ||
+                !ChatString(args, "evidence", 400, out string evidence) || !run.Authority.GroundGoalSource(evidence) ||
+                !ChatBool(args, "forbid_wormhole", out bool? forbid) ||
+                !ChatString(args, "goal_id", 36, out var goalId) ||
+                !TryReadGoalRequirements(args, out var requirements))
+            { RejectChatTool(command, "请提供已明确委托的目标，以及有序、已登记的要求和能力参数。"); return; }
+            var prior = CurrentChatGoal(run);
+            if (revision && (prior == null || prior.Cancelled || !Guid.TryParse(goalId, out var expected) || expected != prior.Id ||
+                !taskLedger.TryGetValue(prior.TaskId, out var oldJob) || !oldJob.Active && HasUnsettledResource(oldJob)))
+            { RejectChatTool(command, "原目标已变化，或已结束的资源操作尚缺原版回执。"); return; }
+            if (revision)
+            {
+                ReviseFutureRequirement(command, prior, requirements, forbid == true || run.Authority.ForbidsWormhole);
+                return;
+            }
+            if (goalId != null)
+            { RejectChatTool(command, "新委托不使用已有目标编号。"); return; }
+
+            var basis = requirements.SelectMany(stage => stage.Options[0]).ToArray();
+            bool prohibit = forbid == true || run.Authority.ForbidsWormhole;
+            if (!CompleteRequestedFinish(run.Authority, basis) ||
+                prohibit && requirements.SelectMany(stage => stage.Options).SelectMany(plan => plan).Any(WormholeStep))
+            { RejectChatTool(command, "登记内容遗漏了原委托的收尾，或选择了明确禁止的交通方式。"); return; }
+            if (!AuthorizeChatPlan(run, basis, out var cost, out var anchor, declared: true))
+            { RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied); return; }
+            foreach (var stage in requirements)
+            {
+                foreach (var alternative in stage.Options.Skip(1))
+                {
+                    if (!AuthorizeChatPlan(run, alternative, out cost, out _, declared: true))
+                    { RejectChatTool(command, cost.Denial ?? "候选路线超出原委托的权限。"); return; }
+                }
+            }
+            var goal = new ChatGoal
+            {
+                Boundary = run.Boundary, MessageId = run.Id, Anchor = anchor, Subject = subject.Trim(),
+                RawEvidence = run.PlayerText, Stages = requirements,
+                Permission = run.Authority, ForbidWormhole = prohibit, Progress = "已登记委托要求，游戏尚未受理计划。"
+            };
+            run.Intent = GoalIntent.Plan;
+            run.Goal = run.Conversation.PendingGoal = goal;
+            ReplyToGoal(command, "目标 " + goal.Id.ToString("N") + "。按顺序验证：" +
+                String.Join(" → ", requirements.Skip(goal.NextStage).Select(stage => stage.Id)) + "。使用 start_local_task 提交实际步骤。");
+        }
+
+        private void ReviseFutureRequirement(ChatCommand command, ChatGoal goal, IReadOnlyList<GoalRequirement> change, bool prohibit)
+        {
+            var run = command.Run;
+            if (goal.Stages == null || change.Count != 1)
+            { RejectChatTool(command, "请按现有编号指定一项尚未受理的后续要求。"); return; }
+            var stages = goal.Stages.ToArray();
+            int index = Array.FindIndex(stages, stage => stage.Id == change[0].Id);
+            if (index < goal.NextStage + goal.AdmittedStages)
+            { RejectChatTool(command, "指定要求已经受理或不存在，原有任务继续。"); return; }
+            if (stages.Skip(index + 1).SelectMany(stage => stage.Options).SelectMany(option => option).Any(UsesStepReference) &&
+                change[0].Options.Any(option => option.Count != stages[index].Options[0].Count ||
+                    !PreservesStageRequirements(stages[index].Options[0], option)))
+            { RejectChatTool(command, "后面的要求还引用这一步的结果，无法只修改这一项。"); return; }
+            foreach (var option in change[0].Options)
+            {
+                if (!AuthorizeChatPlan(run, option, out var revisedCost, out _, declared: true) ||
+                    !goal.Permission.Plan(option, out _, declared: true))
+                { RejectChatTool(command, revisedCost.Denial ?? "此修改超出原委托的地点或资源权限。"); return; }
+            }
+            stages[index] = change[0];
+            prohibit |= goal.ForbidWormhole;
+            if (prohibit && stages.Skip(goal.NextStage).SelectMany(stage => stage.Options).SelectMany(option => option).Any(WormholeStep))
+            { RejectChatTool(command, "后续要求中仍有虫洞操作。请明确修改相应要求。"); return; }
+
+            // Keep the admitted body work, its anchors, and the original
+            // permission's reservation ledger. The revision only replaces its
+            // named, still-unadmitted requirement.
+            goal.Stages = stages;
+            goal.Version++;
+            goal.ForbidWormhole = prohibit;
+            goal.PlanPending = true;
+            goal.PlanOrigins.Add((run.Id, run.PlayerText));
+            run.Conversation.ControlEpoch++;
+            run.RevisedGoal = true;
+            run.Intent = GoalIntent.Revise;
+            run.Goal = goal;
+            ReplyToGoal(command, "已更新后续要求「" + change[0].Id + "」。当前已受理任务继续。");
+        }
+
+        private bool TryReadGoalRequirements(IReadOnlyDictionary<string, object> args, out IReadOnlyList<GoalRequirement> requirements)
+        {
+            requirements = null;
+            if (!args.TryGetValue("requirements", out var raw) || !(raw is IReadOnlyList<object> list) || list.Count == 0 || list.Count > 12)
+                return false;
+            var result = new List<GoalRequirement>(list.Count);
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var field in list)
+            {
+                if (!(field is IReadOnlyDictionary<string, object> requirement) || !ChatFields(requirement, "id", "steps", "alternatives") ||
+                    !ChatString(requirement, "id", 48, out var id) || String.IsNullOrWhiteSpace(id) || !ids.Add(id) ||
+                    !ReadTaskSteps(requirement, out var primary) || !ValidateTaskSteps(primary, 0, out _))
+                    return false;
+                var options = new List<IReadOnlyList<CompanionTaskStep>> { primary };
+                if (requirement.TryGetValue("alternatives", out var alternatives))
+                {
+                    if (!(alternatives is IReadOnlyList<object> listOfPlans) || listOfPlans.Count > 3) return false;
+                    foreach (var alternative in listOfPlans)
+                    {
+                        if (!ReadTaskSteps(new Dictionary<string, object> { ["steps"] = alternative }, out var option) ||
+                            !ValidateTaskSteps(option, 0, out _) || !PreservesStageRequirements(primary, option)) return false;
+                        options.Add(option);
+                    }
+                }
+                result.Add(new GoalRequirement { Id = id, Options = options.ToArray() });
+            }
+            if (result.SelectMany(stage => stage.Options).SelectMany(option => option).Any(UsesStepReference) &&
+                result.Any(stage => stage.Options.Any(option => option.Count != stage.Options[0].Count)))
+                return false;
+            requirements = result;
+            return true;
+        }
+
+        private bool PreservesStageRequirements(IReadOnlyList<CompanionTaskStep> required, IReadOnlyList<CompanionTaskStep> option)
+        {
+            // Every registered effect and position is required in order
+            // even when the stage ends in standby. A recipe may change if
+            // its product, quantity, source scope and condition are the same.
+            // Only independent read-only preparation can add a step.
+            bool usesStepReference = required.Concat(option).Any(UsesStepReference);
+            if (RequirementKey(required.Last()) != RequirementKey(option.Last())) return false;
+            int next = 0;
+            foreach (var step in option)
+            {
+                if (next < required.Count && RequirementKey(required[next]) == RequirementKey(step)) { next++; continue; }
+                if (usesStepReference || !taskOperations.TryGetValue(step.Operation, out var operation) || !operation.Observation) return false;
+            }
+            return next == required.Count;
+
+            string RequirementKey(CompanionTaskStep step)
+            {
+                if (step.Operation != "craft_item" || !step.Arguments.ContainsKey("recipe_id") || step.Each.Count != 0 || usesStepReference)
+                    return PlanFingerprint(new[] { step });
+                var args = step.Arguments.Where(pair => pair.Key != "recipe_id")
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+                return PlanFingerprint(new[] { new CompanionTaskStep(step.Operation, args, step.Repeat, step.Condition) });
+            }
+        }
+
+        private static bool UsesStepReference(CompanionTaskStep step) =>
+            step.Arguments.Values.Any(IsReference) || step.Each.Any(binding => binding.Values.Any(IsReference)) ||
+            step.Condition?.Arguments.Values.Any(IsReference) == true;
+
+        private static bool IsReference(object value) => IsStepReference(value as string);
+
+        private bool HasStageEffect(CompanionTaskStep step) => step.Operation != "move_to" &&
+            (!taskOperations.TryGetValue(step.Operation, out var operation) || !operation.Observation);
+
+        private static int MatchGoalStages(ChatGoal goal, IReadOnlyList<CompanionTaskStep> steps)
+        {
+            int stage = goal.NextStage;
+            int offset = 0;
+            while (stage < goal.Stages.Count && offset < steps.Count)
+            {
+                var option = goal.Stages[stage].Options.FirstOrDefault(candidate => candidate.Count <= steps.Count - offset &&
+                    PlanFingerprint(candidate) == PlanFingerprint(steps.Skip(offset).Take(candidate.Count).ToArray()));
+                if (option == null) return 0;
+                offset += option.Count;
+                stage++;
+            }
+            return offset == steps.Count ? stage - goal.NextStage : 0;
+        }
+    }
+}

@@ -64,9 +64,9 @@ namespace JueMingR.TerrariaHost.Processing
         }
         private static TextEditBuffer NewDraft(string text=""){return new TextEditBuffer(text,true,128,512,ReforgeTargets.InvalidNameHint);}
         public void PreserveUncommittedInput(TextEditBuffer editor){}
-        public bool RequestFinish()
+        public bool RequestFinish() => TextInput.Submit(CommitAddition);
+        private bool CommitAddition()
         {
-            TextInput.FinishComposition(false);if(TextInput.HasComposition)return false;
             // Validation belongs to the current draft, never a sticky submit
             // message. Only an operation refused after validation is retained.
             RefreshAddition();if(!additionReady)return false;

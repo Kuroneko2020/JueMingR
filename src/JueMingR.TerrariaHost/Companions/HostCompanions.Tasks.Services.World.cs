@@ -107,16 +107,15 @@ namespace JueMingR.TerrariaHost.Companions
                 site.Arrival = new ArrivalSearch
                 { X = point.X, Y = point.Y + 1, HorizontalRadius = 3, VerticalRadius = 3, Name = "家具位置" };
             }
+            RotateTaskFooting(actor, site.Arrival, actor.TaskTravel?.Arrived == true && ActorTileReachReady(body));
             if (actor.TaskTravel == null)
             {
                 if (!FindTaskFooting(actor, site.Arrival, out var feet, out bool exhausted))
                     return exhausted ? TaskOutcome("failed", "家具附近没有找到合适的落脚点。") :
-                        TaskOutcome("waiting", "正在等家具附近的已知地形。");
+                        TaskFootingWait(site.Arrival);
                 SetTaskTravel(actor, new TaskTravel { Feet = feet, Name = site.Arrival.Name });
             }
-            if (actor.TaskTravel.Arrived && !actor.TaskTravel.Temporary && ActorTileReachReady(body))
-                return TaskOutcome("failed", "已到目标附近，仍不在家具的原版使用范围。");
-            return TaskOutcome("running", "正在前往家具。");
+            return TaskTravelProgress(actor, "正在前往家具。");
         }
 
         private CompanionTaskOutcome UseTaskFurniture(TaskExecution execution)
@@ -559,14 +558,15 @@ namespace JueMingR.TerrariaHost.Companions
                 SetTaskTravel(actor, null);
                 work.Arrival = new ArrivalSearch { X = point.X, Y = point.Y + 8, HorizontalRadius = 6, VerticalRadius = 6, Name = "探测器下方" };
             }
+            RotateTaskFooting(actor, work.Arrival, actor.TaskTravel?.Arrived == true && ActorTileReachReady(actor.Body));
             if (actor.TaskTravel == null)
             {
                 if (!FindTaskFooting(actor, work.Arrival, out var feet, out var exhausted))
                     return exhausted ? TaskOutcome("blocked", "已知地形没有探测器下方的可站立落脚点。") :
-                        TaskOutcome("waiting", "正在寻找探测器下方的真实落脚点。");
+                        TaskFootingWait(work.Arrival);
                 SetTaskTravel(actor, new TaskTravel { Feet = feet, Name = work.Arrival.Name });
             }
-            return TaskOutcome("running", "正在走到探测器下方，让原版自然侦测；不会攻击它。");
+            return TaskTravelProgress(actor, "正在走到探测器下方，让原版自然侦测。");
         }
         private void CancelTaskEvent(TaskExecution execution)
         {

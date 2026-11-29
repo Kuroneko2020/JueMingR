@@ -29,10 +29,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal Point RememberedPoint;
             internal Point? RememberedFooting;
             internal long MemoryEpoch;
-            internal WorldMemory.ShimmerExtent RememberedExtent;
+            internal WorldMemory.ShimmerExtent RememberedExtent, DropExtent;
             internal ArrivalSearch Arrival;
             internal Item Item;
-            internal int Slot, Type, Batch, ResultType, ResultStack, Confirmed;
+            internal int Slot, Type, Batch, ResultType, ResultStack, Confirmed, DropDirection;
             internal uint Deadline, NextSearch;
             internal Vector2 Origin;
             internal WorldItem Dropped;
@@ -84,8 +84,6 @@ namespace JueMingR.TerrariaHost.Companions
                 ObserveTaskShimmerDrop(actor);
                 return TaskOutcome("waiting", "已投入该批物品，正在等原版微光结果。", work.Confirmed);
             }
-            if (Main.GameUpdateCount - execution.StartedAt > 3600)
-                return TaskShimmerResult(work, work.Confirmed > 0 ? "partial" : "failed", "未在任务期限内完成微光处理。");
             if (work.MemoryReference != null)
             {
                 var outcome = RefreshTaskShimmerMemory(execution, work);
@@ -150,7 +148,7 @@ namespace JueMingR.TerrariaHost.Companions
                     // The real manual drop determines initial velocity, item
                     // ownership and server serialization. Split only by the
                     // authorized count, before giving vanilla the actual slot.
-                    body.ChangeDir(work.Pool.Point.X * 16 + 8 >= body.Center.X ? 1 : -1);
+                    body.ChangeDir(work.DropDirection);
                     Main.mouseItem = new Item();
                     body.inventory[work.Slot] = aliquot;
                     droppingForShimmer = work;
@@ -196,33 +194,88 @@ namespace JueMingR.TerrariaHost.Companions
         private bool TryTaskShimmerPosition(TaskExecution execution, TaskShimmerDrop work, out CompanionTaskOutcome outcome)
         {
             var actor = execution.Actor;
-            var point = work.MemoryReference == null || work.PoolReady ? work.Pool.Point : work.RememberedPoint;
+            var body = actor.Body;
+            bool findingRememberedPool = work.MemoryReference != null && !work.PoolReady;
+            var point = findingRememberedPool ? work.RememberedPoint : work.Pool.Point;
             Vector2 destination = point.ToWorldCoordinates();
-            Vector2 center = actor.Body.Center;
+            Vector2 center = body.Center;
             outcome = null;
-            if (Vector2.DistanceSquared(center, destination) <= 84 * 84 && center.Y <= destination.Y + 8 &&
-                Collision.CanHitLine(center, 1, 1, destination, 1, 1)) return true;
+            if (!findingRememberedPool && actor.TaskTravel?.Temporary != true && CompanionNativeContact.ObservedSupport(body) &&
+                Vector2.DistanceSquared(center, destination) <= 112 * 112)
+            {
+                var extent = work.RememberedExtent ?? work.DropExtent ?? WorldMemory.ObserveTaskShimmerExtent(point);
+                work.DropExtent = extent;
+                int toward = destination.X >= center.X ? 1 : -1;
+                if (extent != null && ShimmerDropReachesPool(extent, center, body.velocity.X, toward, work.Type))
+                {
+                    work.DropDirection = toward;
+                    return true;
+                }
+                if (extent != null && extent.Bounds.Contains(center.ToTileCoordinates()) &&
+                    ShimmerDropReachesPool(extent, center, body.velocity.X, -toward, work.Type))
+                {
+                    work.DropDirection = -toward;
+                    return true;
+                }
+            }
             if (work.Arrival == null)
             {
                 SetTaskTravel(actor, null);
                 int side = center.X < destination.X ? -1 : 1;
-                bool findingRememberedPool = work.MemoryReference != null && !work.PoolReady;
-                var hint = findingRememberedPool ? work.RememberedFooting : null;
+                var hint = work.RememberedFooting;
                 work.Arrival = new ArrivalSearch { X = hint?.X ?? point.X + side * 3, Y = hint?.Y ?? point.Y + (findingRememberedPool ? 4 : 0),
-                    HorizontalRadius = 4, VerticalRadius = 4, Name = "微光池边" };
+                    HorizontalRadius = 4, VerticalRadius = 4, Name = "微光池边", PreferredFooting = hint };
             }
+            RotateTaskFooting(actor, work.Arrival, actor.TaskTravel?.Arrived == true && ActorTileReachReady(actor.Body));
             if (actor.TaskTravel == null)
             {
                 if (!FindTaskFooting(actor, work.Arrival, out var feet, out bool exhausted))
                 {
-                    outcome = TaskOutcome(exhausted ? "failed" : "waiting", "正在核对微光池边的安全落脚点。", work.Confirmed);
+                    outcome = exhausted ? TaskOutcome("failed", "已知站位无法合法把物品投入这处微光池。", work.Confirmed, reason: "route_unreachable") :
+                        TaskOutcome("waiting", "正在核对微光池边的安全落脚点。", work.Confirmed,
+                            reason: work.Arrival.Awaiting.HasValue ? "waiting_for_world" : "search_budget");
                     return false;
                 }
                 actor.TaskControlId = execution.Job.Id;
                 SetTaskTravel(actor, new TaskTravel { Feet = feet, Name = work.Arrival.Name });
             }
-            outcome = TaskOutcome(actor.TaskTravel.Arrived ? "failed" : "running",
-                actor.TaskTravel.Arrived ? "当前站位不能把物品合法投入该池。" : "正在接近微光池。", work.Confirmed);
+            outcome = TaskTravelProgress(actor, "正在接近微光池。", work.Confirmed);
+            return false;
+        }
+
+        private static bool ShimmerDropReachesPool(WorldMemory.ShimmerExtent extent, Vector2 center, float walkingSpeed,
+            int direction, int itemType)
+        {
+            // DropSelectedItem starts a 16px world item at the body's center with (4*direction+vx,-2).
+            // A line of sight can cross a bank that this drag-limited throw cannot. Project only
+            // admission to the named liquid with native collisions. Actual debit and conversion
+            // still come from the original drop and the observed world item.
+            const int size = 16;
+            var position = center - new Vector2(size / 2f);
+            var velocity = new Vector2(direction * 4 + walkingSpeed, -2);
+            bool wet = false;
+            bool noGravity = ItemID.Sets.ItemNoGravity[itemType];
+            using (CompanionCollisionScope.Save())
+                for (int frame = 0; frame < 60; frame++)
+                {
+                    var cell = (position + new Vector2(size / 2f)).ToTileCoordinates();
+                    if (!WorldTileKnowledge.RegionKnown(cell.X - 1, cell.Y - 2, cell.X + 2, cell.Y + 2)) return false;
+                    var uptake = new Point(cell.X, (int)(position.Y / 16f - 1f));
+                    float gravity = wet ? 0.065f : 0.1f;
+                    var wetVelocity = velocity * 0.375f;
+                    velocity.X *= 0.95f;
+                    velocity.Y = noGravity ? velocity.Y * 0.95f : Math.Min(wet ? 4f : 7f, velocity.Y + gravity);
+                    wet = Collision.WetCollision(position, size, size);
+                    if (wet && !Collision.shimmer) return false;
+                    if (wet && extent.Contains(uptake) && KnownShimmerPool(uptake)) return true;
+                    var step = Collision.TileCollision(position, velocity, size, size, ignoreAetheriumPlatforms: true);
+                    var movement = wet ? new Vector2(step.X == velocity.X ? wetVelocity.X : step.X,
+                        step.Y == velocity.Y ? wetVelocity.Y : step.Y) : step;
+                    var slope = Collision.SlopeCollision(position + movement, step, size, size, gravity, ignoreAetheriumPlatforms: true);
+                    position = new Vector2(slope.X, slope.Y);
+                    velocity = new Vector2(Math.Abs(slope.Z) < 0.1f ? 0 : slope.Z, slope.W);
+                    if (velocity.X == 0 && movement.Y == 0 || position.Y >= extent.Bounds.Bottom * 16) return false;
+                }
             return false;
         }
 
@@ -370,12 +423,16 @@ namespace JueMingR.TerrariaHost.Companions
         {
             __state = null;
             var host = taskShimmerOwner;
-            if (host == null || !__instance.shimmerWet || __instance.playerIndexTheItemIsReservedFor == Main.myPlayer) return;
-            foreach (var entry in host.taskShimmerDrops)
+            int reservation = __instance.playerIndexTheItemIsReservedFor;
+            if (host == null || Main.netMode != 0 || !__instance.shimmerWet || reservation == Main.myPlayer ||
+                !host.taskShimmerDrops.Values.Any(work => ReferenceEquals(work.Dropped, __instance))) return;
+            // Local pickup arbitration can assign the exact same throw to a
+            // different nearby body before Shimmer locks its reservation.
+            // UpdateItem must run for that current native owner. The receipt
+            // remains bound to the submitting task by the item instance.
+            foreach (var actor in host.ActiveActors)
             {
-                var actor = entry.Key;
-                if (actor.Ready && !actor.Closing && !actor.Body.dead && actor.Body.whoAmI == __instance.playerIndexTheItemIsReservedFor &&
-                    ReferenceEquals(entry.Value.Dropped, __instance))
+                if (actor.Ready && !actor.Closing && !actor.Body.dead && actor.Body.whoAmI == reservation)
                 { __state = CompanionHooks.Enter(actor, __instance.Center); break; }
             }
         }

@@ -215,7 +215,6 @@ namespace JueMingR.TerrariaHost.Companions
                 work.Arrival.Awaiting = work.Point;
                 return TaskOutcome("waiting","目标地形尚未收到。");
             }
-            if (work.Arrival != null) work.Arrival.Awaiting = null;
             if (work.Hand != null) return TaskOutcome("running","正在执行原版世界操作。");
             var current = new TileFact(Main.tile[x,y]);
             if (!WorldTargetCurrent(work.Before,current,work.Operation))
@@ -223,18 +222,17 @@ namespace JueMingR.TerrariaHost.Companions
             if (actor.TaskWorldHand != null) return TaskOutcome("waiting","队友正在收尾上一件原版用物。");
             if (!ActorTileReachReady(actor.Body) || !actor.Body.IsInTileInteractionRange(x,y,ActorTileReach(actor.Body)))
             {
-                if (actor.TaskTravel == null || work.Arrival == null)
+                work.Arrival = work.Arrival ?? new ArrivalSearch { X = x, Y = y, HorizontalRadius = 7, VerticalRadius = 8 };
+                RotateTaskFooting(actor, work.Arrival, actor.TaskTravel?.Arrived == true && ActorTileReachReady(actor.Body));
+                if (actor.TaskTravel == null)
                 {
-                    work.Arrival = work.Arrival ?? new ArrivalSearch { X = x, Y = y, HorizontalRadius = 7, VerticalRadius = 8 };
                     if (!FindTaskFooting(actor,work.Arrival,out var feet,out bool exhausted))
-                        return exhausted ? TaskOutcome("failed","目标邻近没有可达落脚点。") :
-                            TaskOutcome("waiting","正在核对作业位置。");
+                        return exhausted ? TaskOutcome("failed", "已知通路无法抵达原版作业范围。", reason: "route_unreachable") :
+                            TaskFootingWait(work.Arrival);
                     actor.TaskControlId = execution.Job.Id;
                     SetTaskTravel(actor,new TaskTravel { Feet = feet, Name = "作业地点" });
                 }
-                if (actor.TaskTravel.Arrived && !actor.TaskTravel.Temporary && ActorTileReachReady(actor.Body))
-                    return TaskOutcome("blocked","已到达附近，但原版的互动距离仍未满足。");
-                return TaskOutcome("running","正在接近原版作业范围。");
+                return TaskTravelProgress(actor, "正在接近原版作业范围。");
             }
             if (work.ObjectReady?.Invoke() == false) return TaskOutcome("blocked","整件物体的原版占位、朝向或支撑条件尚未满足。");
             bool switchClick = work.Operation == "switch";
@@ -572,7 +570,13 @@ namespace JueMingR.TerrariaHost.Companions
         {
             // A destroyed tile is not an inventory grant. Take an ordinary
             // movement goal only toward a fresh matching drop near this work.
-            if (hand.ApproachingProduct || hand.Operation != "mine" && hand.Operation != "axe") return;
+            if (hand.Operation != "mine" && hand.Operation != "axe") return;
+            if (hand.ApproachingProduct)
+            {
+                RotateTaskFooting(actor, hand.PickupSite);
+                if (actor.TaskTravel != null) return;
+                hand.ApproachingProduct = false;
+            }
             if (unchecked((int)(Main.GameUpdateCount-hand.NextPickupCheck)) < 0) return;
             hand.NextPickupCheck = Main.GameUpdateCount + 12;
             var center = new Vector2(hand.Point.X*16+8,hand.Point.Y*16+8);

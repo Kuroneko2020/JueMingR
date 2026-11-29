@@ -300,6 +300,10 @@ namespace NativeWorldTextProbe
                 Sample(NativeToolsUiChecks.Point(Get(window, "chatHistoryView")), wheel: -120);
                 Click("chat-task-details");
                 Require((float)Get(window, "chatOffset") == historyOffset && ReferenceEquals(history, Get(window, "chatBlocks")), "task receipt browsing preserves the conversation scroll and cache");
+                Click("chat-pause-task:" + a.TaskId);
+                Require(View(first).State != "paused", "the task's Continue button releases its native pause");
+                Click("chat-pause-task:" + a.TaskId);
+                Require(View(first).State == "paused", "the same current task can be paused again");
                 Click("profile:" + second.Id);
                 bool follow = (bool)Get(Get(Call(window, "CurrentProfile"), "Behavior"), "Follow");
                 Click("chat-stop-task:" + b.TaskId);
@@ -307,6 +311,21 @@ namespace NativeWorldTextProbe
                     (bool)Get(Get(Call(window, "CurrentProfile"), "Behavior"), "Follow") == follow,
                     "stopping an ongoing stance after completion targets only the selected companion and leaves Follow unchanged");
                 Require(Control("chat-stop-task:" + b.TaskId) == null, "retired task no longer offers a stop action");
+                Require((bool)Call(host, "SetFishing", second.OwnerId, second.Id, true), "the real manual Fishing mode is available after the task ends");
+                Call(window, "PrepareLayout", Matrix.Identity, screen);
+                Require(Control("chat-stop-follow") == null, "manual fishing exposes its own action");
+                Click("chat-stop-fishing");
+                Require(!(bool)Call(host, "IsFishing", second.OwnerId, second.Id), "the manual fishing action stops the actual activity");
+                Require((bool)Call(host, "SetManualFollow", second.OwnerId, second.Id, true), "real manual Follow can be resumed");
+                NativeQuickItemChecks.Until(() =>
+                {
+                    Call(host, "Update", 0UL);
+                    Call(window, "PrepareLayout", Matrix.Identity, screen);
+                    return Control("chat-stop-follow") != null;
+                });
+                Click("chat-stop-follow");
+                Require(Control("chat-stop-follow") == null, "the manual Follow action takes the actual body out of following");
+                if (!follow) Call(host, "SetManualFollow", second.OwnerId, second.Id, false);
                 Click("profile:" + first.Id);
                 Require(ReferenceEquals(editor, Get(Get(window, "currentChatDraft"), "Text")), "reselecting the first companion restores its own unsent draft");
                 Console.WriteLine("PASS real task toolbar: progress, details, draft and scroll, no steady rebuild, stable owner-selected stop after standby completion, preserved Follow.");
@@ -385,6 +404,7 @@ namespace NativeWorldTextProbe
                     {
                         device.Clear(Color.Transparent);
                         Main.spriteBatch.Begin(SpriteSortMode.Deferred, null, null, null, null, null, Main.UIScaleMatrix);
+                        Main.instance.DrawPlayerChat();
                         Call(window, "Draw");
                         Main.spriteBatch.End();
                         var anchored = anchor.GetValue(null);
@@ -446,6 +466,14 @@ namespace NativeWorldTextProbe
                 Sample(at, enter: true, committed: "\r");
                 Require(draft.Text == "你" && GetOptional(window, "notice") != null,
                     "fresh Enter reaches send and the intentionally unconfigured model keeps the draft");
+                int afterSendEnables = service.Enables;
+                Require(service.TypePinyin(), "rejected keyboard send immediately accepts composition");
+                Main.CurrentInputTextTakerOverride = null;
+                Call(physical, "BeginUpdate");
+                Main.keyCount = 1; Main.keyInt[0] = '尾'; Main.keyString[0] = "尾";
+                Require(DrawCandidate() && service.Enables == afterSendEnables && Main.keyCount == 1,
+                    "skipped input followed by original PlayerChat and candidate Draw preserves anchor, service and queue");
+                service.Confirm(); Main.clrInput();
                 Sample(at);
                 Sample(at, shift: true, committed: "\r");
                 Require(draft.Text == "你\n", "a separate Shift+Enter still inserts a newline");
@@ -473,6 +501,7 @@ namespace NativeWorldTextProbe
         {
             private bool composing;
             internal int Enables, Reads;
+            internal string FinalOnDisable;
             public bool IsEnabled { get; private set; }
             public string CompositionString { get { Reads++; return composing ? "ni" : ""; } }
             public bool IsCandidateListVisible { get { Reads++; return composing; } }
@@ -480,12 +509,68 @@ namespace NativeWorldTextProbe
             public uint CandidateCount => composing ? 2u : 0u;
             public string GetCandidate(uint index) => index == 0 ? "你" : "尼";
             public void Enable() { IsEnabled = true; Enables++; }
-            public void Disable() { IsEnabled = false; composing = false; }
+            public void Disable()
+            {
+                IsEnabled = false;
+                composing = false;
+                if (FinalOnDisable == null) return;
+                foreach (char character in FinalOnDisable)
+                {
+                    Main.keyInt[Main.keyCount] = character;
+                    Main.keyString[Main.keyCount++] = character.ToString();
+                }
+                FinalOnDisable = null;
+            }
             public void AddKeyListener(Action<char> listener) { }
             public void RemoveKeyListener(Action<char> listener) { }
             public void Dispose() { }
             internal bool TypePinyin() => composing = IsEnabled;
             internal void Confirm() => composing = false;
+        }
+
+        private static void WithNativeEditingService(object window, Action<ColdCandidateService> check)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var ai = Get(window, "aiInput");
+            var text = Get(ai, "input");
+            var ime = text.GetType().GetField("ime", flags);
+            var originalIme = ime.GetValue(text);
+            var priorMain = Main.instance;
+            if (priorMain == null)
+            {
+                Main.instance = (Main)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(Main));
+                GC.SuppressFinalize(Main.instance);
+            }
+            var toggle = typeof(Main).GetField("_imeToggle", flags);
+            var platform = typeof(ReLogic.OS.Platform);
+            var current = platform.GetField("Current", flags).GetValue(null);
+            var collection = platform.GetField("_services", flags).GetValue(current);
+            var services = (IDictionary)Get(collection, "_services");
+            var type = typeof(IImeService);
+            var originalService = services[type];
+            bool originalToggle = (bool)toggle.GetValue(Main.instance), originalWriting = PlayerInput.WritingText;
+            var service = new ColdCandidateService();
+            Call(ai, "End", true);
+            try
+            {
+                var adapter = text.GetType().GetNestedType("NativeIme", BindingFlags.NonPublic);
+                ime.SetValue(text, Activator.CreateInstance(adapter, nonPublic: true));
+                services[type] = service;
+                toggle.SetValue(Main.instance, false);
+                PlayerInput.WritingText = false;
+                Main.clrInput();
+                check(service);
+            }
+            finally
+            {
+                Call(ai, "End", true);
+                if (originalService == null) services.Remove(type); else services[type] = originalService;
+                toggle.SetValue(Main.instance, originalToggle);
+                PlayerInput.WritingText = originalWriting;
+                ime.SetValue(text, originalIme);
+                Main.instance = priorMain;
+                Main.clrInput();
+            }
         }
 
         private static void CheckDrawContinuity(object context, object window, ProbeGraphics graphics, string output)
@@ -863,6 +948,41 @@ namespace NativeWorldTextProbe
                 return id;
             }
             string Draft() => (string)Get(Get(Get(window, "currentChatDraft"), "Text"), "Text");
+            void Trusted(Vector2 point, bool left = false, string queue = "", params Keys[] keys)
+            {
+                var inputState = Get(window, "input");
+                Main.CurrentInputTextTakerOverride = null;
+                NativeToolsUiChecks.Mouse(point, left);
+                Call(inputState, "BeginUpdate");
+                Call(window, "BeforeInput", true);
+                PlayerInput.WritingText = false;
+                Call(inputState, "AfterMapping");
+                Main.keyState = new KeyboardState(keys);
+                Call(inputState, "AfterKeyboardRefresh");
+                Require((bool)Get(inputState, "CanUseInput"), "trusted text probe accepted the actual mapped input sample");
+                Main.keyCount = queue.Length;
+                for (int i = 0; i < queue.Length; i++) { Main.keyInt[i] = queue[i]; Main.keyString[i] = queue[i].ToString(); }
+                Call(window, "ProcessLayoutInput", true, Main.keyState, point, Matrix.Identity, screen, true, 0);
+            }
+            void CheckFirstCandidate(ColdCandidateService service, Vector2 point, bool startsOnDown)
+            {
+                var ai = Get(window, "aiInput");
+                Trusted(point); Trusted(point, true);
+                if (!startsOnDown)
+                {
+                    Require(!service.IsEnabled && GetOptional(ai, "Editor") == null, "mouse-down before a release-owned field cannot enable IME");
+                    Trusted(point);
+                }
+                var editor = (JueMingR.Features.Text.TextEditBuffer)Get(ai, "Editor");
+                string initial = editor.Text;
+                Require(service.TypePinyin() && service.IsCandidateListVisible, "first candidate arrives at the field's accepted mouse edge without another sample");
+                service.Confirm();
+                Trusted(point, queue: "你");
+                Require(editor.Text == initial.Insert(editor.Caret - 1, "你") && Main.keyCount == 0,
+                    "the first event commits once in the activated editor");
+                Call(ai, "End", true);
+                Require(!service.IsEnabled, "retiring the field hands the native service back");
+            }
 
             try
             {
@@ -881,6 +1001,13 @@ namespace NativeWorldTextProbe
                     "the zero-profile narrow page immediately exposes a complete custom connection form");
                 var connections = Get(host, "ChatConnections");
                 CheckModelResultSubject(window, connections);
+                WithNativeEditingService(window, service =>
+                {
+                    CheckFirstCandidate(service, At("model-field-base-setup"), false);
+                    Click("model-provider");
+                    CheckFirstCandidate(service, SearchPoint(), true);
+                    Call(window, "CloseModelDropdown");
+                });
                 Click("model-provider");
                 Require(ChoiceIds()[0] == "provider-custom", "the first real provider row is Custom");
                 int oldScroll = Convert.ToInt32(Get(window, "modelOffset"));
@@ -1042,6 +1169,7 @@ namespace NativeWorldTextProbe
                     Read(new LlmModelInfo("text-one", "支持文字"), new LlmModelInfo("text-two", "支持文字"));
                     Require(Control("model-found-text-one") != null && Control("model-found-text-two") != null && ModelId() == "",
                         "getting multiple live models fills and opens the picker without choosing one");
+                    WithNativeEditingService(window, service => CheckFirstCandidate(service, At("model-field-search"), false));
                     Click("model-found-text-two");
                     Require(ModelId() == "text-two" && Control("model-view-models") != null, "selecting a model returns to the configuration and keeps the fetched list");
                     Click("model-view-models");
@@ -1108,7 +1236,64 @@ namespace NativeWorldTextProbe
                     return ((string)Get(Get(window, "chatView"), "Connection")).Contains("fixture-local-model"); });
                 Click("profile:" + second);
                 NativeQuickItemChecks.Until(() => { Call(host, "Update", 0UL); Prepare();
-                    return ((string)Get(Get(window, "chatView"), "Connection")).Contains("next-default-model"); });
+                    var view = Get(window, "chatView");
+                    return ((string)Get(view, "Connection")).Contains("next-default-model") && (bool)Get(view, "CanSend"); });
+                WithNativeEditingService(window, service =>
+                {
+                    var ai = Get(window, "aiInput");
+                    var text = Get(ai, "input");
+                    CheckFirstCandidate(service, At("chat-draft"), false);
+                    Trusted(At("chat-draft")); Trusted(At("chat-draft"), true); Trusted(At("chat-draft"));
+                    var editor = (JueMingR.Features.Text.TextEditBuffer)Get(ai, "Editor");
+                    editor.SelectAll(); editor.DeleteSelection();
+                    var remote = new NativeCompanionChatChecks.Transport
+                    {
+                        Reply = request => Task.FromResult(new LlmTurn("收到。", Array.Empty<LlmToolCall>(),
+                            "{\"role\":\"assistant\",\"content\":\"收到。\"}"))
+                    };
+                    var priorTransport = Get(host, "chatTransport");
+                    Set(host, "chatTransport", remote);
+                    void MouseSend()
+                    {
+                        Require((bool)Get(Control("chat-send"), "Enabled"), "the clicked production Send button is available");
+                        var point = At("chat-send");
+                        Trusted(point); Trusted(point, true); Trusted(point);
+                    }
+                    void StillEditing(string expected)
+                    {
+                        Require(ReferenceEquals(editor, GetOptional(ai, "Editor")) && editor.Text == expected && PlayerInput.WritingText &&
+                            service.TypePinyin() && service.IsCandidateListVisible, "mouse send returns directly to the existing editor and accepts a new event");
+                        service.Confirm();
+                    }
+                    try
+                    {
+                        MouseSend();
+                        StillEditing("");
+                        Trusted(At("chat-draft"), queue: "问");
+                        Require(service.TypePinyin(), "active editor accepts a composition before send");
+                        service.FinalOnDisable = "尾";
+                        Set(host, "chatStopping", 1);
+                        MouseSend();
+                        Set(host, "chatStopping", 0);
+                        StillEditing("问尾");
+                        Require(Main.keyCount == 0, "synchronous completion is drained before the request and cannot leak to the next sample");
+                        MouseSend();
+                        StillEditing("");
+                        NativeQuickItemChecks.Until(() => { Call(host, "Update", 0UL); Prepare(); return !(bool)Get(Get(window, "chatView"), "IsRunning"); });
+                        Require(((IEnumerable<LlmHistoryEntry>)Get(Get(window, "chatView"), "Entries")).Count(entry =>
+                            entry.Kind == "user" && entry.Text == "问尾") == 1, "successful mouse send transmits the final text exactly once");
+                        Trusted(At("chat-draft"), queue: "键");
+                        Trusted(At("chat-draft"), queue: "\r", keys: new[] { Keys.Enter });
+                        StillEditing("");
+                        Func<bool> close = () => { Call(ai, "End", true); return false; };
+                        Call(text, "Submit", close, false);
+                        Require(GetOptional(ai, "Editor") == null && !service.TypePinyin() && Main.CurrentInputTextTakerOverride == null,
+                            "a synchronous retirement inside submission never re-enables the old editor");
+                        NativeQuickItemChecks.Until(() => { Call(host, "Update", 0UL); Prepare(); return !(bool)Get(Get(window, "chatView"), "IsRunning"); });
+                    }
+                    finally { Set(host, "chatStopping", 0); Set(host, "chatTransport", priorTransport); }
+                });
+                Console.WriteLine("PASS native HandleIME lifecycle: four accepted field edges, empty/rejected/accepted mouse sends, keyboard send, single final text and synchronous editor retirement.");
                 Click("model"); ScrollTo("model-manage"); Click("model-manage");
                 Click("model-enabled");
                 NativeQuickItemChecks.Until(() => { Prepare(); return GetOptional(window, "modelWrite") == null; });

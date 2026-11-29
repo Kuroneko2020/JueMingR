@@ -29,6 +29,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal Point Point;
             internal Rectangle? ProbeBounds;
+            internal Point? Footing;
             internal bool Surface, Clue, BiomeClue;
             internal long ObservedAt;
             internal string Name, Evidence;
@@ -212,11 +213,12 @@ namespace JueMingR.TerrariaHost.Companions
             }));
         }
 
-        private IReadOnlyList<SiteCandidate> ReadSiteCandidates(Actor actor, SiteSpec spec)
+        private IReadOnlyList<SiteCandidate> ReadSiteCandidates(Actor actor, SiteSpec spec,
+            WorldMemory.SiteSearchCursor cursor = null, bool local = true)
         {
             var results = new Dictionary<Point, SiteCandidate>();
             Point actual = CompanionNativeContact.Feet(actor.Body).ToTileCoordinates();
-            if (spec.NeedsResource)
+            if (local && spec.NeedsResource)
             {
                 // This bounded local read also serves first entry, before
                 // the shared index has published any pages.
@@ -229,32 +231,40 @@ namespace JueMingR.TerrariaHost.Companions
                                 "当前已知地形实际有液体，池界和落脚待核实");
                     }
             }
-            else if (OriginalSiteBiome(actor.Body, spec.Biome))
+            else if (local && OriginalSiteBiome(actor.Body, spec.Biome))
                 Add(actual, false, false, true, "队友刚站在这里，原版角色群系已确认");
 
             if (SharedWorldMemory != null)
             {
-                if (spec.Liquid == 3 || spec.Ore >= 0)
-                    foreach (var place in SharedWorldMemory.FindPlaces(null, spec.Liquid == 3 ? "shimmer" : "ore", spec.Center, 8))
-                        if (place.Revision > 0 && !place.Reported && (spec.Liquid == 3 || place.OreTileType >= 0 &&
-                            (spec.Ore == AnySiteOre || place.OreTileType == spec.Ore)))
+                if (spec.NeedsResource)
+                {
+                    var saved = cursor == null ? SharedWorldMemory.FindPlaces(null, spec.Liquid == 3 ? "shimmer" :
+                        spec.Ore >= 0 ? "ore" : "place", spec.Center, 16).AsEnumerable() : SharedWorldMemory.ReadSiteCatalog(cursor);
+                    foreach (var place in saved)
+                        if (place.Revision > 0 && !place.Reported && !place.Invalid &&
+                            (spec.Liquid == 3 && place.Category == "shimmer" ||
+                            spec.Liquid >= 0 && spec.Liquid <= 2 && place.Category == "place" && ActualSiteResource(place.Point, spec, false) ||
+                            spec.Ore >= 0 && place.OreTileType >= 0 && (spec.Ore == AnySiteOre || place.OreTileType == spec.Ore)))
                         {
                             bool verified = !place.Invalid && ActualSiteResource(place.Point, spec, false);
                             Add(place.Point, verified, !verified, WithinKnownBiome(place.Point), verified ? "共享世界记录，当前可见图格与现场观察一致" :
-                                "共享世界记录，仍需到场复核", place.ConfirmedUtc, place.ShimmerPool?.Bounds, place.Reference);
+                                "共享世界记录，仍需到场复核", place.ConfirmedUtc, place.ShimmerPool?.Bounds, place.Reference, place.Footing);
                         }
-                foreach (var seed in SharedWorldMemory.SiteSeeds(spec.Center, spec.Radius, spec.Liquid, spec.Biome, spec.Ore))
+                }
+                var seeds = cursor == null ? SharedWorldMemory.SiteSeeds(spec.Center, spec.Radius, spec.Liquid, spec.Biome, spec.Ore) :
+                    SharedWorldMemory.ReadSiteSeeds(cursor, spec.Center, spec.Radius, spec.Liquid, spec.Biome, spec.Ore);
+                foreach (var seed in seeds)
                 {
                     bool wet = seed.Current && seed.HasSample && spec.NeedsResource &&
                         ActualSiteResource(seed.Point, spec, spec.Purpose == "fish");
                     Add(seed.Point, wet, !wet, seed.BiomeHint || WithinKnownBiome(seed.Point),
                         wet ? (spec.Ore >= 0 ? "索引与当前地形确认矿物，仍需到场" : "索引与当前地形确认液体，仍需到场") :
                             seed.Current ? "当前区域索引线索，需核实实际地点" : "历史索引线索，当前地形未核实",
-                        seed.ObservedAt, wet ? (Rectangle?)null : seed.Bounds);
+                        seed.ObservedAt, seed.Bounds);
                 }
             }
             string pylonBiome = spec.Biome ?? (spec.Liquid == 3 ? "shimmer" : null);
-            if (pylonBiome != null && Main.PylonSystem?.Pylons != null)
+            if (local && pylonBiome != null && Main.PylonSystem?.Pylons != null)
                 foreach (var pylon in Main.PylonSystem.Pylons)
                     if (NormalizeSiteBiome(pylon.TypeOfPylon.ToString()) == pylonBiome)
                         Add(new Point(pylon.PositionInTiles.X, pylon.PositionInTiles.Y), false, true, true,
@@ -263,21 +273,30 @@ namespace JueMingR.TerrariaHost.Companions
             var unique = new List<SiteCandidate>();
             foreach (var next in RankSiteCandidates(results.Values, spec))
             {
-                if (!unique.Any(prior => SiteDistance(prior.Point, next.Point) < 5 * 5 && prior.Clue == next.Clue)) unique.Add(next);
-                if (unique.Count == 12) break;
+                // Keep separate witnesses for execution. A measured pond or
+                // shared archival identity can prove they are the same place.
+                if (cursor != null || !unique.Any(prior => SiteDistance(prior.Point, next.Point) < 5 * 5 && prior.Clue == next.Clue))
+                    unique.Add(next);
+                if (cursor == null && unique.Count == 12) break;
             }
             return unique;
 
             bool WithinKnownBiome(Point point) => spec.Biome == null || SiteDistance(point, actual) <= 12 * 12 && OriginalSiteBiome(actor.Body, spec.Biome);
-            void Add(Point point, bool surface, bool clue, bool biome, string evidence, long time = 0, Rectangle? bounds = null, string memory = null)
+            void Add(Point point, bool surface, bool clue, bool biome, string evidence, long time = 0, Rectangle? bounds = null,
+                string memory = null, Point? footing = null)
             {
                 if (!WorldGen.InWorld(point.X, point.Y, 4) || spec.Radius > 0 && SiteDistance(spec.Center, point) > (long)spec.Radius * spec.Radius)
                     return;
                 if (results.TryGetValue(point, out var existing) && (!existing.Clue || clue && existing.BiomeClue))
-                { if (memory != null) existing.Memory = memory; return; }
+                {
+                    if (memory != null) existing.Memory = memory;
+                    if (footing.HasValue) existing.Footing = footing;
+                    if (!existing.ProbeBounds.HasValue && bounds.HasValue) existing.ProbeBounds = bounds;
+                    return;
+                }
                 results[point] = new SiteCandidate { Point = point, Surface = surface, Clue = clue, BiomeClue = biome, Evidence = evidence,
                     Name = SiteBiomeName(spec.Biome) + (surface ? spec.Ore >= 0 ? "矿点" : SiteLiquidName(spec.Liquid) : "调查区域"), ObservedAt = time,
-                    ProbeBounds = bounds, Memory = memory };
+                    ProbeBounds = bounds, Memory = memory ?? existing?.Memory, Footing = footing ?? existing?.Footing };
             }
         }
 

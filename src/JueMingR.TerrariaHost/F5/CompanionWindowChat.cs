@@ -77,13 +77,13 @@ namespace JueMingR.TerrariaHost.F5
                 Invalidate();
             }
             if (profile == null) return;
-            ObserveChatTask();
             var updated = host.GetChat(chatOwner, chatProfile);
             if (chatView == null || updated == null || updated.IsRunning != chatView.IsRunning || updated.CanSend != chatView.CanSend ||
-                updated.CanStopActivity != chatView.CanStopActivity || updated.Connection != chatView.Connection ||
+                updated.ManualActivity != chatView.ManualActivity || updated.Connection != chatView.Connection ||
                 updated.Lifecycle != chatView.Lifecycle || updated.ActionReason != chatView.ActionReason || updated.Status != chatView.Status ||
                 (updated.Entries.Count == 0) != (chatView.Entries.Count == 0)) contentInvalidated = true;
             chatView = updated;
+            ObserveChatTask();
         }
 
         private void RetireChatTarget()
@@ -239,10 +239,17 @@ namespace JueMingR.TerrariaHost.F5
                 ChatAction("restart", "另起对话", () => ConfirmChat(2), hasHistory)
             };
             if (chatView?.IsRunning == true) actions.Add(ChatAction("stop-reply", "停止回复", () => host.StopChatReply(chatOwner, chatProfile)));
-            if (!chatTaskStoppable && chatView?.CanStopActivity == true) actions.Add(ChatAction("stop-activity", "停止活动", () =>
+            var activity = chatView?.ManualActivity ?? CompanionManualActivity.None;
+            if (!chatTaskStoppable && activity != CompanionManualActivity.None)
             {
-                if (!host.StopChatActivity(chatOwner, chatProfile)) ShowNotice("当前没有可停止的活动。");
-            }));
+                bool fishing = activity == CompanionManualActivity.Fishing;
+                var owner = chatOwner;
+                var profile = chatProfile;
+                actions.Add(ChatAction(fishing ? "stop-fishing" : "stop-follow", fishing ? "结束钓鱼" : "停止跟随", () =>
+                {
+                    if (!host.StopChatManualActivity(owner, profile, activity)) ShowNotice("当前活动已变化。");
+                }));
+            }
             return BuildAiActions(x, top, width, bodyView, actions.ToArray());
         }
 
@@ -275,8 +282,14 @@ namespace JueMingR.TerrariaHost.F5
 
         private bool SendChat()
         {
-            if (page != ChatPage || currentChatDraft == null || !aiInput.CompleteChatComposition()) return false;
-            string text = currentChatDraft.Text.Text;
+            if (page != ChatPage || currentChatDraft == null) return false;
+            return aiInput.SubmitChat(SubmitChatDraft);
+        }
+
+        private bool SubmitChatDraft()
+        {
+            var draft = currentChatDraft;
+            string text = draft.Text.Text;
             if (String.IsNullOrWhiteSpace(text)) return false;
             if (!host.SendChat(chatOwner, chatProfile, text, out string reason))
             {
@@ -285,9 +298,9 @@ namespace JueMingR.TerrariaHost.F5
             }
             // Retire this text only after the runtime admits the frozen owner,
             // target and message. An old stream never gets this draft back.
-            currentChatDraft.Text.SelectAll();
-            currentChatDraft.Text.DeleteSelection();
-            currentChatDraft.Text.AcceptBaseline("");
+            draft.Text.SelectAll();
+            draft.Text.DeleteSelection();
+            draft.Text.AcceptBaseline("");
             chatDraftOffset = 0;
             followChat = true;
             return true;

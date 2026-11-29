@@ -30,6 +30,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionContinuityChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFieldChatChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFieldSiteChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionGoalChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionWorldMemoryChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionWorldMemoryRuntimeChecks.cs'=@('native-CompanionFishingLineCpu')
         'src/JueMingR.TerrariaHost/F5/ChatDraftLayout.cs'=@('native-CompanionChatUiCpu','native-CompanionConfigVisual','native-CompanionFishingLineCpu')

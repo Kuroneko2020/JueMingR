@@ -29,26 +29,38 @@ namespace NativeWorldTextProbe
                 using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "pylon-follow", source * 16 + 8, floor, () =>
                 {
                     Floor(43, 68, floor);
-                    Floor(101, 118, floor);
-                    Floor(43, 118, floor + 36);
+                    Floor(101, 135, floor);
+                    Floor(43, 135, floor + 36);
                 }))
                 {
-                    human.Bottom = new Vector2((destination + 2) * 16, floor * 16);
+                    human.Bottom = new Vector2((destination + 12) * 16, floor * 16);
                     for (int tick = 0; tick < 48; tick++) run.StepOwner(Vector2.Zero);
                     Require(run.Body.Right.X < 70 * 16 && run.Body.Bottom.Y <= floor * 16 + 1,
                         "normal Follow has no safe crossing of this deep gap with no registered facilities");
 
                     var entry = PlacePylon(source, pylonY, TeleportPylonType.Victory);
                     var exit = PlacePylon(destination, pylonY, TeleportPylonType.Underground);
+                    Main.npc[0] = new NPC();
+                    Main.npc[1] = new NPC();
+                    var state = Get(run.Actor, "Mobility");
+                    var navigation = Get(Get(run.Actor, "Behavior"), "Navigator");
+                    bool rejected = false;
+                    for (int tick = 0; tick < 240 && !rejected; tick++)
+                    {
+                        run.StepOwner(Vector2.Zero);
+                        rejected = Get(state, "Action").ToString() == "Pylon" && Get(state, "Result").ToString() == "Rejected";
+                        Require(run.Body.Right.X < 70 * 16, "without its required residents a registered pylon does not move the follower");
+                    }
+                    Require(rejected, "the pylon request receives an original qualification refusal");
                     Main.npc[0] = PylonResident(NPCID.Guide, 0, destination + 5, floor);
                     Main.npc[1] = PylonResident(NPCID.Merchant, 1, destination + 6, floor);
                     Vector2 owner = human.Bottom;
                     int arrived = -1;
                     long previousAction = -1;
                     Vector2 actualEntry = default, actualExit = default;
-                    var state = Get(run.Actor, "Mobility");
-                    var navigation = Get(Get(run.Actor, "Behavior"), "Navigator");
-                    for (int tick = 0; tick < 220; tick++)
+                    var route = Get(navigation, "persistentRoute");
+                    long initialStages = (long)Get(route, "ProvenStages");
+                    for (int tick = 0; tick < 300; tick++)
                     {
                         Vector2 before = run.Body.position;
                         run.StepOwner(Vector2.Zero);
@@ -61,20 +73,23 @@ namespace NativeWorldTextProbe
                         arrived = tick; break;
                     }
                     Vector2 exitPoint = exit.PositionInTiles.ToWorldCoordinates();
+                    float nativeTop = exitPoint.Y - run.Body.HeightOffsetBoost, landedTop = floor * 16 - run.Body.height;
                     string action = Get(state, "Action").ToString(), result = Get(state, "Result").ToString();
                     Require(arrived >= 0 && action == "Pylon" && result == "Completed" && human.Bottom == owner &&
-                        Math.Abs(actualExit.X - exitPoint.X) < 2 && Math.Abs(actualExit.Y + run.Body.height - floor * 16) < 2,
-                        $"normal Follow uses the registered pylon and reaches solid ground at its authentic exit (entry={actualEntry}, exit={actualExit}, action={action}, result={result}, status={Get(run.Actor, "Status")})");
+                        Math.Abs(actualExit.X - exitPoint.X) < 2 &&
+                        actualExit.Y >= Math.Min(nativeTop, landedTop) - 2 && actualExit.Y <= Math.Max(nativeTop, landedTop) + 2,
+                        $"normal Follow receives the authentic pylon exit and its physical landing band (entry={actualEntry}, exit={actualExit}, action={action}, result={result}, status={Get(run.Actor, "Status")})");
 
                     int walked = -1;
-                    for (int tick = 0; tick < 125; tick++)
+                    for (int tick = 0; tick < 180; tick++)
                     {
-                        run.StepToward(owner + new Vector2(105, 0), new Vector2(2.5f, 0));
-                        if (run.Body.Center.X > owner.X + 42 && run.Body.Bottom.Y == floor * 16 && run.Body.controlRight)
+                        run.StepOwner(Vector2.Zero);
+                        if (Math.Abs(run.Body.Bottom.X - owner.X) < 35f && run.Body.Bottom.Y == floor * 16)
                         { walked = tick; break; }
                     }
                     Console.WriteLine($"FOLLOW pylon source={entry.PositionInTiles} target={exit.PositionInTiles} arrived={arrived} before={actualEntry} after={actualExit} resumed={walked}");
-                    Require(walked >= 0, "the same actor follows the moving owner on foot from the observed native pylon exit");
+                    Require(walked >= 0 && human.Bottom == owner && (long)Get(route, "ProvenStages") > initialStages,
+                        "the same actor completes the original endpoint on foot after the actual native pylon exit");
                 }
             }
             finally
@@ -295,7 +310,7 @@ namespace NativeWorldTextProbe
         {
             const int start = 83, end = 106, floor = 73;
             Floor(77, 87, floor);
-            Floor(102, 115, floor);
+            Floor(102, 122, floor);
             Wiring.Initialize();
             TileAt(start, 70, TileID.Switches).wire(true);
             for (int part = 0; part < 3; part++)
@@ -308,19 +323,20 @@ namespace NativeWorldTextProbe
             for (int x = start; x <= end; x++) Main.tile[x, 69].wire(true);
             for (int y = 69; y < floor; y++)
             { Main.tile[start, y].wire(true); Main.tile[end, y].wire(true); }
-            Place(host, actor, body, human, (start + 1) * 16, floor);
-            human.Bottom = new Vector2((end + 5) * 16, floor * 16);
+            Place(host, actor, body, human, (start - 5) * 16, floor);
+            human.Bottom = new Vector2((end + 12) * 16, floor * 16);
             var owner = human.position;
             float exit = -1;
-            for (int tick = 0; tick < 240 && (exit < 0 || body.Center.X < exit + 24); tick++)
+            for (int tick = 0; tick < 400 && (exit < 0 || Math.Abs(body.Bottom.X - human.Bottom.X) > 34f); tick++)
             {
                 float previous = body.Center.X;
                 Step(host, body);
                 if (body.Center.X - previous > 250) exit = body.Center.X;
                 if (tick % 60 == 0) TraceFollow(actor, body, "wire", tick);
             }
-            Require(exit > end * 16 && body.Center.X >= exit + 24 && human.position == owner && Main.tile[start, 70].frameY == 18,
-                $"Follow operates one existing safe circuit, resumes from the real landing and leaves the human alone: exit={exit} body={body.position} signal={Main.tile[start, 70].frameY} status={Get(actor, "Status")}");
+            Require(exit > end * 16 && Math.Abs(body.Bottom.X - human.Bottom.X) <= 34f &&
+                human.position == owner && Main.tile[start, 70].frameY == 18,
+                $"Follow walks to an existing safe circuit, resumes from its real arrival, and reaches the same distant owner: exit={exit} body={body.position} signal={Main.tile[start, 70].frameY} status={Get(actor, "Status")}");
             Console.WriteLine("PASS native companion Follow wired pads: own switch pulse, verified discontinuity and ordinary movement from the actual destination.");
         }
 

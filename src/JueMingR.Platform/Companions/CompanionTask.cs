@@ -53,20 +53,23 @@ namespace JueMingR.Platform.Companions
 
     public sealed class CompanionTaskOutcome
     {
-        public CompanionTaskOutcome(string state, string detail, int completed = 0, string value = null)
-        { State = state; Detail = detail; Completed = completed; Value = value; }
+        public CompanionTaskOutcome(string state, string detail, int completed = 0, string value = null, string reason = null)
+        { State = state; Detail = detail; Completed = completed; Value = value; Reason = reason; }
         public string State { get; }
         public string Detail { get; }
         public int Completed { get; }
         public string Value { get; }
+        public string Reason { get; }
     }
 
     public sealed class CompanionTaskAttempt
     {
-        public CompanionTaskAttempt(Guid attemptId, int stepIndex, int iteration, string operation, CompanionTaskOutcome result)
+        public CompanionTaskAttempt(Guid attemptId, int stepIndex, int iteration, string operation, CompanionTaskOutcome result,
+            bool issued = false, long copperSpent = 0)
         {
             AttemptId = attemptId; StepIndex = stepIndex; Iteration = iteration; Operation = operation;
-            State = result.State; Detail = result.Detail; Completed = result.Completed; Value = result.Value;
+            State = result.State; Detail = result.Detail; Completed = result.Completed; Value = result.Value; Reason = result.Reason; Issued = issued;
+            CopperSpent = copperSpent;
         }
         public Guid AttemptId { get; }
         public int StepIndex { get; }
@@ -76,13 +79,17 @@ namespace JueMingR.Platform.Companions
         public string Detail { get; }
         public int Completed { get; }
         public string Value { get; }
+        public string Reason { get; }
+        public bool Issued { get; }
+        public long CopperSpent { get; }
     }
 
     public sealed class CompanionTaskSnapshot
     {
         public CompanionTaskSnapshot(Guid taskId, string state, string title, int stepIndex, int stepCount, string detail,
-            IReadOnlyList<CompanionTaskAttempt> attempts)
-        { TaskId = taskId; State = state; Title = title; StepIndex = stepIndex; StepCount = stepCount; Detail = detail; Attempts = attempts; }
+            IReadOnlyList<CompanionTaskAttempt> attempts, long revision = 0, Guid goalId = default(Guid))
+        { TaskId = taskId; State = state; Title = title; StepIndex = stepIndex; StepCount = stepCount; Detail = detail; Attempts = attempts;
+            Revision = revision; GoalId = goalId; }
         public Guid TaskId { get; }
         public string State { get; }
         public string Title { get; }
@@ -90,6 +97,8 @@ namespace JueMingR.Platform.Companions
         public int StepCount { get; }
         public string Detail { get; }
         public IReadOnlyList<CompanionTaskAttempt> Attempts { get; }
+        public long Revision { get; }
+        public Guid GoalId { get; }
         public bool IsActive => State == "accepted" || State == "running" || State == "waiting" || State == "blocked" || State == "paused";
     }
 }

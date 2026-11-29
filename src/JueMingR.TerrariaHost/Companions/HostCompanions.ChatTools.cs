@@ -12,27 +12,27 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions
     {
-        private static readonly LlmToolDefinition[] ChatTools =
+        private static readonly ChatCapability[] ChatTools =
         {
-            ChatTool("get_companion_state", "Read the companion's current status and activity."),
-            ChatTool("query_inventory", "List a page of items and source references. Teleport items report their native destination in their current form.",
+            Capability(ChatCapabilityKind.Observation, "get_companion_state", "Read the companion's current status and activity."),
+            Capability(ChatCapabilityKind.Observation, "query_inventory", "List a page of items and source references. Teleport items report their native destination in their current form.",
                 "\"area\":{\"type\":\"string\",\"enum\":[\"inventory\",\"armor\",\"equipment\",\"piggy_bank\",\"safe\",\"defender_forge\",\"void_vault\"]}," +
                 "\"filter\":{\"type\":\"string\",\"maxLength\":64},\"purpose\":{\"type\":\"string\"},\"minimum_power\":{\"type\":\"integer\",\"minimum\":0}," +
                 "\"offset\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":58}"),
-            ChatTool("set_behavior", "Set following or staying and/or change whether the companion attacks.",
+            Capability(ChatCapabilityKind.Action, "set_behavior", "Set following or staying and/or change whether the companion attacks.",
                 "\"mode\":{\"type\":\"string\",\"enum\":[\"follow\",\"stay\"]},\"attack\":{\"type\":\"boolean\"}"),
-            ChatTool("set_companion_setting", "更改并保存这名队友的一项设置。先用 observe_settings 查名称和值，仅在玩家明确要求时提交。",
+            Capability(ChatCapabilityKind.Action, "set_companion_setting", "更改并保存这名队友的一项设置。先用 observe_settings 查名称和值，仅在玩家明确要求时提交。",
                 "\"setting\":{\"type\":\"string\"},\"value\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":2}",",\"required\":[\"setting\",\"value\"]"),
-            ChatTool("start_fishing", "Start the existing fishing activity at the feet/seat captured when the user sent this message.",
+            Capability(ChatCapabilityKind.Action, "start_fishing", "Start the existing fishing activity at the feet/seat captured when the user sent this message.",
                 "\"notify_no_bait\":{\"type\":\"boolean\"}"),
-            ChatTool("stop_activity", "Stop fishing and optionally set the subsequent movement mode.",
+            Capability(ChatCapabilityKind.Control, "stop_activity", "Stop fishing and optionally set the subsequent movement mode.",
                 "\"mode\":{\"type\":\"string\",\"enum\":[\"follow\",\"stay\"]}"),
-            ChatTool("use_item_once", "Use one item from the companion's main inventory using a source from query_inventory. " +
+            Capability(ChatCapabilityKind.Action, "use_item_once", "Use one item from the companion's main inventory using a source from query_inventory. " +
                 "For returning to the companion's own spawn, use a suitable mirror, phone or recall potion reported by inventory. " +
                 "Set stay_after_teleport only when the player asks to wait after arriving; it applies after native confirmation.",
                 "\"source\":{\"type\":\"string\"},\"stay_after_teleport\":{\"type\":\"boolean\"}", ",\"required\":[\"source\"]"),
-            ChatTool("manual_recall", "Use the existing manual wormhole recall to the owner, not to the companion's spawn. May consume one wormhole potion."),
-            ChatTool("get_action_status", "Read a recent game operation or fishing activity by its returned identifier.",
+            Capability(ChatCapabilityKind.Action, "manual_recall", "Use the existing manual wormhole recall to the owner, not to the companion's spawn. May consume one wormhole potion."),
+            Capability(ChatCapabilityKind.Observation, "get_action_status", "Read a recent game operation or fishing activity by its returned identifier.",
                 "\"id\":{\"type\":\"string\"}", ",\"required\":[\"id\"]")
         };
 
@@ -40,11 +40,7 @@ namespace JueMingR.TerrariaHost.Companions
             new LlmToolDefinition(name, description,
                 "{\"type\":\"object\",\"properties\":{" + fields + "},\"additionalProperties\":false" + required + "}");
 
-        private static IReadOnlyList<LlmToolDefinition> AllChatTools => ChatToolProjection.Value;
-        private static readonly Lazy<IReadOnlyList<LlmToolDefinition>> ChatToolProjection =
-            new Lazy<IReadOnlyList<LlmToolDefinition>>(() => ChatTools.Concat(TaskChatTools).Concat(KnowledgeChatTools).ToArray());
-
-        private readonly struct ChatSource
+        internal readonly struct ChatSource
         {
             internal ChatSource(int slot, Item item)
             { Slot = slot; Item = item; Type = item.type; Name = item.Name; Prefix = item.prefix; Stack = item.stack; }
@@ -61,14 +57,10 @@ namespace JueMingR.TerrariaHost.Companions
         private sealed class ChatResult
         {
             internal string Id, Title, State, Text, TaskId;
-            internal int ItemType;
-            internal string ItemName, SourceToken;
-            internal bool StayAfterTeleport;
             internal bool Settled, AwaitingNativeSettlement;
             internal bool IsError => State == "failed" || State == "rejected" || State == "cancelled" ||
                 State == "superseded" || State == "unconfirmed";
             internal string Output() => State + " · 操作 " + Id +
-                (ItemType == 0 ? "" : " · " + ItemName + "（类型 " + ItemType + "）") +
                 (TaskId == null ? "" : " · 活动 " + TaskId) + " · " + Text;
             internal string Label()
             {
@@ -108,17 +100,10 @@ namespace JueMingR.TerrariaHost.Companions
             try
             {
                 if (DispatchGoalChatTool(command, actor)) return;
-                if (run.OnsiteRequested && !IsReadChatTool(call.Name) && call.Name != "stop_task" && call.Name != "stop_activity")
-                {
-                    bool plan = IsRegisteredTaskSubmission(call.Name);
-                    if (plan && RepeatOnsiteTaskReceipt(command)) return;
-                    if (!plan || !run.Authority.RequestsCoastalQuestFishing)
-                    {
-                        RejectChatTool(command, run.Authority.LocalSearchRadius.HasValue ? "本条委托限定了搜索距离，需要先按该范围核实地点。" :
-                            "请先按本条原话登记现场委托，再交给游戏执行。");
-                        return;
-                    }
-                }
+                if (run.ResumeGoal != null && !IsReadChatTool(call.Name) &&
+                    call.Name != "start_local_task" && call.Name != "submit_task" && call.Name != "execute_operation" &&
+                    call.Name != "submit_strategy")
+                { RejectChatTool(command, "后台规划只能继续已受理目标。"); return; }
                 switch (call.Name)
                 {
                     case "get_companion_state":
@@ -173,8 +158,8 @@ namespace JueMingR.TerrariaHost.Companions
                         return;
                     case "manual_recall":
                         if (!ChatFields(args)) break;
-                        if (!run.Authority.Recall) { RejectChatTool(command, ChatAuthority.Denied); return; }
-                        RecallChatActor(command, actor);
+                        SubmitChatTask(command, TaskIdentity(run.Boundary), "召回队友",
+                            new[] { new CompanionTaskStep("recall_to_owner", NoOperationArguments) });
                         return;
                     case "get_action_status":
                         if (!ChatFields(args, "id") || !ChatString(args, "id", 32, out var id) || id == null) break;
@@ -184,6 +169,8 @@ namespace JueMingR.TerrariaHost.Companions
                         else if (chat.Actions.TryGetValue(id, out var operation) ||
                             (operation = chat.Actions.Values.FirstOrDefault(candidate => candidate.TaskId == id)) != null)
                             CompleteChatQuery(command, operation.Output(), operation.Label(), error: operation.IsError, show: false);
+                        else if (Guid.TryParseExact(id, "N", out var taskId) && GetTask(chat.Owner, chat.Profile, taskId) is CompanionTaskSnapshot task)
+                            CompleteChatQuery(command, FormatTask(CurrentGoalTask(chat, task)), FormatTaskPublic(task), show: false);
                         else RejectChatTool(command, "本会话中没有这项操作。");
                         return;
                 }
@@ -202,20 +189,6 @@ namespace JueMingR.TerrariaHost.Companions
                     CompleteChatAction(command, operation, "unconfirmed", "游戏操作结果未确认。");
                 else RejectChatTool(command, "无法读取当前队友状态。");
             }
-        }
-
-        private static bool IsRegisteredTaskSubmission(string name) => name == "submit_task" || name == "execute_operation" || name == "submit_strategy";
-
-        private bool RepeatOnsiteTaskReceipt(ChatCommand command)
-        {
-            var run = command.Run;
-            Guid taskId = run.Goal?.TaskId ?? Guid.Empty;
-            if (taskId == Guid.Empty && run.SubmittedPlans.Count != 0) taskId = run.SubmittedPlans.Values.First();
-            if (taskId == Guid.Empty) return false;
-            var existing = GetTask(run.Boundary.Owner, run.Boundary.Profile, taskId);
-            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, FormatTask(existing),
-                recoveryFact: ShortChatFact(FormatTaskPublic(existing)), repeated: true));
-            return true;
         }
 
         partial void DispatchChatWorldMemoryTool(ChatCommand command, Actor actor, ref bool dispatched);
@@ -359,6 +332,18 @@ namespace JueMingR.TerrariaHost.Companions
                     "移动：" + (FishingFollowsOwner(actor) ? "跟随" : "待命") + "，自动攻击：" + (behavior.AttackEnabled ? "开" : "关") + "。");
         }
 
+        private static CompanionManualActivity ReadManualChatActivity(Actor actor)
+        {
+            if (actor == null || actor.TaskWork?.Active == true || actor.TaskControlId != Guid.Empty)
+                return CompanionManualActivity.None;
+            if (actor.Fishing != null) return CompanionManualActivity.Fishing;
+            return FishingFollowsOwner(actor) ? CompanionManualActivity.Following : CompanionManualActivity.None;
+        }
+
+        internal bool StopChatManualActivity(Guid ownerId, Guid profileId, CompanionManualActivity expected) =>
+            expected != CompanionManualActivity.None && TryFishingActor(ownerId, profileId, out var actor) &&
+            ReadManualChatActivity(actor) == expected && StopChatActivity(ownerId, profileId);
+
         internal bool StopChatActivity(Guid ownerId, Guid profileId)
         {
             if (ChatProfile(ownerId, profileId) == null || !TryFishingActor(ownerId, profileId, out var actor))
@@ -385,8 +370,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (chats.TryGetValue((profiles.OwnerId, profileId), out var chat))
             {
                 CancelUnstartedGoal(chat, "玩家已接管，原委托没有开始。");
+                chat.ControlEpoch++;
+                if (chat.Goal != null) { chat.Goal.Cancelled = true; chat.Goal.PlanPending = false; }
                 if (chat.Current != null) StopChat(chat, reason, true);
-                else chat.ControlEpoch++;
             }
         }
 
@@ -494,95 +480,17 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void UseChatItem(ChatCommand command, Actor actor, string source, bool stayAfterTeleport)
         {
-            const string useIntent = "item-once";
-            if (!command.Run.Sources.TryGetValue(source, out var recorded))
-            { RejectChatTool(command, "请先查询背包并使用本轮返回的物品来源。"); return; }
-            if (!command.Run.Authority.Item(recorded.Type) ||
-                stayAfterTeleport && !command.Run.Authority.Mode("stay", null))
-            { RejectChatTool(command, ChatAuthority.Denied); return; }
-            if (command.Run.Consumed.TryGetValue(useIntent, out var existing))
-            {
-                if (existing.ItemType == recorded.Type && existing.StayAfterTeleport == stayAfterTeleport &&
-                    (existing.SourceToken == source || recorded.Matches(actor.Body.inventory[recorded.Slot])))
-                    command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, existing.Output(), existing.IsError));
-                else RejectChatTool(command, "本条消息只受理一次用物。未执行本次请求（" + recorded.Name +
-                    "，类型 " + recorded.Type + "）。已受理的是 " + existing.Output());
-                return;
-            }
-            var action = NewChatAction(command, "使用 " + recorded.Name);
-            action.ItemType = recorded.Type;
-            action.ItemName = recorded.Name;
-            action.SourceToken = source;
-            action.StayAfterTeleport = stayAfterTeleport;
-            if (!recorded.Matches(actor.Body.inventory[recorded.Slot]))
-            { CompleteChatAction(command, action, "rejected", "物品来源已变化，本次请求未执行。"); return; }
-            if (stayAfterTeleport && ItemTeleportKind(recorded.Type) == ChatItemTeleport.None)
-            { CompleteChatAction(command, action, "rejected", "该物品没有可确认的传送目的地，本次请求未执行。"); return; }
-            if (actor.Supplies.ChatTeleportPending != null && ItemTeleportStyle(ItemTeleportKind(recorded.Type)) >= 0)
-            { CompleteChatAction(command, action, "rejected", "上一次原版传送尚未结束同步，本次请求未执行。"); return; }
-            if (!CanUseItemOnce(actor.Profile.Id, CompanionInventoryArea.Inventory, recorded.Slot, out var reason) ||
-                !TryQueueItemOnce(actor, recorded.Slot, false, out reason))
-            { CompleteChatAction(command, action, "rejected", reason); return; }
-            // Once the native scheduler accepts a use, this user command has
-            // spent its one-use authority. A new slot, source token or call
-            // ID cannot obtain another actual hand action.
-            command.Run.Consumed.Add(useIntent, action);
-            var once = actor.Supplies.Once;
-            once.ChatRunId = command.Run.Id;
-            once.ChatCancellation = command.Cancellation;
-            once.ChatActivation = command.Run.Boundary.Activation;
-            once.ChatDataEpoch = command.Run.Boundary.DataEpoch;
-            once.ChatStayAfterTeleport = stayAfterTeleport;
             var run = command.Run;
-            long controlEpoch = ++run.Conversation.ControlEpoch;
-            if (stayAfterTeleport)
-            {
-                // The user's accepted stay order outlives a completed model
-                // turn. Manual control, another accepted order, or loss of
-                // the original body or connection still revokes that order.
-                run.StayEpoch = controlEpoch;
-                once.ChatCanStay = () => run.Conversation.ControlEpoch == controlEpoch &&
-                    ChatIdentityCurrent(run) && ChatConnectionCurrent(run);
-            }
-            once.ChatStarted = message => UpdateChatAction(command.Run, action, "running", message);
-            once.ChatComplete = (state, message) =>
-            {
-                if (!action.Settled)
-                    CompleteChatAction(command, action, state, message, waitForNative:
-                        state == "unconfirmed" && ReferenceEquals(actor.Supplies.ChatTeleportPending, once));
-                else if (action.AwaitingNativeSettlement)
-                {
-                    action.AwaitingNativeSettlement = false;
-                    command.Run.Conversation.PendingActions--;
-                    if (action.State == "unconfirmed" && (state == "succeeded" || state == "failed"))
-                        UpdateChatAction(command.Run, action, state, message, recover: true);
-                }
-            };
-        }
-
-        private void RecallChatActor(ChatCommand command, Actor actor)
-        {
-            var action = NewChatAction(command, "召回队友", "recall");
-            if (action == null) return;
-            if (TryRecall(actor.Profile.Id, automatic: false,
-                chatResult: (state, message, waitingForNative) =>
-                {
-                    if (action.Settled)
-                    {
-                        // Only the retained original native window can call
-                        // back after the tool result has already settled.
-                        if (action.AwaitingNativeSettlement)
-                        {
-                            action.AwaitingNativeSettlement = false;
-                            command.Run.Conversation.PendingActions--;
-                        }
-                        if (action.State == "unconfirmed" && state == "succeeded")
-                            UpdateChatAction(command.Run, action, state, message, recover: true);
-                    }
-                    else if (state == "running")
-                        UpdateChatAction(command.Run, action, state, message);
-                    else CompleteChatAction(command, action, state, message, waitForNative: waitingForNative);
-                })) command.Run.Conversation.ControlEpoch++;
+            if (!run.Sources.TryGetValue(source, out var recorded))
+            { RejectChatTool(command, "请先查询背包并使用本轮返回的物品来源。"); return; }
+            if (!recorded.Matches(actor.Body.inventory[recorded.Slot]))
+            { RejectChatTool(command, "物品来源已变化，本次请求未执行。"); return; }
+            if (stayAfterTeleport && (ItemTeleportKind(recorded.Type) == ChatItemTeleport.None || !run.Authority.Mode("stay", null)))
+            { RejectChatTool(command, "需要可核对的传送物品和到达后待命的委托。"); return; }
+            var use = new CompanionTaskStep("use_item", new Dictionary<string, object>
+            { ["item_type"] = recorded.Type, ["prefix"] = (int)recorded.Prefix });
+            var steps = stayAfterTeleport ? new[] { use, new CompanionTaskStep("stand_by", NoOperationArguments) } : new[] { use };
+            SubmitChatTask(command, TaskIdentity(run.Boundary), "使用 " + recorded.Name, steps, exactItem: recorded);
         }
     }
 }

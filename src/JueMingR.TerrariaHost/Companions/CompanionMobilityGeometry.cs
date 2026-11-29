@@ -155,49 +155,70 @@ namespace JueMingR.TerrariaHost.Companions
             return Known(x, y) && Main.tile[x, y].nactive() && Main.tile[x, y].type == TileID.TeleportationPylon;
         }
 
-        internal static void ReadPylonLinks(Player body, Vector2 target, NavigationBudget budget, List<NavigationTransition> links)
+        internal static Point? ReadPylonLinks(Player body, Vector2 feet, Vector2 target, NavigationBudget budget, List<NavigationTransition> links)
         {
             var pylons = Main.PylonSystem?.Pylons;
-            if (pylons == null || pylons.Count < 2) return;
-            // A request is only offered for a present destination serving
-            // the goal. The native path still owns biome/boss/NPC admission.
+            if (pylons == null || pylons.Count < 2 || !budget.TryExpand(pylons.Count)) return null;
+            Point? missing = null;
+            // A registered exit can feed another walking/flying segment.
+            // The original request still owns biome/boss/NPC admission.
+            // Charge once for each registration, so a full list does not
+            // repeatedly stop part-way through its Cartesian pairs.
             foreach (var exit in pylons)
             {
-                if (!budget.TryExpand()) return;
                 Vector2 end = PylonTopLeft(body, exit) + new Vector2(body.width * .5f, body.gravDir > 0 ? body.height : 0);
-                if (Vector2.DistanceSquared(end, target) > 96f * 96f || !PylonExit(body, exit)) continue;
+                bool exitKnown = Known(exit.PositionInTiles.X, exit.PositionInTiles.Y);
+                if (exitKnown && !PylonExit(body, exit)) continue;
                 foreach (var entry in pylons)
                 {
-                    if (!budget.TryExpand()) return;
-                    if (entry.PositionInTiles == exit.PositionInTiles || !PylonPresent(entry)) continue;
+                    if (entry.PositionInTiles == exit.PositionInTiles) continue;
                     var from = entry.PositionInTiles.ToWorldCoordinates(24f, 64f);
                     if (Math.Abs(from.Y - end.Y) + Math.Abs(from.X - end.X) < 112f) continue;
+                    if (!CompanionNavigationFacilities.PotentialConnection(feet, target, from, end)) continue;
+                    bool entryKnown = Known(entry.PositionInTiles.X, entry.PositionInTiles.Y);
+                    if (entryKnown && !PylonPresent(entry)) continue;
+                    if (!entryKnown || !exitKnown)
+                    {
+                        var tile = !entryKnown ? entry.PositionInTiles : exit.PositionInTiles;
+                        if (!missing.HasValue) missing = new Point(tile.X, tile.Y);
+                        continue;
+                    }
                     links.Add(new NavigationTransition(NavigationAction.Facility, from, end,
                         new Point(entry.PositionInTiles.X, entry.PositionInTiles.Y), new Point(exit.PositionInTiles.X, exit.PositionInTiles.Y),
                         irreversible: true, detail: NavigationTraversalDetail.Pylon));
                 }
             }
+            return missing;
         }
 
-        internal static void ReadPortalLinks(Player body, Vector2 target, NavigationBudget budget, List<NavigationTransition> links)
+        internal static Point? ReadPortalLinks(Player body, Vector2 feet, Vector2 target, NavigationBudget budget, List<NavigationTransition> links)
         {
-            if (!anyPortal() || body.mount.Active) return;
+            if (!anyPortal() || body.mount.Active) return null;
+            Point? missing = null;
             int[,] known = portals();
             Vector2 footOffset = new Vector2(body.width * .5f, body.gravDir > 0 ? body.height : 0);
             for (int owner = 0; owner < known.GetLength(0); owner++)
                 for (int side = 0; side < 2; side++)
                 {
                     if (known[owner, side] < 0) continue;
-                    if (!budget.TryExpand()) return;
+                    if (!budget.TryExpand()) return missing;
                     if (!PortalPair(known, owner, side, out var from, out var to)) continue;
                     Vector2 exit = portalOut(body.Size, to.Center, to.ai[0], out _, out _);
                     Vector2 end = exit + footOffset;
-                    if (Vector2.DistanceSquared(end, target) > 112f * 112f || !ClearBody(exit, body.width, body.height, 32)) continue;
                     Vector2 entry = from.Center + footOffset - body.Size * .5f;
+                    if (!CompanionNavigationFacilities.PotentialConnection(feet, target, entry, end)) continue;
+                    Point fromTile = from.Center.ToTileCoordinates(), toTile = to.Center.ToTileCoordinates();
+                    if (!Known(fromTile.X, fromTile.Y) || !Known(toTile.X, toTile.Y))
+                    {
+                        if (!missing.HasValue) missing = Known(fromTile.X, fromTile.Y) ? toTile : fromTile;
+                        continue;
+                    }
+                    if (!ClearBody(exit, body.width, body.height, 32)) continue;
                     links.Add(new NavigationTransition(NavigationAction.Facility, entry, end,
-                        from.Center.ToTileCoordinates(), to.Center.ToTileCoordinates(), irreversible: true,
+                        fromTile, toTile, irreversible: true,
                         detail: NavigationTraversalDetail.Portal, interactionPosition: from.Center));
                 }
+            return missing;
         }
 
         private static bool PortalPair(int[,] known, int owner, int side, out Projectile from, out Projectile to)

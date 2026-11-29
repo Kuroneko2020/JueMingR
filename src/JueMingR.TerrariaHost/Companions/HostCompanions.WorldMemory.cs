@@ -148,21 +148,21 @@ namespace JueMingR.TerrariaHost.Companions
             return "ready";
         }
 
-        private static readonly LlmToolDefinition[] WorldMemoryTools =
+        private static readonly ChatCapability[] WorldMemoryTools =
         {
-            ChatTool("find_world_memory", "查此存档共享地标、文档和稳定 memory: 引用，可分页。",
+            Capability(ChatCapabilityKind.Observation, "find_world_memory", "查此存档共享地标、文档和稳定 memory: 引用，可分页。",
                 "\"filter\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"offset\":{\"type\":\"integer\"}"),
-            ChatTool("read_world_memory", "读世界地标、现场或转述状态、实际修订和备注。", "\"reference\":{\"type\":\"string\"}", ",\"required\":[\"reference\"]"),
-            ChatTool("write_world_memory", "写新地点或用原修订补记。可信地点使用当事队友 observe_tiles 引用；x/y 只会标为转述。kind 可用 shimmer/ore/temple/dungeon/biome/place。",
+            Capability(ChatCapabilityKind.Observation, "read_world_memory", "读世界地标、现场或转述状态、实际修订和备注。", "\"reference\":{\"type\":\"string\"}", ",\"required\":[\"reference\"]"),
+            Capability(ChatCapabilityKind.Action, "write_world_memory", "写新地点或用原修订补记。可信地点使用当事队友 observe_tiles 引用；x/y 只会标为转述。kind 可用 shimmer/ore/temple/dungeon/biome/place。",
                 "\"reference\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"aliases\":{\"type\":\"string\"},\"observed_target\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}"),
-            ChatTool("query_world_materials", "查区域物质或最近矿点。layer 为 tile/wall/liquid；type 是图格、墙或液体 ID（不是物品 ID），可改传原版物品名称 name。reference 可用 here、companion、selected 或已知 memory:/marker:。report=true 保存报告。",
+            Capability(ChatCapabilityKind.Conditional, "query_world_materials", "查区域物质或最近矿点。layer 为 tile/wall/liquid；type 是图格、墙或液体 ID（不是物品 ID），可改传原版物品名称 name。reference 可用 here、companion、selected 或已知 memory:/marker:。report=true 保存报告。",
                 "\"layer\":{\"type\":\"string\"},\"type\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"reference\":{\"type\":\"string\"},\"radius\":{\"type\":\"integer\"},\"report\":{\"type\":\"boolean\"}")
         };
 
         partial void DispatchChatWorldMemoryTool(ChatCommand command, Actor actor, ref bool dispatched)
         {
             string name = command.Call.Name;
-            if (!WorldMemoryTools.Any(tool => tool.Name == name)) return;
+            if (!WorldMemoryTools.Any(tool => tool.Tool.Name == name)) return;
             dispatched = true;
             var args = command.Call.Arguments;
             var anchor = command.Run.Anchor;

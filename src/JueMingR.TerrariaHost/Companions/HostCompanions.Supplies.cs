@@ -14,7 +14,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal uint NextBuffScan, NextGrowthScan, NextNurseAttempt, NextLifeScan, NextManaScan;
         internal CompanionBehavior LastPreferences;
         internal RecoverySource Quick, HeldSource, PlannedBuff;
-        internal HostCompanions.ItemOnce Once, HeldOnce, ChatFinishingOnce, ChatTeleportPending, ChatTeleportArrival;
+        internal HostCompanions.ItemOnce Once, HeldOnce, ChatFinishingOnce, ChatTeleportPending;
         internal int RestoreSelection = -1;
         internal CompanionSupplyKind QuickKind;
         internal int GrowthValue, QuickBuffType, LifeDeficit, ManaCost;
@@ -382,13 +382,6 @@ namespace JueMingR.TerrariaHost.Companions
                     return;
                 }
                 command = null; // An unrelated automatic growth slot remains available.
-            }
-            if (command?.ChatCancellation.IsCancellationRequested == true)
-            {
-                CancelChatItemOnce(actor, "已撤回尚未开始的用物请求。");
-                actor.Body.controlUseItem = false;
-                actor.Body.selectedItemState.Select(command.PreviousSelection);
-                return;
             }
             var source = command?.Source ?? SupplySource(actor, actor.Body.inventory, 0, slot);
             if (source.Slot != slot || !SourceCurrent(actor, source) ||

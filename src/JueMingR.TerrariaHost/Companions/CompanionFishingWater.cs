@@ -33,22 +33,26 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Eligible => Count >= 75;
             internal int Count => honey ? (int)(count * 1.5) : count;
             internal int Liquid => lava ? 1 : honey ? 2 : 0;
-            internal bool Contains(int tileX, int tileY) => tileY == Row && tileX > left && tileX < right;
+            internal Rectangle SurfaceBounds => RectangleFromRow(left + 1, right);
+            internal bool Contains(int tileX, int tileY) => SurfaceBounds.Contains(tileX, tileY);
+            private Rectangle RectangleFromRow(int first, int end) => new Rectangle(first, Row, Math.Max(0, end - first), 1);
 
             internal Pond(Point start)
             { left = right = start.X; x = start.X; Row = y = start.Y; }
 
             internal Result Advance(ref int budget, Func<int, int, Tile> read) => Measure(ref budget, read,0);
+            internal Result ReadSurface(ref int budget, Func<int, int, Tile> read) => Measure(ref budget, read, 0, surfaceOnly: true);
 
             // A stable cast only needs proof that the native minimum still
             // holds. Counting can stop at that proof; a failed check must
             // still exhaust the complete uncut pond, including its deep end.
             internal Result ValidateMinimum(ref int budget, Func<int, int, Tile> read,int minimum=75) => Measure(ref budget,read,minimum);
 
-            private Result Measure(ref int budget, Func<int, int, Tile> read,int minimum)
+            private Result Measure(ref int budget, Func<int, int, Tile> read,int minimum, bool surfaceOnly = false)
             {
                 while (budget > 0 && phase < 3)
                 {
+                    if (surfaceOnly && phase == 2) return Result.Ready;
                     budget--;
                     if (phase == 0 || phase == 1)
                     {
@@ -79,7 +83,7 @@ namespace JueMingR.TerrariaHost.Companions
                         if (++x > right) phase = 3;
                     }
                 }
-                return phase == 3 ? Result.Ready : Result.Pending;
+                return phase == 3 || surfaceOnly && phase >= 2 ? Result.Ready : Result.Pending;
             }
         }
 

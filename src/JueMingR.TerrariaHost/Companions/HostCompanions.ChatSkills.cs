@@ -44,11 +44,11 @@ namespace JueMingR.TerrariaHost.Companions
             new GameSkill("landmarks", "地标和材料采集", "按存档查地标、覆盖范围和附近材料。", "地标", "记下", "上次", "采集", "材料", "神庙", "地牢", "矿点", "标记")
         };
 
-        private static readonly LlmToolDefinition[] GameSkillTools =
+        private static readonly ChatCapability[] GameSkillTools =
         {
-            ChatTool("find_game_skills", "按主题找内置玩法指南，例如挖矿、微光、钓鱼、清怪或地标。只返回短索引。",
+            Capability(ChatCapabilityKind.Observation, "find_game_skills", "按主题找内置玩法指南，例如挖矿、微光、钓鱼、清怪或地标。只返回短索引。",
                 "\"query\":{\"type\":\"string\",\"maxLength\":64}"),
-            ChatTool("read_game_skill", "按索引的 key 读取一节攻略。用现场工具复核实际条件。",
+            Capability(ChatCapabilityKind.Observation, "read_game_skill", "按索引的 key 读取一节攻略。用现场工具复核实际条件。",
                 "\"key\":{\"type\":\"string\",\"maxLength\":24},\"section\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8}",
                 ",\"required\":[\"key\"]")
         };

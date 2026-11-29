@@ -18,20 +18,20 @@ namespace JueMingR.TerrariaHost.Companions
         private const string KnowledgeItemField = "\"item_type\":{\"type\":\"integer\",\"minimum\":1}";
         private const string KnowledgeOffsetField = "\"offset\":{\"type\":\"integer\",\"minimum\":0}," +
             "\"revision\":{\"type\":\"integer\",\"minimum\":0}";
-        private static readonly LlmToolDefinition[] KnowledgeChatTools =
+        private static readonly ChatCapability[] KnowledgeChatTools =
         {
-            ChatTool("find_game_items", "Find current-version item definitions by localized name, stable English name, #type, or purpose. " +
+            Capability(ChatCapabilityKind.Observation, "find_game_items", "Find current-version item definitions by localized name, stable English name, #type, or purpose. " +
                 "Purposes include teleport, coast_teleport, home_teleport, world_spawn_teleport, heal_life, heal_mana, buff, light, bait, " +
                 "fishing_rod, mine, chop, hammer, flight, grapple, weapon, armor, and place. Definitions do not imply ownership.",
                 "\"filter\":{\"type\":\"string\",\"maxLength\":64},\"purpose\":{\"type\":\"string\"}," +
                 "\"minimum_power\":{\"type\":\"integer\",\"minimum\":0}," + KnowledgeOffsetField),
-            ChatTool("get_game_item_sources", "Read actual recipes, ingredients, alternative groups, stations, drop declarations, " +
+            Capability(ChatCapabilityKind.Observation, "get_game_item_sources", "Read actual recipes, ingredients, alternative groups, stations, drop declarations, " +
                 "shop sample or shimmer relations. Pending/partial coverage does not mean no source exists.",
                 KnowledgeItemField + ",\"uses\":{\"type\":\"boolean\"}," +
                 "\"kind\":{\"type\":\"string\",\"enum\":[\"recipe\",\"drop\",\"shop\",\"shimmer\",\"container\",\"fishing\",\"world\",\"other\"]}," +
                 KnowledgeOffsetField, ",\"required\":[\"item_type\"]"),
-            ChatTool("observe_world", "Read the actor's native biome, depth, weather, time, boss flags, and personal Angler quest."),
-            ChatTool("choose_game_strategy", "Use live observations to choose a route for explore, gather, prepare_boss, fight, arena, " +
+            Capability(ChatCapabilityKind.Observation, "observe_world", "Read the actor's native biome, depth, weather, time, boss flags, and personal Angler quest."),
+            Capability(ChatCapabilityKind.Observation, "choose_game_strategy", "Use live observations to choose a route for explore, gather, prepare_boss, fight, arena, " +
                 "supplies, angler, improve, services, craft, hardmode or lunar. This recommends a route and does not launch actions. " +
                 "Include quantity, destination, reference, return_destination, stay and allow_nearby only when resolved from the actual player goal. " +
                 "Action can explicitly turn in an Angler quest, build an observed projection, buy, sell or heal. Buy/heal require a maximum budget. " +
@@ -43,7 +43,7 @@ namespace JueMingR.TerrariaHost.Companions
                 "\"allow_nearby\":{\"type\":\"boolean\"},\"stay\":{\"type\":\"boolean\"}," +
                 "\"action\":{\"type\":\"string\",\"enum\":[\"turn_in\",\"build\",\"buy\",\"sell\",\"heal\"]}," +
                 "\"npc\":{\"type\":\"string\"},\"deliver_to_owner\":{\"type\":\"boolean\"}", ",\"required\":[\"goal\"]"),
-            ChatTool("submit_strategy", "If the player explicitly wants action, submit a freshly chosen live strategy by its returned " +
+            Capability(ChatCapabilityKind.Action, "submit_strategy", "If the player explicitly wants action, submit a freshly chosen live strategy by its returned " +
                 "strategy_id. Does not invent additional steps. Changed inputs require a new strategy query.",
                 "\"strategy_id\":{\"type\":\"string\"}", ",\"required\":[\"strategy_id\"]")
         };
@@ -107,8 +107,9 @@ namespace JueMingR.TerrariaHost.Companions
                     {
                         Guid id = Guid.NewGuid();
                         command.Run.StrategyCandidates.Add(id, new ChatStrategyCandidate { Intent = intent, Steps = steps });
-                        strategy += "\n可提交候选 strategy_id=" + id.ToString("N") + " · " +
-                            String.Join(" → ", steps.Select(step => step.Operation));
+                        strategy += "\n可比较的当前方案 strategy_id=" + id.ToString("N") + " · " +
+                            String.Join(" → ", steps.Select(step => step.Operation)) + "\n输入：" + DescribeRemainingPlan(steps) +
+                            "。可按目标组合登记能力，执行仍由真实前置和原版回执核对。";
                     }
                     CompleteChatQuery(command, strategy, publicSummary);
                     return true;

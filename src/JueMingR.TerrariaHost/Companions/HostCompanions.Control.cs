@@ -28,11 +28,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal void Control(Actor a)
         {
             var p=a.Body;
-            ApplyConfirmedChatStay(a);
             bool mobilityHand=FinishMobilityHand(a);
             if((p.selectedItem<0 || p.selectedItem>=CompanionBehavior.MainInventorySlots) && FreeHand(p))p.selectedItemState.Select(0);
             p.controlLeft=p.controlRight=p.controlJump=p.controlDown=p.controlUp=p.controlUseItem=p.controlUseTile=p.controlHook=p.controlThrow=false;
-            if(p.dead || !p.active){RetireTaskForActor(a,"队友死亡或身体已失效。");a.TaskLastFeet=null;CancelCompanionItemOnce(a);a.Combat.ResetHand();a.Status="等待复活";return;}
+            if(p.dead || !p.active){RetireTaskForBodyChange(a,"队友死亡或身体已失效。");a.TaskLastFeet=null;CancelCompanionItemOnce(a);a.Combat.ResetHand();a.Status="等待复活";return;}
             var behavior=a.Preferences;
             bool attackEnabled = TaskAttackEnabled(a);
             bool taskPaused = a.TaskWork?.Paused == true;
@@ -370,7 +369,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void ObserveDeath(Actor a)
         {
             if(a.Closing)return;
-            RetireTaskForActor(a,"队友死亡，待执行动作已撤回。");
+            RetireTaskForBodyChange(a,"队友死亡，待执行动作已撤回。");
             RetireWorldHand(a);
             a.TaskLastFeet=null;
             a.TaskTiles=null;

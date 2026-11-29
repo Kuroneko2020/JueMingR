@@ -32,7 +32,7 @@ namespace JueMingR.TerrariaHost.Companions
                 execution.State = work = new TaskCritter { Target=npc,Generation=npc.generation };
             }
             if (ReferenceEquals(actor.TaskWorldHand?.Execution,execution)) return TaskOutcome("running","正在使用队友的原版捕虫网。");
-            if (!TaskCritterCurrent(work.Target,work.Generation) || Main.GameUpdateCount-execution.StartedAt>1800)
+            if (!TaskCritterCurrent(work.Target,work.Generation))
                 return TaskOutcome("failed","未接近原来观察到的活体目标。");
             if (actor.TaskWorldHand != null) return TaskOutcome("waiting","正在等队友结束上一件原版用物。");
             if (!CompanionMotionAction.Near(body.Center,work.Target.Center,36f,32f))
@@ -43,14 +43,16 @@ namespace JueMingR.TerrariaHost.Companions
                     work.Site = new ArrivalSearch { X=tile.X,Y=tile.Y,HorizontalRadius=5,VerticalRadius=7 };
                     SetTaskTravel(actor,null);
                 }
+                RotateTaskFooting(actor, work.Site, actor.TaskTravel?.Arrived == true && ActorTileReachReady(body));
                 if (actor.TaskTravel==null)
                 {
                     if (!FindTaskFooting(actor,work.Site,out var feet,out bool exhausted))
-                        return TaskOutcome(exhausted?"failed":"waiting",exhausted?"目标附近缺少可站位置。":"正在核对捕捉地形。");
+                        return exhausted ? TaskOutcome("failed", "已知通路无法抵达目标附近的有效站位。", reason: "route_unreachable") :
+                            TaskFootingWait(work.Site);
                     actor.TaskControlId=execution.Job.Id;
                     SetTaskTravel(actor,new TaskTravel { Feet=feet, Name="捕捉地点" });
                 }
-                return TaskOutcome("running","正在接近原来观察到的活体目标。");
+                return TaskTravelProgress(actor, "正在接近原来观察到的活体目标。");
             }
             int requested=execution.Number("item_type");
             for(int slot=0;slot<CompanionBehavior.MainInventorySlots;slot++)

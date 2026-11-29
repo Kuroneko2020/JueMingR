@@ -61,6 +61,12 @@ namespace JueMingR.TerrariaHost.Companions
             internal uint SurveyObservedAt;
             internal Guid Id = Guid.NewGuid();
             internal Guid Command;
+            internal Guid GoalId;
+            internal bool ForbidWormhole;
+            internal long Revision;
+            internal long? CopperNeeded;
+            internal ChatSource? ExactFirstItem;
+            internal CompanionTaskAttempt PriorStageReceipt;
             internal CompanionTaskIdentity Identity;
             internal string Title, State = "accepted", Detail = "任务已受理。";
             internal int Cursor, Iteration;
@@ -90,6 +96,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Guid AttemptId { get; } = Guid.NewGuid();
             internal int StepIndex, Iteration, ReceiptIndex = -1;
             internal bool Beginning = true;
+            internal long? CopperNeeded;
             internal uint StartedAt;
             internal IReadOnlyDictionary<string, object> Arguments;
             internal FishingAnchor Anchor;
@@ -156,8 +163,9 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!TaskActor(identity, out var actor)) return TaskOutcome("rejected", "当前队友或世界已变化。");
             EnsureTaskRegistry();
-            if (String.IsNullOrEmpty(observation) || !taskOperations.TryGetValue(observation, out var operation) || !operation.Observation)
+            if (String.IsNullOrEmpty(observation) || !taskOperations.TryGetValue(observation, out var operation))
                 return TaskOutcome("rejected", "找不到此查询能力。");
+            if (!operation.Observation) return TaskOutcome("rejected", "这项能力会执行动作，不能用作观察。");
             if (!TaskArgumentsValid(operation, arguments ?? NoTaskArguments, false, out var error))
                 return TaskOutcome("rejected", error);
             try { return operation.Run(new TaskExecution(null) { Actor = actor, Arguments = arguments ?? NoTaskArguments, Anchor = anchor }); }
@@ -165,7 +173,12 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal CompanionTaskSnapshot SubmitTask(CompanionTaskIdentity identity, string title,
-            IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, Guid commandId)
+            IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, Guid commandId) =>
+            SubmitGoalTask(identity, title, steps, sendAnchor, commandId, Guid.Empty, false);
+
+        private CompanionTaskSnapshot SubmitGoalTask(CompanionTaskIdentity identity, string title,
+            IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, Guid commandId,
+            Guid goalId, bool forbidWormhole, ChatSource? exactFirstItem = null, CompanionTaskAttempt priorStageReceipt = null)
         {
             if (!TaskActor(identity, out var actor)) return TaskRejected(title, "队友未加入、世界已退出或身体已更换。");
             if (commandId == Guid.Empty) return TaskRejected(title, "缺少玩家指令身份。");
@@ -176,7 +189,9 @@ namespace JueMingR.TerrariaHost.Companions
             ClearTaskControl(actor);
             var job = new TaskJob
             {
-                Command = commandId, Identity = identity, Title = String.IsNullOrWhiteSpace(title) ? "队友任务" : title.Trim(),
+                Command = commandId, GoalId = goalId, ForbidWormhole = forbidWormhole, Identity = identity, ExactFirstItem = exactFirstItem,
+                PriorStageReceipt = priorStageReceipt,
+                Title = String.IsNullOrWhiteSpace(title) ? "队友任务" : title.Trim(),
                 Steps = new List<CompanionTaskStep>(steps), StepAnchors = Enumerable.Repeat(sendAnchor, steps.Count).ToList(),
                 Departure = CompanionNativeContact.Feet(actor.Body), Independent = steps.Any(IndependentTaskStep)
             };
@@ -198,6 +213,8 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool IndependentTaskStep(CompanionTaskStep step) => step.Operation == "move_to" ||
+            step.Operation == "use_item" && step.Arguments.TryGetValue("item_type", out var used) && used is int type &&
+                ItemTeleportKind(type) != ChatItemTeleport.None ||
             step.Operation == "investigate_site" && StepText(step.Arguments, "finish") != "observe" ||
             step.Operation == "fish_at" && StepText(step.Arguments, "destination") == "site" ||
             step.Operation == "mine_area" || step.Operation == "clear_area" || step.Operation == "world_use" ||
@@ -212,7 +229,7 @@ namespace JueMingR.TerrariaHost.Companions
             EditTaskTail(identity, taskId, steps, sendAnchor, replace: true);
 
         private CompanionTaskSnapshot EditTaskTail(CompanionTaskIdentity identity, Guid taskId,
-            IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, bool replace)
+            IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, bool replace, bool forbidWormhole = false)
         {
             if (!TaskActor(identity, out var actor) || actor.TaskWork?.Id != taskId)
                 return TaskRejected("", "任务已结束或不属于这名队友。");
@@ -223,6 +240,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskRejected(job.Title, error ?? "任务尝试次数超出上限。");
             // An admitted native action keeps its inputs. Only new steps
             // receive the new message's here anchor; task_target is explicit.
+            job.ForbidWormhole |= forbidWormhole;
             if (replace)
             {
                 job.Steps.RemoveRange(retained, job.Steps.Count - retained);
@@ -284,7 +302,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal bool CanStopTask(Guid ownerId,Guid profileId,Guid taskId) => taskId != Guid.Empty &&
             ChatProfile(ownerId,profileId) != null && actors.TryGetValue(profileId,out var actor) &&
-            (actor.TaskWork?.Id == taskId || actor.TaskControlId == taskId);
+            (actor.TaskWork?.Id == taskId || actor.TaskControlId == taskId || IsCurrentGoalTask(ownerId, profileId, taskId));
 
         internal CompanionTaskSnapshot StopTask(Guid ownerId, Guid profileId, Guid? taskId = null)
         {
@@ -293,8 +311,16 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskRejected("", "当前队友无法停止任务。");
             var job = actor.TaskWork;
             if (job == null && actor.TaskControlId != Guid.Empty) taskLedger.TryGetValue(actor.TaskControlId,out job);
+            if (job == null && chats.TryGetValue((ownerId, profileId), out var chat) && chat.Goal != null &&
+                IsCurrentGoalTask(ownerId, profileId, chat.Goal.TaskId)) taskLedger.TryGetValue(chat.Goal.TaskId, out job);
             if (job == null || taskId.HasValue && taskId != job.Id)
                 return TaskRejected("", "指定的任务已结束或不属于这名队友。");
+            if (chats.TryGetValue((ownerId, profileId), out var conversation) && conversation.Goal?.TaskId == job.Id)
+            {
+                conversation.Goal.AwaitingBody = false;
+                conversation.Goal.Cancelled = true;
+                conversation.Goal.PlanPending = false;
+            }
             if (job.Active) RetireTaskForActor(actor, "已停止当前任务。");
             else
             {
@@ -321,7 +347,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Guid id = taskOrder.Dequeue();
                 var job = taskLedger[id];
-                if (job.Active || actors.TryGetValue(job.Identity.ProfileId,out var actor) && actor.TaskControlId == id) taskOrder.Enqueue(id);
+                if (job.Active || actors.TryGetValue(job.Identity.ProfileId,out var actor) && actor.TaskControlId == id ||
+                    PreserveGoalReceipt(job)) taskOrder.Enqueue(id);
                 else
                 {
                     taskLedger.Remove(id);
@@ -345,8 +372,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static CompanionTaskSnapshot TaskRejected(string title, string reason) =>
             new CompanionTaskSnapshot(Guid.Empty, "rejected", title, 0, 0, reason, Array.Empty<CompanionTaskAttempt>());
-        private static CompanionTaskOutcome TaskOutcome(string state, string text, int completed = 0, string value = null) =>
-            new CompanionTaskOutcome(state, text, completed, value);
+        private static CompanionTaskOutcome TaskOutcome(string state, string text, int completed = 0, string value = null, string reason = null) =>
+            new CompanionTaskOutcome(state, text, completed, value, reason);
 
         private static bool TaskArgumentsValid(TaskOperation op, IReadOnlyDictionary<string, object> args, bool allowReferences,
             out string reason)
@@ -430,6 +457,7 @@ namespace JueMingR.TerrariaHost.Companions
                     // an earlier successful iteration of the named step.
                     var prior = index < job.Cursor ? job.Receipts.LastOrDefault(item => item.StepIndex == index &&
                         (adjacent || item.State == "succeeded" && item.Value != null)) : null;
+                    if (adjacent && index == -1) prior = job.PriorStageReceipt;
                     value = prior?.State == "succeeded" ? prior.Value : null;
                     if (operation.Fields.Any(field => field.Name == pair.Key && field.Kind == "integer") &&
                         Int32.TryParse(value as string, NumberStyles.Integer, CultureInfo.InvariantCulture, out int count)) value = count;
@@ -509,19 +537,37 @@ namespace JueMingR.TerrariaHost.Companions
             bool current = job.Active && ReferenceEquals(job.Current, execution);
             if (execution.ReceiptIndex < 0 && !current) return;
             var old = execution.ReceiptIndex < 0 ? null : job.Receipts[execution.ReceiptIndex];
+            if (current) job.CopperNeeded = execution.CopperNeeded;
+            long copperSpent = execution.State is ServiceVisit visit ? visit.Spent : 0;
             if (old != null && old.State == outcome.State && old.Detail == outcome.Detail &&
-                old.Completed == outcome.Completed && old.Value == outcome.Value)
+                old.Completed == outcome.Completed && old.Value == outcome.Value && old.Reason == outcome.Reason &&
+                old.Issued == execution.Issued && old.CopperSpent == copperSpent)
             {
                 if (current && !job.Paused && (job.State != outcome.State || job.Detail != outcome.Detail))
                     ChangeTask(job,outcome.State,outcome.Detail,false);
                 return;
             }
-            var receipt = new CompanionTaskAttempt(execution.AttemptId, execution.StepIndex, execution.Iteration, execution.Operation, outcome);
+            var receipt = new CompanionTaskAttempt(execution.AttemptId, execution.StepIndex, execution.Iteration, execution.Operation,
+                outcome, execution.Issued, copperSpent);
             if (execution.ReceiptIndex < 0)
             { execution.ReceiptIndex = job.Receipts.Count; job.Receipts.Add(receipt); }
             else job.Receipts[execution.ReceiptIndex] = receipt;
             if (!current)
             {
+                // A submitted attempt may resolve after the task released
+                // its controls. Record the actual resolved part without
+                // starting another body action or reviving a cancelled job.
+                if (job.State == "unconfirmed" && old?.State == "unconfirmed" &&
+                    (outcome.State == "succeeded" || outcome.State == "failed" || outcome.State == "partial"))
+                {
+                    if (outcome.State == "succeeded" && job.Cursor == execution.StepIndex && job.Iteration == execution.Iteration)
+                    {
+                        if (++job.Iteration >= TaskRepeats(job.Steps[job.Cursor])) { job.Cursor++; job.Iteration = 0; }
+                        job.State = job.Cursor == job.Steps.Count ? "succeeded" : "partial";
+                    }
+                    else job.State = outcome.State;
+                    job.Detail = outcome.Detail;
+                }
                 PublishTask(job, false);
                 PublishChatTaskFact(job.Identity.OwnerId, job.Identity.ProfileId, job.Title + " · " + outcome.Detail);
                 return;
@@ -594,7 +640,8 @@ namespace JueMingR.TerrariaHost.Companions
         private void PublishTask(TaskJob job, bool announce)
         {
             job.View = new CompanionTaskSnapshot(job.Id, job.State, job.Title, job.Cursor, job.Steps.Count,
-                job.Detail, Array.AsReadOnly(job.Receipts.ToArray()));
+                job.Detail, Array.AsReadOnly(job.Receipts.ToArray()), ++job.Revision, job.GoalId);
+            ObserveGoalTask(job);
             if (announce) PublishChatTaskFact(job.Identity.OwnerId, job.Identity.ProfileId, job.Title + " · " + job.Detail);
         }
     }

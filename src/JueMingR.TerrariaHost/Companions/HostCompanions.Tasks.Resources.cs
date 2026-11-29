@@ -211,8 +211,6 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskOutcome ApproachTaskChest(TaskExecution execution, Chest chest)
         {
             var actor = execution.Actor;
-            if (Main.GameUpdateCount - execution.StartedAt > 3600)
-                return TaskOutcome("failed", "在任务期限内未进入世界箱的原版交互范围。");
             if (!(execution.State is ArrivalSearch near))
             {
                 if (actor.Fishing != null) EndFishingActivity(actor);
@@ -220,15 +218,16 @@ namespace JueMingR.TerrariaHost.Companions
                 execution.State = near = new ArrivalSearch { X = chest.x, Y = chest.y + 2, HorizontalRadius = 5,
                     VerticalRadius = 5, Name = "指定世界箱" };
             }
-            if (actor.TaskTravel == null || actor.TaskTravel.Temporary)
+            RotateTaskFooting(actor, near, actor.TaskTravel?.Arrived == true && ActorTileReachReady(actor.Body));
+            if (actor.TaskTravel == null)
             {
                 if (!FindTaskFooting(actor, near, out Vector2 feet, out bool exhausted))
-                    return TaskOutcome(exhausted ? "failed" : "waiting", exhausted ? "箱子周围没有可站立的互动位置。" : "正在核对世界箱附近地形。");
+                    return exhausted ? TaskOutcome("failed", "已知站位无法满足世界箱的原版互动条件。", reason: "route_unreachable") :
+                        TaskFootingWait(near);
                 actor.TaskControlId = execution.Job.Id;
                 SetTaskTravel(actor, new TaskTravel { Feet = feet, Name = near.Name });
             }
-            return actor.TaskTravel.Arrived && ActorTileReachReady(actor.Body) ? TaskOutcome("failed", "已到邻近位置，箱子仍超出原版交互范围。") :
-                TaskOutcome("running", "正在走向指定世界箱。");
+            return TaskTravelProgress(actor, "正在走向指定世界箱。");
         }
 
         private CompanionTaskOutcome CommitTaskTransfer(TaskExecution execution, TaskResourceEnd source, TaskResourceEnd destination,

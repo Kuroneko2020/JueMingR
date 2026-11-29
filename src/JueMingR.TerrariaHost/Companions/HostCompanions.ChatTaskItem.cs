@@ -24,13 +24,18 @@ namespace JueMingR.TerrariaHost.Companions
             if (ManualHandBusy(actor))
                 return TaskOutcome("waiting", "等队友当前手部动作结束。");
             int type = execution.Number("item_type"), prefix = execution.Number("prefix", -1);
+            if (execution.Job.ForbidWormhole && type == ItemID.WormholePotion)
+                return TaskOutcome("failed", "当前委托禁止使用虫洞药水。");
+            var pinned = execution.StepIndex == 0 ? execution.Job.ExactFirstItem : null;
+            if (pinned.HasValue && !pinned.Value.Matches(actor.Body.inventory[pinned.Value.Slot]))
+                return TaskOutcome("failed", "指定物品来源已变化，本次没有用物。", reason: "stale_item_source");
             if (actor.Supplies.ChatTeleportPending != null && ItemTeleportStyle(ItemTeleportKind(type)) >= 0)
                 return TaskOutcome("waiting", "等该队友先前的原版传送完成同步。");
             string reason = null;
             for (int slot = 0; slot < CompanionBehavior.MainInventorySlots; slot++)
             {
                 Item item = actor.Body.inventory[slot];
-                if (item.type != type || item.IsAir || prefix >= 0 && item.prefix != prefix) continue;
+                if (item.type != type || item.IsAir || prefix >= 0 && item.prefix != prefix || pinned.HasValue && slot != pinned.Value.Slot) continue;
                 if (!CanUseItemOnce(actor.Profile.Id, CompanionInventoryArea.Inventory, slot, out reason) ||
                     !TryQueueItemOnce(actor, slot, false, out reason)) continue;
                 var once = actor.Supplies.Once;

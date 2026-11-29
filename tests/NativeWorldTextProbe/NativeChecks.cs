@@ -35,7 +35,8 @@ namespace NativeWorldTextProbe
                 NativeScopeDispatch.Enter("companions-chat-ui");
                 return 0;
             }
-            if (scope == "CompanionFishingUiCpu" || scope == "CompanionFishingWorldCpu" || scope == "CompanionFishingLineCpu" || scope == "CompanionFishingLineRelease")
+            if (scope == "CompanionFishingUiCpu" || scope == "CompanionFishingWorldCpu" || scope == "CompanionFishingLineCpu" ||
+                scope == "CompanionFishingLineRelease" || scope == "CompanionSiteDiagnostic")
             {
                 Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
                 Directory.CreateDirectory(Terraria.Program.SavePath);
@@ -53,14 +54,14 @@ namespace NativeWorldTextProbe
                 else
                 {
                     bool release = scope == "CompanionFishingLineRelease";
-                    // The measurement-only route exercises the ordinary Host
-                    // build. A Debug checkpoint cannot be qualified by that run.
-                    if (release && Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") != null)
-                        throw new InvalidOperationException("The Release companion fishing probe is an explicit specialist.");
+                    bool siteOnly = scope == "CompanionSiteDiagnostic";
+                    if ((release || siteOnly) && Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") != null)
+                        throw new InvalidOperationException("An explicit companion fishing specialist cannot qualify the formal scope.");
                     string candidate = release ? Path.Combine(Program.Repository,
                         "artifacts/build/Release/work/bin/JueMingR.TerrariaHost/x86/Release/net472/JueMingR.TerrariaHost.dll") : null;
-                    NativeQuickItemChecks.Run(NativeCompanionFishingLineChecks.Run, processing: true, shortFeedback: true, candidateAssembly: candidate);
-                    if (!release) NativeScopeDispatch.Enter("companions-fishing-line");
+                    NativeQuickItemChecks.Run(context => NativeCompanionFishingLineChecks.Run(context, siteOnly),
+                        processing: true, shortFeedback: true, candidateAssembly: candidate);
+                    if (!release && !siteOnly) NativeScopeDispatch.Enter("companions-fishing-line");
                 }
                 return 0;
             }
@@ -161,6 +162,8 @@ namespace NativeWorldTextProbe
                             NativeCompanionVerticalFollowChecks.Run(context, "vertical-all");
                         else if (!historical && focus == "timing")
                             NativeCompanionVerticalFollowChecks.Run(context, "timing");
+                        else if (!historical && focus == "deep-route")
+                            NativeCompanionVerticalFollowChecks.Run(context, "deep-route");
                         else if (!historical && focus == "warp-return")
                             NativeCompanionVerticalFollowChecks.Run(context, "warp-return");
                         else

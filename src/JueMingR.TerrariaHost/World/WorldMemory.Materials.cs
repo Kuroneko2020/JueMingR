@@ -263,6 +263,7 @@ namespace JueMingR.TerrariaHost.World
                 session.VerifiedPages.Add(page.Id);
                 ApplyCounts(session, page, 1);
             }
+            session.PublishSitePage(page.Id);
             if (session.CandidatePages.TryGetValue(page.Id, out var prior))
                 foreach (var id in prior)
                 {
@@ -320,9 +321,11 @@ namespace JueMingR.TerrariaHost.World
             }
         }
 
-        private static void InvalidateVerifiedPage(Session session, int id)
+        private static void InvalidateVerifiedPage(Session session, int id, bool publishSiteChange = false)
         {
-            if (session.VerifiedPages.Remove(id)) ApplyCounts(session, session.Pages[id], -1);
+            if (!session.VerifiedPages.Remove(id)) return;
+            ApplyCounts(session, session.Pages[id], -1);
+            if (publishSiteChange) session.PublishSitePage(id);
         }
 
         private static Rectangle Bounds(Session session, int id)
@@ -354,7 +357,9 @@ namespace JueMingR.TerrariaHost.World
                     if (changed)
                     {
                         session.Versions[id] = ++session.Revision;
-                        InvalidateVerifiedPage(session, id);
+                        // A live site search must see the hole immediately.
+                        // The next completed capture supplies fresh evidence.
+                        InvalidateVerifiedPage(session, id, publishSiteChange: true);
                     }
                     QueuePage(session, id);
                 }
@@ -377,7 +382,7 @@ namespace JueMingR.TerrariaHost.World
             foreach (int id in affected)
             {
                 session.Versions[id] = ++session.Revision;
-                InvalidateVerifiedPage(session, id);
+                InvalidateVerifiedPage(session, id, publishSiteChange: true);
                 QueuePage(session, id);
             }
         }

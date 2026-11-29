@@ -12,5 +12,23 @@ namespace JueMingR.TerrariaHost.Companions
             InvalidateChatAction(profileId, "已停止任务及本次回复中尚未执行的指令。");
             return true;
         }
+
+        internal bool CanPauseChatTask(Guid ownerId, Guid profileId, Guid taskId) =>
+            actors.TryGetValue(profileId, out var actor) && actor.Profile.OwnerId == ownerId &&
+            (actor.TaskWork?.Id == taskId ||
+                chats.TryGetValue((ownerId, profileId), out var chat) && chat.Goal?.TaskId == taskId && HasLiveGoal(chat));
+
+        internal bool SetChatTaskPaused(Guid ownerId, Guid profileId, Guid taskId, bool paused)
+        {
+            if (!CanPauseChatTask(ownerId, profileId, taskId) || !taskLedger.TryGetValue(taskId, out var job)) return false;
+            if (job.Active && PauseTask(job.Identity, taskId, paused).State == "rejected") return false;
+            if (chats.TryGetValue((ownerId, profileId), out var chat) && chat.Goal?.TaskId == taskId)
+            {
+                chat.Goal.PlanningPaused = paused;
+                chat.ControlEpoch++;
+                if (chat.Current?.ResumeGoal == chat.Goal) StopChat(chat, "已暂停后续规划。", keepNotice: true, requeuePlan: true);
+            }
+            return true;
+        }
     }
 }

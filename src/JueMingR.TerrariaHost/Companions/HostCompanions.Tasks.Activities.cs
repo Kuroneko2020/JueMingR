@@ -18,7 +18,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal int Type, Quantity, Caught;
             internal bool Quest, FinishIfBlocked;
             internal Item Overflow;
-            internal uint NextCapacityCheck;
+            internal uint NextCapacityCheck, ActiveFishingTicks;
+
+            internal bool ActiveFishingExpired() => Activity.CastConfirmed && !Activity.Defending &&
+                Activity.GearNotice == 0 && !Activity.AwaitingTile.HasValue && ++ActiveFishingTicks > 216000;
         }
 
         private CompanionTaskOutcome FishTask(TaskExecution execution)
@@ -60,19 +63,27 @@ namespace JueMingR.TerrariaHost.Companions
                 work.Duke = request;
                 work.FinishIfBlocked = execution.Flag("finish_if_blocked");
                 execution.State = work;
+                if (actor.Fishing != null) EndFishingActivity(actor);
+                SetTaskTravel(actor, null);
+                actor.TaskControlId = execution.Job.Id;
             }
             if (work.Activity == null)
             {
-                if (Main.GameUpdateCount - execution.StartedAt > 216000)
-                    return TaskOutcome("failed", "在任务期限内未能核对钓位。");
                 FishingAnchor anchor;
                 if (execution.Text("destination") == "here" && execution.Anchor.Valid) anchor = execution.Anchor;
                 else
                 {
-                    if (!FindTaskFooting(actor, work.Site, out var point, out bool exhausted))
-                        return exhausted ? TaskOutcome("failed", "目标附近未找到可站立的钓位。") :
-                            TaskOutcome("waiting", work.Site.Awaiting.HasValue ? "正在等待钓位地形资料。" : "正在核对钓位。");
-                    anchor = new FishingAnchor(point, actor.Body.gravDir);
+                    RotateTaskFooting(actor, work.Site);
+                    if (actor.TaskTravel == null)
+                    {
+                        if (!FindTaskFooting(actor, work.Site, out var point, out bool exhausted))
+                            return exhausted ? TaskOutcome("failed", "已知通路无法抵达目标附近的可用钓位。", reason: "route_unreachable") :
+                                TaskFootingWait(work.Site);
+                        SetTaskTravel(actor, new TaskTravel { Feet = point, Name = work.Site.Name });
+                    }
+                    if (!actor.TaskTravel.Arrived || actor.TaskTravel.Temporary)
+                        return TaskTravelProgress(actor, "正在接近钓位。");
+                    anchor = new FishingAnchor(actor.TaskTravel.Feet, actor.Body.gravDir);
                 }
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 SetTaskTravel(actor, null);
@@ -119,10 +130,10 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (TaskFishCapacityBlocked(actor, work))
                 return TaskOutcome("waiting","已钓到目标鱼，但主背包暂时放不下。清出空间后继续。",work.Caught);
-            if (Main.GameUpdateCount - execution.StartedAt > 216000)
+            if (work.ActiveFishingExpired())
             {
                 EndFishingActivity(actor);
-                return TaskOutcome(work.Caught > 0 ? "partial" : "failed", "在任务期限内未取得足够渔获。", work.Caught);
+                return TaskOutcome(work.Caught > 0 ? "partial" : "failed", "在实际钓鱼时间内未取得足够渔获。", work.Caught);
             }
             return TaskOutcome(work.Activity.Defending || work.Activity.GearNotice != 0 || work.Activity.AwaitingTile.HasValue ?
                 "waiting" : "running", (work.Activity.Status ?? "正在前往钓位") +
@@ -235,17 +246,28 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     if (!TryTaskArrival(execution,out area,out var error)) return TaskOutcome("failed",error);
                     execution.State = area;
+                    if (actor.Fishing != null) EndFishingActivity(actor);
+                    SetTaskTravel(actor, null);
+                    actor.TaskControlId = execution.Job.Id;
                 }
-                if (!FindTaskFooting(actor,area,out point,out bool exhausted))
-                    return exhausted ? TaskOutcome("failed","未找到可站立的守卫位置。") :
-                        TaskOutcome("waiting","正在核对守卫位置的地形。");
+                RotateTaskFooting(actor, area);
+                if (actor.TaskTravel == null)
+                {
+                    if (!FindTaskFooting(actor, area, out point, out bool exhausted))
+                        return exhausted ? TaskOutcome("failed", "已知通路无法抵达目标附近的守卫位置。", reason: "route_unreachable") :
+                            TaskFootingWait(area);
+                    SetTaskTravel(actor, new TaskTravel { Feet = point, Name = "守卫指定地点" });
+                }
+                if (!actor.TaskTravel.Arrived || actor.TaskTravel.Temporary)
+                    return TaskTravelProgress(actor, "正在前往守卫位置。");
+                point = actor.TaskTravel.Feet;
             }
             if (actor.Fishing != null) EndFishingActivity(actor);
             actor.TaskControlId = execution.Job.Id;
             actor.TaskCombat = new TaskCombat { GuardOwner = guardOwner, Center = point, Radius = execution.Number("leash_tiles", 18) * 16f };
             actor.Combat.Reset();
-            SetTaskTravel(actor, new TaskTravel { Feet = point, FollowOwner = guardOwner, Name = guardOwner ? "保护主人" : "守卫指定地点" });
-            return TaskOutcome("succeeded", guardOwner ? "已开始保护主人。" : "已开始向守卫位置移动。");
+            SetTaskTravel(actor, new TaskTravel { Feet = point, FollowOwner = guardOwner, Arrived = !guardOwner, Name = guardOwner ? "保护主人" : "守卫指定地点" });
+            return TaskOutcome("succeeded", guardOwner ? "已开始保护主人。" : "已到达并开始守卫指定地点。");
         }
 
         private CompanionTaskOutcome HoldFireTask(TaskExecution execution)

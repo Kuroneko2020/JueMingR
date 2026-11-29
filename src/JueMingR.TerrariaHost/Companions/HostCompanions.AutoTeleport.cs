@@ -14,7 +14,7 @@ namespace JueMingR.TerrariaHost.Companions
 #endif
 
         private bool AutoTeleportFollowing(Actor a) =>
-            a.Preferences.AutoTeleportEnabled && FishingFollowsOwner(a) &&
+            a.Preferences.AutoTeleportEnabled && !WormholeForbiddenForGoal(a) && FishingFollowsOwner(a) &&
             a.Ready && !a.Closing && !a.Faulted && a.Body.active && !a.Body.dead && !a.Body.ghost &&
             !a.Profile.PermanentlyDead && !a.PermanentDeathPending && owner?.active == true && !owner.dead && !owner.ghost &&
             ReferenceEquals(owner, Main.ActivePlayerFileData?.Player) && ReferenceEquals(world, Main.ActiveWorldFileData) &&

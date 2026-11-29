@@ -15,7 +15,7 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionFieldSiteChecks
     {
-        internal static void Run(object context, object host, Player human, Player body, Player sibling, Action step)
+        internal static void Run(object context, object host, Player human, Player body, Player sibling, Action step, bool fieldChat = true)
         {
             const int width = 300, height = 170, floor = 82;
             var actor = Call(host, "Owned", body);
@@ -84,12 +84,28 @@ namespace NativeWorldTextProbe
             }
             void Index()
             {
+                int cells = Main.maxTilesX * Main.maxTilesY;
                 NativeQuickItemChecks.Until(() =>
                 {
                     Call(memory, "Update", (ulong)++memoryTick);
                     return (bool)Get(memory, "DocumentsLoaded") &&
-                        ((string)Get(memory, "SiteCoverage")).Contains(width * height + "/" + width * height);
+                        ((string)Get(memory, "SiteCoverage")).Contains(cells + "/" + cells);
                 });
+            }
+            void RebuildField(int columns, int rows)
+            {
+                ClearTask();
+                world.UniqueId = Guid.NewGuid();
+                Main.maxTilesX = columns;
+                Main.maxTilesY = rows;
+                Main.rightWorld = columns * 16;
+                Main.bottomWorld = rows * 16;
+                Main.tile = new Tile[columns, rows];
+                Main.Map = new WorldMap(columns, rows);
+                Main.PylonSystem = new TeleportPylonsSystem();
+                for (int x = 0; x < columns; x++)
+                    for (int y = 0; y < rows; y++)
+                        Main.tile[x, y] = y == floor ? Solid(TileID.Stone) : new Tile();
             }
             string TokenAt(CompanionTaskOutcome outcome, int minX, int maxX)
             {
@@ -142,10 +158,10 @@ namespace NativeWorldTextProbe
                     Vector2.DistanceSquared(body.Bottom, new Vector2(72 * 16 + 8, floor * 16)) < 16 * 16,
                     "native gear precondition preserves position and does not claim fishing");
                 ClearTask();
-                NativeCompanionFieldChatChecks.CheckMissingBait(host, body, step);
+                if (fieldChat) NativeCompanionFieldChatChecks.CheckMissingBait(host, body, step);
 
                 PutBody(body, actor, 72);
-                NativeCompanionContinuityChecks.Material(context, host, human, body, step);
+                if (fieldChat) NativeCompanionContinuityChecks.Material(context, host, human, body, step);
 
                 var shimmer = new Rectangle(82, 79, 5, 3);
                 Fill(shimmer, 3);
@@ -172,9 +188,9 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS field site Shimmer liquid: current unregistered witness to actual persistent dry bank standby at " + body.Bottom);
                 ClearTask();
                 PutBody(body, actor, 75);
-                NativeCompanionContinuityChecks.Shimmer(context, host, human, body, sibling, step, shimmer);
+                if (fieldChat) NativeCompanionContinuityChecks.Shimmer(context, host, human, body, sibling, step, shimmer);
                 PutBody(body, actor, 75);
-                NativeCompanionFieldChatChecks.CheckShimmer(host, body, step, shimmer);
+                if (fieldChat) NativeCompanionFieldChatChecks.CheckShimmer(host, body, step, shimmer);
 
                 Fill(shimmer, -1);
                 var wrong = new Rectangle(84, 80, 14, 8);
@@ -195,9 +211,12 @@ namespace NativeWorldTextProbe
 
                 var move = new CompanionTaskStep("move_to", new Dictionary<string, object> { ["destination"] = "site", ["reference"] = wrongRef });
                 var wrongTask = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "核实沙漠池", new[] { move }, Anchor(), Guid.NewGuid());
-                var badBiome = Finish(wrongTask, 550);
-                Require(badBiome.State == "failed" && badBiome.Detail.Contains("原版没有判定为沙漠"),
-                    "actual water in the wrong original biome cannot be used as the goal: " + badBiome.Detail);
+                var badBiome = Finish(wrongTask, 1500);
+                var wrongTravel = GetOptional(actor, "TaskTravel");
+                Require(badBiome.State == "failed" && badBiome.Detail.Contains("原版没有判定为沙漠") && !body.ZoneDesert,
+                    "the original body inspects both banks of this particular pool and rejects the wrong original biome: " +
+                    badBiome.State + "/" + badBiome.Detail + " body=" + body.Bottom + " target=" +
+                    (wrongTravel == null ? "(none)" : Convert.ToString(Get(wrongTravel, "Feet"))));
 
                 Fill(wrong, -1);
                 Fill(dry, -1);
@@ -239,7 +258,7 @@ namespace NativeWorldTextProbe
                 Index();
                 ClearTask();
                 PutBody(body, actor, 232);
-                NativeCompanionFieldChatChecks.CheckDesert(host, body, step);
+                if (fieldChat) NativeCompanionFieldChatChecks.CheckDesert(host, body, step);
 
                 ClearTask();
                 // This column is just outside the former centre +/-24
@@ -310,6 +329,165 @@ namespace NativeWorldTextProbe
                     "the measured commission casts in the nearer originally qualified pool rather than the supplied far hint: " +
                     nearestResult.Detail + " body=" + body.Center);
                 Console.WriteLine("PASS field sites: two original desert wet casts, nearest from the player's frozen x207 despite the farther sandier page and supplied far hint.");
+
+                // Six different indexed pages offer genuine liquid and only
+                // a far seventh page eventually publishes qualifying water.
+                RebuildField(600, 160);
+                PutBody(human, null, 60); PutBody(body, actor, 61); PutBody(sibling, other, 55);
+                int[] wrongPonds = { 78, 128, 178, 228, 278, 328 };
+                foreach (int column in wrongPonds) Fill(new Rectangle(column, floor - 2, 2, 1), 0);
+                for (int x = 433; x <= 547; x++)
+                    for (int y = floor + 1; y < 126; y++)
+                        Main.tile[x, y] = Solid(TileID.Sand);
+                var laterPool = new Rectangle(482, floor - 1, 8, 9);
+                Index();
+                var farDesert = Criteria("沙漠", "水", "stand");
+                farDesert["radius"] = 470;
+                var beforeNewPage = Read(farDesert);
+                Require(wrongPonds.All(x => TokenAt(beforeNewPage, x, x + 1) != null) &&
+                    TokenAt(beforeNewPage, laterPool.Left, laterPool.Right - 1) == null,
+                    "the initial query sees all six independently indexed wrong ponds and no validated seventh pool");
+                long originalEpoch = (long)Get(memory, "Epoch");
+                long initialPublication = (long)Get(memory, "SitePageVersion");
+                var delayed = Start("逐处核对，去真正的沙漠池边", farDesert, "stay");
+                Guid delayedId = delayed.TaskId;
+                var witnessedWrong = new HashSet<int>();
+                bool published = false, pausedLongRoute = false, progressedAfterPause = false;
+                Vector2 pausedFeet = default;
+                string lastStatus = null;
+                void TraceLongSite(int frame, bool final = false)
+                {
+                    object Opt(object value, string member) => value == null ? null : GetOptional(value, member);
+                    var job = Opt(actor, "TaskWork");
+                    var work = Opt(Opt(job, "Current"), "State");
+                    var chosen = Opt(work, "Chosen");
+                    var arrivalSearch = Opt(work, "Arrival");
+                    var travel = Opt(actor, "TaskTravel");
+                    var route = Opt(navigator, "persistentRoute");
+                    string facts = $"candidate={Opt(chosen, "Point")}/{Opt(chosen, "Clue")} missing={Opt(work, "Awaiting")} " +
+                        $"arrival={Opt(arrivalSearch, "Next")}/{Opt(arrivalSearch, "Awaiting")} travel={Opt(travel, "Feet")}/{Opt(travel, "Arrived")} " +
+                        $"target={Opt(navigator, "persistentGoal")} route={Opt(navigator, "QueryStatus")}/{Opt(route, "CorridorLength")} " +
+                        $"action={Opt(navigator, "ActionKind")}/{Opt(navigator, "ActionOutcome")} reason={delayed.Detail}";
+                    if (final || frame % 600 == 0 || facts != lastStatus && frame % 60 == 0)
+                        Console.WriteLine($"FIELD continual tick={frame} body={body.Bottom}/{body.velocity} wrong={witnessedWrong.Count} {facts}");
+                    lastStatus = facts;
+                }
+                int activeTicks = 0;
+                for (; activeTicks < 15000 && delayed.IsActive; activeTicks++)
+                {
+                    step();
+                    delayed = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, delayedId);
+                    if (activeTicks % 60 == 0) TraceLongSite(activeTicks);
+                    if (!body.ZoneDesert && delayed.Detail.Contains("原版没有判定为沙漠"))
+                        foreach (int x in wrongPonds)
+                            if (Math.Abs(body.Bottom.X / 16f - x) < 10f) witnessedWrong.Add(x);
+                    if (!published && witnessedWrong.Count != 0)
+                    {
+                        Fill(laterPool, 0);
+                        Call(memory, "Mark", laterPool, true);
+                        Index();
+                        var currentPages = (IDictionary)Get(Get(memory, "live"), "Pages");
+                        int id = laterPool.Y / 50 * ((Main.maxTilesX + 49) / 50) + laterPool.X / 50;
+                        var publishedCounts = (IDictionary)Get(currentPages[id], "Counts");
+                        Require(publishedCounts.Contains(0x20000) && (long)Get(memory, "SitePageVersion") > initialPublication &&
+                            (long)Get(memory, "Epoch") == originalEpoch && delayed.IsActive,
+                            "actual index publication adds the qualifying pool while the original admitted job and source epoch remain active");
+                        published = true;
+                    }
+                    if (!pausedLongRoute && activeTicks > 1500 && body.Bottom.X > 405 * 16 && delayed.IsActive)
+                    {
+                        var paused = (CompanionTaskSnapshot)Call(host, "PauseTask", identity, delayedId, true);
+                        Require(paused.State == "paused", "the running long native journey is paused through its actual task owner");
+                        for (int settledStep = 0; settledStep < 24; settledStep++) step();
+                        pausedFeet = body.Bottom;
+                        for (int n = 0; n < 1600; n++) NativeQuickItemChecks.BeginWorldStep();
+                        step();
+                        Require(Vector2.DistanceSquared(pausedFeet, body.Bottom) < 16f * 16f &&
+                            ((CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, delayedId)).State == "paused",
+                            "wall-clock age across a pause does not consume the route or continue its input");
+                        delayed = (CompanionTaskSnapshot)Call(host, "PauseTask", identity, delayedId, false);
+                        pausedLongRoute = true;
+                    }
+                    if (pausedLongRoute && body.Bottom.X > pausedFeet.X + 32f) progressedAfterPause = true;
+                }
+                TraceLongSite(activeTicks, final: true);
+                Require(published && witnessedWrong.Count == wrongPonds.Length && pausedLongRoute && progressedAfterPause &&
+                    delayed.TaskId == delayedId && delayed.State == "succeeded" && body.ZoneDesert &&
+                    Math.Abs(body.Bottom.X / 16f - laterPool.Left) < 12f,
+                    "one original goal rejects all six wrong biomes, accepts the newly published farther pool and continues a long real route after pause: " +
+                    delayed.State + " " + delayed.Detail + " wrong=" + witnessedWrong.Count + " enteredX=" + body.Bottom.X / 16f +
+                    " ticks=" + activeTicks + " paused=" + pausedLongRoute + "/" + progressedAfterPause);
+
+                // Survey a real platform contact, then change the entrance
+                // so the old platform remains a valid pose behind a body-
+                // sized obstruction. A narrow opening still sees the pool.
+                RebuildField(160, 145);
+                var savedPool = new Rectangle(73, floor + 1, 9, 9);
+                var oldFooting = new Point(69, floor);
+                Fill(savedPool, 3);
+                for (int x = 67; x <= 84; x++) Main.tile[x, floor] = new Tile();
+                for (int x = 68; x <= 70; x++) Main.tile[x, floor] = Solid(TileID.Platforms);
+                for (int x = 80; x <= 86; x++) Main.tile[x, floor] = Solid(TileID.Platforms);
+                PutBody(human, null, 56); PutBody(body, actor, oldFooting.X); PutBody(sibling, other, 50);
+                Index();
+                CompanionTaskOutcome recorded = null;
+                NativeQuickItemChecks.Until(() =>
+                {
+                    Call(memory, "Update", (ulong)++memoryTick);
+                    recorded = (CompanionTaskOutcome)Call(memory, "SaveSurveyPlace", "shimmer", savedPool.Location,
+                        body.Bottom.ToTileCoordinates());
+                    return recorded.State != "waiting";
+                });
+                Require(recorded.State == "succeeded", "the catalog durably retains the originally observed platform: " + recorded.Detail);
+                for (int y = floor - 5; y <= floor + 5; y++)
+                {
+                    Main.tile[67, y] = Solid(TileID.Stone);
+                    if (y < floor - 1 || y > floor) Main.tile[71, y] = Solid(TileID.Stone);
+                }
+                for (int x = 68; x <= 70; x++)
+                {
+                    Main.tile[x, floor - 5] = Solid(TileID.Stone);
+                    Main.tile[x, floor + 5] = Solid(TileID.Stone);
+                }
+                Call(memory, "Mark", new Rectangle(67, floor - 5, 5, 11), true);
+                Index();
+                PutBody(body, actor, 88);
+                var platformCriteria = Criteria(null, "微光", "stand");
+                platformCriteria.Remove("biome");
+                var examined = Read(platformCriteria);
+                var stored = TokenAt(examined, savedPool.Left, savedPool.Left);
+                Require(stored != null && examined.Detail.Contains("共享世界记录"),
+                    "the public query locates the surveyed pool with its historical platform pose");
+                var platforms = Start("回到已勘验的微光池边", platformCriteria, "stay", stored);
+                bool preferredWasOffered = false, alternativeWasOffered = false;
+                for (int frame = 0; frame < 3500 && platforms.IsActive; frame++)
+                {
+                    step();
+                    var travel = GetOptional(actor, "TaskTravel");
+                    if (travel != null)
+                    {
+                        Vector2 targetFeet = (Vector2)Get(travel, "Feet");
+                        preferredWasOffered |= targetFeet.ToTileCoordinates() == oldFooting;
+                        alternativeWasOffered |= preferredWasOffered && targetFeet.X >= 80 * 16;
+                        if (frame % 400 == 0 || frame == 3499)
+                        {
+                            var routeState = Get(navigator, "persistentRoute");
+                            var progress = Call(navigator, "ReadTaskProgress", targetFeet);
+                            Console.WriteLine($"FIELD platform frame={frame} actor={body.Bottom}/{body.velocity} target={targetFeet} " +
+                                $"route={Get(routeState, "Status")}/{Get(routeState, "Generation")}/{Get(routeState, "CorridorLength")} " +
+                                $"pending={Get(navigator, "QueryPendingAge")} alternative={Get(routeState, "HasAlternative")} " +
+                                $"stage={Get(progress, "StageTarget")} scope={Get(progress, "Scope")} wait={Get(progress, "Waiting")} " +
+                                $"action={Get(navigator, "ActionKind")}/{Get(navigator, "ActionOutcome")}");
+                        }
+                    }
+                    platforms = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, platforms.TaskId);
+                }
+                Require(preferredWasOffered && alternativeWasOffered && platforms.State == "succeeded" &&
+                    body.Right.X > 80 * 16 && body.Left.X < 87 * 16 && Math.Abs(body.Bottom.Y - floor * 16) < 2f &&
+                    (bool)Get(navigator, "Supported") && !body.wet,
+                    "the persisted platform is tried, its unavailable path yields to a different bank, and the real body rests on the second platform: " +
+                    platforms.State + " " + platforms.Detail + " preferred=" + preferredWasOffered + " other=" + alternativeWasOffered +
+                    " feet=" + body.Bottom);
             }
             finally
             {

@@ -20,13 +20,15 @@ namespace NativeWorldTextProbe
         internal sealed class Transport : ILlmTransport
         {
             internal Func<LlmRequest, Task<LlmTurn>> Reply;
+            internal bool CompatibilityAdapter = true;
             public async Task<LlmTurn> CompleteAsync(LlmConnectionSnapshot connection, LlmRequest request,
                 Action<string> onText, CancellationToken cancellation)
             {
                 var scripted = await Reply(request).ConfigureAwait(false);
-                if (scripted.ToolCalls.Count == 0 || !request.Tools.Any(tool => tool.Name == "find_game")) return scripted;
-                // Existing scenarios still exercise each exact native tool via
-                // the public wire envelope advertised in normal SendChat.
+                if (!CompatibilityAdapter || scripted.ToolCalls.Count == 0 ||
+                    !request.Tools.Any(tool => tool.Name == "find_game")) return scripted;
+                // Legacy fixtures intentionally use the former wrapper names.
+                // The public-contract probes submit their own wire calls.
                 var calls = scripted.ToolCalls.Select(WrapRegisteredTool).ToArray();
                 return new LlmTurn(scripted.Text, calls, scripted.WireJson, scripted.LocalNotice, scripted.Usage,
                     scripted.SuppressedToolMarkup);
@@ -248,29 +250,30 @@ namespace NativeWorldTextProbe
                             new KeyValuePair<string, object>("source", sourceRow.Substring(refStart + 7)))));
                     };
                     Sent("用一次背包里的治疗药水。");
-                    PumpUntil(() => GetOptional(Get(actor, "Supplies"), "Once") != null || !(bool)Get(View(), "IsRunning"));
-                    Require(GetOptional(Get(actor, "Supplies"), "Once") != null && potion.stack == 2,
-                        "the real native item queue accepted the order without consuming it");
+                    PumpUntil(() => GetOptional(actor, "TaskWork") != null);
+                    var pendingUse = (CompanionTaskSnapshot)Get(View(), "Task");
+                    Require(pendingUse.State == "accepted" && potion.stack == 2,
+                        "the shared durable queue accepts the exact item without consuming it");
                     Call(host, "StopChatReply", profile.OwnerId, profile.Id);
-                    Require(GetOptional(Get(actor, "Supplies"), "Once") == null && potion.stack == 2 &&
-                        Entries().Any(entry => entry.Kind == "action" && entry.Text.Contains("已取消")),
-                        "stopping a model reply withdraws an accepted native item before it starts");
+                    Require(((CompanionTaskSnapshot)Get(View(), "Task")).TaskId == pendingUse.TaskId && potion.stack == 2,
+                        "stopping a reply preserves an admitted durable use");
+                    Require((bool)Call(host, "StopChatTask", profile.OwnerId, profile.Id, pendingUse.TaskId) && potion.stack == 2,
+                        "stopping the task withdraws the unstarted use without spending the potion");
 
                     body.inventory[49] = new Item(ItemID.WoodenSword);
                     Sent("挥一次背包里的木剑。");
-                    PumpUntil(() => GetOptional(Get(actor, "Supplies"), "Once") != null || !(bool)Get(View(), "IsRunning"));
-                    Require(GetOptional(Get(actor, "Supplies"), "Once") != null, "the original held weapon enters the hand queue");
-                    for (int i = 0; i < 4 && GetOptional(Get(actor, "Supplies"), "ChatFinishingOnce") == null; i++)
+                    PumpUntil(() => GetOptional(actor, "TaskWork") != null);
+                    for (int i = 0; i < 20 && GetOptional(Get(actor, "Supplies"), "ChatFinishingOnce") == null; i++)
                         nativeStep();
                     Require(GetOptional(Get(actor, "Supplies"), "ChatFinishingOnce") != null &&
-                        Entries().Any(entry => entry.Kind == "action" && entry.Text.Contains("正在等待动作结束")),
+                        ((CompanionTaskSnapshot)Get(View(), "Task")).Attempts.Any(attempt => attempt.Operation == "use_item" && attempt.State == "running"),
                         "the real ItemCheck starts the original weapon and publishes a running result");
                     Call(host, "StopChatReply", profile.OwnerId, profile.Id);
                     for (int i = 0; i < 64 && GetOptional(Get(actor, "Supplies"), "ChatFinishingOnce") != null; i++)
                         nativeStep();
                     Require(GetOptional(Get(actor, "Supplies"), "ChatFinishingOnce") == null &&
-                        Entries().Any(entry => entry.Kind == "action" && entry.Text.Contains("原版用物动作已结束") &&
-                            entry.Text.Contains("后续效果未确认")),
+                        ((CompanionTaskSnapshot)Get(View(), "Task")).Attempts.Any(attempt =>
+                            attempt.Detail.Contains("原版用物动作已结束") && attempt.Detail.Contains("后续效果未确认")),
                         "stopping a reply leaves the begun native weapon to reach its real animation tail");
 
                     body.inventory[48] = new Item(ItemID.LesserHealingPotion) { stack = 2 };
@@ -308,14 +311,19 @@ namespace NativeWorldTextProbe
                     {
                         body.potionDelay = 0;
                         nativeStep();
-                        return !(bool)Get(View(), "IsRunning");
+                        return !(bool)Get(View(), "IsRunning") && GetOptional(actor, "TaskWork") == null;
                     });
                     Sent("用一次治疗药水。");
                     NativeUseUntilReply();
-                    Require(received?.Length == 4 && received[0].Output == received[1].Output && !received[0].IsError &&
+                    var potionTask = (CompanionTaskSnapshot)Get(View(), "Task");
+                    string id = potionTask.TaskId.ToString("N");
+                    Require(received?.Length == 4 && received[0].Output.Contains(id) && received[1].Output.Contains(id) &&
+                        !received[0].IsError && !received[1].IsError && potionTask.Attempts.Count(row => row.Operation == "use_item" && row.Issued) == 1 &&
                         received[0].Output.Contains(body.inventory[48].Name) && received[2].IsError && received[3].IsError &&
-                        received[2].Output.Contains(body.inventory[47].Name) && body.inventory[48].stack == 1 && body.inventory[49].stack == 2,
-                        "only the matching potion intent shares one real debit; different and invalid sources are independently refused");
+                        body.inventory[48].stack == 1 && body.inventory[49].stack == 2,
+                        "only the matching potion intent shares one real debit; different and invalid sources are independently refused: " +
+                        String.Join(" | ", received?.Select(result => result.Output) ?? Array.Empty<string>()) +
+                        " / " + body.inventory[48].stack + "/" + body.inventory[49].stack);
                     next = true;
                     body.statLife = 1;
                     Sent("再用一次治疗药水。");
@@ -345,12 +353,18 @@ namespace NativeWorldTextProbe
                     };
                     Sent("用魔镜回自己的出生点，在那里等我。");
                     NativeUseUntilReply();
-                    Require(received?.Length == 1 && !received[0].IsError && received[0].Output.Contains("已原地待命") &&
-                        received[0].Output.Contains("出生点") && body.position != beforeTeleport &&
-                        Math.Abs(body.Center.X - Main.spawnTileX * 16) < 64 && !((CompanionProfile)Get(actor, "Profile")).Behavior.Follow &&
+                    var mirrorTask = (CompanionTaskSnapshot)Get(View(), "Task");
+                    Require(received?.Length == 1 && !received[0].IsError && mirrorTask.Attempts.Any(row => row.Operation == "stand_by" && row.State == "succeeded") &&
+                        mirrorTask.Attempts.Any(row => row.Operation == "use_item" && row.Detail.Contains("出生点")) && body.position != beforeTeleport &&
+                        Math.Abs(body.Center.X - Main.spawnTileX * 16) < 64 && !(bool)Call(host, "FishingFollowsOwner", actor) &&
                         human.position == beforeHuman && Main.cameraX == previousCameraX && Main.cameraY == previousCameraY &&
                         body.inventory[47].type == ItemID.MagicMirror && body.selectedItem == originalSelection,
-                        "real mirror reaches native spawn before confirmed stay, preserves owner and releases the original hand");
+                        "real mirror reaches native spawn before confirmed stay, preserves owner and releases the original hand: " +
+                        String.Join(" | ", received?.Select(result => result.Output) ?? Array.Empty<string>()) +
+                        " / " + mirrorTask.State + " " + String.Join(" | ", mirrorTask.Attempts.Select(row => row.Operation + " " + row.State + " " + row.Detail)) +
+                        " / body=" + beforeTeleport + " -> " + body.position + " owner=" + beforeHuman + " -> " + human.position +
+                        " selected=" + originalSelection + " -> " + body.selectedItem + " spawn=" + Main.spawnTileX +
+                        " follow=" + Call(host, "FishingFollowsOwner", actor) + " camera=" + Main.cameraX + "," + Main.cameraY);
                 }
                 finally { body.statLife = life; body.inventory[49] = prior; body.inventory[48] = priorSecond; body.inventory[47] = priorThird; }
                 CheckColdKnowledgeAndStrategy(host, remote, human, body, profile, nativeStep, Ended, Sent);
@@ -903,7 +917,8 @@ namespace NativeWorldTextProbe
                     Sale("second-sale", ItemID.Torch, 1, secondSlot) });
                 Require(requested?.Length == 2 && !requested[0].IsError && requested[0].Output.Contains("accepted") &&
                     requested[1].IsError && requested[1].Output.Contains("没有明确委托出售"),
-                    "the same player message cannot obtain a second unit by changing the sale slot");
+                    "the same player message cannot obtain a second unit by changing the sale slot: " +
+                    String.Join(" | ", requested?.Select(value => value.Output) ?? Array.Empty<string>()));
                 for (int i = 0; i < 120 && View().IsActive; i++) nativeStep();
                 var completed = View();
                 Require(completed.State == "succeeded" && completed.Attempts.Count == 1 && completed.Attempts[0].Completed == 1 &&

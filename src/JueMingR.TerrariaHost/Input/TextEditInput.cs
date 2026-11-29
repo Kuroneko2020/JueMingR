@@ -24,6 +24,9 @@ namespace JueMingR.TerrariaHost.Input
         private TextEditBuffer prepared;
         private bool leased, priorBlock, previousComposition, enterTail, escapeTail, keyboardTail;
         private bool chatEnterTaken;
+        private bool sampleAllowsEditing;
+        private int leaseVersion, suspendedLease;
+        private HostInputState editInput;
         private int repeatTicks;
         private Keys pendingNavigation;
         private long navigationRevision;
@@ -55,15 +58,19 @@ namespace JueMingR.TerrariaHost.Input
         }
         internal void BeforeSample(bool active)
         {
+            sampleAllowsEditing = active;
             if (!active || !TryClaimEditor()) Release(false);
             if (keyboardTail && !OtherTextOwner) PlayerInput.WritingText = true;
         }
-        internal void ClaimPreparedEditorOnRelease(HostInputState input)
+        internal void ActivateEditor(HostInputState input)
         {
-            // The accepted click already owns this focused input sample. Enable
-            // the native service before the next Windows composition event;
-            // the next input sample still owns queue consumption and key tails.
-            if (input.CanUseInput && prepared != null && ReferenceEquals(prepared, workspace.Editor)) TryClaimEditor();
+            if (!input.CanUseInput || OtherTextOwner) return;
+            // The control has accepted its pointer edge. Clear stale characters
+            // before enabling IME so the next event can belong to this editor.
+            editInput = input;
+            sampleAllowsEditing = true;
+            PrepareEditor();
+            if (!HasCurrentEditorLease || !OwnsTextToken) TryClaimEditor();
         }
         private bool TryClaimEditor()
         {
@@ -76,6 +83,7 @@ namespace JueMingR.TerrariaHost.Input
                 pendingHighSurrogate = (char)0; pendingNavigation = Keys.None;
             }
             if (!leased) { priorBlock = Main.blockInput; leased = true; if (prepared != editor) Main.clrInput(); }
+            if (!ReferenceEquals(bound, editor)) unchecked { leaseVersion++; }
             bound = editor; Main.CurrentInputTextTakerOverride = owner;
             Main.blockInput = true; PlayerInput.WritingText = true; ime.Toggle(true);
             return true;
@@ -109,10 +117,12 @@ namespace JueMingR.TerrariaHost.Input
             HostInputState textCommandInput, bool sendOnEnter = false, ChatDraftLayout chatLayout = null)
         {
             sample = physicalSample;
+            sampleAllowsEditing = active && focused;
             if (!focused) { Release(false); return; }
             if (!active || OtherTextOwner || !ReferenceEquals(bound, workspace.Editor)) Release(false);
             if (leased)
             {
+                int version = leaseVersion;
                 Main.CurrentInputTextTakerOverride = owner; Main.blockInput = true; PlayerInput.WritingText = true;
                 Composition = ime.Composition ?? "";
                 bool composing = Composition.Length != 0 || ime.Candidates;
@@ -122,10 +132,13 @@ namespace JueMingR.TerrariaHost.Input
                 if (sample.IsKeyUp(Keys.Enter)) enterTail = false;
                 if (sample.IsKeyUp(Keys.Escape)) escapeTail = false;
                 ProcessText(imePriority || enterTail, imePriority || escapeTail, textCommandInput, sendOnEnter);
-                if (HasComposition) workspace.PreserveUncommittedInput(bound);
-                if (workspace.Editor != null && !imePriority) ProcessKeys(layout, chatLayout);
-                if (leased && workspace.Editor != null) PlayerInput.WritingText = true;
-                previousComposition = composing;
+                if (HasCurrentEditorLease && leaseVersion == version)
+                {
+                    if (HasComposition) workspace.PreserveUncommittedInput(bound);
+                    if (!imePriority) ProcessKeys(layout, chatLayout);
+                    PlayerInput.WritingText = true;
+                    previousComposition = composing;
+                }
                 // Raw shortcuts earlier in the next Update consume this cached state.
                 // Never restore consumed keys after Update and replay them there.
                 Main.keyState = default(KeyboardState); keyboardTail = textCommandInput == null && HostKeyboardActions.HasHeldOperationKey(sample);
@@ -175,7 +188,7 @@ namespace JueMingR.TerrariaHost.Input
                 return;
             }
             if (suppressEnter) return;
-            if (bound.SingleLine) { FinishComposition(false); if (!HasComposition) workspace.RequestFinish(); }
+            if (bound.SingleLine) Submit(workspace.RequestFinish);
             else bound.Insert("\n");
         }
         private void ProcessKeys(NotesTextLayout layout, ChatDraftLayout chatLayout)
@@ -232,12 +245,39 @@ namespace JueMingR.TerrariaHost.Input
             if (target >= 0) { editor.MoveTo(target, navigationExtend); pendingNavigation = Keys.None; }
         }
         private bool Pressed(Keys key) { return sample.IsKeyDown(key) && previous.IsKeyUp(key); }
-        internal void FinishComposition(bool cancel)
+        internal bool Submit(Func<bool> submit, bool allowUnfinishedComposition = false)
         {
-            if (!leased || OtherTextOwner) return;
+            if (workspace.Editor == null) return submit();
+            if (OtherTextOwner) return false;
+            if (!HasCurrentEditorLease) return submit();
+            int version = leaseVersion;
+            if (suspendedLease == version) return submit();
+            suspendedLease = version;
+            try
+            {
+                FinishComposition(false);
+                return HasCurrentEditorLease && leaseVersion == version && !OtherTextOwner &&
+                    (allowUnfinishedComposition || !HasComposition) && submit();
+            }
+            finally
+            {
+                if (suspendedLease == version) suspendedLease = 0;
+                // Saving may reject, retain the draft for a receipt, or close
+                // or replace it synchronously. Only the surviving lease resumes.
+                if (HasCurrentEditorLease && leaseVersion == version && sampleAllowsEditing &&
+                    (editInput == null || editInput.CanPrepareText) && !OtherTextOwner)
+                    TryClaimEditor();
+            }
+        }
+
+        private void FinishComposition(bool cancel)
+        {
+            var editor = bound;
+            int version = leaseVersion;
             // Keep the old draft bound while Terraria finalizes IME. Synchronous
             // completion characters belong to it, before a save snapshot is frozen.
             PlayerInput.WritingText = false; ime.Toggle(false);
+            if (!leased || leaseVersion != version || !ReferenceEquals(editor, bound) || OtherTextOwner) return;
             if (!cancel) DrainFinalText();
             Main.clrInput(); Composition = ""; previousComposition = false;
         }
@@ -262,7 +302,7 @@ namespace JueMingR.TerrariaHost.Input
         {
             if (!leased) return;
             bool other = OtherTextOwner;
-            if (!other) FinishComposition(cancel);
+            if (!other && suspendedLease != leaseVersion) FinishComposition(cancel);
             if (ReferenceEquals(Main.CurrentInputTextTakerOverride, owner)) Main.CurrentInputTextTakerOverride = null;
             // Return our block lease even when chat/sign/chest takes over. Those
             // owners keep their own text/IME gates; leaving our bool set here
@@ -271,6 +311,7 @@ namespace JueMingR.TerrariaHost.Input
             if (!other) PlayerInput.WritingText = false;
             bound = null; leased = false; Composition = ""; previousComposition = false;
             pendingHighSurrogate = (char)0; pendingNavigation = Keys.None;
+            editInput = null;
         }
         private sealed class NativeIme : INotesIme
         {

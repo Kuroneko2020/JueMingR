@@ -74,6 +74,12 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (RequestEnvironmentTerrain()) return;
             if (RequestFishingTerrain()) return;
+            foreach (var a in actors.Values)
+            {
+                if (!a.Ready || a.Closing || a.Faulted || a.Connection == null || a.TaskWork?.Paused == true) continue;
+                if (a.Behavior.Navigator.AwaitingCell is Point frontier && TryRequestTerrain(frontier.X, frontier.Y, a.Body.team))
+                    return;
+            }
             RequestTaskTerrain();
         }
         private static int TerrainKey(int sectionX,int sectionY)

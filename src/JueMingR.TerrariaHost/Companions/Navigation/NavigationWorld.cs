@@ -163,29 +163,36 @@ namespace JueMingR.TerrariaHost.Companions
         private const int Capacity = 192;
         private const uint VerifyInterval = 90;
         private readonly Dictionary<Point, NavigationChunk> chunks = new Dictionary<Point, NavigationChunk>();
+        private readonly Dictionary<Point, int> edits = new Dictionary<Point, int>();
+        internal readonly CompanionMobilityWiring.Witnesses Wiring = new CompanionMobilityWiring.Witnesses();
         private WorldTileSource source;
         private int clock;
 
         internal int Epoch { get; private set; }
         internal int Revision { get; private set; }
+        internal int EditRevision { get; private set; }
         internal int ChunkCount => chunks.Count;
 
         internal void Synchronize()
         {
             if (source.Current) return;
             chunks.Clear();
+            edits.Clear();
+            Wiring.Clear();
             source = WorldTileSource.Capture();
             Epoch++;
-            Revision++;
+            EditRevision = ++Revision;
         }
 
         internal void Reset()
         {
             source = default;
             chunks.Clear();
+            edits.Clear();
+            Wiring.Clear();
             clock = 0;
             Epoch++;
-            Revision++;
+            EditRevision = ++Revision;
         }
 
         internal NavigationChunk Discover(Point cell, NavigationBudget budget)
@@ -227,6 +234,14 @@ namespace JueMingR.TerrariaHost.Companions
             return chunk.FindSpan(point, air, out span);
         }
 
+        internal bool TryKnownSpan(Point point, bool air, out NavigationSpan span)
+        {
+            span = default;
+            return chunks.TryGetValue(OriginOf(point), out var chunk) &&
+                chunk.ReadCount >= (point.Y - chunk.Origin.Y + 1) * ChunkSize &&
+                chunk.FindSpan(point, air, out span);
+        }
+
         internal bool TryVerify(Point point, NavigationBudget budget, out bool changed)
         {
             changed = false;
@@ -237,12 +252,13 @@ namespace JueMingR.TerrariaHost.Companions
             if (index >= chunk.ReadCount) return true;
             var previous = chunk.Cells[index];
             var current = ReadNative(point);
+            if (current.Active && !current.Actuated && current.Type == TileID.Switches) Wiring.Observe(point);
             chunk.VerifiedAt[index] = Main.GameUpdateCount;
             if (previous.Equals(current)) return true;
             chunk.Cells[index] = current;
             chunk.UnknownCells += (current.Known ? 0 : 1) - (previous.Known ? 0 : 1);
-            chunk.Version = ++Revision;
-            chunk.EditVersion = chunk.Version;
+            chunk.Version = chunk.EditVersion = EditRevision = ++Revision;
+            edits[chunk.Origin] = EditRevision;
             chunk.Reindex();
             changed = true;
             return true;
@@ -260,9 +276,18 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
+        internal bool TryEditVersion(Point point, out Point origin, out int version)
+        {
+            origin = OriginOf(point);
+            version = 0;
+            if (!chunks.TryGetValue(origin, out var chunk)) return false;
+            version = chunk.EditVersion;
+            return true;
+        }
+
         // First discovery of neighboring terrain does not undo a physical
         // rejection already observed against that terrain.
-        internal int EditVersion(Point point) => chunks.TryGetValue(OriginOf(point), out var chunk) ? chunk.EditVersion : 0;
+        internal int EditVersion(Point point) => edits.TryGetValue(OriginOf(point), out int version) ? version : 0;
 
         private NavigationChunk Ensure(Point point, NavigationBudget budget)
         {
@@ -271,13 +296,16 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (chunks.Count == Capacity) Evict();
                 chunk = new NavigationChunk(origin, ++Revision);
+                if (edits.TryGetValue(origin, out int edit)) chunk.EditVersion = edit;
                 chunks.Add(origin, chunk);
             }
             chunk.LastUse = ++clock;
             while (!chunk.Complete && budget.TryTiles())
             {
                 int i = chunk.ReadCount++;
-                var cell = ReadNative(new Point(origin.X + i % ChunkSize, origin.Y + i / ChunkSize));
+                var cellPoint = new Point(origin.X + i % ChunkSize, origin.Y + i / ChunkSize);
+                var cell = ReadNative(cellPoint);
+                if (cell.Active && !cell.Actuated && cell.Type == TileID.Switches) Wiring.Observe(cellPoint);
                 chunk.Cells[i] = cell;
                 chunk.VerifiedAt[i] = Main.GameUpdateCount;
                 if (!cell.Known) chunk.UnknownCells++;

@@ -48,6 +48,7 @@ namespace JueMingR.TerrariaHost.Companions
                 cost = (long)(cost * body.currentShoppingSettings.PriceAdjustment) / 3;
                 if (cost < 0 || visit.Spent + cost > execution.Number("budget_copper"))
                     return ServiceVisitResult(visit, "failed", "当前原版报价超出剩余预算，实际已支出 " + visit.Spent + " 铜币。");
+                execution.CopperNeeded = cost;
                 var wallet = PrepareServiceDebit(actor, cost);
                 if (wallet == null || !wallet.Current())
                     return ServiceVisitResult(visit, "failed", "队友钱包未就绪，本次未付款。");
@@ -104,6 +105,7 @@ namespace JueMingR.TerrariaHost.Companions
             finally { body.currentShoppingSettings = previous; }
             if (quote < 1 || quote > execution.Number("budget_copper"))
                 return TaskOutcome("failed", "护士当场需要 " + quote + " 铜币，未在本次预算内付款。");
+            execution.CopperNeeded = quote;
             execution.MarkSubmitted();
             var outcome = TryCompanionNurse(actor);
             if (outcome == CompanionNurseOutcome.Treated)

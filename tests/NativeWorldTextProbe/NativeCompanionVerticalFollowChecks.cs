@@ -51,7 +51,7 @@ namespace NativeWorldTextProbe
                 var terrain = new Action<object, object, Player>[]
                     { NativeCompanionDoorFollowChecks.HalfBrick, LowCeiling, DescendingDetour, RetainedPlan, LiquidEntry, NativeCompanionFacilityFollowChecks.PylonFollow };
                 var practicalFollow = new Action<object, object, Player>[]
-                    { AdjacentPlatforms, ControlledDrop, TolerableFalls, TrailFollow };
+                    { AdjacentPlatforms, ControlledDrop, TolerableFalls, TrailFollow, DelayedTrailFollow };
                 var longerFollow = new Action<object, object, Player>[] { (h, p, owner) => LongAutonomousDetour(context, h, p, owner), RouteGraphContracts };
                 var contact = new Action<object, object, Player>[] { NativeContactAndDescent, RunUpJumpAndHighExit };
                 var edgeTrials = new Action<object, object, Player>[]
@@ -151,6 +151,7 @@ namespace NativeWorldTextProbe
                     comparisonFocus == "detour-descent" ? longerFollow : comparisonFocus == "contact-descent" ? contact :
                     comparisonFocus == "hoik-baseline" ? hoik : comparisonFocus == "movement-structure" ? structure :
                     comparisonFocus == "graph" ? new Action<object, object, Player>[] { RouteGraphContracts } :
+                    comparisonFocus == "deep-route" ? new Action<object, object, Player>[] { NativeCompanionFacilityFollowChecks.PylonFollow, DelayedTrailFollow } :
                     comparisonFocus == "timing" ? timing :
                     comparisonFocus == "warp-return" ? warpReturn :
                     comparisonFocus == "moving-room" ?

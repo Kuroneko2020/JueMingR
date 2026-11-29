@@ -102,13 +102,12 @@ namespace JueMingR.TerrariaHost.Companions
                 jumpClear = fishingThreats.JumpClear;
             }
             bool emergency = needsAir || lava || threat;
-            bool temporaryGoal = emergency;
+            Vector2? temporary = null;
+            float temporarySpacing = 0f;
             if (emergency)
             {
-                if (needsAir) center = hasAir ? lastAir : body.Center - new Vector2(0, 80f * body.gravDir);
-                else center = body.Center + new Vector2(escape * 56f, (lava || jumpClear ? -48f : 0f) * body.gravDir);
-                velocity = Vector2.Zero;
-                spacing = 0;
+                if (needsAir) temporary = hasAir ? lastAir : body.Center - new Vector2(0, 80f * body.gravDir);
+                else temporary = body.Center + new Vector2(escape * 56f, (lava || jumpClear ? -48f : 0f) * body.gravDir);
             }
             // A close hand may enter legal swing range before its native
             // swing connects. Keep the same bounded approach through that
@@ -116,22 +115,21 @@ namespace JueMingR.TerrariaHost.Companions
             else if (mobility.Observed.Ready && (!canAttack || maintainMeleeApproach) && combatTarget != null &&
                 TryCombatPosition(body, follow, combatTarget, pursuitWeapon, closeCombat, allowPlanning, out var opening))
             {
-                center = opening;
-                spacing = closeCombat ? 10f : 4f;
-                velocity = Vector2.Zero;
-                temporaryGoal = true;
+                temporary = opening;
+                temporarySpacing = closeCombat ? 10f : 4f;
             }
             else if (canAttack || combatTarget == null) openingTarget = null;
 
             // A settled fishing pose is ordinary native physics without
             // navigation's small correction inputs. Dangers still get their
             // usual temporary goal, and the fixed anchor remains intact.
-            if (fishing?.Hold == true && !temporaryGoal)
+            if (fishing?.Hold == true && !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted)
                 return new CompanionMobilityFrame { Status = "停留" };
 
-            Vector2 goal = center + new Vector2(0, body.height * .5f * body.gravDir);
+            Vector2 footOffset = new Vector2(0, body.height * .5f * body.gravDir);
+            Vector2 goal = center + footOffset;
             bool followInAir = false, targetContactKnown = true;
-            if (currentOwner != null && center == follow)
+            if (currentOwner != null)
             {
                 const CompanionOwnerTrail.Contact nativeMedium = CompanionOwnerTrail.Contact.Wet |
                     CompanionOwnerTrail.Contact.Rope | CompanionOwnerTrail.Contact.Rail;
@@ -146,8 +144,9 @@ namespace JueMingR.TerrariaHost.Companions
                     else followInAir = pose.SupportKnown && !mediumObserved;
                 }
             }
+            Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
             var frame = Navigator.Decide(body, mobility, goal, velocity, spacing, emergency, escape, followInAir, targetContactKnown);
-            frame.TemporaryGoal = temporaryGoal;
+            frame.TemporaryGoal = Navigator.TemporaryControl;
             return frame;
         }
 

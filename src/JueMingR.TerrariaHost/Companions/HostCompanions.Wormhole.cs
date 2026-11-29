@@ -54,6 +54,8 @@ namespace JueMingR.TerrariaHost.Companions
                 reason = "需要存活的当前玩家。";
             else if (Main.netMode != 0 && (Main.netMode != 1 || actor.Connection == null || actor.Connection.Finished))
                 reason = "队友连接不可用。";
+            else if (automatic && WormholeForbiddenForGoal(actor))
+                reason = "当前任务要求不使用虫洞药水。";
             else if (ReferenceEquals(submittingWormhole?.Actor, actor) || HasWaitingWormhole(actor) ||
                 automatic && wormholeWindows.ContainsKey(actor) ||
                 (automatic || actor.LastRecallWasAutomatic) && RecalledThisUpdate(actor))

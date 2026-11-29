@@ -328,14 +328,25 @@ namespace NativeWorldTextProbe
                 body.selectedItemState.Select(21);
                 Require(body.HeldItem.CanShimmer(),"the actual selected item is natively eligible");
                 AskForShimmer(delayedChange:true);
-                for(int i=0;i<780 && TaskView().IsActive;i++) WorldTick();
+                string release=null, observedDrop=null;
+                WorldItem thrown=null;
+                for(int i=0;i<780 && TaskView().IsActive;i++)
+                {
+                    WorldTick();
+                    if (thrown==null && body.inventory[21].stack==1)
+                    {
+                        thrown=Main.item.FirstOrDefault(item=>item?.active==true && item.type==ItemID.AngelStatue && !oldDrops.Contains(item));
+                        if (thrown!=null) release=$"tick={i} body={body.whoAmI} feet={body.Bottom} item={thrown.Center} velocity={thrown.velocity} reservation={thrown.playerIndexTheItemIsReservedFor}";
+                    }
+                    if (thrown!=null) observedDrop=$"item={thrown.Center} type={thrown.type} velocity={thrown.velocity} wet={thrown.shimmerWet} shimmer={thrown.shimmerTime} reservation={thrown.playerIndexTheItemIsReservedFor}";
+                }
                 var converted=TaskView();
                 Require(converted.State=="succeeded" && converted.Attempts.Last().Completed==1 && body.inventory[21].stack==1 &&
                     human.inventory[humanSlot].type==ItemID.AngelStatue && human.inventory[humanSlot].stack==1 &&
                     Main.item.Any(item=>item?.active==true && !oldDrops.Contains(item) && item.shimmered && item.type==product),
                     "exact order moved and transformed one held item through vanilla: "+converted.Detail+" · "+
                     String.Join(" | ",converted.Attempts.Select(result=>result.Detail))+" · feet="+body.Bottom+" · "+
-                    ((CompanionTaskOutcome)Call(host,"ReadWorldMemory",pool)).Detail);
+                    ((CompanionTaskOutcome)Call(host,"ReadWorldMemory",pool)).Detail+" · release="+release+" · observed="+observedDrop);
 
                 Position(body,actor,65);
                 body.selectedItemState.Select(21);

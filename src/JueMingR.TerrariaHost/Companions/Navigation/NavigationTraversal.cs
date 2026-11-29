@@ -45,6 +45,34 @@ namespace JueMingR.TerrariaHost.Companions
             MountChoice.GetHashCode();
     }
 
+    // An entry key is a witnessed support/air strip or an actual contact
+    // in another medium. Body and direction stay on the individual node.
+    internal readonly struct NavigationRegion : IEquatable<NavigationRegion>
+    {
+        private readonly Point entry;
+        private readonly int limit, gravity;
+        private readonly NavigationMedium medium;
+
+        internal NavigationRegion(NavigationWorld world, NavigationNode node)
+        {
+            entry = node.Cell;
+            limit = node.Cell.X + 1;
+            gravity = node.Gravity;
+            medium = node.Medium;
+            if ((node.Grounded || medium == NavigationMedium.Air) &&
+                world.TryKnownSpan(node.Cell, medium == NavigationMedium.Air, out var span))
+            {
+                entry = new Point(span.Left, span.Y);
+                limit = span.Right;
+            }
+        }
+
+        public bool Equals(NavigationRegion other) =>
+            entry == other.entry && limit == other.limit && gravity == other.gravity && medium == other.medium;
+        public override bool Equals(object obj) => obj is NavigationRegion other && Equals(other);
+        public override int GetHashCode() => unchecked(((entry.GetHashCode() * 397 ^ limit) * 397 ^ gravity) * 397 ^ (int)medium);
+    }
+
     // Expands one offer at a time. Spatial branches use a local surface
     // neighborhood; only a chosen prefix goes to native-body refinement.
     internal sealed class NavigationTraversal
@@ -228,6 +256,30 @@ namespace JueMingR.TerrariaHost.Companions
             Pending = pending;
             Unknown = unknown;
             return landing;
+        }
+
+        internal NavigationNode FacilityExit(Vector2 actualExit, NavigationNode source)
+        {
+            var exit = Anchor(actualExit, true);
+            if (exit.Medium != NavigationMedium.Air || Pending || Unknown) return exit;
+            // A pylon places the top-left of the body, often above its
+            // eventual floor. A short unobstructed fall can connect the
+            // receipt to an available support strip without inventing a warp.
+            Point cell = CellAt(actualExit);
+            for (int row = 1; row <= 2; row++)
+            {
+                var support = new Point(cell.X, cell.Y + row * caps.Gravity);
+                var surface = Read(support);
+                if (Pending || Unknown) break;
+                if (!Supports(surface, caps.Gravity)) continue;
+                var landing = Ground(support, source);
+                Vector2 contact = Feet(landing);
+                if ((contact.Y - actualExit.Y) * caps.Gravity <= 36f &&
+                    KnownClear(actualExit, contact, source.Gravity, source.MountMode, 2, source.MountChoice))
+                    return landing;
+                break;
+            }
+            return exit;
         }
 
         internal Vector2 Feet(NavigationNode node)
@@ -1663,7 +1715,11 @@ namespace JueMingR.TerrariaHost.Companions
         {
             NavigationCell cell = default;
             if (!budget.TryShape() || !world.Read(point, budget, out cell)) Pending = true;
-            else if (!cell.Known) Unknown = true;
+            else if (!cell.Known)
+            {
+                Unknown = true;
+                readSet?.RecordUnknown(point);
+            }
             readSet?.Record(point);
             return cell;
         }

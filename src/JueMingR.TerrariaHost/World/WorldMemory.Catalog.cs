@@ -55,7 +55,12 @@ namespace JueMingR.TerrariaHost.World
             if (session.Places.TryTake(out var receipt))
             {
                 session.Pending = null;
-                if (receipt.Success) { session.Saved = receipt.Value; session.PlaceFailure = null; }
+                if (receipt.Success)
+                {
+                    session.Saved = receipt.Value;
+                    session.PlaceFailure = null;
+                    session.SiteCatalogSequence++;
+                }
                 else session.PlaceFailure = receipt.CommitUnconfirmed ? "世界文档写入未确认，已暂停写入。" :
                     "无法读写世界文档，原文件已保留。";
                 for (int i = session.PlaceReceipts.Count - 1; i >= 0; i--)
@@ -156,6 +161,29 @@ namespace JueMingR.TerrariaHost.World
                 .OrderBy(place => place.Invalid).ThenBy(place => DistanceSquared(place.Point, origin))
                 .ThenByDescending(place => place.ConfirmedUtc).ThenBy(place => place.Id).Skip(offset)
                 .Take(Math.Max(1, Math.Min(16, limit))).ToArray();
+        }
+
+        internal IEnumerable<Place> ReadSiteCatalog(SiteSearchCursor cursor)
+        {
+            if (!Ready || live.Saved == null) yield break;
+            if (cursor.CatalogSequence != live.SiteCatalogSequence)
+            {
+                cursor.Catalog?.Dispose();
+                cursor.Catalog = live.Saved.Entries.Values.GetEnumerator();
+                cursor.CatalogSequence = live.SiteCatalogSequence;
+            }
+            if (cursor.Catalog == null) yield break;
+            for (int remaining = 24; remaining > 0; remaining--)
+            {
+                if (!cursor.Catalog.MoveNext())
+                {
+                    cursor.Catalog.Dispose();
+                    cursor.Catalog = null;
+                    yield break;
+                }
+                var entry = cursor.Catalog.Current;
+                yield return live.Corrections.TryGetValue(entry.Id, out var correction) ? WithFact(entry, correction) : entry;
+            }
         }
 
         internal string LastSavedShimmer()

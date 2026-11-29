@@ -370,9 +370,8 @@ namespace NativeWorldTextProbe
                         var chat = NativeCompanionChatChecks.Attach(host);
                         var profile = (CompanionProfile)Get(actor, "Profile");
                         LlmToolResult[] reply = null;
-                        LlmHistoryEntry RecallCard() =>
-                            ((IReadOnlyList<LlmHistoryEntry>)Get(Call(host, "GetChat", profile.OwnerId, id), "Entries"))
-                            .SingleOrDefault(entry => entry.Kind == "action" && entry.Text.StartsWith("召回队友", StringComparison.Ordinal));
+                        CompanionTaskSnapshot RecallCard() =>
+                            (CompanionTaskSnapshot)GetOptional(Call(host, "GetChat", profile.OwnerId, id), "Task");
                         chat.Remote.Reply = message =>
                         {
                             if (message.Messages.Last().Kind != LlmMessageKind.ToolResults)
@@ -395,7 +394,8 @@ namespace NativeWorldTextProbe
                             NativeQuickItemChecks.Until(() =>
                             {
                                 Call(host, "PumpChat");
-                                return RecallCard()?.Text.Contains("已提交传送") == true;
+                                Call(host, "PumpTask", actor);
+                                return RecallCard()?.Attempts.Any(attempt => attempt.Operation == "recall_to_owner" && attempt.Issued) == true;
                             });
                             begin = ReadFrame(stream); request = ReadFrame(stream); end = ReadFrame(stream); debit = ReadFrame(stream);
                             var windows = (IList)((IDictionary)Get(host, "wormholeWindows"))[actor];
@@ -408,10 +408,10 @@ namespace NativeWorldTextProbe
                                 Call(host, "PumpChat");
                                 return !(bool)Get(Call(host, "GetChat", profile.OwnerId, id), "IsRunning");
                             });
-                            Require(reply?.Length == 1 && reply[0].Id == "timed-recall" && reply[0].Output.Contains("unconfirmed") &&
-                                RecallCard()?.Text.Contains("结果未确认") == true,
-                                "the original call returns exactly one unconfirmed result at the native deadline");
-                            Guid oldReceipt = RecallCard().Id;
+                            Require(reply?.Length == 1 && reply[0].Id == "timed-recall" && reply[0].Output.Contains("accepted") &&
+                                RecallCard()?.State == "unconfirmed",
+                                "the admitted recall has one native attempt with unconfirmed outcome at the deadline");
+                            Guid oldReceipt = RecallCard().Attempts.Single().AttemptId;
                             Require(Recall(host, id) && human.inventory[PotionSlot].IsAir, "new same-destination action revalidates and takes the actual human fallback bottle");
                             var newBegin = ReadFrame(stream); var newRequest = ReadFrame(stream); var newEnd = ReadFrame(stream);
                             // The owner's socket has the actual 5, never the AI's. The
@@ -425,8 +425,8 @@ namespace NativeWorldTextProbe
                             NativeQuickItemChecks.Until(() => { Call(host, "PumpConnection", actor); return windows.Count == 1; });
                             Require(feedback.Count(entry => entry.Text.Contains("已传送")) == completed && body.Bottom == human.Bottom,
                                 "late same-generation movement can occur, but it never completes the newer same-position request");
-                            Require(RecallCard()?.Id == oldReceipt && RecallCard().Text.Contains("已传送到玩家附近") &&
-                                reply.Length == 1 && reply[0].Output.Contains("unconfirmed") && body.inventory[PotionSlot].IsAir,
+                            Require(RecallCard()?.Attempts.Single().AttemptId == oldReceipt && RecallCard().Detail.Contains("已传送到玩家附近") &&
+                                reply.Length == 1 && reply[0].Output.Contains("accepted") && body.inventory[PotionSlot].IsAir,
                                 "the original card settles on the late native move and ACK without repeating the paid call or its model result");
                             var mobility = Get(actor, "Mobility");
                             int movedRevision = (int)Get(mobility, "PositionRevision");

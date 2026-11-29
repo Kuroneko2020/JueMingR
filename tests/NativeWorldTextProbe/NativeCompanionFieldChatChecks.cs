@@ -625,6 +625,8 @@ namespace NativeWorldTextProbe
                 Exception fault = null;
                 fixture.Remote.Reply = request =>
                 {
+                    if (request.PlayerText == null)
+                        return Task.FromResult(new LlmTurn("当前保留原任务的真实阻碍。", Array.Empty<LlmToolCall>(), "{}"));
                     requests.Add(request);
                     try { return Task.FromResult(next(connection, request, requests.Count)); }
                     catch (Exception error) { fault = error; throw; }
@@ -692,6 +694,8 @@ namespace NativeWorldTextProbe
                 var sceneReady = changeScene == null ? null : new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 fixture.Remote.Reply = async request =>
                 {
+                    if (request.PlayerText == null)
+                        return new LlmTurn("当前保留原任务的真实阻碍。", Array.Empty<LlmToolCall>(), "{}");
                     requests.Add(request);
                     if (sent > 0)
                         results.AddRange(request.Messages.LastOrDefault(message => message.Kind == LlmMessageKind.ToolResults)?.Results ??
@@ -735,7 +739,8 @@ namespace NativeWorldTextProbe
                 });
                 Require(requests.Count == calls.Length + (sceneReady == null ? 1 : 0) && advertised && requests.All(request => request.PlayerText == raw) &&
                     (calls.Length > 0 || requests[0].Tools.Count == 0) && results.Count == calls.Length && results.All(result => result != null),
-                    "normal chat round trip kept original words and advertised current registered tools: " + raw + " / " + Get(View(), "Status"));
+                    "normal chat round trip kept original words and advertised current registered tools: " + raw + " / " + Get(View(), "Status") +
+                    " / exchanges=" + requests.Count + " / results=" + results.Count + " / offered=" + advertised);
                 return results.ToArray();
             }
 

@@ -12,22 +12,28 @@ namespace JueMingR.TerrariaHost.Companions
         private int checkedRevision;
         private int probeChunk, probeCell;
         private bool changed;
+        internal Point? UnknownCell { get; private set; }
 
         internal NavigationReadSet(NavigationWorld world)
         {
             this.world = world;
-            checkedRevision = world.Revision;
+            checkedRevision = world.EditRevision;
         }
 
         internal void Record(Point cell)
         {
-            if (!world.TryVersion(cell, out Point chunk, out int version)) return;
+            if (!world.TryEditVersion(cell, out Point chunk, out int version)) return;
             if (!chunks.TryGetValue(chunk, out int previous))
             {
                 chunks.Add(chunk, version);
                 order.Add(chunk);
             }
             else changed |= previous != version;
+        }
+
+        internal void RecordUnknown(Point cell)
+        {
+            if (!UnknownCell.HasValue && NavigationWorld.InWorld(cell)) UnknownCell = cell;
         }
 
         internal bool ProbeChange(NavigationBudget budget, int maxProbes = 12)
@@ -51,14 +57,13 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool Current()
         {
             if (changed) return false;
-            if (checkedRevision == world.Revision) return true;
-            checkedRevision = world.Revision;
-            // An evicted coarse block is reconstructible. Re-adoption still
-            // rechecks the real action envelope. A rebuilt or modified block
-            // invalidates this query only if it previously read that block.
+            if (checkedRevision == world.EditRevision) return true;
+            checkedRevision = world.EditRevision;
+            // Reloading an unchanged coarse block is a cache event. An
+            // actual edit retains its dependency version across eviction.
             foreach (var pair in chunks)
             {
-                if (world.TryVersion(pair.Key, out _, out int version) && version != pair.Value)
+                if (world.EditVersion(pair.Key) != pair.Value)
                 {
                     changed = true;
                     return false;
@@ -80,7 +85,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal NavigationNode Node;
             internal Label Parent;
             internal NavigationTransition Edge;
-            internal float Cost, Estimate, TrailDistance;
+            internal float Cost, Estimate;
             internal int Sequence;
             internal int RemainingEnergy => Node.Energy;
         }
@@ -94,8 +99,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (score != 0) return score;
                 int heuristic = a.Estimate.CompareTo(b.Estimate);
                 if (heuristic != 0) return heuristic;
-                int trail = a.TrailDistance.CompareTo(b.TrailDistance);
-                return trail != 0 ? trail : a.Sequence.CompareTo(b.Sequence);
+                return a.Sequence.CompareTo(b.Sequence);
             }
         }
 
@@ -103,10 +107,11 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly Dictionary<NavigationNode, List<Label>> labels = new Dictionary<NavigationNode, List<Label>>();
         private readonly IReadOnlyList<NavigationTransition> facilities;
         private readonly NavigationTraversal traversal;
+        private readonly NavigationWorld world;
         private readonly NavigationCapabilities capabilities;
         private readonly NavigationReadSet readSet;
-        private readonly Point trail;
-        private readonly bool hasTrail;
+        private readonly Dictionary<NavigationRegion, Label> outlets = new Dictionary<NavigationRegion, Label>();
+        private readonly Predicate<NavigationNode> alreadyVisited;
         private Label current, closest, frontier, result;
         private int option, branch, sequence, expanded;
         private bool unknown, capacity;
@@ -118,18 +123,19 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool Valid => readSet.Current();
         internal NavigationReadSet Dependencies => readSet;
         internal NavigationQueryStatus Status { get; private set; }
+        internal NavigationNode? FrontierNode => Status == NavigationQueryStatus.NeedsMoreRegion ? result?.Node : null;
 
         internal NavigationQuery(NavigationTraversal traversal, NavigationCapabilities capabilities,
             NavigationNode start, NavigationNode goal, IReadOnlyList<NavigationTransition> facilities,
-            NavigationWorld world, Vector2 trailHint, bool hasTrail, NavigationNode? observedGoal = null,
-            Vector2? actualStart = null, Vector2? actualGoal = null)
+            NavigationWorld world, NavigationNode? observedGoal = null,
+            Vector2? actualStart = null, Vector2? actualGoal = null, Predicate<NavigationNode> alreadyVisited = null)
         {
             this.traversal = traversal;
+            this.world = world;
+            this.alreadyVisited = alreadyVisited;
             this.capabilities = capabilities;
             this.facilities = capabilities.Has(NavigationModes.Facility) ? facilities : null;
             readSet = new NavigationReadSet(world);
-            this.hasTrail = hasTrail;
-            trail = NavigationTraversal.CellAt(trailHint);
             Start = start;
             Goal = goal;
             this.observedGoal = observedGoal ?? goal;
@@ -189,17 +195,21 @@ namespace JueMingR.TerrariaHost.Companions
                     bool linked = traversal.GroundGoalLink(current.Node, Goal, out var goalNode,
                         out var groundEdge, out float groundCost, current.Parent == null ? actualStart : null, goalFeet);
                     if (traversal.Pending) return;
-                    if (linked && !rejected(groundEdge))
+                    bool direct = linked && !rejected(groundEdge);
+                    if (current.Parent == null && TryLocalFacility(current, budget, rejected, goalFeet,
+                        direct ? groundCost : float.PositiveInfinity))
+                    {
+                        Status = NavigationQueryStatus.ReadyPrefix;
+                        return;
+                    }
+                    if (traversal.Pending) return;
+                    unknown |= traversal.Unknown;
+                    if (direct)
                     {
                         // The precise last step can share a coarse label
                         // with its parent. Do not let label dominance erase it.
                         result = new Label { Node = goalNode, Parent = current, Edge = groundEdge,
                             Cost = current.Cost + TravelCost(groundEdge, groundCost) };
-                        Status = NavigationQueryStatus.ReadyPrefix;
-                        return;
-                    }
-                    if (current.Parent == null && TryLocalFacility(current, budget, rejected))
-                    {
                         Status = NavigationQueryStatus.ReadyPrefix;
                         return;
                     }
@@ -224,9 +234,11 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private bool TryLocalFacility(Label source, NavigationBudget budget, Predicate<NavigationTransition> rejected)
+        private bool TryLocalFacility(Label source, NavigationBudget budget, Predicate<NavigationTransition> rejected,
+            Vector2 goalFeet, float directCost)
         {
             if (facilities == null || !source.Node.Grounded) return false;
+            Label best = null;
             for (int i = 0; i < facilities.Count && budget.TryExpand(); i++)
             {
                 budget.RecordCandidate();
@@ -239,15 +251,21 @@ namespace JueMingR.TerrariaHost.Companions
                 if (walksToInlet &&
                     (!TryFacility(inlet, i, out destination, out edge, out cost) || edge.Kind != NavigationAction.Facility ||
                         rejected(edge))) continue;
-                // An already-qualified entrance near this body can connect
-                // all the way to the current goal region. It is an ordinary
-                // path with its own approach and native facility proof.
-                if (!traversal.IsGoal(destination, Goal) && !traversal.SameGroundRegion(destination, Goal)) continue;
-                var head = walksToInlet ? Add(inlet, source, approach, approachCost) : source;
-                result = Add(destination, head, edge, head.Cost + cost);
-                return true;
+                float prefix = (walksToInlet ? approachCost : 0f) + cost;
+                bool atGoal = traversal.GoalEndpoint(destination, Goal, goalFeet);
+                NavigationNode last = default;
+                NavigationTransition terminal = default;
+                float suffixCost = 0f;
+                if (!atGoal && (!traversal.GroundGoalLink(destination, Goal, out last, out terminal,
+                    out suffixCost, actualGoal: goalFeet) || rejected(terminal))) continue;
+                float total = atGoal ? prefix : prefix + suffixCost;
+                if (total >= directCost || best != null && total >= best.Cost) continue;
+                var head = walksToInlet ? new Label { Node = inlet, Parent = source, Edge = approach } : source;
+                var receipt = new Label { Node = destination, Parent = head, Edge = edge, Cost = prefix };
+                best = atGoal ? receipt : new Label { Node = last, Parent = receipt, Edge = terminal, Cost = total };
             }
-            return false;
+            result = best;
+            return best != null;
         }
 
         internal void CopyCorridor(List<NavigationTransition> corridor)
@@ -256,6 +274,17 @@ namespace JueMingR.TerrariaHost.Companions
             for (var label = result; label?.Parent != null; label = label.Parent)
                 corridor.Add(label.Edge);
             corridor.Reverse();
+        }
+
+        internal void CopyFrontierAlternatives(List<NavigationNode> alternatives)
+        {
+            alternatives.Clear();
+            if (Status != NavigationQueryStatus.NeedsMoreRegion || result == null) return;
+            foreach (var entry in outlets)
+            {
+                var node = entry.Value.Node;
+                if (!node.EqualsRegion(result.Node) && node.Grounded && alternatives.Count < 16) alternatives.Add(node);
+            }
         }
 
         private Label Add(NavigationNode node, Label parent, NavigationTransition edge, float cost)
@@ -283,8 +312,7 @@ namespace JueMingR.TerrariaHost.Companions
             var label = new Label
             {
                 Node = node, Parent = parent, Edge = edge, Cost = cost,
-                Estimate = facilities?.Count > 0 ? 0 : Math.Max(0, distance - 3f),
-                TrailDistance = hasTrail ? Math.Abs(node.Cell.X - trail.X) + Math.Abs(node.Cell.Y - trail.Y) : 0f,
+                Estimate = Estimate(node, distance),
                 Sequence = sequence++
             };
             peers.Add(label);
@@ -292,16 +320,26 @@ namespace JueMingR.TerrariaHost.Companions
             // A grounded exit is independently useful when this body can
             // survive reaching it. Native refinement owns that life proof.
             bool decisionBoundary = !edge.Irreversible || node.Grounded;
-            if (parent != null && distance < closestDistance && decisionBoundary)
+            bool newRegion = parent != null && decisionBoundary && alreadyVisited?.Invoke(node) != true;
+            if (newRegion && distance < closestDistance)
             {
                 closest = label;
                 closestDistance = distance;
             }
-            if (parent != null && decisionBoundary &&
-                (frontier == null || label.Cost + label.Estimate < frontier.Cost + frontier.Estimate) &&
-                Distance(node, Start) >= 5f) frontier = label;
+            if (newRegion && Distance(node, Start) >= 5f)
+            {
+                // Prefer distinct exits over multiple labels for the same
+                // floor/air strip. Keep a fallback even when a necessary
+                // detour starts by moving away from the final goal.
+                var region = new NavigationRegion(world, node);
+                if (!outlets.TryGetValue(region, out var previous) || FrontierScore(label) < FrontierScore(previous))
+                    outlets[region] = label;
+                if (frontier == null || FrontierScore(label) < FrontierScore(frontier)) frontier = label;
+            }
             return label;
         }
+
+        private float FrontierScore(Label label) => GoalDistance(label.Node) + label.Cost * .25f;
 
         private bool TryFacility(NavigationNode from, int index, out NavigationNode to, out NavigationTransition edge, out float cost)
         {
@@ -320,7 +358,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return traversal.GroundGoalLink(from, entry, out to, out edge, out cost);
             }
             if (!traversal.KnownClear(feet, edge.From, from.Gravity, from.MountMode, 3, from.MountChoice)) return false;
-            to = traversal.Anchor(edge.To, true);
+            to = traversal.FacilityExit(edge.To, from);
             cost = 12;
             return true;
         }
@@ -329,10 +367,25 @@ namespace JueMingR.TerrariaHost.Companions
             Start.Medium == NavigationMedium.Track && edge.Detail != NavigationTraversalDetail.TrackRide
                 ? cost / NavigationRail.RelativeTravelCost : cost;
 
+        private float Estimate(NavigationNode node, float distance)
+        {
+            if (facilities == null || facilities.Count == 0) return Math.Max(0f, distance - 3f);
+            // Allow a relaxed suffix of further facilities. Charging only
+            // the approach to the first inlet keeps the estimate admissible.
+            var feet = new Vector2(node.Cell.X * 16f, node.Cell.Y * 16f);
+            float first = float.PositiveInfinity;
+            foreach (var edge in facilities) first = Math.Min(first, Vector2.Distance(feet, edge.From) / 16f);
+            return Math.Max(0f, Math.Min(distance, first + 12f) - 3f);
+        }
+
         private void Finish()
         {
             // A discoverable frontier is a checkpoint, never a claim that
             // the target is reached or that the omitted area cannot connect.
+            // Even a thoroughly searched local graph can have a usable
+            // decision boundary short of the requested pose (for example a
+            // native hook can reach its anchor but not the owner's ledge).
+            // Continue from that actual contact before declaring exhaustion.
             if (closest?.Parent != null || capacity && frontier != null)
             {
                 result = closest?.Parent != null ? closest : frontier;

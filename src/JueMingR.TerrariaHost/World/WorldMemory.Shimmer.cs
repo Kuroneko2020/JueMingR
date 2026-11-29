@@ -57,7 +57,7 @@ namespace JueMingR.TerrariaHost.World
         }
 
         private static bool ScanShimmer(Point start, int limit, out Point anchor, out ShimmerExtent extent,
-            Action<Point> observe = null)
+            Action<Point> observe = null, Rectangle? localBounds = null)
         {
             anchor = start; extent = null;
             if (!WorldTileKnowledge.CellKnown(start.X, start.Y) || !WetShimmer(start)) return false;
@@ -88,8 +88,13 @@ namespace JueMingR.TerrariaHost.World
             void Visit(int x, int y)
             {
                 if (!complete || x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY) return;
-                if (!WorldTileKnowledge.CellKnown(x, y) || Main.tile[x, y] == null) { complete = false; return; }
                 var point = new Point(x, y);
+                if (localBounds.HasValue && !localBounds.Value.Contains(point)) return;
+                if (!WorldTileKnowledge.CellKnown(x, y) || Main.tile[x, y] == null)
+                {
+                    if (!localBounds.HasValue) complete = false;
+                    return;
+                }
                 if (!WetShimmer(point) || !seen.Add(point)) return;
                 left = Math.Min(left, x); right = Math.Max(right, x);
                 top = Math.Min(top, y); bottom = Math.Max(bottom, y);
@@ -102,6 +107,15 @@ namespace JueMingR.TerrariaHost.World
         {
             var tile = Main.tile[point.X, point.Y];
             return tile?.liquid > 0 && tile.shimmer();
+        }
+
+        internal static ShimmerExtent ObserveTaskShimmerExtent(Point wet)
+        {
+            // A native throw only needs the witnessed portion adjoining
+            // the selected tile. A large pool may extend outside the throw
+            // area or beyond the currently loaded network section.
+            var local = new Rectangle(wet.X - 12, wet.Y - 12, 25, 25);
+            return ScanShimmer(wet, RequestedPoolCells, out _, out var extent, localBounds: local) ? extent : null;
         }
 
         private Place ObserveShimmer(Point observed, bool automatic, bool surveyed = false)

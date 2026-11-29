@@ -115,16 +115,16 @@ namespace JueMingR.TerrariaHost.Companions
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 SetTaskTravel(actor, null);
             }
+            RotateTaskFooting(actor, area, actor.TaskTravel?.Arrived == true && ActorTileReachReady(actor.Body));
             if (actor.TaskTravel == null)
             {
                 if (!FindTaskFooting(actor, area, out var feet, out var exhausted))
                     return exhausted ? ServiceVisitResult(visit, "failed", "NPC 附近没有找到可站立的原版交互位置。") :
-                        TaskOutcome("waiting", "正在等待 NPC 附近的已知地形与落脚点。", visit.Count);
+                        TaskOutcome("waiting", "正在核对 NPC 附近的原版地形与落脚点。", visit.Count,
+                            reason: area.Awaiting.HasValue ? "waiting_for_world" : "search_budget");
                 SetTaskTravel(actor, new TaskTravel { Name = area.Name, Feet = feet });
             }
-            if (actor.TaskTravel.Arrived && !actor.TaskTravel.Temporary && ActorTileReachReady(actor.Body))
-                return ServiceVisitResult(visit, "failed", "已到附近，NPC 仍不在队友的原版交互范围。");
-            return TaskOutcome("running", "正在前往" + target.FullName + "。", visit.Count);
+            return TaskTravelProgress(actor, "正在前往" + target.FullName + "。", visit.Count);
         }
 
         private static CompanionTaskOutcome ServiceVisitResult(ServiceVisit visit, string state, string detail) =>
@@ -194,6 +194,7 @@ namespace JueMingR.TerrariaHost.Companions
                 body.GetItemExpectedPrice(offer, out _, out long unit);
                 long cost = unit * amount;
                 if (unit < 0 || cost > execution.Number("budget_copper")) return TaskOutcome("failed", "当场报价超出指定总预算。");
+                execution.CopperNeeded = cost;
                 var wallet = PrepareServiceDebit(actor, cost);
                 if (wallet == null) return TaskOutcome("failed", "队友的钱币或零钱槽不足，或正由手动操作使用。");
                 var delivered = new Item(); delivered.SetDefaults(type);

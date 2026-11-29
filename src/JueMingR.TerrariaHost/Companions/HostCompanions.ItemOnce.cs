@@ -1,5 +1,4 @@
 using System;
-using System.Threading;
 using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.Combat;
 using JueMingR.TerrariaHost.Recovery;
@@ -26,15 +25,11 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskExecution Task;
             internal Action TaskStarted;
             internal byte Prefix;
-            internal Guid ChatRunId;
-            internal CancellationToken ChatCancellation;
-            internal Action<string> ChatStarted;
             internal Action<string, string> ChatComplete;
             internal uint ChatFinishBy;
             internal int ChatDebit;
             internal long ChatActivation, ChatDataEpoch;
-            internal bool ChatStayAfterTeleport, ChatTeleportObserved, ChatFinishWasReported;
-            internal Func<bool> ChatCanStay;
+            internal bool ChatTeleportObserved, ChatFinishWasReported;
             internal string ChatTeleportState, ChatTeleportEffect;
             internal CompanionConnection ChatTeleportConnection;
             internal long ChatTeleportBefore, ChatTeleportAfter;
@@ -318,11 +313,6 @@ namespace JueMingR.TerrariaHost.Companions
                 command.Expires++;
                 return false;
             }
-            if (command.ChatCancellation.IsCancellationRequested)
-            {
-                CancelChatItemOnce(actor, "已撤回尚未开始的用物请求。");
-                return false;
-            }
             if (unchecked((int)(Main.GameUpdateCount - command.Expires)) >= 0)
             {
                 state.Once = null;
@@ -366,15 +356,12 @@ namespace JueMingR.TerrariaHost.Companions
             var started = state.HeldOnce;
             var finishing = state.ChatFinishingOnce;
             var teleport = state.ChatTeleportPending;
-            var arrival = state.ChatTeleportArrival;
             if (state.Once != null) Feedback = "队友状态已变化，本次使用已取消。";
             if (state.HeldOnce != null) state.HeldSource = default(RecoverySource);
             state.Once = state.HeldOnce = null;
             state.ChatFinishingOnce = null;
             state.ChatTeleportPending = null;
-            state.ChatTeleportArrival = null;
             state.RestoreSelection = -1;
-            if (arrival != null) arrival.ChatTeleportEffect += "待命指令已失效。";
             pending?.ChatComplete?.Invoke("cancelled", "队友状态已变化，本次使用已取消。");
             if (started?.ChatTeleportObserved == true) FinishChatHeldItem(actor, started, false);
             else started?.ChatComplete?.Invoke("unconfirmed", "队友状态已变化，本次原版用物结果未确认。");
@@ -382,8 +369,6 @@ namespace JueMingR.TerrariaHost.Companions
             if (teleport?.ChatFinishWasReported == true && !ReferenceEquals(finishing, teleport))
                 teleport.ChatComplete(teleport.ChatTeleportState ?? "unconfirmed",
                     teleport.ChatTeleportEffect ?? "队友状态已变化，原版传送结果未确认。");
-            if (arrival?.ChatFinishWasReported == true && !ReferenceEquals(arrival, teleport) && !ReferenceEquals(arrival, finishing))
-                arrival.ChatComplete(arrival.ChatTeleportState, arrival.ChatTeleportEffect);
         }
 
         private void WaitForChatHeldItem(Actor actor, ItemOnce command, int debit)
@@ -395,7 +380,6 @@ namespace JueMingR.TerrariaHost.Companions
             // model never supplies another use input to probe completion.
             command.ChatFinishBy = Main.GameUpdateCount + 360;
             actor.Supplies.ChatFinishingOnce = command;
-            command.ChatStarted?.Invoke("队友已开始原版用物，正在等待动作结束。");
         }
 
         private void FinishChatHeldItemIfReady(Actor actor, bool released)
@@ -433,7 +417,10 @@ namespace JueMingR.TerrariaHost.Companions
             }
             string debit = command.ChatDebit == 0 ? "" : "，首次原版检查确认扣减 " + command.ChatDebit + " 件物品";
             command.ChatFinishWasReported = true;
-            command.ChatComplete("unconfirmed", (released ? "原版用物动作已结束" : "原版用物动作已开始") +
+            // Completing a weapon animation confirms the requested swing,
+            // even when no actual hit can be inferred from the animation.
+            bool swingComplete = released && command.Source.Item.damage > 0 && !command.Source.Item.consumable;
+            command.ChatComplete(swingComplete ? "succeeded" : "unconfirmed", (released ? "原版用物动作已结束" : "原版用物动作已开始") +
                 debit + "，后续效果未确认。");
         }
 
@@ -488,33 +475,9 @@ namespace JueMingR.TerrariaHost.Companions
             command.ChatTeleportObserved = true;
             command.ChatTeleportState = arrived ? "succeeded" : "failed";
             command.ChatTeleportEffect = arrived ? "原版用物已传送到" + destination + "。" : "原版未能传送队友。";
-            if (arrived && command.ChatStayAfterTeleport)
-            {
-                // Recall potions debit the stack after Spawn returns. Wait
-                // until the next body control step to save the stay order.
-                actor.Supplies.ChatTeleportArrival = command;
-            }
-            else if (command.ChatFinishWasReported)
+            if (command.ChatFinishWasReported)
                 command.ChatComplete(command.ChatTeleportState, command.ChatTeleportEffect);
         }
-
-        private void ApplyConfirmedChatStay(Actor actor)
-        {
-            var command = actor.Supplies.ChatTeleportArrival;
-            if (command == null) return;
-            actor.Supplies.ChatTeleportArrival = null;
-            if (ChatItemActivationCurrent(actor, command) && command.ChatCanStay())
-            {
-                var behavior = actor.Profile.Behavior;
-                bool fishingStopped = actor.Fishing == null || EndFishingActivity(actor);
-                behavior.Follow = false;
-                bool stayed = fishingStopped && ApplyBehavior(actor.Profile.Id, behavior, manual: false);
-                command.ChatTeleportEffect += stayed ? "队友已原地待命。" : "未能切换到待命。";
-            }
-            else command.ChatTeleportEffect += "待命指令已失效。";
-            if (command.ChatFinishWasReported) command.ChatComplete(command.ChatTeleportState, command.ChatTeleportEffect);
-        }
-
         internal void PrepareChatItemTeleportRequest(Actor actor, int nativeRequest)
         {
             if (actor.Supplies.ChatTeleportPending != null) return;
@@ -563,7 +526,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (command.ChatTeleportBefore == marker) { command.ChatTeleportOpen = true; return true; }
             if (command.ChatTeleportAfter != marker) return false;
             actor.Supplies.ChatTeleportPending = null;
-            if (command.ChatFinishWasReported && !ReferenceEquals(actor.Supplies.ChatTeleportArrival, command))
+            if (command.ChatFinishWasReported)
                 command.ChatComplete(command.ChatTeleportState ?? "unconfirmed",
                     command.ChatTeleportEffect ?? "原版未返回可确认的传送结果。");
             return true;

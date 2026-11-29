@@ -1,0 +1,447 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using JueMingR.Features.Llm;
+using JueMingR.Platform.Companions;
+using JueMingR.Platform.Llm;
+using Terraria;
+using Terraria.ID;
+
+namespace JueMingR.TerrariaHost.Companions
+{
+    internal sealed partial class HostCompanions
+    {
+        private static bool WormholeStep(CompanionTaskStep step)
+        {
+            if (step.Operation == "recall_to_owner") return true;
+            if (step.Operation != "use_item") return false;
+            step.Arguments.TryGetValue("item_type", out var common);
+            return step.Each.Count == 0 ? IsPotion(common) :
+                step.Each.Any(binding => IsPotion(binding.TryGetValue("item_type", out var item) ? item : common));
+
+            bool IsPotion(object value) => value is int type && type == ItemID.WormholePotion;
+        }
+
+        private bool WormholeForbiddenForGoal(Actor actor) =>
+            actor.TaskWork?.Active == true && actor.TaskWork.ForbidWormhole ||
+            chats.TryGetValue((actor.Profile.OwnerId, actor.Profile.Id), out var chat) &&
+                chat.Goal?.ForbidWormhole == true && HasLiveGoal(chat);
+
+        private static bool FinishesWithReturn(string finish) => finish == "return" || finish == "return_and_stay";
+
+        private static bool HasUnsettledResource(TaskJob job) =>
+            job.Current?.Issued == true || job.Receipts.Any(row => row.Issued &&
+                (row.State == "running" || row.State == "waiting" || row.State == "blocked" || row.State == "unconfirmed"));
+
+        private static bool OverlapsUnsettledResource(TaskJob job, IReadOnlyList<CompanionTaskStep> proposed)
+        {
+            bool SameEffect(CompanionTaskStep old, CompanionTaskStep next)
+            {
+                if (old.Operation != next.Operation) return SharesFunds(old.Operation) && SharesFunds(next.Operation);
+                if (old.Operation != "use_item") return true;
+                return old.Arguments.TryGetValue("item_type", out var type) &&
+                    next.Arguments.TryGetValue("item_type", out var other) && Equals(type, other);
+            }
+            bool SharesFunds(string operation) => operation == "buy_item" || operation == "reforge_item" || operation == "nurse_heal";
+            return job.Current?.Issued == true && proposed.Any(step => SameEffect(job.Steps[job.Cursor], step)) ||
+                job.Receipts.Any(row => row.Issued && (row.State == "running" || row.State == "waiting" ||
+                    row.State == "blocked" || row.State == "unconfirmed") && proposed.Any(step => SameEffect(job.Steps[row.StepIndex], step)));
+        }
+
+        private bool AllowedSitePlan(ChatRun run, ChatGoal goal, IReadOnlyList<CompanionTaskStep> steps, bool localSkill)
+        {
+            if (goal.Cancelled || !SameGoalWorld(goal.Boundary, run.Boundary) || goal.Boundary.Activation != run.Boundary.Activation ||
+                goal.Action == "observe" || steps.Any(step => step.Condition != null || step.Each.Count != 0 || step.Repeat != 1))
+                return false;
+            if (run.ResumeGoal == null && goal.RevisionTaskId != Guid.Empty &&
+                (!actors.TryGetValue(run.Boundary.Profile, out var actor) ||
+                 !(goal.Action == "return" ? ReturnTaskCurrent(actor, goal.RevisionTaskId) : RevisionTaskCurrent(actor, goal.RevisionTaskId))))
+                return false;
+            if (goal.Action == "return")
+                return steps.Count == 1 && ReturnsToOwnerStep(steps[0]);
+            if (goal.ForbidWormhole && steps.Any(WormholeStep)) return false;
+
+            int end = steps.Count;
+            if (goal.Finish == "return_and_stay" && (end < 3 || steps[--end].Operation != "stand_by")) return false;
+            if (FinishesWithReturn(goal.Finish) && (end < 2 || !ReturnsToOwnerStep(steps[--end]))) return false;
+            if ((goal.Action == "stay" || goal.Finish == "stay") && end > 1 && steps[end - 1].Operation == "stand_by") end--;
+            else if (goal.Finish == "stay" || goal.Action == "stay" && goal.Coast != null) return false;
+            // The local expansion resolves and revalidates references before
+            // calling common admission. Explicit plans must carry the same scope.
+            if (localSkill) return end == 1;
+            if (end != 1) return false;
+            var work = steps[0];
+            string destination = StepText(work.Arguments, "destination");
+            string reference = StepText(work.Arguments, "reference");
+            if (goal.Coast != null)
+                return destination == goal.Coast && reference == null && SiteOperationMatches(goal, work);
+            if (work.Operation == "investigate_site")
+            {
+                var selectors = ChatSiteSelectors(goal);
+                if (selectors.Any(field => !work.Arguments.TryGetValue(field.Key, out var actual) || !Equals(actual, field.Value))) return false;
+                var site = StepText(work.Arguments, "site");
+                if (site != null && site != goal.ChosenSite && site != goal.SiteObservation?.Value) return false;
+                string finish = StepText(work.Arguments, "finish");
+                return (goal.Action == "stay" ? finish == "stay" || finish == "survey" && steps.Count > end : finish == goal.Action)
+                    && SiteQuantityMatches(goal, work);
+            }
+            return goal.Biome == null && goal.Liquid == null && goal.Ore < 0 &&
+                (destination == "reference" || destination == "memory" && goal.PriorPlace == reference) &&
+                reference != null && (goal.PriorPlace == reference || ExactChatDestination(reference, goal.Subject)) &&
+                goal.Radius == 0 && SiteOperationMatches(goal, work);
+        }
+
+        private static bool SiteOperationMatches(ChatGoal goal, CompanionTaskStep step) => goal.Action == "fish" ?
+            step.Operation == "fish_at" && SiteQuantityMatches(goal, step) &&
+                !step.Arguments.ContainsKey("item_type") && !step.Arguments.ContainsKey("finish_if_blocked") &&
+                (step.Arguments.TryGetValue("quest_fish", out var quest) && Equals(quest, true)) == goal.QuestFish :
+            step.Operation == "move_to";
+
+        private static bool SiteQuantityMatches(ChatGoal goal, CompanionTaskStep step) =>
+            (step.Arguments.TryGetValue("quantity", out var count) && count is int quantity ? quantity : 0) == goal.Quantity;
+
+        private void ObserveGoalTask(TaskJob job)
+        {
+            if (job.GoalId == Guid.Empty || !chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) ||
+                chat.Goal?.TaskId != job.Id) return;
+            var goal = chat.Goal;
+            if (job.State == "cancelled")
+            {
+                if (goal.ReplacingTask == job.Id || goal.AwaitingBody) return;
+                goal.Cancelled = true;
+                goal.PlanPending = false;
+                return;
+            }
+            if (job.State == "succeeded" && goal.AdmittedStages != 0)
+            {
+                // A skipped conditional operation cannot count as the effect
+                // promised by an accepted requirement.
+                if (job.Receipts.Any(row => row.State == "skipped"))
+                {
+                    goal.Progress = "部分必要步骤未执行，目标尚未完成。";
+                    return;
+                }
+                goal.NextStage += goal.AdmittedStages;
+                goal.AdmittedStages = 0;
+                if (goal.NextStage < goal.Stages.Count) goal.PlanPending = true;
+            }
+            if (BlocksGoal(job) && !HasUnsettledResource(job) && !goal.Cancelled)
+                goal.PlanPending = true;
+        }
+
+        private bool HasLiveGoal(ChatSession chat) => chat.Goal != null && !chat.Goal.Cancelled &&
+            taskLedger.TryGetValue(chat.Goal.TaskId, out var job) &&
+            (job.Active || BlocksGoal(job) || HasUnsettledResource(job) || chat.Goal.AwaitingBody || HasFutureStage(chat.Goal, job));
+
+        private void RetireTaskForBodyChange(Actor actor, string reason)
+        {
+            if (chats.TryGetValue((actor.Profile.OwnerId, actor.Profile.Id), out var chat) && chat.Goal != null &&
+                !chat.Goal.AwaitingBody && HasLiveGoal(chat) && (actor.TaskWork == null || chat.Goal.TaskId == actor.TaskWork.Id))
+            {
+                var goal = chat.Goal;
+                goal.AwaitingBody = true;
+                goal.BodyVersion++;
+                goal.PlanPending = true;
+                goal.PlanningPaused |= actor.TaskWork?.Paused == true;
+                chat.ControlEpoch++;
+                if (chat.Current != null) StopChat(chat, "队友状态已变化，等待重新核对任务资格。", keepNotice: true);
+            }
+            RetireTaskForActor(actor, reason);
+        }
+
+        private bool IsCurrentGoalTask(Guid ownerId, Guid profileId, Guid taskId) =>
+            chats.TryGetValue((ownerId, profileId), out var chat) && chat.Goal?.TaskId == taskId && HasLiveGoal(chat);
+
+        private bool PreserveGoalReceipt(TaskJob job) =>
+            job.GoalId != Guid.Empty && chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) &&
+            chat.Goal?.Id == job.GoalId && (HasLiveGoal(chat) || HasUnsettledResource(job) || chat.Goal.ReplacingTask == job.Id) &&
+            (chat.Goal.TaskId == job.Id || chat.Goal.PreviousTasks.Contains(job.Id));
+
+        private static bool HasFutureStage(ChatGoal goal, TaskJob job) => goal.Stages != null &&
+            goal.NextStage < goal.Stages.Count && job.State == "succeeded" && !job.Receipts.Any(row => row.State == "skipped");
+
+        private CompanionTaskSnapshot CurrentGoalTask(ChatSession chat) => CurrentGoalTask(chat, GetTask(chat.Owner, chat.Profile));
+
+        private static CompanionTaskSnapshot CurrentGoalTask(ChatSession chat, CompanionTaskSnapshot latest)
+        {
+            var goal = chat.Goal;
+            if (latest == null || goal == null || latest.TaskId != goal.TaskId) return latest;
+            if (goal.Cancelled && latest.State != "cancelled") return WithGoalState("cancelled", "已停止后续步骤。");
+            if (goal.PlanningPaused && latest.State != "paused") return WithGoalState("paused", "已暂停后续步骤。");
+            if (goal.AwaitingBody) return WithGoalState("waiting", "等待队友恢复活动并重新核对剩余任务。");
+            if (goal.Stages == null) return latest;
+            if (goal.NextStage >= goal.Stages.Count || latest.State != "succeeded") return latest;
+            bool skipped = latest.Attempts.Any(row => row.State == "skipped");
+            return WithGoalState("blocked", skipped ? "部分必要步骤未执行，目标尚未完成。" :
+                "当前阶段已完成，等待下一阶段：" + goal.Stages[goal.NextStage].Id + "。");
+
+            CompanionTaskSnapshot WithGoalState(string state, string detail) => new CompanionTaskSnapshot(latest.TaskId, state,
+                latest.Title, goal.Stages == null ? latest.StepIndex : goal.NextStage, goal.Stages?.Count ?? latest.StepCount,
+                detail, latest.Attempts, latest.Revision, goal.Id);
+        }
+
+        private static bool BlocksGoal(TaskJob job) => job.State == "failed" || job.State == "partial" ||
+            job.State == "skipped" || job.State == "blocked" && job.Receipts.LastOrDefault()?.Reason is string reason &&
+            reason != "waiting_for_world" && reason != "search_budget";
+
+        private static string GoalEvent(ChatGoal goal, TaskJob job, long revision)
+        {
+            var receipt = job.Receipts.LastOrDefault();
+            // Exclude prose, coordinates, protocol IDs and timestamps. A new
+            // world-material revision can supply evidence after a stable failure.
+            return goal.Version + ":" + goal.NextStage + ":" + job.Cursor + ":" + (receipt?.Operation ?? "") + ":" + job.State + ":" +
+                (receipt?.Reason ?? "") + ":" + (receipt?.Completed ?? 0) + ":" + revision;
+        }
+
+        private void PumpGoalPlans()
+        {
+            if (chatRuns.Count >= 8) return;
+            foreach (var chat in chats.Values)
+            {
+                var goal = chat.Goal;
+                if (goal == null || goal.Cancelled || goal.PlanningPaused || chat.Current != null || chat.Clearing != null ||
+                    !taskLedger.TryGetValue(goal.TaskId, out var job)) continue;
+                bool advance = HasFutureStage(goal, job);
+                bool diagnostic = !advance && !goal.AwaitingBody;
+                if (diagnostic && (!BlocksGoal(job) || goal.DiagnosticPlanningCount >= 4)) continue;
+                if (HasUnsettledResource(job)) continue;
+                var profile = ChatProfile(chat.Owner, chat.Profile);
+                if (profile == null || profile.DataEpoch != goal.Boundary.DataEpoch || session != goal.Boundary.WorldSession ||
+                    !TryFishingActor(chat.Owner, chat.Profile, out var actor) ||
+                    !goal.AwaitingBody && actor.Generation != job.Identity.Activation ||
+                    !ChatConnections.TryResolve(chat.Owner, chat.Profile, out var connection, out _) ||
+                    !CompanionChat.CanOfferGameTools(connection)) continue;
+                long evidence = GoalWorldRevision(goal, job, actor);
+                if (GoalResourcesImproved(goal, job, actor)) evidence++;
+                if (!goal.PlanPending && evidence == goal.WorldRevision) continue;
+                goal.PlanPending = false;
+                goal.WorldRevision = evidence;
+                string eventKey = (goal.AwaitingBody ? "body:" + goal.BodyVersion + ":" : "") + GoalEvent(goal, job, evidence);
+                if (!goal.PlanningEvents.Add(eventKey)) continue;
+                if (diagnostic) goal.DiagnosticPlanningCount++;
+                StartGoalPlan(chat, goal, job, connection, eventKey, diagnostic);
+                if (chatRuns.Count >= 8) break;
+            }
+        }
+
+        private long GoalWorldRevision(ChatGoal goal, TaskJob job, Actor actor)
+        {
+            if (SharedWorldMemory == null || goal.SiteCursor == SharedWorldMemory.SitePageVersion || job.Cursor >= job.Steps.Count)
+                return goal.WorldRevision;
+            var next = job.Steps[job.Cursor];
+            if (next.Operation != "investigate_site") return goal.WorldRevision;
+            var args = next.Arguments;
+            if (!TrySiteSpec(actor, job.StepAnchors[job.Cursor], StepText(args, "biome"), StepText(args, "liquid"),
+                StepText(args, "purpose"), StepText(args, "relative_to"), StepText(args, "reference"),
+                args.TryGetValue("radius", out var r) && r is int radius ? radius : 0, out var spec,
+                args.TryGetValue("ore_type", out var o) && o is int ore ? ore : -1)) return goal.WorldRevision;
+            return SharedWorldMemory.ReadRelevantSiteEvidence(ref goal.SiteCursor, spec.Center, spec.Radius, spec.Liquid, spec.Ore)
+                ? goal.WorldRevision + 1 : goal.WorldRevision;
+        }
+
+        private bool GoalResourcesImproved(ChatGoal goal, TaskJob job, Actor actor)
+        {
+            if (job.Cursor >= job.Steps.Count || unchecked((int)(Main.GameUpdateCount - goal.NextResourceEvidenceCheck)) < 0)
+                return false;
+            var next = job.Steps[job.Cursor];
+            bool fishing = next.Operation == "fish_at" || next.Operation == "investigate_site" && StepText(next.Arguments, "finish") == "fish";
+            // Only failed or blocked goals sample the next native operation's
+            // prerequisites. Do not run recipe or equipment probes in ordinary
+            // task ticks, and do not wake on unrelated inventory changes.
+            goal.NextResourceEvidenceCheck = Main.GameUpdateCount + (next.Operation == "craft_item" ? 300u : 120u);
+            int current;
+            if (fishing)
+            {
+                FishingNativeBait(actor.Body, out int bait, out _);
+                current = (TryFishingRod(actor, NormalizeSiteLiquid(StepText(next.Arguments, "liquid")), out _) ? 1 : 0) |
+                    (bait > 0 ? 2 : 0);
+            }
+            else if (next.Operation == "craft_item")
+            {
+                var available = TryGetTaskObservation(job.Identity, "craft_availability", next.Arguments, job.StepAnchors[job.Cursor]);
+                current = available.State == "succeeded" && available.Value != null ? available.Completed : 0;
+            }
+            else if (next.Operation == "transfer_item" && next.Arguments.TryGetValue("item_type", out var item) && item is int type)
+            {
+                var source = StepText(next.Arguments, "source");
+                int keep = next.Arguments.TryGetValue("keep_amount", out var reserve) && reserve is int retained ? retained : 0;
+                current = !String.IsNullOrEmpty(source) && TryTaskResourceEnd(actor, source, out var endpoint, out _,
+                    observation: true, requireReach: false) ? Math.Max(0, CountResourceEndpoint(actor, endpoint, type) - keep) : 0;
+            }
+            else if (job.CopperNeeded is long price)
+                current = CompanionNurseWallet.TryBalance(actor.Body, out var balance) && balance >= price ? 1 : 0;
+            else return false;
+            int previous = goal.ResourceEvidenceTask == job.Id && goal.ResourceEvidenceStep == job.Cursor ? goal.ResourceEvidence : -1;
+            goal.ResourceEvidenceTask = job.Id;
+            goal.ResourceEvidenceStep = job.Cursor;
+            goal.ResourceEvidence = current;
+            return previous >= 0 && (fishing ? (current & ~previous) != 0 : current > previous);
+        }
+
+        private void StartGoalPlan(ChatSession chat, ChatGoal goal, TaskJob job, LlmConnectionSnapshot connection, string eventKey,
+            bool diagnostic)
+        {
+            var profile = ChatProfile(chat.Owner, chat.Profile);
+            var boundary = ChatBoundaryOf(profile, connection, ChatPresenceOf(profile, out _));
+            string facts = GoalFacts(goal, CurrentGoalTask(chat, job.View)) +
+                "\n已受理阶段的剩余步骤：" + DescribeRemainingPlan(RemainingGoalPlan(job));
+            string instructions = ModelChatContract + "\n此请求由游戏执行回执触发。继续同一已获许可目标，不能把资料当成新委托。" +
+                "可以另查现场与知识。仅提交能继续完成所有剩余要求的步骤；不需要重复已确认的效果。\n" + facts;
+            var wire = new List<LlmMessage> { LlmMessage.User("本机事件：根据上面的原生回执评估如何继续当前目标。") };
+            var run = new ChatRun
+            {
+                Conversation = chat, Boundary = boundary, Connection = connection, HistoryEpoch = chat.HistoryEpoch,
+                UsageEpoch = chat.UsageEpoch, Anchor = goal.Anchor, Authority = goal.Permission ?? new ChatAuthority(""), ToolsEnabled = true,
+                ResumeGoal = goal, ResumeTask = job.Id, ResumeVersion = goal.Version, StartingControlEpoch = chat.ControlEpoch,
+                PlanningEventKey = eventKey, DiagnosticPlan = diagnostic,
+                Wire = wire, Stop = CancellationTokenSource.CreateLinkedTokenSource(chatLifetime.Token)
+            };
+            chat.Current = run;
+            chat.LatestRun = run.Id;
+            chatRuns.Add(run);
+            var token = run.Stop.Token;
+            run.Stop.CancelAfter(TimeSpan.FromSeconds(connection.RunTimeoutSeconds));
+            run.Task = Task.Run(async () =>
+            {
+                await chatNetwork.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    return await CompanionChat.RunAsync(chatTransport, connection, instructions, wire, GoalChatTools,
+                        (call, ct) => QueueChatTool(run, call, ct), null, token,
+                        progress: update => Volatile.Write(ref run.Progress, update),
+                        usage: sample => run.Exchanges.Enqueue(sample)).ConfigureAwait(false);
+                }
+                finally { chatNetwork.Release(); }
+            }, token);
+        }
+
+        private static IReadOnlyList<CompanionTaskStep> RemainingGoalPlan(TaskJob job)
+        {
+            var result = job.Steps.Skip(job.Cursor).ToArray();
+            if (result.Length == 0) return result;
+            var first = result[0];
+            if (first.Condition != null || first.Arguments.Values.Any(value => value is string text && text.StartsWith("$", StringComparison.Ordinal)))
+                return Array.Empty<CompanionTaskStep>();
+            var current = job.Receipts.LastOrDefault(row => row.StepIndex == job.Cursor && row.Iteration == job.Iteration);
+            int complete = current?.Completed ?? 0;
+            if (first.Each.Count != 0 || first.Repeat != 1)
+            {
+                if (complete > 0) return Array.Empty<CompanionTaskStep>();
+                var remainingBindings = first.Each.Skip(job.Iteration).ToArray();
+                result[0] = new CompanionTaskStep(first.Operation, first.Arguments,
+                    first.Each.Count == 0 ? first.Repeat - job.Iteration : 1, each: remainingBindings);
+                return result;
+            }
+            if (complete <= 0 && (current?.CopperSpent ?? 0) == 0) return result;
+            var args = first.Arguments.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+            if (current.CopperSpent > 0)
+            {
+                if (!args.TryGetValue("budget_copper", out var ceiling) || !(ceiling is int budget) || current.CopperSpent >= budget)
+                    return Array.Empty<CompanionTaskStep>();
+                args["budget_copper"] = budget - (int)current.CopperSpent;
+            }
+            if (complete > 0)
+            {
+                var quantityField = first.Operation == "reforge_item" ? "attempts" : args.ContainsKey("amount") ? "amount" : "quantity";
+                if (!args.TryGetValue(quantityField, out var raw) || !(raw is int requested)) return Array.Empty<CompanionTaskStep>();
+                if (complete >= requested) return result.Skip(1).ToArray();
+                args[quantityField] = requested - complete;
+            }
+            result[0] = new CompanionTaskStep(first.Operation, args);
+            return result;
+        }
+
+        private static string DescribeRemainingPlan(IReadOnlyList<CompanionTaskStep> steps) => String.Join(" → ",
+            steps.Select(step => step.Operation + "(" + String.Join(", ", step.Arguments.Select(pair => pair.Key + "=" + pair.Value)) + ")"));
+
+        private string GoalFacts(ChatGoal goal, CompanionTaskSnapshot task)
+        {
+            if (goal == null || task == null) return "";
+            return "已登记目标 " + goal.Id.ToString("N") + " / " + goal.Version + "，来自玩家消息 " + goal.MessageId.ToString("N") +
+                "。原始委托资料：" + goal.RawEvidence + (goal.ForbidWormhole ? "\n权限限制：禁止虫洞。" : "") +
+                (goal.PlanOrigins.Count == 0 ? "" : "\n最近一次后续要求修改：" + goal.PlanOrigins.Last().Text) +
+                (goal.Stages == null ? "" : "\n尚待完成的要求：" + String.Join("\n", goal.Stages.Skip(goal.NextStage)
+                    .Select(stage => stage.Id + "：" + String.Join(" 或 ", stage.Options.Select(DescribeRemainingPlan))))) +
+                String.Concat(goal.PreviousTasks.Skip(Math.Max(0, goal.PreviousTasks.Count - 3))
+                    .Where(id => taskLedger.ContainsKey(id)).Select(id => "\n已核旧阶段：" + FormatTask(taskLedger[id].View))) +
+                "\n当前任务事实：" + FormatTask(task);
+        }
+
+        private void SubmitReplannedGoal(ChatCommand command, CompanionTaskIdentity identity, IReadOnlyList<CompanionTaskStep> steps)
+        {
+            var run = command.Run;
+            var chat = run.Conversation;
+            var goal = run.ResumeGoal;
+            if (chat.Goal != goal || goal.Cancelled || goal.PlanningPaused || goal.Version != run.ResumeVersion || run.StartingControlEpoch != chat.ControlEpoch ||
+                goal.TaskId != run.ResumeTask || !taskLedger.TryGetValue(run.ResumeTask, out var job) ||
+                (!BlocksGoal(job) && !HasFutureStage(goal, job) && !goal.AwaitingBody) || HasUnsettledResource(job))
+            { RejectChatTool(command, "当前目标、控制资格或原生回执已变化。"); return; }
+
+            var remaining = RemainingGoalPlan(job);
+            var anchor = goal.Anchor;
+            ChatAuthority.Cost cost = null;
+            var previousCost = goal.CurrentCost;
+            bool releasedCost = false;
+            int admitted = goal.AdmittedStages;
+            bool advance = HasFutureStage(goal, job) || goal.AwaitingBody && goal.Stages != null && remaining.Count == 0;
+            if (advance)
+            {
+                admitted = MatchGoalStages(goal, steps);
+                if (admitted == 0 || !AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true))
+                { RejectChatTool(command, cost?.Denial ?? "后续计划须满足尚未完成的阶段要求和原许可。"); return; }
+            }
+            else if (remaining.Count == 0 || PlanFingerprint(steps) != PlanFingerprint(remaining))
+            {
+                bool switchBeforeEffects = !job.Receipts.Any(row => row.Issued || row.Completed > 0 && HasStageEffect(job.Steps[row.StepIndex]));
+                bool alternateRegisteredStage = switchBeforeEffects && goal.Stages != null && MatchGoalStages(goal, steps) == admitted;
+                bool alternateSite = switchBeforeEffects && goal.Action != null && AllowedSitePlan(run, goal, steps, localSkill: false);
+                if (!alternateRegisteredStage && !alternateSite)
+                { RejectChatTool(command, "后续计划须保留未完成的对象、数量和顺序。当前剩余：" + DescribeRemainingPlan(remaining)); return; }
+                if (alternateRegisteredStage)
+                {
+                    if (previousCost != null) { goal.Permission.Release(previousCost); releasedCost = true; }
+                    if (!AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true))
+                    {
+                        if (releasedCost) goal.Permission.Commit(previousCost);
+                        RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied);
+                        return;
+                    }
+                }
+            }
+            if (goal.ForbidWormhole && steps.Any(WormholeStep))
+            {
+                if (releasedCost) goal.Permission.Commit(previousCost);
+                RejectChatTool(command, "当前委托禁止使用虫洞药水。");
+                return;
+            }
+            Guid previous = goal.TaskId;
+            // The old job may be blocked but still own the body. Detach it
+            // from this goal before SubmitTask retires its native controls.
+            goal.ReplacingTask = previous;
+            CompanionTaskSnapshot result;
+            try
+            {
+                result = SubmitGoalTask(identity, job.Title, steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole,
+                    job.Cursor == 0 ? job.ExactFirstItem : null,
+                    advance ? job.Receipts.LastOrDefault() : job.PriorStageReceipt);
+            }
+            finally { goal.ReplacingTask = Guid.Empty; }
+            goal.TaskId = result.TaskId != Guid.Empty ? result.TaskId : previous;
+            if (result.TaskId != Guid.Empty)
+            {
+                if (cost != null) goal.Permission.Commit(cost);
+                goal.AwaitingBody = false;
+                goal.Boundary = run.Boundary;
+                if (cost != null || advance) goal.CurrentCost = cost;
+                goal.AdmittedStages = admitted;
+                goal.PreviousTasks.Add(previous);
+                run.SubmittedPlans.Add(PlanFingerprint(steps), result.TaskId);
+            }
+            else if (releasedCost) goal.Permission.Commit(previousCost);
+            CompleteChatQuery(command, FormatTask(result), FormatTaskPublic(result), error: result.TaskId == Guid.Empty,
+                privateFact: FormatTask(result));
+        }
+    }
+}

@@ -47,7 +47,9 @@ namespace NativeWorldTextProbe
             return false;
         }
 
-        internal static void Run(object context)
+        internal static void Run(object context) => Run(context, false);
+
+        internal static void Run(object context, bool siteOnly)
         {
             NativeFishingChecks.InitializeNativeEnvironment();
             Terraria.UI.ItemSorting.SetupWhiteLists();
@@ -210,6 +212,13 @@ namespace NativeWorldTextProbe
                 NativeCompanionFishingOpeningChecks.Run(context, host, input, first, second, a, b);
                 NativeCompanionTasksChecks.Run(context, host, input, human, first, second, () => Step(context, input, first, second));
                 NativeCompanionDukeTaskChecks.Run(host, human, first, () => Step(context,input,first,second));
+                if (siteOnly)
+                {
+                    NativeCompanionFieldSiteChecks.Run(context, host, human, first, second,
+                        () => Step(context, input, first, second), fieldChat: false);
+                    return;
+                }
+                NativeCompanionGoalChecks.Run(host, a, first, () => Step(context, input, first, second));
                 NativeCompanionChatChecks.Run(host, human, first, a, () => Step(context, input, first, second));
                 NativeCompanionChatBudgetChecks.Run(host, first, a, () => Step(context, input, first, second));
                 NativeCompanionWorldMemoryRuntimeChecks.Run(host,human,first,a,() => Step(context,input,first,second));
