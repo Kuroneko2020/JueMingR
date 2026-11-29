@@ -167,7 +167,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal ChatAuthority Authority;
             internal ChatGoal Goal;
             internal ChatSiteProposal Proposal;
-            internal bool OnsiteRequested, FieldWorkCandidate, RequiresSiteStandby;
+            internal bool OnsiteRequested, FieldWorkCandidate;
+            internal string RequestedStandbySite;
+            internal bool RequiresSiteStandby => RequestedStandbySite != null;
             internal int OnsiteReady, OnsiteAttempted, OnsiteFormatTurn, OnsiteNeedsChoice;
             internal string OnsiteRejection, OnsiteUnavailable;
             internal GoalIntent? Intent;
@@ -345,8 +347,8 @@ namespace JueMingR.TerrariaHost.Companions
             bool continuesSite = proposal != null && (authority.MayContinueSite || proposal.ChoiceAction != null && authority.BarePreviousOrdinal != null);
             var anchor = boundary.CanAct && owner.active && !owner.dead ? CaptureChatTaskAnchor(owner, boundary.Profile) : default(FishingAnchor);
             bool commissionsFishing = authority.MayCommissionFishing;
-            bool requiresSiteStandby = anchor.Valid && !commissionsFishing && authority.RequiresTypedFieldStandby(NamesFieldStandbySite);
-            bool onsiteRequested = authority.RequestsSurvey || commissionsFishing || continuesSite || requiresSiteStandby;
+            string standbySite = anchor.Valid && !commissionsFishing ? authority.FindRequestedStandbySite(NamesFieldStandbySite) : null;
+            bool onsiteRequested = authority.RequestsSurvey || commissionsFishing || continuesSite || standbySite != null;
             if (anchor.Valid) CaptureChatWorldAuthority(authority, anchor);
             Guid surveyTask = anchor.Valid ? CaptureSurveyedOreAuthority(authority, chat.Goal, boundary) : Guid.Empty;
             string instructions = ModelChatContract + "\n" + actorFacts;
@@ -412,7 +414,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Conversation = chat, Boundary = boundary, ToolsEnabled = offered.Count != 0,
                 Authority = authority, PlayerText = text, Proposal = proposal, StartingControlEpoch = chat.ControlEpoch,
                 OnsiteRequested = onsiteRequested, FieldWorkCandidate = onsiteRequested || authority.MayPresentFieldWork,
-                RequiresSiteStandby = requiresSiteStandby,
+                RequestedStandbySite = standbySite,
                 OnsiteUnavailable = offered.Count == 0 ? actionReason : null,
                 SurveyTaskAtSend = surveyTask, SurveyEpochAtSend = SharedWorldMemory?.Epoch ?? 0,
                 Anchor = anchor,

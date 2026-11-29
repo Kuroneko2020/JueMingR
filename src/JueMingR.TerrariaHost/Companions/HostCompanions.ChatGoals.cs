@@ -559,8 +559,20 @@ namespace JueMingR.TerrariaHost.Companions
             if (action != "arrive" && action != "stay" && action != "survey" && action != "fish")
             { RejectChatTool(command, "请说明本次是前往、等候、调查还是钓鱼。队友还没出发。"); return; }
             if (!MatchPreviousSiteConditions(command, prior)) return;
+            if (!MatchesRequestedStandby(run, prior, action, finish))
+            { RejectChatTool(command, SiteStandbyRegistrationRequired); return; }
+            bool questFish = run.Authority.RequestsCoastalQuestFishing;
+            if (questFish)
+            {
+                if (run.Authority.QuestFishingQuantity != 1 || args.ContainsKey("quantity") && quantity != 1)
+                { RejectChatTool(command, CoastalQuestQuantityLimit); return; }
+                if (action != "fish" || prior.Coast != run.Authority.QuestFishingOcean)
+                { RejectChatTool(command, "本条指定了海岸和原版任务鱼，请登记那个海岸。队友还没出发。"); return; }
+                quantity = 1;
+            }
             if (subject != null && subject != prior.Subject && !run.Authority.IsPreviousSitePhrase(subject) || !CompatibleSitePurpose(action, purpose, false) ||
-                action == "fish" && (!shortChoice && !run.Authority.FishingQuantity(quantity) || prior.Liquid == "shimmer" || prior.Ore >= 0 || finish != null && quantity == 0) ||
+                action == "fish" && (!shortChoice && !questFish && !run.Authority.FishingQuantity(quantity) ||
+                    prior.Liquid == "shimmer" || prior.Ore >= 0 || finish != null && quantity == 0) ||
                 action != "fish" && quantity != 0 || run.Authority.LocalSearchRadius.HasValue)
             { RejectChatTool(command, "本次行动或条件与刚才的地点不匹配。请保留该地点，或明确交代新的目标和条件。"); return; }
             if (!shortChoice && (!run.Authority.GroundGoalSource(evidence, cue) ||
@@ -576,7 +588,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!PreserveRequestedSiteFinish(run.Authority, ref finish))
             { RejectChatTool(command, "本条委托要求完成后返回，不能改为留在原处。"); return; }
             if (!ConfirmProposalSelection(command, actor, action, finish, quantity, ordinal, forbidWormhole, out string chosen)) return;
-            PreparePreviousGoal(command, actor, prior, action, finish, quantity, GoalIntent.Commission, selection == "nearest", chosen, forbidWormhole);
+            PreparePreviousGoal(command, actor, prior, action, finish, quantity, GoalIntent.Commission, selection == "nearest", chosen, forbidWormhole, questFish);
         }
 
         private void InterpretSurvey(ChatCommand command, Actor actor)
@@ -613,6 +625,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!PreserveRequestedSiteFinish(run.Authority, ref finish))
                 { RejectChatTool(command, "本条委托要求完成后返回，不能改为留在原处。"); return; }
             }
+            if (!MatchesRequestedStandby(run, proposal.Goal, "survey", finish))
+            { RejectChatTool(command, SiteStandbyRegistrationRequired); return; }
             if (!ReadPreviousTravelRestriction(command, restriction, out bool forbidWormhole)) return;
             if (!MatchPreviousSiteConditions(command, proposal.Goal) ||
                 !ConfirmProposalSelection(command, actor, "survey", finish, 0, ordinal, forbidWormhole, out string chosen)) return;
@@ -664,6 +678,13 @@ namespace JueMingR.TerrariaHost.Companions
         }
         private static bool PreviousSelection(string selection) => selection == null || selection == "nearest" || OrdinalSelection(selection);
 
+        private static bool MatchesRequestedStandby(ChatRun run, ChatGoal location, string action, string finish)
+        {
+            string requested = run.RequestedStandbySite;
+            return requested == null || (action == "stay" || finish == "stay") && NamesSite(requested, location.Subject) &&
+                MatchesExplicitSite(requested, location.Biome, location.Liquid, false);
+        }
+
         private static bool MatchPreviousSiteConditions(ChatCommand command, ChatGoal prior)
         {
             var args = command.Call.Arguments;
@@ -688,8 +709,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (ordinal != null)
             {
                 string other = ordinal == "first" ? "second" : "first";
-                if (run.Authority.GroundPreviousSite(null, null, action, null, out _, other))
-                { RejectChatTool(command, "这条消息里指向了两处，请明确只选一处。队友还没出发。"); return false; }
+                if (!run.Authority.NamesSiteChoice(ordinal) || run.Authority.NamesSiteChoice(other))
+                { RejectChatTool(command, "请登记玩家在这条消息里实际选定的一处地点。队友还没出发。"); return false; }
                 var candidate = ordinal == "first" ? proposal.FirstChoice : proposal.SecondChoice;
                 if (candidate == null || !proposal.Scope.HasValue)
                 { RejectChatTool(command, "没有待选择的两处地点，请先查一下地点。队友还没出发。"); return false; }
@@ -723,7 +744,7 @@ namespace JueMingR.TerrariaHost.Companions
             proposal.FirstChoice.Point.Y + "），第二处在图格（" + proposal.SecondChoice.Point.X + "，" + proposal.SecondChoice.Point.Y + "）。";
 
         private void PreparePreviousGoal(ChatCommand command, Actor actor, ChatGoal prior, string action, string finish,
-            int quantity, GoalIntent intent, bool nearest, string chosen, bool forbidWormhole)
+            int quantity, GoalIntent intent, bool nearest, string chosen, bool forbidWormhole, bool questFish = false)
         {
             var run = command.Run;
             // Selecting a point fixes the reference. Permission still comes from the commission that opened the choice.
@@ -733,6 +754,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Boundary = run.Boundary, MessageId = shortChoice ? run.Proposal.ChoiceMessageId : run.Id, Anchor = prior.Anchor, Subject = prior.Subject,
                 RawEvidence = shortChoice ? run.Proposal.ChoiceSource : run.PlayerText, ForbidWormhole = forbidWormhole,
                 Action = action, Finish = finish, Biome = prior.Biome, Liquid = prior.Liquid, Ore = prior.Ore, FromProposal = true, Quantity = quantity,
+                Coast = prior.Coast, QuestFish = questFish,
                 RelativeTo = prior.RelativeTo, Reference = prior.Reference, Radius = prior.Radius,
                 SearchPurpose = action == "fish" ? "fish" : prior.Purpose, SiteObservation = prior.SiteObservation,
                 Nearest = nearest || prior.Nearest || run.Authority.RequestsNearestSurvey,

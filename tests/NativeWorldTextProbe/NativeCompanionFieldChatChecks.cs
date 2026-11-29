@@ -72,6 +72,15 @@ namespace NativeWorldTextProbe
             {
                 Fill(other);
                 Ask();
+                foreach (string cue in new[] { null, "去" })
+                {
+                    var moved = chat.Send("去最近的沙漠水池等我", new[] { Tool("interpret_goal", ("intent", "commission"),
+                        ("target", "previous"), ("action", "arrive"), ("action_evidence", cue)), Start() });
+                    Require(moved.Length == 2 && moved.All(result => result.IsError) &&
+                        moved[0].Output.Contains("现场地点") && chat.TaskIds().SetEquals(before),
+                        "the requested desert standby cannot be replaced by arrival at the genuinely observed old Shimmer: " +
+                        String.Join(" | ", moved.Select(result => result.Output)));
+                }
                 var mismatched = chat.Send(wait, new[] { Prior("commission", "honey"), Start() });
                 Require(mismatched[0].IsError && mismatched[0].Output.Contains("沿用") && mismatched[1].IsError && chat.TaskIds().SetEquals(before),
                     "another model-supplied liquid cannot replace the already observed world object");
@@ -82,6 +91,11 @@ namespace NativeWorldTextProbe
                 Require(ambiguous[0].IsError && ambiguous[0].Output.Contains("第一处") && ambiguous[0].Output.Contains("第二处") &&
                     ambiguous[0].Output.Contains("你是指哪一处") && ambiguous[1].IsError && chat.TaskIds().SetEquals(before),
                     "a genuine choice between two disconnected real pools never moves the actor on a generic reference");
+                var invented = chat.Send(wait, new[] { Prior("commission", "shimmer", "first"), Start() });
+                Require(invented.All(result => result.IsError) && chat.TaskIds().SetEquals(before),
+                    "a model-selected first result cannot replace the player's choice between two observed pools");
+                Ask();
+                chat.Send(wait, new[] { Prior("commission", "shimmer"), Start() });
                 var quoted = chat.Send("‘去第二处等我’这句话是什么意思？", new[] { Prior("commission", "shimmer", "second"), Start() });
                 var stale = chat.Send(second, new[] { Prior("commission", "shimmer", "second"), Start() });
                 Require(quoted.Concat(stale).All(result => result.IsError) && chat.TaskIds().SetEquals(before),
@@ -306,6 +320,19 @@ namespace NativeWorldTextProbe
             using (var chat = new FieldChat(host, body, step))
             {
                 var before = chat.TaskIds();
+                var water = chat.Send("最近的沙漠水池在哪儿？", new[]
+                { Goal("locate", "沙漠水池", liquid: "water", biome: "沙漠"), Sites() });
+                Require(water.Length == 2 && water.All(result => !result.IsError) && water[1].Output.Contains("水"),
+                    "the ordinary water proposal was actually observed before attempting to reuse it for quest fishing");
+                foreach (string cue in new[] { null, "钓一条任务鱼" })
+                {
+                    var substituted = chat.Send("你去右海岸钓一条任务鱼", new[] { Tool("interpret_goal", ("intent", "commission"),
+                        ("target", "previous"), ("action", "fish"), ("quantity", 1), ("action_evidence", cue)), Start() });
+                    Require(substituted.Length == 2 && substituted.All(result => result.IsError) &&
+                        substituted[0].Output.Contains("海岸") && chat.TaskIds().SetEquals(before),
+                        "the live ordinary water proposal cannot replace the explicitly named coast and actual quest fish: " +
+                        String.Join(" | ", substituted.Select(result => result.Output)));
+                }
                 ScriptedTool Nearest(string raw, string action, string cue)
                 {
                     var goal = Goal("commission", "沙漠水池", raw, action, cue);

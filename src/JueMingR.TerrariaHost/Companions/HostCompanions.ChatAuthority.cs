@@ -368,8 +368,10 @@ namespace JueMingR.TerrariaHost.Companions
             private static string ChoiceOrdinal(Match target) => !target.Groups["ordinal"].Success ? null :
                 target.Groups["ordinal"].Value == "一" || target.Groups["ordinal"].Value == "1" ? "first" : "second";
 
-            internal bool NamesPreviousOrdinal => PreviousSiteWords.Matches(raw).Cast<Match>().Any(target =>
-                ChoiceOrdinal(target) != null && !IsQuoted(target.Index) && !IsTextObject(target.Index));
+            internal bool NamesPreviousOrdinal => NamesSiteChoice("first") || NamesSiteChoice("second");
+
+            internal bool NamesSiteChoice(string ordinal) => PreviousSiteWords.Matches(raw).Cast<Match>().Any(target =>
+                ChoiceOrdinal(target) == ordinal && !IsQuoted(target.Index) && !IsTextObject(target.Index));
 
             internal string BarePreviousOrdinal => ChoiceOrdinal(BareSiteChoice.Match(raw));
 
@@ -505,9 +507,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool MayPresentFieldWork => CanInterpretLocalAction && !Use && !Recall &&
                 clauses.Any(clause => TravelEffect.IsMatch(RemoveLocalCourtesy(clause)) && ObserveOrWaitCue.IsMatch(clause));
 
-            internal bool RequiresTypedFieldStandby(Func<string, bool> isWorldSite)
+            internal string FindRequestedStandbySite(Func<string, bool> isWorldSite)
             {
-                if (!CanInterpretLocalAction || Use || Recall || Mine || Transfer) return false;
+                if (!CanInterpretLocalAction || Use || Recall || Mine || Transfer) return null;
                 foreach (Match cue in ObserveOrWaitCue.Matches(raw))
                 {
                     if (IsQuoted(cue.Index) || IsTextObject(cue.Index) || !WaitEffect.IsMatch(cue.Value) ||
@@ -515,9 +517,9 @@ namespace JueMingR.TerrariaHost.Companions
                     string clause = RemoveLocalCourtesy(LocalCueClause(cue.Index));
                     if (ReadOnly.IsMatch(clause) || Question.IsMatch(clause) || IsTextClause(clause)) continue;
                     string lead = RemoveLocalCourtesy(LocalClauseLead(cue.Index));
-                    if ((TravelEffect.IsMatch(lead) || lead.StartsWith("在", StringComparison.Ordinal)) && isWorldSite(lead)) return true;
+                    if ((TravelEffect.IsMatch(lead) || lead.StartsWith("在", StringComparison.Ordinal)) && isWorldSite(lead)) return lead;
                 }
-                return false;
+                return null;
             }
 
             private string CoastalFishingLead(int cue, string subject = null)

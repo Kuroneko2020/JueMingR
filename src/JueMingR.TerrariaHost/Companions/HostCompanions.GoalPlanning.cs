@@ -61,6 +61,9 @@ namespace JueMingR.TerrariaHost.Companions
                 return false;
             if (goal.Action == "return")
                 return steps.Count == 1 && ReturnsToOwnerStep(steps[0]);
+            if (!MatchesRequestedStandby(run, goal, goal.Action, goal.Finish) ||
+                run.Authority.RequestsCoastalQuestFishing && (!goal.QuestFish || goal.Action != "fish" || goal.Coast != run.Authority.QuestFishingOcean))
+                return false;
             if (goal.ForbidWormhole && steps.Any(WormholeStep)) return false;
 
             int end = steps.Count;
