@@ -592,8 +592,6 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, ChatAuthority.Denied); return; }
             if (!ChatProposalCurrent(proposal, run.Boundary))
             { RejectChatTool(command, "刚才的地点线索已经无法确认，请说一下要去查什么。队友还没出发。"); return; }
-            if (proposal.DepartureDeclined)
-            { RejectChatTool(command, "先前的调查已取消。仍保留地点线索，请明确这次要去做什么。"); return; }
             string ordinal = OrdinalSelection(selection) ? selection : null;
             if (run.Authority.BarePreviousOrdinal != null)
             {
@@ -683,6 +681,8 @@ namespace JueMingR.TerrariaHost.Companions
             var run = command.Run;
             var proposal = run.Proposal;
             chosen = null;
+            if (proposal.DepartureDeclined)
+            { RejectChatTool(command, "先前的委托已取消。地点线索仍可查看，请重新核实后再委托行动。"); return false; }
             if (ordinal != null)
             {
                 string other = ordinal == "first" ? "second" : "first";
@@ -1018,6 +1018,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (chat.Proposal != null)
             {
+                // Manual control retires the proposal's permission to depart while keeping its factual clue.
+                chat.Proposal.DepartureDeclined = true;
                 chat.Proposal.ChoiceAction = null;
                 chat.Proposal.ChoiceFinish = null;
                 chat.Proposal.ChoiceQuantity = 0;
