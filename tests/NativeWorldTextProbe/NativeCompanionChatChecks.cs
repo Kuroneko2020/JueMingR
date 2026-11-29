@@ -267,7 +267,10 @@ namespace NativeWorldTextProbe
                         nativeStep();
                     Require(GetOptional(Get(actor, "Supplies"), "ChatFinishingOnce") != null &&
                         ((CompanionTaskSnapshot)Get(View(), "Task")).Attempts.Any(attempt => attempt.Operation == "use_item" && attempt.State == "running"),
-                        "the real ItemCheck starts the original weapon and publishes a running result");
+                        "the real ItemCheck starts the original weapon and publishes a running result: " +
+                        ((CompanionTaskSnapshot)Get(View(), "Task")).Detail + " / active=" + body.active + "/" + body.dead +
+                        " animation=" + body.itemAnimation + " selected=" + body.selectedItem + " release=" + body.releaseUseItem +
+                        " held=" + body.HeldItem.type + " sword=" + body.inventory[49].type);
                     Call(host, "StopChatReply", profile.OwnerId, profile.Id);
                     for (int i = 0; i < 64 && GetOptional(Get(actor, "Supplies"), "ChatFinishingOnce") != null; i++)
                         nativeStep();

@@ -156,7 +156,8 @@ namespace JueMingR.TerrariaHost.Companions
             Capability(ChatCapabilityKind.Action, "write_world_memory", "写新地点或用原修订补记。可信地点使用当事队友 observe_tiles 引用；x/y 只会标为转述。kind 可用 shimmer/ore/temple/dungeon/biome/place。",
                 "\"reference\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"aliases\":{\"type\":\"string\"},\"observed_target\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}"),
             Capability(ChatCapabilityKind.Conditional, "query_world_materials", "查区域物质或最近矿点。layer 为 tile/wall/liquid；type 是图格、墙或液体 ID（不是物品 ID），可改传原版物品名称 name。reference 可用 here、companion、selected 或已知 memory:/marker:。report=true 保存报告。",
-                "\"layer\":{\"type\":\"string\"},\"type\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"reference\":{\"type\":\"string\"},\"radius\":{\"type\":\"integer\"},\"report\":{\"type\":\"boolean\"}")
+                "\"layer\":{\"type\":\"string\"},\"type\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"reference\":{\"type\":\"string\"},\"radius\":{\"type\":\"integer\"},\"report\":{\"type\":\"boolean\"}",
+                writeFlag: "report")
         };
 
         partial void DispatchChatWorldMemoryTool(ChatCommand command, Actor actor, ref bool dispatched)

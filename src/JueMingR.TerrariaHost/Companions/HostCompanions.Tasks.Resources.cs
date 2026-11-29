@@ -60,7 +60,8 @@ namespace JueMingR.TerrariaHost.Companions
                 new TaskField("area", "string", false, 1, 12, "armor", "misc", "dye", "misc_dye"), new TaskField("slot", "integer", min: 0, max: 19));
             RegisterTaskOperation("unequip_item", "按槽把队友装备取回自己的背包。",
                 UnequipTaskItem, null, new TaskField("slot", "integer", true, 0, 19),
-                new TaskField("area", "string", false, 1, 12, "armor", "misc", "dye", "misc_dye"));
+                new TaskField("area", "string", false, 1, 12, "armor", "misc", "dye", "misc_dye"),
+                new TaskField("item_type", "integer", min: 1, max: ItemID.Count - 1));
             RegisterTaskOperation("switch_loadout", "切换队友的原版配装组并核对实际组。",
                 SwitchTaskLoadout, null, new TaskField("loadout", "integer", true, 0, 2));
         }
@@ -369,6 +370,9 @@ namespace JueMingR.TerrariaHost.Companions
                         .OrderBy(index => equipped[index].IsAir ? 0 : 1).DefaultIfEmpty(-1).First();
                 if (chosen < 0 || chosen >= equipped.Length || TaskResourceSlotBlocked(actor, false, area, chosen) || equipped[chosen].favorited) continue;
                 var old = equipped[chosen];
+                // The named unequip action may run after an equipment edit. Only remove the authorized original item.
+                if (!equip && type > 0 && (old.IsAir || old.type != type))
+                    return TaskOutcome("failed", "指定装备槽里的物品已变化，未卸下装备。");
                 var incoming = equip ? One(bag[source]) : new Item();
                 if (equip && !CompanionItemRules.Accepts(actor.Body, area, chosen, incoming, (account, index) => equipped[index]) || !equip && old.IsAir) continue;
                 if (equip && --bag[source].stack == 0) bag[source] = new Item();

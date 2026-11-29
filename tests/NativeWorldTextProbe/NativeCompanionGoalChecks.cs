@@ -16,7 +16,7 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionGoalChecks
     {
-        internal static void Run(object host, CompanionProfile profile, Player body, Action tick)
+        internal static void Run(object host, CompanionProfile profile, Player body, Action tick, bool revivalOnly = false)
         {
             var fixture = NativeCompanionChatChecks.Attach(host);
             fixture.Remote.CompatibilityAdapter = false;
@@ -37,6 +37,11 @@ namespace NativeWorldTextProbe
                     Require((bool)Call(host, "SendChat", args), "public goal chat admitted: " + args[3]);
                 }
                 Poll(() => (bool)Get(View(), "CanSend"));
+                if (revivalOnly)
+                {
+                    CheckBodyContinuation(host, profile, body, fixture.Remote, tick, Poll, Idle, Card, Send);
+                    return;
+                }
 
                 LlmToolResult[] replies = null;
                 var actions = new[] { Tool("move-details", "find_game", ("kind", "details"), ("operation", "move_to")),
@@ -130,6 +135,25 @@ namespace NativeWorldTextProbe
                 TestPlan("怎么装备这件盔甲？", OneRequirement(equip));
                 Require(replies?.Single().IsError == true && Card()?.TaskId == lastAdmission,
                     "an equipment question does not authorize an equipment requirement");
+                var ironHelm = Args(("operation", "equip_item"), ("arguments", Args(("item_type", (int)ItemID.IronHelmet), ("slot", 0))));
+                var removeIron = Args(("operation", "unequip_item"), ("arguments", Args(("item_type", (int)ItemID.IronHelmet), ("slot", 0))));
+                string ironName = Lang.GetItemNameValue(ItemID.IronHelmet);
+                foreach (var wrongEquipment in new[] { equip, removeIron })
+                {
+                    TestPlan("装上" + ironName + "。", OneRequirement(wrongEquipment));
+                    Require(replies?.Single().IsError == true && Card()?.TaskId == lastAdmission,
+                        "equipping a specific native helmet cannot authorize a substituted helmet or removal");
+                }
+                TestPlan("装上" + ironName + "。", OneRequirement(ironHelm));
+                Require(replies?.Single().IsError == false, "the correct equip action and native armor type remain available");
+                TestPlan("卸下" + ironName + "。", OneRequirement(removeIron));
+                Require(replies?.Single().IsError == false, "the named native unequip action retains the exact typed equipment witness");
+                object Loadout(int index) => Args(("operation", "switch_loadout"), ("arguments", Args(("loadout", index))));
+                TestPlan("切换到第二组配装。", OneRequirement(Loadout(0)));
+                Require(replies?.Single().IsError == true, "switching to a different declared loadout is refused");
+                TestPlan("切换到第二组配装。", OneRequirement(Loadout(1)));
+                Require(replies?.Single().IsError == false && Card()?.TaskId == lastAdmission,
+                    "the exact second native loadout remains available through the public goal path");
                 foreach (var wrongCraft in new[] { incorrectCraft, craftThree })
                 {
                     TestPlan("制作一支火把。", OneRequirement(wrongCraft));
@@ -245,12 +269,68 @@ namespace NativeWorldTextProbe
                     "the final explanation survives while the authoritative task card refreshes across delayed model output");
                 CheckStageReference(host, body, fixture.Remote, tick, Poll, Idle, Card, Send);
                 CheckMaterialWake(body, fixture.Remote, tick, Poll, Idle, Card, Send);
-                CheckBodyContinuation(host, profile, body, fixture.Remote, tick, Poll, Idle, Card, Send);
             }
             finally
             {
                 Call(host, "SetBehavior", profile.Id, behavior);
                 fixture.Restore();
+            }
+        }
+
+        internal static void CheckMaterialDiscovery(object host, Player body, NativeCompanionChatChecks.Transport transport, Action tick,
+            Action<Func<bool>> poll, Func<bool> idle, Action<string> send)
+        {
+            LlmToolResult[] replies = null;
+            transport.Reply = request => Task.FromResult(Reply(request,
+                new[] { Tool("material-details", "find_game", ("kind", "details"), ("operation", "query_world_materials")) },
+                results => replies = results));
+            send("可以怎么查看世界物质报告？");
+            poll(idle);
+            string details = replies.Single().Output;
+            var read = Example("find_game");
+            var write = Example("start_local_task");
+            Require(!((IReadOnlyDictionary<string, object>)read.Arguments["arguments"]).ContainsKey("report") &&
+                Equals(((IReadOnlyDictionary<string, object>)write.Arguments["arguments"])["report"], true),
+                "world material discovery emits a read invocation and an actual report:true write invocation");
+            // The isolated world document can open before its material index has finished loading.
+            NativeQuickItemChecks.Until(() =>
+            {
+                tick();
+                var current = (CompanionTaskOutcome)Call(host, "QueryWorldMaterials", "tile", (int)TileID.Stone,
+                    body.Bottom.ToTileCoordinates(), 12, false);
+                return current.State == "succeeded";
+            });
+            int originalReports = SavedReports();
+            transport.Reply = request => Task.FromResult(Reply(request, new[] { read }, results => replies = results));
+            send("查一下附近的石块分布。");
+            poll(() => { tick(); return idle(); });
+            Require(replies?.Length == 1 && !replies[0].IsError && replies[0].Output.Contains("已核实覆盖") &&
+                SavedReports() == originalReports,
+                "the copied read invocation returns current material coverage and leaves the saved report count unchanged: " + replies?.FirstOrDefault()?.Output);
+            transport.Reply = request => Task.FromResult(Reply(request, new[] { write }, results => replies = results));
+            send("保存附近的世界物质报告。");
+            poll(() => { tick(); return idle(); });
+            Require(replies?.Length == 1 && !replies[0].IsError && replies[0].Output.StartsWith("succeeded", StringComparison.Ordinal) &&
+                replies[0].Output.Contains("世界物质报告") && replies[0].Output.Contains("memory:") &&
+                SavedReports() == originalReports + 1,
+                "the copied write invocation returns a durable reference and adds one actual world report: " + replies?.FirstOrDefault()?.Output);
+            Console.WriteLine("PASS copied material discovery calls use real read and durable report consumers.");
+
+            int SavedReports() => ((CompanionTaskOutcome)Call(host, "FindWorldMemory", null, "report", body.Bottom.ToTileCoordinates(), 8)).Completed;
+
+            LlmToolCall Example(string route)
+            {
+                string prefix = route + " ";
+                int start = details.IndexOf(prefix, StringComparison.Ordinal) + prefix.Length;
+                int end = details.IndexOf('（', start);
+                var parse = typeof(LlmHttpTransport).Assembly.GetType("JueMingR.Infrastructure.Llm.LlmJson", true).GetMethod("Parse");
+                var fields = (Dictionary<string, object>)parse.Invoke(null, new object[] { details.Substring(start, end - start) });
+                var arguments = (Dictionary<string, object>)fields["arguments"];
+                arguments.Add("layer", "tile");
+                arguments.Add("type", (int)TileID.Stone);
+                arguments.Add("radius", 12);
+                arguments.Add("reference", "here");
+                return new LlmToolCall("copy-" + route, route, "{}", fields);
             }
         }
 
@@ -441,18 +521,26 @@ namespace NativeWorldTextProbe
                 for (int i = 0; i < 4; i++) tick();
                 Require(Pause(false) && System.Threading.Volatile.Read(ref newBodyRequests) == 0 && Torches() == 3,
                     "revival alone retains the pause and pays no additional recipe costs");
-                body.inventory[2] = new Item(ItemID.DirtBlock);
+                int empty = Array.FindIndex(body.inventory, 0, 50, item => item.IsAir);
+                Require(empty >= 0, "the revived body has an empty main-inventory slot for the new condition evidence");
+                body.inventory[empty] = new Item(ItemID.DirtBlock);
                 NativeQuickItemChecks.Until(() =>
                 {
                     tick();
                     return idle() && card()?.GoalId == admitted.GoalId && card().TaskId != admitted.TaskId && card().State == "succeeded";
                 });
                 var old = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, (Guid?)admitted.TaskId);
+                var actual = card();
+                string attempts = String.Join(" | ", old.Attempts.Concat(actual.Attempts).Select(row =>
+                    row.Operation + "/" + row.State + "/" + row.Completed + "/" + row.AttemptId));
+                Require(Torches() == 3 && old.Attempts.Single(row => row.Operation == "craft_item").AttemptId == craftReceipt.AttemptId &&
+                    actual.Attempts.Single().Operation == "stand_by",
+                    "the rebuilt body executes only standby, preserves the old craft receipt and never crafts again: torches " +
+                    Torches() + " prior craft " + craftReceipt.AttemptId + " / " + attempts);
                 Require(resumed?.Length == 2 && resumed[0].IsError && !resumed[1].IsError && resumed[0].Output.Contains("保留") &&
-                    System.Threading.Volatile.Read(ref newBodyRequests) == 1 && Torches() == 3 &&
-                    old.Attempts.Single(row => row.Operation == "craft_item").AttemptId == craftReceipt.AttemptId &&
-                    card().Attempts.Single().Operation == "stand_by",
-                    "the rebuilt body resumes only the original pending condition and never repeats a settled crafting effect");
+                    System.Threading.Volatile.Read(ref newBodyRequests) == 1,
+                    "one body planning event rejects full replay and accepts only the original remaining condition: " + newBodyRequests + " / " +
+                    String.Join(" | ", resumed?.Select(result => result.IsError + " " + result.Output) ?? Array.Empty<string>()));
                 Console.WriteLine("PASS native companion goal revival preserves pause, attempt identity, and exact real craft.");
 
                 int Torches() => body.inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack);

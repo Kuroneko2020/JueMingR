@@ -172,6 +172,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (revised && (previous == null || previous.Cancelled || previous.Action == "observe" || !RevisionTaskCurrent(actor, revisionTask)))
             { RejectChatTool(command, "原委托已停止或结束，需要一条新的明确委托。"); return; }
+            if (revised && !run.Authority.GroundsSiteRevision(finish == "stay" ? endCue : null))
+            { RejectChatTool(command, "本条消息没有明确要求修改当前地点委托。原有任务继续。"); return; }
             if (revised && (subject != null && subject != previous.Subject || biome != null && NormalizeSiteBiome(biome) != previous.Biome ||
                 liquid != null && liquid != previous.Liquid || action != null && action != previous.Action ||
                 previous.TaskId != Guid.Empty && previous.Quantity > 0 || args.ContainsKey("quantity") && quantity != previous.Quantity ||
@@ -533,7 +535,9 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "本次行动或条件与刚才的地点不匹配。请保留该地点，或明确交代新的目标和条件。"); return; }
             if (!shortChoice && (!run.Authority.GroundGoalSource(evidence, cue) ||
                 (cue != null || finishCue != null) && !run.Authority.GroundPreviousSite(evidence, cue, action,
-                    finish == "stay" ? finishCue ?? "" : null, out _, ordinal)))
+                    finish == "stay" ? finishCue ?? "" : null, out _, ordinal) &&
+                !(action == "survey" && ordinal == null &&
+                  run.Authority.GroundsSurvey(evidence, cue, finish == "stay" ? finish : null, finishCue, out _))))
             {
                 RejectChatTool(command, "这条消息需要明确说明对刚才那个地点要做什么。队友还没出发。"); return;
             }

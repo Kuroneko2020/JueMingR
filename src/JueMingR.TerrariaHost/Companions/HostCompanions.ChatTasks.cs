@@ -236,7 +236,11 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, invalid); return; }
             if (run.ResumeGoal == null && run.Authority.MayCommissionFishing &&
                 !steps.Any(step => step.Operation == "fish_at" || step.Operation == "investigate_site" && StepText(step.Arguments, "finish") == "fish"))
-            { RejectChatTool(command, "计划没有保留本次委托的钓鱼要求。"); return; }
+            {
+                RejectChatTool(command, run.Authority.LocalSearchRadius.HasValue ? ChatAuthority.ScopedSearchRequired :
+                    "计划没有保留本次委托的钓鱼要求。");
+                return;
+            }
             if (run.Intent == GoalIntent.Chat || run.Intent == GoalIntent.Status || run.Intent == GoalIntent.Locate)
             { RejectChatTool(command, "本轮只查看信息，未受理游戏动作。"); return; }
 

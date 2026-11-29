@@ -224,6 +224,8 @@ namespace NativeWorldTextProbe
                 NativeCompanionWorldMemoryRuntimeChecks.Run(host,human,first,a,() => Step(context,input,first,second));
                 NativeCompanionCommandSemanticsChecks.Run(host,human,first,a,() => Step(context,input,first,second));
                 NativeCompanionFieldSiteChecks.Run(context, host, human, first, second, () => Step(context, input, first, second));
+                // Real death changes native body controls. Keep that scenario after the other original first-body checks.
+                NativeCompanionGoalChecks.Run(host, a, first, () => Step(context, input, first, second), revivalOnly: true);
             }
             finally
             {

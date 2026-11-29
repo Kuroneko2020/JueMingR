@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
@@ -99,6 +100,116 @@ namespace NativeWorldTextProbe
                 Main.PylonSystem = savedSystem;
             }
             ReversePylonFollow(host, profiles, human);
+            PylonFollowBeyondQueryCapacity(host, profiles, human);
+        }
+
+        private static void PylonFollowBeyondQueryCapacity(object host, object profiles, Player human)
+        {
+            const int columns = 3180, source = 63, exit = 78, goal = 3100, upper = 73, lower = 87;
+            var previousSystem = Main.PylonSystem;
+            double previousSurface = Main.worldSurface;
+            var guide = Main.npc[0];
+            var merchant = Main.npc[1];
+            var tiles = Main.tile;
+            var map = Main.Map;
+            int width = Main.maxTilesX;
+            float right = Main.rightWorld;
+            try
+            {
+                Main.maxTilesX = columns;
+                Main.rightWorld = columns * 16;
+                Main.Map = new Terraria.Map.WorldMap(columns, Main.maxTilesY);
+                Main.PylonSystem = new TeleportPylonsSystem();
+                Main.worldSurface = upper - 16;
+                using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human,
+                    "晶塔长途同伴", source * 16 + 8, upper, () =>
+                    {
+                        Floor(43, 74, upper);
+                        Floor(43, goal + 12, lower);
+                        // Reachable ledges broaden the original search past
+                        // one capacity window. The direct lower lane remains
+                        // available for the body to complete on foot.
+                        for (int tier = 1; tier <= 3; tier++)
+                            for (int x = exit + 2; x <= goal - 12; x++)
+                                TileAt(x, lower - tier * 4, TileID.Platforms).frameX = 0;
+                        for (int y = 42; y < upper; y++)
+                        {
+                            TileAt(43, y, TileID.Stone);
+                            TileAt(74, y, TileID.Stone);
+                        }
+                    }, tileColumns: columns))
+                {
+                    human.Bottom = new Vector2(goal * 16 + 8, lower * 16);
+                    Vector2 terminal = human.Bottom;
+                    for (int tick = 0; tick < 70; tick++) run.StepOwner(Vector2.Zero);
+                    Require(run.Body.Bottom.Y <= upper * 16 + 1f, "the upper chamber has no physical exit without the original facility");
+                    PlacePylon(source, upper - 4, TeleportPylonType.Victory);
+                    PlacePylon(exit, lower - 4, TeleportPylonType.Underground);
+                    Main.npc[0] = PylonResident(NPCID.Guide, 0, exit + 4, lower);
+                    Main.npc[1] = PylonResident(NPCID.Merchant, 1, exit + 5, lower);
+                    var mobility = Get(run.Actor, "Mobility");
+                    var navigator = Get(Get(run.Actor, "Behavior"), "Navigator");
+                    var route = Get(navigator, "persistentRoute");
+                    bool knownPostExitFrontier = false;
+                    int received = -1, reached = -1, receipts = 0;
+                    int peakExpanded = 0, peakLabels = 0;
+                    Vector2 actualExit = default;
+                    for (int tick = 0; tick < 25000; tick++)
+                    {
+                        Vector2 before = run.Body.Bottom;
+                        run.StepOwner(Vector2.Zero);
+                        if (received < 0 && GetOptional(route, "query") is object activeQuery)
+                        {
+                            peakExpanded = Math.Max(peakExpanded, (int)Get(activeQuery, "expanded"));
+                            peakLabels = Math.Max(peakLabels, (int)Get(activeQuery, "sequence"));
+                        }
+                        if (received < 0 && !knownPostExitFrontier && GetOptional(route, "corridorFrontier") != null)
+                        {
+                            bool transfer = false;
+                            foreach (var edge in (IList)Get(route, "corridor"))
+                            {
+                                if (Get(edge, "Kind").ToString() == "Facility") transfer = true;
+                                else if (transfer && ((Vector2)Get(edge, "To")).X > (exit + 4) * 16f)
+                                {
+                                    knownPostExitFrontier = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (Vector2.DistanceSquared(before, run.Body.Bottom) > 120f * 120f &&
+                            Get(mobility, "Action").ToString() == "Pylon" && Get(mobility, "Result").ToString() == "Completed")
+                        {
+                            received = tick;
+                            actualExit = run.Body.Bottom;
+                            receipts++;
+                        }
+                        if (Math.Abs(run.Body.Bottom.X - terminal.X) <= 34f &&
+                            Math.Abs(run.Body.Bottom.Y - terminal.Y) <= 2f)
+                        {
+                            reached = tick;
+                            break;
+                        }
+                    }
+                    Require(knownPostExitFrontier && receipts == 1 && received >= 0 && reached > received &&
+                        Math.Abs(actualExit.X - (exit * 16 + 18f)) <= 3f && human.Bottom == terminal &&
+                        run.Body.Bottom.X - actualExit.X > 3000 * 16f,
+                        $"the original pylon takes a proven exit-side checkpoint when the query reaches capacity and the same body walks the remaining ground: " +
+                        $"frontier={knownPostExitFrontier} received={received} receipts={receipts} reached={reached} feet={run.Body.Bottom} " +
+                        $"observed peak query expansions/labels={peakExpanded}/{peakLabels}");
+                    Console.WriteLine($"FOLLOW pylon capacity frontier={knownPostExitFrontier} receipt={received} final={reached} " +
+                        $"feet={run.Body.Bottom} observed peak query expansions/labels={peakExpanded}/{peakLabels}.");
+                }
+            }
+            finally
+            {
+                Main.npc[0] = guide; Main.npc[1] = merchant;
+                Main.worldSurface = previousSurface;
+                Main.PylonSystem = previousSystem;
+                Main.tile = tiles;
+                Main.Map = map;
+                Main.maxTilesX = width;
+                Main.rightWorld = right;
+            }
         }
 
         private static void ReversePylonFollow(object host, object profiles, Player human)

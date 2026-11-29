@@ -769,12 +769,13 @@ namespace NativeWorldTextProbe
             internal readonly Player Body;
             internal readonly object Actor;
 
-            internal Scenario(object host, object profiles, Player human, string name, float x, int floor, Action terrain, int accessory = 0)
+            internal Scenario(object host, object profiles, Player human, string name, float x, int floor, Action terrain,
+                int accessory = 0, int tileColumns = Width)
             {
                 this.host = host; this.profiles = profiles; this.human = human;
-                Main.tile = new Tile[Width, Height];
+                Main.tile = new Tile[tileColumns, Height];
                 for (int row = 0; row < Height; row++)
-                    for (int column = 0; column < Width; column++) Main.tile[column, row] = new Tile();
+                    for (int column = 0; column < tileColumns; column++) Main.tile[column, row] = new Tile();
                 terrain();
                 Main.spawnTileX = (int)(x / 16); Main.spawnTileY = floor - 2;
                 human.Bottom = new Vector2(x, floor * 16);

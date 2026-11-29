@@ -105,7 +105,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal NavigationTransition Edge;
             internal float Cost, Estimate;
             internal int Sequence;
-            internal bool CrossedFacility;
+            internal NavigationNode? FacilityExit;
+            internal float ContinuationScore;
+            internal bool HasFacilityContinuation;
             internal int RemainingEnergy => Node.Energy;
         }
 
@@ -123,6 +125,11 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private readonly SortedSet<Label> open = new SortedSet<Label>(OpenOrder.Instance);
+        private readonly SortedSet<Label> facilityFrontiers = new SortedSet<Label>(Comparer<Label>.Create((a, b) =>
+        {
+            int score = a.ContinuationScore.CompareTo(b.ContinuationScore);
+            return score != 0 ? score : a.Sequence.CompareTo(b.Sequence);
+        }));
         private readonly Dictionary<NavigationNode, List<Label>> labels = new Dictionary<NavigationNode, List<Label>>();
         private readonly NavigationFacilityIndex facilities;
         private readonly List<NavigationTransition> nearbyFacilities = new List<NavigationTransition>();
@@ -185,6 +192,7 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     current = open.Min;
                     open.Remove(current);
+                    if (current.HasFacilityContinuation) facilityFrontiers.Remove(current);
                     facilities?.ReadNearby(CoarseFeet(current.Node), nearbyFacilities);
                     option = -1;
                     branch = NavigationTraversal.FirstBranch;
@@ -322,14 +330,16 @@ namespace JueMingR.TerrariaHost.Companions
                 peers = new List<Label>(1);
                 labels.Add(portal, peers);
             }
-            bool crossedFacility = parent != null && (parent.CrossedFacility || edge.Kind == NavigationAction.Facility);
+            NavigationNode? facilityExit = edge.Kind == NavigationAction.Facility ? node : parent?.FacilityExit;
+            bool crossedFacility = facilityExit.HasValue;
             for (int i = peers.Count - 1; i >= 0; i--)
             {
                 var peer = peers[i];
-                if (peer.Cost <= cost && peer.RemainingEnergy >= node.Energy && (!peer.CrossedFacility || crossedFacility)) return peer;
-                if (cost <= peer.Cost && node.Energy >= peer.RemainingEnergy && (!crossedFacility || peer.CrossedFacility))
+                if (peer.Cost <= cost && peer.RemainingEnergy >= node.Energy && (!peer.FacilityExit.HasValue || crossedFacility)) return peer;
+                if (cost <= peer.Cost && node.Energy >= peer.RemainingEnergy && (!crossedFacility || peer.FacilityExit.HasValue))
                 {
                     open.Remove(peer);
+                    if (peer.HasFacilityContinuation) facilityFrontiers.Remove(peer);
                     peers.RemoveAt(i);
                 }
             }
@@ -338,7 +348,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Node = node, Parent = parent, Edge = edge, Cost = cost,
                 Estimate = Estimate(node, distance),
-                CrossedFacility = crossedFacility,
+                FacilityExit = facilityExit,
                 Sequence = sequence++
             };
             peers.Add(label);
@@ -346,9 +356,17 @@ namespace JueMingR.TerrariaHost.Companions
             // A grounded exit is independently useful when this body can
             // survive reaching it. Native refinement owns that life proof.
             bool decisionBoundary = !edge.Irreversible || node.Grounded;
-            // A useful frontier may approach a transport inlet. Crossing it
-            // is only publishable with a known continuation to the goal.
-            bool newRegion = parent != null && !crossedFacility && decisionBoundary && alreadyVisited?.Invoke(node) != true;
+            bool unvisitedBoundary = parent != null && decisionBoundary && alreadyVisited?.Invoke(node) != true;
+            if (unvisitedBoundary && facilityExit is NavigationNode landing && Distance(node, landing) >= 5f)
+            {
+                // The original exit plus a distinct connected boundary is
+                // needed for a capacity checkpoint. A bare transfer never
+                // qualifies, nor does a suffix the local search has exhausted.
+                label.HasFacilityContinuation = true;
+                label.ContinuationScore = FrontierScore(label);
+                facilityFrontiers.Add(label);
+            }
+            bool newRegion = unvisitedBoundary && !crossedFacility;
             if (newRegion && distance < closestDistance)
             {
                 closest = label;
@@ -424,9 +442,18 @@ namespace JueMingR.TerrariaHost.Companions
             // decision boundary short of the requested pose (for example a
             // native hook can reach its anchor but not the owner's ledge).
             // Continue from that actual contact before declaring exhaustion.
-            if (closest?.Parent != null || capacity && frontier != null)
+            Label ordinary = closest?.Parent != null ? closest : capacity ? frontier : null;
+            Label transfer = capacity && facilityFrontiers.Count != 0 ? facilityFrontiers.Min : null;
+            if (transfer != null && (ordinary == null || !open.Contains(ordinary) ||
+                transfer.ContinuationScore < FrontierScore(ordinary)))
             {
-                result = closest?.Parent != null ? closest : frontier;
+                result = transfer;
+                Status = NavigationQueryStatus.NeedsMoreRegion;
+                return;
+            }
+            if (ordinary != null)
+            {
+                result = ordinary;
                 Status = NavigationQueryStatus.NeedsMoreRegion;
                 return;
             }

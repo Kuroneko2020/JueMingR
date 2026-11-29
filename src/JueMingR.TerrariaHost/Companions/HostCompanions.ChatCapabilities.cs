@@ -15,14 +15,15 @@ namespace JueMingR.TerrariaHost.Companions
             internal LlmToolDefinition Tool;
             internal ChatCapabilityKind Kind;
             internal bool Native;
+            internal string WriteFlag;
             internal ChatCapabilityKind Effect(IReadOnlyDictionary<string, object> args) => Kind != ChatCapabilityKind.Conditional ? Kind :
-                args.TryGetValue("report", out var report) && Equals(report, true) ? ChatCapabilityKind.Action : ChatCapabilityKind.Observation;
+                args.TryGetValue(WriteFlag, out var enabled) && Equals(enabled, true) ? ChatCapabilityKind.Action : ChatCapabilityKind.Observation;
 
             internal string Details()
             {
                 string call = Kind == ChatCapabilityKind.Observation ? ReadInvocation() : WriteInvocation();
                 if (Kind == ChatCapabilityKind.Conditional)
-                    call = ReadInvocation() + "（report=false 或省略）\n" + WriteInvocation() + "（report=true，会写入世界记忆）";
+                    call = ReadInvocation() + "（" + WriteFlag + "=false 或省略）\n" + WriteInvocation() + "（写入）";
                 return Tool.Name + " · " + LocalTaskLabel(Tool.Name).TrimStart(' ', '·') + " " + Tool.Description +
                     "\n类别：" + Kind + "\n调用结构：" + call +
                     "\n发起调用前按下面的 schema 填齐 arguments 中的 required 字段。没有必填字段时可用空对象。\n" + Tool.SchemaJson +
@@ -32,13 +33,15 @@ namespace JueMingR.TerrariaHost.Companions
 
             private string ReadInvocation() => "find_game {\"kind\":\"" + (Native ? "observe" : "tool") +
                 "\",\"operation\":\"" + Tool.Name + "\",\"arguments\":{}}";
-            private string WriteInvocation() => "start_local_task {\"operation\":\"" + Tool.Name + "\",\"arguments\":{}}";
+            private string WriteInvocation() => "start_local_task {\"operation\":\"" + Tool.Name + "\",\"arguments\":{" +
+                (WriteFlag == null ? "" : "\"" + WriteFlag + "\":true") + "}}";
         }
 
         private Dictionary<string, ChatCapability> chatCapabilities;
 
-        private static ChatCapability Capability(ChatCapabilityKind kind, string name, string description, string fields = "", string required = "") =>
-            new ChatCapability { Kind = kind, Tool = ChatTool(name, description, fields, required) };
+        private static ChatCapability Capability(ChatCapabilityKind kind, string name, string description, string fields = "",
+            string required = "", string writeFlag = null) =>
+            new ChatCapability { Kind = kind, Tool = ChatTool(name, description, fields, required), WriteFlag = writeFlag };
 
         private IReadOnlyDictionary<string, ChatCapability> ChatCapabilities()
         {

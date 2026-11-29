@@ -135,6 +135,14 @@ namespace NativeWorldTextProbe
                 Call(ownerMemory,"OnSessionStarted");
                 NativeQuickItemChecks.Until(()=>{ PumpMemory(); return (bool)Get(ownerMemory,"Ready") &&
                     GetOptional(Get(ownerMemory,"live"),"Saved")!=null; });
+                NativeCompanionGoalChecks.CheckMaterialDiscovery(host, body, fixture.Remote, PumpMemory,
+                    predicate => NativeQuickItemChecks.Until(() => { Call(host,"PumpChat"); return predicate(); }),
+                    () => !(bool)Get(View(),"IsRunning"),
+                    text =>
+                    {
+                        var send = new object[] { profile.OwnerId, profile.Id, text, null };
+                        Require((bool)Call(host,"SendChat",send), "public material discovery message admitted: " + send[3]);
+                    });
                 var anchor=Call(host,"CaptureTaskSendAnchor",human);
                 Position(body,actor,55);
                 var olderObservation=(CompanionTaskOutcome)Call(host,"TryGetTaskObservation",identity,"observe_tiles",new Dictionary<string,object>

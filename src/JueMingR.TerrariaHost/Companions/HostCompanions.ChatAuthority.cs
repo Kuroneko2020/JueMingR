@@ -20,6 +20,7 @@ namespace JueMingR.TerrariaHost.Companions
         private sealed class ChatAuthority
         {
             internal const string Denied = "本条消息没有明确委托这项游戏操作。此次请求未提交。";
+            internal const string ScopedSearchRequired = "本条委托限定了搜索距离，需要先按该范围核实地点。";
             private readonly string[] clauses;
             private readonly string raw;
             private readonly string gameRequestText;
@@ -578,6 +579,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal static bool NamesWaiting(string evidence) => !String.IsNullOrWhiteSpace(evidence) &&
                 WaitEffect.IsMatch(Prefix.Replace(evidence.Trim(), ""));
 
+            internal bool GroundsSiteRevision(string finishCue) => clauses.Any(RevisionEffect.IsMatch) ||
+                NamesWaiting(finishCue) && clauses.Any(clause => WaitEffect.IsMatch(clause) &&
+                    clause.IndexOf(finishCue, StringComparison.OrdinalIgnoreCase) >= 0);
+
             private static bool ContainsSeparateSpans(string evidence, string part, string subject)
             {
                 if (String.IsNullOrWhiteSpace(part)) return false;
@@ -764,7 +769,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (LocalSearchRadius.HasValue && (steps.Any(step => step.Operation == "move_to" || step.Operation == "fish_at") ||
                     steps.All(step => step.Operation == "stand_by" || step.Operation == "follow_owner")))
                 {
-                    cost.Denial = "本条委托限定了搜索距离，需要先按该范围核实地点。";
+                    cost.Denial = ScopedSearchRequired;
                     return false;
                 }
                 bool mined = false, returned = false;
@@ -856,10 +861,12 @@ namespace JueMingR.TerrariaHost.Companions
                         return !from.StartsWith("$", StringComparison.Ordinal) && !to.StartsWith("$", StringComparison.Ordinal) &&
                             (to != "owner_inventory" || Deliver || declared && args.TryGetValue("item_type", out var delivery) &&
                                 delivery is int deliveryType && NamedItem(deliveryType));
-                    case "equip_item": case "unequip_item": case "switch_loadout":
-                        return Starts("装上", "装备", "换上", "卸下", "切换配装", "equip", "unequip", "switch loadout") ||
-                            declared && Contains("装上", "装备", "换上", "卸下", "切换配装", "equip", "unequip", "switch loadout") ||
-                            operation == "equip_item" && Prepare;
+                    case "equip_item": return ScopedEquipment(args, equip: true);
+                    case "unequip_item": return ScopedEquipment(args, equip: false);
+                    case "switch_loadout":
+                        return args.TryGetValue("loadout", out var loadout) && loadout is int group &&
+                            clauses.Any(clause => (StartsWith(clause, "切换配装") || StartsWith(clause, "切换到") ||
+                                StartsWith(clause, "switch loadout")) && EquipmentGroup(clause) == group);
                     case "craft_item":
                         return (declared || Starts(CraftVerbs) ? ScopedCraft(args, repeats, cost) :
                             (Use || Transfer) && Contains("制作", "合成", "craft") || Prepare && PreparationSupply(args)) &&
@@ -936,6 +943,47 @@ namespace JueMingR.TerrariaHost.Companions
             private bool NamedItem(int type) => type > 0 && type < ItemID.Count &&
                 Contains(Lang.GetItemNameValue(type), ItemID.Search.GetName(type), type == ItemID.CopperOre ? "铜矿" : null);
 
+            private static readonly string[] EquipWords = { "装上", "装备", "换上", "equip" };
+            private static readonly string[] UnequipWords = { "卸下", "unequip" };
+            private static readonly Regex LoadoutNumber = new Regex(@"第?\s*(?<group>[123一二三])\s*(?:组|套)|配装\s*(?:第\s*)?(?<group>[123一二三])|\bloadout\s+(?<group>[123])\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            private static readonly Regex EquipmentSlot = new Regex(@"^(?:装备|护甲|armor\s+)?(?:槽位?|slot)\s*(?<slot>[0-9]{1,2})$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            private static int EquipmentGroup(string directive)
+            {
+                var match = LoadoutNumber.Match(directive);
+                return match.Success ? CoinNumber(match.Groups["group"].Value) - 1 : -1;
+            }
+
+            private bool ScopedEquipment(IReadOnlyDictionary<string, object> args, bool equip)
+            {
+                var verbs = equip ? EquipWords : UnequipWords;
+                bool explicitEquipment = false;
+                foreach (string clause in clauses)
+                {
+                    string verb = verbs.FirstOrDefault(word => StartsWith(clause, word));
+                    if (verb == null) continue;
+                    explicitEquipment = true;
+                    string item = ObjectName(clause.Substring(verb.Length).TrimEnd(LocalClauseStops));
+                    int group = EquipmentGroup(item);
+                    if (group >= 0)
+                    {
+                        if (!equip || !args.TryGetValue("loadout", out var loadout) || !Equals(loadout, group)) continue;
+                        item = ObjectName(item.Substring(0, LoadoutNumber.Match(item).Index).TrimEnd('到', '在'));
+                    }
+                    var slot = EquipmentSlot.Match(item);
+                    if (!equip && (!args.TryGetValue("area", out var area) || Equals(area, "armor")) &&
+                        args.TryGetValue("slot", out var chosen) && chosen is int index &&
+                        (slot.Success && Int32.TryParse(slot.Groups["slot"].Value, out int namedSlot) && namedSlot == index ||
+                         index == 0 && (item == "头盔" || String.Equals(item, "helmet", StringComparison.OrdinalIgnoreCase))))
+                        return true;
+                    if (args.TryGetValue("item_type", out var value) && value is int type && NameMatches(type, item)) return true;
+                }
+                // General combat preparation may choose appropriate equipment, but it grants no removal or loadout switch.
+                return equip && !explicitEquipment && Prepare;
+            }
+
             private static readonly string[] CraftVerbs = { "制作", "合成", "制造", "做", "craft", "make" };
 
             private IEnumerable<(string Item, string CountedItem, int Amount)> CraftStatements()
@@ -949,12 +997,12 @@ namespace JueMingR.TerrariaHost.Companions
                     if (then > 0) item = item.Substring(0, then).TrimEnd();
                     var count = NamedUse.Match(item);
                     yield return count.Success && count.Index == 0
-                        ? (CraftObjectName(item), CraftObjectName(count.Groups["name"].Value), CoinNumber(count.Groups["count"].Value))
-                        : (CraftObjectName(item), null, 0);
+                        ? (ObjectName(item), ObjectName(count.Groups["name"].Value), CoinNumber(count.Groups["count"].Value))
+                        : (ObjectName(item), null, 0);
                 }
             }
 
-            private static string CraftObjectName(string text) =>
+            private static string ObjectName(string text) =>
                 text.Trim().Trim('"', '\'', '“', '”', '‘', '’', '「', '」', '『', '』', '`');
 
             private bool ScopedCraft(IReadOnlyDictionary<string, object> args, int repeats, Cost cost)
