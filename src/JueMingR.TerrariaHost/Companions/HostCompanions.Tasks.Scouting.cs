@@ -31,6 +31,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal string LastFailure, Finish;
             internal long MemoryEpoch;
             internal bool SurveyDeparted, SurveyRefreshed;
+            internal bool FixedOption;
             internal TaskJob SurveyJob;
             internal HashSet<string> SurveyChanges;
             internal uint? SurveySaveStarted;
@@ -59,8 +60,8 @@ namespace JueMingR.TerrariaHost.Companions
                     return TaskOutcome("failed", "此地点未以实际钓鱼用途查询。");
                 if (finish == "fish" && !SiteFishingReady(actor, spec.Liquid, out string equipment)) return TaskOutcome("failed", equipment);
                 work = new SiteWork { Spec = spec, Finish = finish, MemoryEpoch = SharedWorldMemory?.Epoch ?? 0,
-                    SurveyJob = finish == "survey" ? execution.Job : null };
-                if (witness == null || execution.Operation == "investigate_site")
+                    SurveyJob = finish == "survey" ? execution.Job : null, FixedOption = witness?.FixedOption == true };
+                if (!work.FixedOption && (witness == null || execution.Operation == "investigate_site"))
                 {
                     var candidates = ReadSiteCandidates(actor, spec);
                     // A suggested witness is useful evidence. It cannot make
@@ -96,7 +97,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskOutcome("failed", work.LastFailure ?? "调查已达到这次可执行的范围，还未找到可确认地点。");
             if (work.Chosen == null)
             {
-                if (finish == "survey" && work.Choices.Count == 0 && !work.SurveyRefreshed)
+                if (finish == "survey" && work.Choices.Count == 0 && !work.SurveyRefreshed && !work.FixedOption)
                 {
                     work.SurveyRefreshed = true;
                     foreach (var candidate in RankSiteCandidates(ReadSiteCandidates(actor, work.Spec), work.Spec)
@@ -118,6 +119,9 @@ namespace JueMingR.TerrariaHost.Companions
             bool needsResource = work.Spec.NeedsResource;
             if (needsResource && !chosen.Clue && !ActualSiteResource(chosen.Point, work.Spec, fishing))
             {
+                // A confirmed choice is a particular observed resource, not
+                // a search hint that can be replaced as conditions change.
+                if (work.FixedOption) return TaskOutcome("failed", "选定地点的资源已变化或无法核实，队友已停止。");
                 if (WorldTileKnowledge.CellKnown(chosen.Point.X, chosen.Point.Y))
                     return RejectSiteCandidate(actor, work, work.Spec.Ore >= 0 ? "先前看到的矿物已变化，正在核对其他候选。" :
                         "先前看到的液体已变化，正在核对其他候选。");
@@ -300,6 +304,11 @@ namespace JueMingR.TerrariaHost.Companions
             if (work.Finish == "survey" && work.Spec.Liquid == 3 && work.Chosen?.Memory != null &&
                 SharedWorldMemory?.TryGetPlace(work.Chosen.Memory, out var recorded) == true && !recorded.Invalid)
                 SharedWorldMemory.RecheckShimmer(recorded, actor.Body.Center, out _, out _);
+            if (work.FixedOption)
+            {
+                int retry = reason.IndexOf("，正在", StringComparison.Ordinal);
+                return TaskOutcome("failed", retry < 0 ? reason : reason.Substring(0, retry) + "。");
+            }
             if (work.Fish != null && ReferenceEquals(actor.Fishing, work.Fish.Activity)) EndFishingActivity(actor);
             work.Fish = null;
             work.Pond = null;

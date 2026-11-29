@@ -24,6 +24,11 @@ namespace JueMingR.TerrariaHost.Companions
             internal ChatGoal Goal;
             internal Guid OfferedIn;
             internal long ObservedAt, MemoryEpoch;
+            internal SiteSpec? Scope;
+            internal SiteCandidate[] Options;
+            internal SiteCandidate FirstChoice, SecondChoice;
+            internal string ChoiceAction, ChoiceFinish;
+            internal int ChoiceQuantity;
         }
 
         // A goal is game-thread state within one owner, companion and world.
@@ -33,14 +38,14 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal ChatBoundary Boundary;
             internal FishingAnchor Anchor;
-            internal string Subject, RawEvidence, Action, Finish, Biome, Liquid, RelativeTo, Reference, SearchPurpose, Coast;
+            internal string Subject, RawEvidence, Action, Finish, Biome, Liquid, RelativeTo, Reference, SearchPurpose, Coast, ChosenSite;
             internal int Radius, Quantity;
             internal int Ore = -1;
             internal string PriorPlace;
             internal Point? PriorPoint;
             internal Guid TaskId;
             internal Guid RevisionTaskId;
-            internal bool Cancelled;
+            internal bool Cancelled, FromProposal, Nearest;
             internal CompanionTaskOutcome SiteObservation;
             internal string Progress;
             internal string Purpose => SearchPurpose ?? (Action == "fish" ? "fish" : Action == "observe" || Action == "survey" ? "observe" : "stand");
@@ -49,14 +54,15 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static readonly LlmToolDefinition[] GoalChatTools =
         {
-            ChatTool("interpret_goal", "理解本条消息。locate 仅查位置，commission 接普通委托，investigate 接玩家刚委托的上一项现场调查，revise 改当前委托，status 查同一件事，return 按明确指令返回。" +
-                "subject 是原话中的目标，evidence 是完整委托片段，action_evidence 是其中表示行动的独立片段。" +
-                "前往、停留、钓鱼各自引用对应原话。finish=stay 引用实际收尾。玩家写明搜索距离时 radius 用原话的图格数。只查询选 locate；矿物用 material，没指定矿种时用 ore。接续调查传本条原话和行动证据；要求到场后等候时加 finish=stay 和 finish_evidence，明确指定最近时加 selection=nearest。",
+            ChatTool("interpret_goal", "由你理解玩家本句。locate 只查地点；commission 接普通地点委托，action 区分前往(arrive)、在当地等待(stay)、到场调查(survey)、钓鱼(fish)。" +
+                "本句重述了地点时，subject 填本句指向的对象；接续上一处时填 target=previous，并省略已沿用的地点条件。investigate 是接续调查的兼容形式，也可填 target=previous。" +
+                "可以省略 evidence 和 action_evidence，或照引实际整句；游戏读取原话自行核对行动。各地点任务都可填 selection=nearest。刚才问了两处而玩家明确选第一处或第二处时，填写 first 或 second。只回答选项时省略 action、finish 和 quantity，沿用原委托。" +
+                "标明液体/群系/矿物等已知条件，没指定矿种用 material=ore；purpose 仅作匹配行动的查询提示。radius 和 quantity 只填玩家明确说出的数量。显式等候是 action=stay，调查等动作结束后等候用 finish=stay。revise 改在办任务，status 查真实进度，return 按明确指令返回，chat 普通对话。",
                 "\"intent\":{\"type\":\"string\",\"enum\":[\"chat\",\"status\",\"locate\",\"commission\",\"investigate\",\"revise\",\"return\"]},\"subject\":{\"type\":\"string\"}," +
-                "\"action\":{\"type\":\"string\",\"enum\":[\"arrive\",\"stay\",\"fish\",\"observe\"]},\"finish\":{\"type\":\"string\",\"enum\":[\"stay\"]}," +
+                "\"target\":{\"type\":\"string\",\"enum\":[\"previous\"]},\"action\":{\"type\":\"string\",\"enum\":[\"arrive\",\"stay\",\"fish\",\"observe\",\"survey\"]},\"finish\":{\"type\":\"string\",\"enum\":[\"stay\"]}," +
                 "\"evidence\":{\"type\":\"string\"},\"action_evidence\":{\"type\":\"string\"},\"finish_evidence\":{\"type\":\"string\"}," +
                 "\"biome\":{\"type\":\"string\"},\"liquid\":{\"type\":\"string\",\"enum\":[\"water\",\"shimmer\",\"honey\",\"lava\"]}," +
-                "\"material\":{\"type\":\"string\"},\"selection\":{\"type\":\"string\",\"enum\":[\"nearest\"]}," +
+                "\"material\":{\"type\":\"string\"},\"selection\":{\"type\":\"string\",\"enum\":[\"nearest\",\"first\",\"second\"]}," +
                 "\"relative_to\":{\"type\":\"string\",\"enum\":[\"companion\",\"here\",\"selected\",\"reference\"]},\"reference\":{\"type\":\"string\"}," +
                 "\"reference_evidence\":{\"type\":\"string\"},\"purpose\":{\"type\":\"string\",\"enum\":[\"fish\",\"stand\",\"observe\"]}," +
                 "\"radius\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":8400}," +
@@ -90,8 +96,8 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "请选择要查的位置、委托或当前进度。"); return; }
             if (run.Intent.HasValue || run.SubmittedPlans.Count != 0)
             { RejectChatTool(command, "本条消息已经登记目标。", repeated: true); return; }
-            if (run.OnsiteRequested && intent != (run.Authority.RequestsSurvey ? GoalIntent.Investigate : GoalIntent.Commission))
-            { RejectChatTool(command, "请按本条原话登记现场调查或钓鱼，查询另用游戏资料入口。"); return; }
+            if (run.OnsiteRequested && intent != GoalIntent.Investigate && intent != GoalIntent.Commission)
+            { RejectChatTool(command, "这句包含明确的现场指示。请登记实际委托，补充查询可另用游戏资料入口。"); return; }
             if (intent == GoalIntent.Chat || intent == GoalIntent.Status)
             {
                 if (!ChatFields(args, "intent")) { RejectChatTool(command, "普通聊天与追问无需登记新目标。"); return; }
@@ -104,19 +110,23 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (intent == GoalIntent.Investigate) { InterpretSurvey(command, actor); return; }
             if (intent == GoalIntent.Return) { InterpretSurveyReturn(command, actor); return; }
+            if (args.ContainsKey("target") || intent == GoalIntent.Commission && run.Proposal != null &&
+                ChatString(args, "subject", 96, out string targetName) && run.Authority.IsPreviousSitePhrase(targetName))
+            { InterpretPreviousSite(command, actor, intent); return; }
 
             if (!ChatFields(args, "intent", "subject", "action", "finish", "evidence", "action_evidence", "finish_evidence",
-                    "biome", "liquid", "material", "relative_to", "reference", "reference_evidence", "purpose", "radius", "quantity") ||
+                    "biome", "liquid", "material", "relative_to", "reference", "reference_evidence", "purpose", "radius", "quantity", "selection") ||
                 !ChatString(args, "subject", 96, out string subject) || !ChatString(args, "action", 8, out string action) ||
                 !ChatString(args, "finish", 8, out string finish) || finish != null && finish != "stay" ||
                 !ChatString(args, "evidence", 400, out string evidence) ||
                 !ChatString(args, "action_evidence", 80, out string cue) || !ChatString(args, "finish_evidence", 80, out string endCue) ||
                 !ChatString(args, "biome", 32, out string biome) || !ChatString(args, "liquid", 12, out string liquid) ||
                 !ChatString(args, "material", 64, out string material) ||
+                !ChatString(args, "selection", 8, out string selection) || selection != null && selection != "nearest" ||
                 !ChatString(args, "relative_to", 12, out string relative) || !ChatString(args, "reference", 96, out string reference) ||
                 !ChatString(args, "reference_evidence", 80, out string referenceCue) || !ChatString(args, "purpose", 8, out string purpose) ||
                 !ReadChatInt(args, "radius", 0, 0, 8400, out int radius) || !ReadChatInt(args, "quantity", 0, 0, 100, out int quantity))
-            { RejectChatTool(command, "地点目标缺少可用条件。"); return; }
+            { RejectChatTool(command, "地点参数缺失或不适用于这个意图。常规要填写 subject 和行动，selection 可用 nearest，现场结果由游戏核实。"); return; }
 
             bool revised = intent == GoalIntent.Revise;
             var previous = revised ? CurrentChatGoal(run) : null;
@@ -148,22 +158,29 @@ namespace JueMingR.TerrariaHost.Companions
             if (intent == GoalIntent.Locate && action == "fish" && purpose == null) purpose = "fish";
             action = previous?.Action ?? (intent == GoalIntent.Locate ? "observe" : action);
             quantity = previous?.Quantity ?? quantity;
-            if (run.OnsiteRequested && (action != "fish" || run.Authority.RequestsCoastalQuestFishing))
+            if (run.Authority.MayCommissionFishing && (action != "fish" || run.Authority.RequestsCoastalQuestFishing))
             {
                 RejectChatTool(command, run.Authority.RequestsCoastalQuestFishing ? (run.Authority.QuestFishingQuantity == 1 ?
                     "请用已登记的渔夫任务鱼操作。" : CoastalQuestQuantityLimit) : "本条委托要求到场钓鱼。");
                 return;
             }
+            if (!CompatibleSitePurpose(action, purpose, intent == GoalIntent.Locate))
+            { RejectChatTool(command, "purpose 与行动不一致。钓鱼用 fish，调查用 observe，前往或等待用 stand，也可以省略。"); return; }
             string groundedOcean = null;
             if (String.IsNullOrWhiteSpace(subject) || !revised && !run.Authority.ContainsRaw(subject) ||
                 action != "arrive" && action != "stay" && action != "fish" && action != "observe" && action != "survey" ||
                 finish == "stay" && (action == "fish" && quantity == 0 || action == "observe") ||
                 action != "fish" && quantity != 0 || action == "fish" && !revised && !run.Authority.FishingQuantity(quantity) ||
-                purpose != null && (intent != GoalIntent.Locate || purpose != "fish" && purpose != "stand" && purpose != "observe") ||
                 intent != GoalIntent.Locate && (action == "observe" ||
                     !run.Authority.GroundLocalGoal(evidence, subject, cue, action, finish != null ? endCue ?? "" : null, revised, out groundedOcean) ||
                     run.Authority.WorldSite != null))
             { RejectChatTool(command, ChatAuthority.Denied); return; }
+
+            if (intent == GoalIntent.Commission && action == "arrive" &&
+                run.Authority.GroundLocalGoal(evidence, subject, null, "stay", null, false, out _))
+            { action = "stay"; finish = null; }
+            if (intent == GoalIntent.Commission && action == "survey" && finish == null &&
+                run.Authority.GroundLocalGoal(evidence, subject, cue, "survey", "", false, out _)) finish = "stay";
 
             biome = previous?.Biome ?? NormalizeSiteBiome(biome);
             liquid = previous?.Liquid ?? liquid;
@@ -173,11 +190,22 @@ namespace JueMingR.TerrariaHost.Companions
             if (coast != null) biome = "ocean";
             int ore = previous?.Ore ?? -1;
             bool namedPlace = biome == null && liquid == null && ExactChatDestinations(subject, run.Anchor).Any();
-            if (material != null && (revised || intent != GoalIntent.Locate || liquid != null || purpose == "fish" ||
+            if (material != null && (revised || intent != GoalIntent.Locate && action != "survey" || liquid != null || purpose == "fish" ||
                 !TryChatSearchOre(material, out ore) || !TryChatSearchOre(subject, out int actualOre) || actualOre != ore))
             { RejectChatTool(command, "不能从本条消息确定要找哪种原版矿物。"); return; }
             if (material == null && intent == GoalIntent.Locate && liquid == null && purpose != "fish" && !namedPlace &&
                 TryChatSearchOre(subject, out int inferredOre)) ore = inferredOre;
+            if (!namedPlace && !revised && ore < 0)
+            {
+                if (biome == null)
+                {
+                    // A Shimmer liquid sighting does not require the dry
+                    // landing tile to have the character's Shimmer zone flag.
+                    var labels = SiteBiomes.Where(row => row.Key != "shimmer" && NamesBiome(subject, row)).Take(2).ToArray();
+                    if (labels.Length == 1) biome = labels[0].Key;
+                }
+                if (liquid == null) liquid = NamedChatLiquid(subject) ?? (action == "fish" ? "water" : null);
+            }
             if (biome == "shimmer" && liquid == null && action != "fish" && purpose != "fish")
             {
                 biome = null;
@@ -187,7 +215,7 @@ namespace JueMingR.TerrariaHost.Companions
                 action == "fish" && liquid == "shimmer" || biome == "unknown" ||
                 !namedPlace && !MatchesExplicitSite(subject, biome, liquid, action == "fish" || purpose == "fish"))
             { RejectChatTool(command, "当前目标的液体条件与活动不符。"); return; }
-            relative = relative ?? previous?.RelativeTo ?? "companion";
+            relative = relative ?? previous?.RelativeTo ?? namedOrigin ?? "companion";
             if (relative != "companion" && relative != "here" && relative != "selected" && relative != "reference")
             { RejectChatTool(command, "没有可用的距离参照。"); return; }
             if (namedOrigin != null && namedOrigin != relative)
@@ -199,10 +227,11 @@ namespace JueMingR.TerrariaHost.Companions
             var goal = new ChatGoal
             {
                 Boundary = run.Boundary, Anchor = revised && !args.ContainsKey("relative_to") ? previous.Anchor : run.Anchor,
-                Subject = subject, RawEvidence = evidence, Action = action, Finish = finish ?? previous?.Finish,
+                Subject = subject, RawEvidence = evidence ?? run.Authority.GameRequestText, Action = action, Finish = finish ?? previous?.Finish,
                 Biome = biome, Liquid = liquid, Ore = ore, RelativeTo = relative, Coast = coast,
                 Reference = relative == "reference" ? reference ?? previous?.Reference : null,
                 SearchPurpose = purpose,
+                Nearest = selection == "nearest" || run.Authority.RequestsNearestSurvey || previous?.Nearest == true,
                 Radius = revised && !args.ContainsKey("radius") ? previous.Radius : radius,
                 Quantity = quantity,
                 RevisionTaskId = revisionTask,
@@ -215,7 +244,7 @@ namespace JueMingR.TerrariaHost.Companions
             run.Intent = intent;
             run.Goal = goal;
             if (intent != GoalIntent.Locate) run.Conversation.PendingGoal = goal;
-            if (intent == GoalIntent.Commission && goal.Action == "fish")
+            if (intent == GoalIntent.Commission)
             {
                 run.OnsiteRejection = null;
                 Volatile.Write(ref run.OnsiteReady, 1);
@@ -249,7 +278,7 @@ namespace JueMingR.TerrariaHost.Companions
                     goal.Progress = SiteChatProgress(goal, found);
                     if (run.Intent == GoalIntent.Locate && !queryError &&
                         (goal.Liquid != null || goal.Biome != null || goal.Ore >= 0 || found.Completed == 1 && found.Value != null))
-                        RememberChatProposal(run, goal);
+                        RememberChatProposal(run, goal, actor);
                     CompleteChatQuery(command, evidence, goal.Progress, error: queryError, evidenceChanged: true);
                     Volatile.Write(ref run.OfficialProgress, ExplainChatGoal(run, goal));
                     return;
@@ -314,15 +343,19 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!(goal.Action == "return" ? ReturnTaskCurrent(actor, goal.RevisionTaskId) : RevisionTaskCurrent(actor, goal.RevisionTaskId)))
             { BlockChatGoal(command, goal, "原任务已经结束，这次调整没有开始。"); return; }
-            if (run.Intent == GoalIntent.Investigate)
+            if (goal.FromProposal)
             {
                 if (!ChatProposalCurrent(run.Proposal, run.Boundary) || run.Conversation.ControlEpoch != run.StartingControlEpoch)
                 { BlockChatGoal(command, goal, "刚才的调查线索已经失效，队友还没出发。"); return; }
             }
 
-            if (site != null && site != goal.SiteObservation?.Value && (run.Intent != GoalIntent.Investigate || site != run.Proposal?.Goal.SiteObservation?.Value))
+            if (goal.ChosenSite != null && site != null && site != goal.ChosenSite || goal.ChosenSite == null &&
+                site != null && site != goal.SiteObservation?.Value && (!goal.FromProposal || site != run.Proposal?.Goal.SiteObservation?.Value))
             { BlockChatGoal(command, goal, "这处地点缺少当前委托的现场凭据，队友还没出发。"); return; }
-            site = site ?? goal.SiteObservation?.Value;
+            site = goal.ChosenSite ?? site ?? goal.SiteObservation?.Value;
+            if (goal.ChosenSite != null && (!TryResolveSite(goal.ChosenSite, actor, out var fixedSite) ||
+                !ActualSiteResource(fixedSite.Candidate.Point, fixedSite.Spec, false)))
+            { BlockChatGoal(command, goal, "选定地点的资源已变化或无法核实，队友还没出发。"); return; }
             // The model supplies intent, never the native plan or an arbitrary
             // reference. The host builds only ordinary, bounded actions here.
             IReadOnlyList<CompanionTaskStep> steps;
@@ -376,15 +409,17 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (site != null && !TryChatSite(site, actor, goal.Anchor, goal.Biome, goal.Liquid, goal.Purpose, goal.RelativeTo, goal.Reference, goal.Radius, goal.Ore))
                 {
-                    if (goal.Action != "survey") { BlockChatGoal(command, goal, "地点的现场情况已变化，队友还没出发。"); return; }
+                    if (goal.ChosenSite != null || goal.Action != "survey" && !goal.FromProposal)
+                    { BlockChatGoal(command, goal, "选定地点的现场情况已变化，队友还没出发。"); return; }
                     site = null; // The scoped survey may re-observe after a clue expires.
                 }
                 var selectors = ChatSiteSelectors(goal);
-                selectors["finish"] = goal.Action == "survey" ? "survey" : goal.End;
+                bool verifyBeforeStay = goal.FromProposal && goal.Action == "stay";
+                selectors["finish"] = goal.Action == "survey" || verifyBeforeStay ? "survey" : goal.End;
                 if (site != null) selectors["site"] = site;
                 if (goal.Quantity > 0) selectors["quantity"] = goal.Quantity;
                 var investigate = new CompanionTaskStep("investigate_site", selectors);
-                steps = (goal.Action == "fish" || goal.Action == "survey") && goal.Finish == "stay" ?
+                steps = verifyBeforeStay || (goal.Action == "fish" || goal.Action == "survey") && goal.Finish == "stay" ?
                     new[] { investigate, new CompanionTaskStep("stand_by", NoOperationArguments) } : new[] { investigate };
             }
             string title = goal.Action == "return" ? "返回玩家身边" : goal.Action == "survey" ? "现场调查「" + goal.Subject + "」" + (goal.Finish == "stay" ? "并原地等候" : "") :
@@ -424,12 +459,14 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private void RememberChatProposal(ChatRun run, ChatGoal goal)
+        private void RememberChatProposal(ChatRun run, ChatGoal goal, Actor actor)
         {
+            if (!TryResolveSite(goal.SiteObservation?.Value, actor, out var observed)) observed = null;
             run.Conversation.Proposal = new ChatSiteProposal
             {
                 Goal = goal, OfferedIn = run.Id, ObservedAt = System.Diagnostics.Stopwatch.GetTimestamp(),
-                MemoryEpoch = SharedWorldMemory?.Epoch ?? 0
+                MemoryEpoch = SharedWorldMemory?.Epoch ?? 0,
+                Scope = observed?.Spec, Options = observed?.QueryOptions
             };
         }
 
@@ -438,41 +475,167 @@ namespace JueMingR.TerrariaHost.Companions
             System.Diagnostics.Stopwatch.GetTimestamp() - proposal.ObservedAt <= 120L * System.Diagnostics.Stopwatch.Frequency;
 
         private static string SurveyNotDeparted(ChatGoal prior) => prior.SiteObservation.Completed > 0 ?
-            "查到了「" + prior.Subject + "」的线索，现场调查还没出发。" :
+            "查到了「" + prior.Subject + "」的线索，队友这次还没出发。" :
             "还没有查实「" + prior.Subject + "」的位置，队友这次还没出发。";
+
+        private void InterpretPreviousSite(ChatCommand command, Actor actor, GoalIntent intent)
+        {
+            var run = command.Run;
+            var args = command.Call.Arguments;
+            if (intent != GoalIntent.Commission || !ChatString(args, "target", 8, out string target) || target != null && target != "previous" ||
+                !ChatFields(args, "intent", "target", "action", "subject", "evidence", "action_evidence", "finish", "finish_evidence", "selection", "purpose", "quantity",
+                    "biome", "liquid", "material") ||
+                !ChatString(args, "action", 8, out string action) ||
+                !ChatString(args, "subject", 96, out string subject) || !ChatString(args, "evidence", 400, out string evidence) ||
+                !ChatString(args, "action_evidence", 80, out string cue) || !ChatString(args, "finish", 8, out string finish) || finish != null && finish != "stay" ||
+                !ChatString(args, "finish_evidence", 80, out string finishCue) || !ChatString(args, "selection", 8, out string selection) ||
+                !PreviousSelection(selection) || !ChatString(args, "purpose", 8, out string purpose) ||
+                !ReadChatInt(args, "quantity", 0, 0, 100, out int quantity))
+            { RejectChatTool(command, "接续前一个地点时填 target=previous 和本次 action。已有地点条件会沿用，无需重新填写地点参数。"); return; }
+            if (!ChatProposalCurrent(run.Proposal, run.Boundary))
+            { RejectChatTool(command, "前一个地点线索已经无法确认，请说一下要去查什么。队友还没出发。"); return; }
+            var prior = run.Proposal.Goal;
+            string ordinal = OrdinalSelection(selection) ? selection : null;
+            bool shortChoice = run.Authority.BarePreviousOrdinal != null;
+            if (shortChoice && !InheritSiteChoice(command, ordinal, evidence, cue, finishCue, ref action, ref finish, ref quantity)) return;
+            if (action != "arrive" && action != "stay" && action != "survey" && action != "fish")
+            { RejectChatTool(command, "请说明本次是前往、等候、调查还是钓鱼。队友还没出发。"); return; }
+            if (!MatchPreviousSiteConditions(command, prior)) return;
+            if (subject != null && subject != prior.Subject && !run.Authority.IsPreviousSitePhrase(subject) || !CompatibleSitePurpose(action, purpose, false) ||
+                action == "fish" && (!shortChoice && !run.Authority.FishingQuantity(quantity) || prior.Liquid == "shimmer" || prior.Ore >= 0 || finish != null && quantity == 0) ||
+                action != "fish" && quantity != 0 || run.Authority.LocalSearchRadius.HasValue)
+            { RejectChatTool(command, "本次行动或条件与刚才的地点不匹配。请保留该地点，或明确交代新的目标和条件。"); return; }
+            string grounded = evidence ?? run.Authority.GameRequestText;
+            if (!shortChoice && !run.Authority.GroundPreviousSite(evidence, cue, action, finish != null ? finishCue ?? "" : null, out grounded, ordinal))
+            {
+                if (ordinal != null || action != "survey" || !run.Authority.GroundsSurvey(evidence, cue, finish, finishCue, out bool stays))
+                { RejectChatTool(command, "这条消息需要明确说明对刚才那个地点要做什么。队友还没出发。"); return; }
+                if (stays) finish = "stay";
+            }
+            if (finish == null && action == "arrive" && run.Authority.GroundPreviousSite(evidence, null, "stay", null, out _, ordinal)) action = "stay";
+            if (finish == null && action == "survey" && run.Authority.GroundPreviousSite(evidence, cue, "survey", "", out _, ordinal)) finish = "stay";
+            if (!ConfirmProposalSelection(command, actor, action, finish, quantity, ordinal, out string chosen)) return;
+            PreparePreviousGoal(command, actor, prior, action, finish, grounded, quantity, GoalIntent.Commission, selection == "nearest", chosen);
+        }
 
         private void InterpretSurvey(ChatCommand command, Actor actor)
         {
             var run = command.Run;
             var args = command.Call.Arguments;
             var proposal = run.Proposal;
-            if (!ChatFields(args, "intent", "evidence", "action_evidence", "selection", "finish", "finish_evidence") ||
+            if (!ChatFields(args, "intent", "target", "evidence", "action_evidence", "selection", "finish", "finish_evidence", "biome", "liquid", "material") ||
+                !ChatString(args, "target", 8, out string target) || target != null && target != "previous" ||
                 !ChatString(args, "evidence", 400, out string evidence) || !ChatString(args, "action_evidence", 80, out string cue) ||
-                !ChatString(args, "selection", 8, out string selection) || selection != null && selection != "nearest" ||
-                !ChatString(args, "finish", 8, out string finish) || !ChatString(args, "finish_evidence", 80, out string finishCue) ||
-                !run.Authority.GroundsSurvey(evidence, cue, finish, finishCue, out bool stays))
+                !ChatString(args, "selection", 8, out string selection) || !PreviousSelection(selection) ||
+                !ChatString(args, "finish", 8, out string finish) || finish != null && finish != "stay" || !ChatString(args, "finish_evidence", 80, out string finishCue))
             { RejectChatTool(command, ChatAuthority.Denied); return; }
             if (!ChatProposalCurrent(proposal, run.Boundary))
             { RejectChatTool(command, "刚才的地点线索已经无法确认，请说一下要去查什么。队友还没出发。"); return; }
-            if (selection == "nearest" && !run.Authority.RequestsNearestSurvey)
-            { RejectChatTool(command, "这条消息没有指定最近的一处。请确认要调查的位置。"); return; }
-            if (selection == null && run.Authority.RequestsNearestSurvey)
-            { RejectChatTool(command, "请按玩家说的‘最近’选地点。队友还没出发。"); return; }
-            if (selection == null && run.Authority.PointsAtSurveyCandidate && proposal.Goal.SiteObservation.Completed != 1)
+            string ordinal = OrdinalSelection(selection) ? selection : null;
+            bool stays = finish == "stay";
+            if (run.Authority.BarePreviousOrdinal != null)
+            {
+                string action = "survey";
+                int count = 0;
+                if (!InheritSiteChoice(command, ordinal, evidence, cue, finishCue, ref action, ref finish, ref count)) return;
+                stays = finish == "stay";
+            }
+            else if (!(ordinal == null ? run.Authority.GroundsSurvey(evidence, cue, finish, finishCue, out stays) :
+                run.Authority.GroundPreviousSite(evidence, cue, "survey", stays ? finishCue ?? "" : null, out _, ordinal)))
+            { RejectChatTool(command, ChatAuthority.Denied); return; }
+            finish = stays ? "stay" : null;
+            if (!MatchPreviousSiteConditions(command, proposal.Goal) || !ConfirmProposalSelection(command, actor, "survey", finish, 0, ordinal, out string chosen)) return;
+            PreparePreviousGoal(command, actor, proposal.Goal, "survey", finish, evidence ?? run.Authority.GameRequestText, 0,
+                GoalIntent.Investigate, selection == "nearest", chosen);
+        }
+
+        private static bool InheritSiteChoice(ChatCommand command, string ordinal, string evidence, string cue, string finishCue,
+            ref string action, ref string finish, ref int quantity)
+        {
+            var run = command.Run;
+            var proposal = run.Proposal;
+            // A bare answer confirms a destination only. The action is the
+            // one already grounded before the same live question was shown.
+            if (ordinal == null || ordinal != run.Authority.BarePreviousOrdinal || proposal.ChoiceAction == null ||
+                action != null && action != proposal.ChoiceAction || finish != null && finish != proposal.ChoiceFinish ||
+                command.Call.Arguments.ContainsKey("quantity") && quantity != proposal.ChoiceQuantity || finishCue != null ||
+                evidence != null && !run.Authority.ContainsRaw(evidence) || cue != null && !run.Authority.ContainsRaw(cue))
+            { RejectChatTool(command, "只回答选项会沿用原委托。要改变动作、数量或安排，请明确说明。队友还没出发。"); return false; }
+            action = proposal.ChoiceAction;
+            finish = proposal.ChoiceFinish;
+            quantity = proposal.ChoiceQuantity;
+            return true;
+        }
+
+        private static bool OrdinalSelection(string selection) => selection == "first" || selection == "second";
+        private static bool PreviousSelection(string selection) => selection == null || selection == "nearest" || OrdinalSelection(selection);
+
+        private static bool MatchPreviousSiteConditions(ChatCommand command, ChatGoal prior)
+        {
+            var args = command.Call.Arguments;
+            if (!ChatString(args, "biome", 32, out string biome) || biome != null && NormalizeSiteBiome(biome) != prior.Biome)
+            { RejectChatTool(command, "接续时沿用刚才地点的群系条件。要换群系，请明确交代新的地点。"); return false; }
+            if (!ChatString(args, "liquid", 12, out string liquid) || liquid != null && liquid != prior.Liquid)
+            { RejectChatTool(command, "接续时沿用刚才地点的液体条件。要换液体，请明确交代新的地点。"); return false; }
+            if (!ChatString(args, "material", 64, out string material) || material != null &&
+                (!TryChatSearchOre(material, out int ore) || ore != prior.Ore))
+            { RejectChatTool(command, "接续时沿用刚才地点的矿物条件。要换矿物，请明确交代新的地点。"); return false; }
+            return true;
+        }
+
+        private bool ConfirmProposalSelection(ChatCommand command, Actor actor, string action, string finish, int quantity, string ordinal, out string chosen)
+        {
+            var run = command.Run;
+            var proposal = run.Proposal;
+            chosen = null;
+            if (ordinal != null)
+            {
+                string other = ordinal == "first" ? "second" : "first";
+                if (run.Authority.GroundPreviousSite(null, null, action, null, out _, other))
+                { RejectChatTool(command, "这条消息里指向了两处，请明确只选一处。队友还没出发。"); return false; }
+                var candidate = ordinal == "first" ? proposal.FirstChoice : proposal.SecondChoice;
+                if (candidate == null || !proposal.Scope.HasValue)
+                { RejectChatTool(command, "没有待选择的两处地点，请先查一下地点。队友还没出发。"); return false; }
+                var scope = proposal.Scope.Value;
+                if (!ActualSiteResource(candidate.Point, scope, false))
+                { RejectChatTool(command, "你选的那一处已无法确认，请重新查看。队友还没出发。"); return false; }
+                if (action == "fish") scope = new SiteSpec(scope.Biome, "fish", scope.Around, scope.Reference, scope.Liquid, scope.Radius, scope.Center, scope.Ore);
+                chosen = RememberSite(actor, scope, candidate, fixedOption: true);
+                return true;
+            }
+            if (run.Authority.NamesPreviousOrdinal)
+            { RejectChatTool(command, "请登记玩家在这条消息里实际选的第一处或第二处。队友还没出发。"); return false; }
+            if (run.Authority.ChoosesNearestPreviousSite) return true;
+            var choices = proposal.SecondChoice != null ? (First: proposal.FirstChoice, Second: proposal.SecondChoice) :
+                proposal.Scope.HasValue ? DistinctSurveyOptions(proposal.Scope.Value, proposal.Options) : default;
+            if (choices.Second != null)
             {
                 Volatile.Write(ref run.OnsiteNeedsChoice, 1);
                 run.Conversation.Proposal = new ChatSiteProposal { Goal = proposal.Goal, OfferedIn = run.Id,
-                    ObservedAt = proposal.ObservedAt, MemoryEpoch = proposal.MemoryEpoch };
-                RejectChatTool(command, "刚才有不止一处可能的线索，你是指哪一处？队友还没出发。");
-                return;
+                    ObservedAt = proposal.ObservedAt, MemoryEpoch = proposal.MemoryEpoch, Scope = proposal.Scope, Options = proposal.Options,
+                    FirstChoice = choices.First, SecondChoice = choices.Second, ChoiceAction = action, ChoiceFinish = finish, ChoiceQuantity = quantity };
+                RejectChatTool(command, "已经核实两处相互独立的地点。" + ChoiceLocations(run.Conversation.Proposal) +
+                    "你是指哪一处？队友还没出发。");
+                return false;
             }
-            var prior = proposal.Goal;
+            return true;
+        }
+
+        private static string ChoiceLocations(ChatSiteProposal proposal) => "第一处在图格（" + proposal.FirstChoice.Point.X + "，" +
+            proposal.FirstChoice.Point.Y + "），第二处在图格（" + proposal.SecondChoice.Point.X + "，" + proposal.SecondChoice.Point.Y + "）。";
+
+        private void PreparePreviousGoal(ChatCommand command, Actor actor, ChatGoal prior, string action, string finish,
+            string evidence, int quantity, GoalIntent intent, bool nearest, string chosen)
+        {
+            var run = command.Run;
             var goal = new ChatGoal
             {
                 Boundary = run.Boundary, Anchor = prior.Anchor, Subject = prior.Subject, RawEvidence = evidence,
-                Action = "survey", Finish = stays ? "stay" : null, Biome = prior.Biome, Liquid = prior.Liquid, Ore = prior.Ore,
+                Action = action, Finish = finish, Biome = prior.Biome, Liquid = prior.Liquid, Ore = prior.Ore, FromProposal = true, Quantity = quantity,
                 RelativeTo = prior.RelativeTo, Reference = prior.Reference, Radius = prior.Radius,
-                SearchPurpose = prior.SearchPurpose, SiteObservation = prior.SiteObservation,
+                SearchPurpose = action == "fish" ? "fish" : prior.Purpose, SiteObservation = prior.SiteObservation,
+                Nearest = nearest || prior.Nearest || run.Authority.RequestsNearestSurvey,
+                ChosenSite = chosen,
                 Progress = SurveyNotDeparted(prior)
             };
             if (prior.Liquid == null && prior.Ore < 0 && prior.SiteObservation.Completed == 1 &&
@@ -480,11 +643,10 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 WorldMemory.Place saved = null;
                 SharedWorldMemory?.TryGetPlace(named, out saved);
-                string liquid = saved?.Category == "shimmer" || NamesSite(prior.Subject, "微光") || NamesSite(prior.Subject, "shimmer") ? "shimmer" :
-                    NamesSite(prior.Subject, "蜂蜜") || NamesSite(prior.Subject, "honey") ? "honey" :
-                    NamesSite(prior.Subject, "岩浆") || NamesSite(prior.Subject, "熔岩") || NamesSite(prior.Subject, "lava") ? "lava" :
-                    NamesSite(prior.Subject, "水池") || NamesSite(prior.Subject, "水面") || NamesSite(prior.Subject, "water") ? "water" : null;
+                string liquid = saved?.Category == "shimmer" ? "shimmer" : NamedChatLiquid(prior.Subject);
                 int ore = saved?.Category == "ore" ? saved.OreTileType : TryChatSearchOre(prior.Subject, out int namedOre) ? namedOre : -1;
+                if (action == "fish" && (liquid == "shimmer" || ore >= 0))
+                { RejectChatTool(command, "刚才的地点没有可用于钓鱼的普通水域证据。队友还没出发。"); return; }
                 if (liquid != null || ore >= 0)
                 {
                     // A recognized name supplies a fixed clue. Its title and
@@ -509,7 +671,7 @@ namespace JueMingR.TerrariaHost.Companions
                     goal.SiteObservation = null;
                 }
             }
-            run.Intent = GoalIntent.Investigate;
+            run.Intent = intent;
             run.Goal = run.Conversation.PendingGoal = goal;
             run.OnsiteRejection = null;
             Volatile.Write(ref run.OnsiteReady, 1);
@@ -581,17 +743,27 @@ namespace JueMingR.TerrariaHost.Companions
 
         // Canonical names corroborate familiar labels when the player used
         // one. Descriptive wording outside the game glossary remains semantic.
+        private static bool CompatibleSitePurpose(string action, string purpose, bool locate) => purpose == null ||
+            (locate ? purpose == "observe" || purpose == "stand" || purpose == "fish" :
+                purpose == (action == "fish" ? "fish" : action == "survey" ? "observe" : "stand"));
+
+        private static bool NamesBiome(string subject, (string Key, string Label, Func<Player, bool> Matches, string Alias) biome) =>
+            NamesSite(subject, biome.Key) || NamesSite(subject, biome.Label) || biome.Alias?.Split('|').Any(alias => NamesSite(subject, alias)) == true;
+
+        private bool NamesFieldStandbySite(string lead) => NamedChatLiquid(lead) != null || SiteBiomes.Any(biome => NamesBiome(lead, biome)) ||
+            TaskMarkers()?.Any(marker => !String.IsNullOrWhiteSpace(marker.Name) && NamesSite(lead, marker.Name)) == true;
+
+        private static string NamedChatLiquid(string subject) => NamesSite(subject, "微光") || NamesSite(subject, "shimmer") ? "shimmer" :
+            NamesSite(subject, "蜂蜜") || NamesSite(subject, "honey") ? "honey" :
+            NamesSite(subject, "熔岩") || NamesSite(subject, "岩浆") || NamesSite(subject, "lava") ? "lava" :
+            NamesSite(subject, "普通水") || NamesSite(subject, "水面") || NamesSite(subject, "水池") || NamesSite(subject, "water") ? "water" : null;
+
         private static bool MatchesExplicitSite(string subject, string biome, string liquid, bool fish)
         {
-            var explicitBiomes = SiteBiomes.Where(row => row.Key != "shimmer" && (NamesSite(subject, row.Key) ||
-                NamesSite(subject, row.Label) || row.Alias?.Split('|').Any(alias => NamesSite(subject, alias)) == true)).ToArray();
+            var explicitBiomes = SiteBiomes.Where(row => row.Key != "shimmer" && NamesBiome(subject, row)).ToArray();
             if (explicitBiomes.Length > 0 && !explicitBiomes.Any(row => row.Key == biome)) return false;
-            if (NamesSite(subject, "微光") || NamesSite(subject, "shimmer")) return liquid == "shimmer" || biome == "shimmer";
-            if (NamesSite(subject, "蜂蜜") || NamesSite(subject, "honey")) return liquid == "honey";
-            if (NamesSite(subject, "熔岩") || NamesSite(subject, "岩浆") || NamesSite(subject, "lava")) return liquid == "lava";
-            if (NamesSite(subject, "普通水") || NamesSite(subject, "水面") || NamesSite(subject, "水池") || NamesSite(subject, "water"))
-                return liquid == "water" || liquid == null && fish;
-            return true;
+            string named = NamedChatLiquid(subject);
+            return named == null || liquid == named || named == "shimmer" && biome == "shimmer" || named == "water" && liquid == null && fish;
         }
 
         private static bool NamesSite(string text, string name) => name.Any(c => c > 127) ? text.Contains(name) :
@@ -635,6 +807,13 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionTaskOutcome QueryChatGoalSite(ChatRun run, ChatGoal goal, Actor actor)
         {
+            if (goal.ChosenSite != null)
+            {
+                if (!TryResolveSite(goal.ChosenSite, actor, out var chosen) || !ActualSiteResource(chosen.Candidate.Point, chosen.Spec, false))
+                    return TaskOutcome("failed", "选定地点的资源已变化或无法核实。");
+                var point = chosen.Candidate.Point;
+                return TaskOutcome("succeeded", "当前选定的地点在图格（" + point.X + "，" + point.Y + "），实际落脚还需现场核实。", 1, goal.ChosenSite);
+            }
             if (goal.Coast != null)
                 return TaskOutcome("succeeded", (goal.Coast == "left_ocean" ? "左海岸" : "右海岸") + "是本次指定区域，仍需到场核实原版钓位。", 0);
             if (goal.PriorPlace != null)
@@ -645,13 +824,31 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (goal.Biome == null && goal.Liquid == null && goal.Ore < 0)
             {
-                var exact = ExactChatDestinations(goal.Subject, goal.Anchor).Where(site => WithinChatSiteRange(actor, goal, site)).Take(2).ToArray();
+                var named = ExactChatDestinations(goal.Subject, goal.Anchor).Distinct();
+                if (goal.Nearest && TrySiteSpec(actor, goal.Anchor, null, null, goal.Purpose == "fish" ? "stand" : goal.Purpose,
+                    goal.RelativeTo, goal.Reference, goal.Radius, out var spec))
+                {
+                    var closest = new List<(string Reference, Point Point, long Distance)>();
+                    foreach (string reference in named)
+                        if (TrySiteCenterReference(actor, goal.Anchor, reference, out var point) &&
+                            (goal.Radius == 0 || SiteDistance(spec.Center, point) <= (long)goal.Radius * goal.Radius))
+                            closest.Add((reference, point, SiteDistance(spec.Center, point)));
+                    var sorted = closest.OrderBy(site => site.Distance).Take(2).ToArray();
+                    if (sorted.Length > 0 && (sorted.Length == 1 || sorted[0].Distance < sorted[1].Distance))
+                    {
+                        string observer = spec.Around == "companion" ? "队友" : spec.Around == "here" ? "发话时玩家位置" : "指定参照点";
+                        return TaskOutcome("succeeded", "最近的同名地点「" + goal.Subject + "」位于图格（" + sorted[0].Point.X + "，" + sorted[0].Point.Y +
+                            "），距" + observer + "约 " + (int)Math.Sqrt(sorted[0].Distance) + " 格。尚需确认现场可用。", 1, sorted[0].Reference);
+                    }
+                }
+                var exact = named.Where(site => WithinChatSiteRange(actor, goal, site)).Take(2).ToArray();
                 if (exact.Length == 1) return TaskOutcome("succeeded", "找到当前世界的地点「" + goal.Subject + "」。", 1, exact[0]);
                 if (goal.Radius > 0) return TaskOutcome("failed", exact.Length == 0 ? ChatSiteRangeMiss(goal) : "指定范围内有同名地点，需要先核对具体位置。");
                 return TryGetTaskObservation(TaskIdentity(run.Boundary), "observe_destinations",
                     new Dictionary<string, object> { ["filter"] = goal.Subject }, goal.Anchor);
             }
             return TryGetTaskObservation(TaskIdentity(run.Boundary), "query_sites", ChatSiteSelectors(goal), goal.Anchor);
+
         }
 
         private static Dictionary<string, object> ChatSiteSelectors(ChatGoal goal)

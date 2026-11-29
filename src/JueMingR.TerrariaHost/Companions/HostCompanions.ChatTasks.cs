@@ -233,7 +233,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             if (!AuthorizeChatPlan(run, steps, out var cost, out var authorizedAnchor)) { RejectChatTool(command, cost.Denial); return; }
-            if (run.OnsiteRequested) Volatile.Write(ref run.OnsiteAttempted, 1);
+            if (run.FieldWorkCandidate) Volatile.Write(ref run.OnsiteAttempted, 1);
             var result = SubmitTask(identity, title.Trim(), steps, authorizedAnchor, Guid.ParseExact(OperationId(command), "N"));
             if (result != null && result.TaskId != Guid.Empty)
             {

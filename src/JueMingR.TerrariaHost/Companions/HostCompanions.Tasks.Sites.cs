@@ -39,8 +39,10 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal SiteSpec Spec;
             internal SiteCandidate Candidate;
+            internal SiteCandidate[] QueryOptions;
             internal Actor Actor;
             internal long World, Generation, MemoryEpoch;
+            internal bool FixedOption;
         }
 
         private readonly Dictionary<Guid, SiteWitness> siteWitnesses = new Dictionary<Guid, SiteWitness>();
@@ -175,6 +177,7 @@ namespace JueMingR.TerrariaHost.Companions
                     (candidate.ObservedAt == 0 ? "" : SiteIndexTimeLabel + new DateTime(candidate.ObservedAt, DateTimeKind.Utc).ToString("u")) +
                     SiteReferenceSeparator + reference);
             }
+            if (TryResolveSite(firstReference, actor, out var primary)) primary.QueryOptions = candidates;
             return TaskOutcome("succeeded", first + "\n" + details + (rows.Count == 0 ? "" : "\n" + String.Join("\n", rows)),
                 candidates.Length, firstReference);
         }
@@ -302,6 +305,48 @@ namespace JueMingR.TerrariaHost.Companions
             return ore >= 0 && (spec.Ore == AnySiteOre || ore == spec.Ore);
         }
 
+        private static (SiteCandidate First, SiteCandidate Second) DistinctSurveyOptions(SiteSpec spec, SiteCandidate[] options)
+        {
+            if (!spec.NeedsResource || options == null || options.Length < 2) return default;
+            var observed = options.Where(site => !site.Clue && ActualSiteResource(site.Point, spec, false)).ToArray();
+            if (observed.Length < 2) return default;
+            int remaining = 512;
+            var checkedCells = new HashSet<Point>();
+            foreach (var source in observed)
+            {
+                if (checkedCells.Contains(source.Point)) continue;
+                var reached = new HashSet<Point> { source.Point };
+                var search = new Queue<Point>();
+                search.Enqueue(source.Point);
+                bool complete = true;
+                while (search.Count != 0 && remaining-- > 0)
+                {
+                    var point = search.Dequeue();
+                    Visit(point.X - 1, point.Y); Visit(point.X + 1, point.Y);
+                    Visit(point.X, point.Y - 1); Visit(point.X, point.Y + 1);
+                }
+                // Clues and unfinished terrain cannot establish competing
+                // destinations. Only two currently observed, disconnected
+                // resources require a choice. Shared wet samples are one place.
+                if (complete && search.Count == 0)
+                {
+                    var other = observed.FirstOrDefault(site => !reached.Contains(site.Point));
+                    if (other != null) return (source, other);
+                }
+                if (remaining <= 0) break;
+                checkedCells.UnionWith(reached);
+
+                void Visit(int x, int y)
+                {
+                    if (!WorldGen.InWorld(x, y, 0)) return;
+                    if (!WorldTileKnowledge.CellKnown(x, y) || Main.tile[x, y] == null) { complete = false; return; }
+                    var point = new Point(x, y);
+                    if (ActualSiteResource(point, spec, false) && reached.Add(point)) search.Enqueue(point);
+                }
+            }
+            return default;
+        }
+
         private static int SiteOreAt(Point point)
         {
             if (!WorldTileKnowledge.CellKnown(point.X, point.Y)) return -1;
@@ -309,14 +354,14 @@ namespace JueMingR.TerrariaHost.Companions
             return tile?.active() == true && tile.type < TileID.Count && TileID.Sets.Ore[tile.type] ? tile.type : -1;
         }
 
-        private string RememberSite(Actor actor, SiteSpec spec, SiteCandidate candidate)
+        private string RememberSite(Actor actor, SiteSpec spec, SiteCandidate candidate, bool fixedOption = false)
         {
             long memoryEpoch = SharedWorldMemory?.Epoch ?? 0;
             foreach (var entry in siteWitnesses)
             {
                 var existing = entry.Value;
                 if (!ReferenceEquals(existing.Actor, actor) || existing.World != session || existing.Generation != actor.Generation ||
-                    existing.MemoryEpoch != memoryEpoch || existing.Candidate.Point != candidate.Point ||
+                    existing.MemoryEpoch != memoryEpoch || existing.FixedOption != fixedOption || existing.Candidate.Point != candidate.Point ||
                     existing.Candidate.Clue != candidate.Clue || existing.Candidate.ProbeBounds != candidate.ProbeBounds ||
                     !SameSiteSpec(existing.Spec, spec, false)) continue;
                 // Reusing this witness allows identical observations to be
@@ -326,7 +371,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return "site:" + entry.Key.ToString("N");
             }
             Guid id = Guid.NewGuid();
-            siteWitnesses[id] = new SiteWitness { Actor = actor, Spec = spec, Candidate = candidate, World = session,
+            siteWitnesses[id] = new SiteWitness { Actor = actor, Spec = spec, Candidate = candidate, FixedOption = fixedOption, World = session,
                 Generation = actor.Generation, MemoryEpoch = memoryEpoch };
             siteWitnessOrder.Enqueue(id);
             if (siteWitnessOrder.Count > 128) siteWitnesses.Remove(siteWitnessOrder.Dequeue());

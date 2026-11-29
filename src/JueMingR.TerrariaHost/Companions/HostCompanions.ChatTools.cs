@@ -275,7 +275,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static void RejectChatTool(ChatCommand command, string text, bool repeated = false)
         {
-            if (command.Run.OnsiteRequested && !repeated &&
+            if (command.Run.FieldWorkCandidate && !repeated &&
                 (command.Call.Name == "interpret_goal" || command.Call.Name == "start_local_task") &&
                 (text != ChatAuthority.Denied || command.Run.OnsiteRejection == null))
                 command.Run.OnsiteRejection = text;

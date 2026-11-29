@@ -27,6 +27,7 @@ namespace NativeWorldTextProbe
             using (var chat = new PhysicalChat(context, host, body))
             {
                 first = chat.Profile;
+                CheckPriorPlaceStandby(host, chat, body, step, pool);
                 CheckSurveyStay(host, chat, body, step, pool);
                 var previous = chat.Task?.TaskId;
                 var acceptedBefore = chat.TaskIds();
@@ -132,6 +133,57 @@ namespace NativeWorldTextProbe
                     "another actor can read the newly verified shared Shimmer position without borrowing the first actor's task: " + shared.Output);
                 Console.WriteLine("PASS checked original Shimmer pool is subsequently readable by a second actor without its own task starting.");
             }
+        }
+
+        private static void CheckPriorPlaceStandby(object host, PhysicalChat chat, Player body, Action step, Rectangle pool)
+        {
+            const string where = "微光在哪?", wait = "你去那里等我";
+            const string observation = "先把这片待查的微光区域记下来。";
+            var origin = body.Bottom;
+            var velocity = body.velocity;
+            var before = chat.TaskIds();
+            void Ask() => chat.Send(where, (_, round) => round == 1 ? Tools(Locate("微光", "shimmer"), Sites()) : Reply(observation));
+            LlmToolCall PriorStandby() => Tool("interpret_goal", "prior-standby",
+                ("intent", "commission"), ("target", "previous"), ("action", "stay"));
+
+            Ask();
+            Require(!chat.Result("sites").IsError && chat.Result("sites").Output.Contains("微光") &&
+                chat.AssistantContains(observation) && !chat.AssistantContains("要我到现场核实吗") &&
+                chat.NewTasks(before) == 0 && body.Bottom == origin,
+                "the original F5 query returns a game observation and leaves the independent model reply intact: " + chat.Text);
+
+            const string quoted = "刚才那句‘你去那里等我’是什么意思？";
+            chat.Send(quoted, (_, round) => round == 1 ? Tools(PriorStandby(), Start()) : Reply());
+            Require(chat.Result("prior-standby").IsError && chat.Result("start").IsError && chat.NewTasks(before) == 0 && body.Bottom == origin,
+                "quoting the same commission inside a question does not inherit the prior location's authority: " + chat.Text);
+            Ask();
+
+            // The structured reply only identifies the previous target and requested action. No
+            // coordinate, liquid kind or survey directive is supplied by the controlled provider.
+            chat.Send(wait, (_, round) => round == 1 ? Tools(PriorStandby(), Start()) : Reply());
+            var accepted = chat.Task;
+            Require(!chat.Result("prior-standby").IsError && !chat.Result("start").IsError && accepted?.State == "accepted" &&
+                chat.NewTasks(before) == 1, "the screenshot's bare wait reuses the live query and admits exactly one task: " + chat.Text);
+            chat.Close();
+            var arrival = Finish(chat, step, 780);
+            var bank = body.Bottom;
+            var travel = Get(Call(host, "Owned", body), "TaskTravel");
+            Require(arrival?.State == "succeeded" && arrival.TaskId == accepted.TaskId &&
+                arrival.Attempts.Any(attempt => attempt.Operation == "investigate_site" && attempt.State == "succeeded" && attempt.Detail.Contains("微光")) &&
+                arrival.Attempts.Any(attempt => attempt.Operation == "stand_by" && attempt.State == "succeeded") &&
+                Math.Abs(bank.X - origin.X) >= 16 && Math.Abs(body.Center.X / 16f - pool.Left) < 11 && !body.wet &&
+                Main.tile[pool.X, pool.Y].liquid > 0 && Main.tile[pool.X, pool.Y].shimmer() && chat.ActionContains("该处等候"),
+                "the earlier actual Shimmer site is visited and the final native receipt confirms standby: " + Details(arrival) +
+                " / feet " + origin + " -> " + bank + " target " + (travel == null ? "none" : Get(travel, "Feet")) + " / " + chat.Text);
+            for (int frame = 0; frame < 24; frame++) step();
+            Require(Vector2.DistanceSquared(bank, body.Bottom) < 16 * 16 && (int)Call(host, "EffectiveFollow", chat.Profile) == 0,
+                "the original actor actually stays at the confirmed site");
+            Console.WriteLine("PASS F5 exact prior-place Shimmer wait, quote denied and clean model reply preserved: " + Details(arrival));
+            Require((bool)Call(host, "SetManualFollow", chat.Profile.OwnerId, chat.Profile.Id, chat.Profile.Behavior.Follow),
+                "original manual input takes over the completed wait before the other scenario");
+            body.Bottom = origin; body.velocity = velocity;
+            Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
+            chat.Open();
         }
 
         private static void CheckSurveyStay(object host, PhysicalChat chat, Player body, Action step, Rectangle pool)
@@ -311,7 +363,8 @@ namespace NativeWorldTextProbe
                     Require(chat.NewTasks(before) == 0 && body.Bottom == origin && chat.Result("start").IsError && chat.AssistantContains("你是指哪一处"),
                         "two live mineral sites require a specific visible clarification before starting: " + chat.Text);
                     const string compound = "Go and take a look at the closest one, then wait there for me.";
-                    chat.Send(compound, (_, round) => round == 1 ? Tools(Tool("interpret_goal", "investigate", ("intent", "investigate"),
+                    chat.Send(compound, (_, round) => round == 1 ? Tools(Tool("interpret_goal", "investigate", ("intent", "commission"),
+                        ("target", "previous"), ("action", "survey"),
                         ("evidence", compound), ("action_evidence", "Go"), ("selection", "nearest"),
                         ("finish", "stay"), ("finish_evidence", "wait there for me")), Start(), Start("repeat-admission")) : Malformed());
                     Require(chat.Task?.State == "accepted" && chat.NewTasks(before) == 1 && chat.Requests.Count == 2 &&

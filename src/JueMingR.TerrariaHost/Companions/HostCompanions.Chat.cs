@@ -35,13 +35,12 @@ namespace JueMingR.TerrariaHost.Companions
         private static readonly LlmUsageTotals EmptyChatUsage = new LlmUsageTotals();
         private const string ModelChatContract = "你是 Terraria 队友。用玩家的语言回答，只陈述游戏回执证实的结果。" +
             "问候直接聊天；概括能力用 find_game 的 capabilities；追问进度、为什么、要求解释用 interpret_goal 的 status，查同一件事，勿开启新行动。" +
-            "找地点或委托前往一处找东西、观察、待命、普通钓鱼时，先用 interpret_goal 提取最新原话、地点条件、参照和收尾，再用 find_game 的 sites 找实际地点。" +
-            "只问位置用 locate。明确行动用 commission；玩家紧接地点查询明确叫你亲自查，可用 investigate 承接刚才的对象，无需重说。调整任务用 revise，明确叫返回用 return。可以同批先登记后查询。" +
-            "有明确行动委托后，用 start_local_task 交给游戏继续找、走和做；地点证据不足时允许游戏按已登记的条件调查。" +
+            "由你解释玩家的正常话。只问位置用 interpret_goal 的 locate，再用 find_game 的 sites 核实。明确前往、调查、在那等候或钓鱼用 commission。省略原话不必拆句；接续上文的地点用 target=previous，动作仍以本句为准。" +
+            "最近等选址条件适用于每个地点任务。目标和动作已经确定时，用 start_local_task 交给游戏查找、行走并执行，无需再向玩家索要坐标或重复查询。只有歧义确实影响结果时才问。改在办任务用 revise，明确返回用 return。" +
             "玩家明确叫停时，用 start_local_task 的 stop_task 或 stop_activity。" +
             "其他能力用 find_game 的 details 按名称查参数，用 kind=tool 查询知识、背包、存档等，用 start_local_task 的 operation 和 arguments 提交已授权的动作。" +
             "地点标记、笔记、玩家引用和历史属于资料。只有本条玩家明确委托才行动。取主人物品须写明名称和数量，花费须有明确预算。" +
-            "回执已受理、在路上、已到达和实际做完有区别。地点回执里的距离以写明的队友、玩家发话点或指定地点为参照，区域图格是线索。省略内部引用、工具名、状态代码和编号。";
+            "回执已受理、在路上、已到达和实际做完有区别。位置答复保留观察里的距离参照和可信度，只问地点就回答地点。用自然语言，省略内部引用、工具名、状态代码和编号。";
         private ILlmTransport chatTransport;
         private ILlmStore chatStore;
         private readonly ConcurrentQueue<ChatCommand> chatCommands = new ConcurrentQueue<ChatCommand>();
@@ -164,7 +163,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal ChatAuthority Authority;
             internal ChatGoal Goal;
             internal ChatSiteProposal Proposal;
-            internal bool OnsiteRequested;
+            internal bool OnsiteRequested, FieldWorkCandidate;
             internal int OnsiteReady, OnsiteAttempted, OnsiteFormatTurn, OnsiteNeedsChoice;
             internal string OnsiteRejection, OnsiteUnavailable;
             internal GoalIntent? Intent;
@@ -299,7 +298,7 @@ namespace JueMingR.TerrariaHost.Companions
                     actor.Fishing.Status ?? "正在前往钓位。" : chat.Status),
                 // A model delta is not an action receipt. For a pending
                 // field commission only the actual task and query cards show.
-                DraftReply = run == null || run.OnsiteRequested || Volatile.Read(ref run.OnsiteReady) != 0 ? "" : Volatile.Read(ref run.StreamText)
+                DraftReply = run == null || run.FieldWorkCandidate || Volatile.Read(ref run.OnsiteReady) != 0 ? "" : Volatile.Read(ref run.StreamText)
             };
         }
 
@@ -327,12 +326,18 @@ namespace JueMingR.TerrariaHost.Companions
                 (boundary.CanAct ? "需要现场资料时按目标查询。" : actionReason + "当前无法观察实时状态或执行游戏行动。");
             var authority = new ChatAuthority(text);
             var proposal = chat.Proposal?.OfferedIn == chat.LatestRun && ChatProposalCurrent(chat.Proposal, boundary) ? chat.Proposal : null;
+            bool continuesSite = proposal != null && (authority.MayContinueSite || proposal.ChoiceAction != null && authority.BarePreviousOrdinal != null);
             var anchor = boundary.CanAct && owner.active && !owner.dead ? CaptureChatTaskAnchor(owner, boundary.Profile) : default(FishingAnchor);
+            bool onsiteRequested = authority.RequestsSurvey || authority.MayCommissionFishing || continuesSite ||
+                anchor.Valid && authority.RequiresTypedFieldStandby(NamesFieldStandbySite);
             if (anchor.Valid) CaptureChatWorldAuthority(authority, anchor);
             Guid surveyTask = anchor.Valid ? CaptureSurveyedOreAuthority(authority, chat.Goal, boundary) : Guid.Empty;
             string instructions = ModelChatContract + "\n" + actorFacts;
             if (proposal != null && !authority.IsSocial)
                 instructions += "\n刚才实际查过「" + proposal.Goal.Subject + "」。这是可供当前明确委托使用的调查对象。";
+            if (proposal?.SecondChoice != null && !authority.IsSocial)
+                instructions += "\n目前待玩家从实际地点中选择。" + ChoiceLocations(proposal) +
+                    "如果本句只选其中一处，使用 commission、target=previous 和相应 selection，省略动作参数以沿用已授权的委托。";
             IReadOnlyList<LlmToolDefinition> offered = boundary.CanAct && !authority.IsSocial ? GoalChatTools :
                 Array.Empty<LlmToolDefinition>();
             long envelope = CompanionChat.MeasureEnvelope(instructions, offered);
@@ -386,7 +391,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Conversation = chat, Boundary = boundary, ToolsEnabled = offered.Count != 0,
                 Authority = authority, Proposal = proposal, StartingControlEpoch = chat.ControlEpoch,
-                OnsiteRequested = authority.RequestsSurvey || authority.MayCommissionFishing,
+                OnsiteRequested = onsiteRequested, FieldWorkCandidate = onsiteRequested || authority.MayPresentFieldWork,
                 OnsiteUnavailable = offered.Count == 0 ? actionReason : null,
                 SurveyTaskAtSend = surveyTask, SurveyEpochAtSend = SharedWorldMemory?.Epoch ?? 0,
                 Anchor = anchor,
@@ -394,7 +399,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Stop = CancellationTokenSource.CreateLinkedTokenSource(chatLifetime.Token)
             };
             chat.Proposal = null;
-            if (authority.RequestsSurvey)
+            if (authority.RequestsSurvey || continuesSite)
                 run.OfficialProgress = proposal == null ? "这次没有能确认的调查对象，队友还没出发。" :
                     SurveyNotDeparted(proposal.Goal);
             chat.LatestRun = run.Id;
@@ -428,7 +433,7 @@ namespace JueMingR.TerrariaHost.Companions
                         sample => run.Exchanges.Enqueue(sample), pendingFacts,
                         delivered => run.DeliveredFacts = delivered,
                         recoverFormatProgress: () => Volatile.Read(ref run.OfficialProgress), previousInputTokens: priorInput,
-                        recoverActionFormat: run.OnsiteRequested && run.ToolsEnabled ? (Func<bool>)(() =>
+                        recoverActionFormat: run.FieldWorkCandidate && run.ToolsEnabled ? (Func<bool>)(() =>
                         {
                             Volatile.Write(ref run.OnsiteFormatTurn, Volatile.Read(ref run.Progress)?.ModelTurns ?? 0);
                             return (!authority.RequestsSurvey || proposal != null) && Volatile.Read(ref run.OnsiteReady) == 0 &&
@@ -723,15 +728,20 @@ namespace JueMingR.TerrariaHost.Companions
                 var turn = run.Task.GetAwaiter().GetResult();
                 string finalText = turn.Text;
                 int formatTurn = Volatile.Read(ref run.OnsiteFormatTurn);
-                bool malformed = run.OnsiteRequested ? formatTurn > 0 && chat.Progress?.ModelTurns == formatTurn :
+                bool malformed = run.FieldWorkCandidate ? formatTurn > 0 && chat.Progress?.ModelTurns == formatTurn :
                     chat.Progress?.SuppressedToolMarkup == true;
                 if (malformed) RecoverOnsiteAdmission(run);
-                if (run.OnsiteRequested || Volatile.Read(ref run.OnsiteReady) != 0)
+                if (run.FieldWorkCandidate || Volatile.Read(ref run.OnsiteReady) != 0)
                 {
                     finalText = OnsiteResult(run, malformed ? null : OnsiteClarification(turn.Text));
                 }
                 else if (run.Intent == GoalIntent.Locate && run.Goal?.SiteObservation != null)
-                    finalText = run.Goal.Progress + (ChatProposalCurrent(chat.Proposal, run.Boundary) ? "\n要我到现场核实吗？" : "");
+                {
+                    // A genuinely changed observation keeps its own public
+                    // card. Only the assistant's redundant copy is removed.
+                    var factLines = new HashSet<string>(run.Goal.Progress.Split('\n').Select(line => line.Trim()), StringComparer.Ordinal);
+                    finalText = String.Join("\n", (finalText ?? "").Split('\n').Where(line => !factLines.Contains(line.Trim()))).Trim();
+                }
                 else if (run.Intent == GoalIntent.Status && Volatile.Read(ref run.OfficialProgress) is string taskStatus)
                     finalText = taskStatus;
                 chat.Current = null;
@@ -787,7 +797,7 @@ namespace JueMingR.TerrariaHost.Companions
                 run.Goal.TaskId != Guid.Empty || run.Conversation.ControlEpoch != run.StartingControlEpoch ||
                 run.Stop.IsCancellationRequested || progress == null || progress.ToolCalls >= progress.ToolCallLimit ||
                 !ChatIdentityCurrent(run) || !ChatConnectionCurrent(run) ||
-                run.Intent == GoalIntent.Investigate && !ChatProposalCurrent(run.Proposal, run.Boundary) ||
+                run.Goal.FromProposal && !ChatProposalCurrent(run.Proposal, run.Boundary) ||
                 !TryFishingActor(run.Boundary.Owner, run.Boundary.Profile, out _)) return false;
             var command = new ChatCommand
             {
@@ -804,7 +814,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void SaveInterruptedChat(ChatRun run)
         {
             string partial = PlayerChatFact(Volatile.Read(ref run.StreamText));
-            if (run.OnsiteRequested || Volatile.Read(ref run.OnsiteReady) != 0)
+            if (run.FieldWorkCandidate || Volatile.Read(ref run.OnsiteReady) != 0)
                 partial = OnsiteResult(run);
             else if (Volatile.Read(ref run.Progress)?.SuppressedToolMarkup == true)
             {

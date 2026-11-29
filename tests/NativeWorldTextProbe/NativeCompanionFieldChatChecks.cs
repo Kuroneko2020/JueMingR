@@ -27,6 +27,7 @@ namespace NativeWorldTextProbe
                 var velocity = body.velocity;
                 CheckSameTurnSiteRefresh(host, chat, pool);
                 CheckSameSummarySiteProgress(host, chat, pool);
+                CheckPriorSiteChoices(host, chat, body, pool);
                 var previous = chat.Current?.TaskId;
                 var where = chat.Send("微光在哪儿？", new[] { Goal("locate", "微光", liquid: "shimmer"), Sites(), Start() });
                 Require(where[1].Output.Contains("微光液体") && where[2].IsError && chat.Current?.TaskId == previous && body.Bottom == origin,
@@ -51,6 +52,91 @@ namespace NativeWorldTextProbe
 
                 Stand(ShimmerExact, "微光", "等我");
                 Stand(heldOut, "那汪发紫光的水边", "歇一会儿");
+            }
+        }
+
+        private static void CheckPriorSiteChoices(object host, FieldChat chat, Player body, Rectangle pool)
+        {
+            const string where = "微光在哪？", wait = "你去那里等我", second = "第二处";
+            var initialFeet = body.Bottom;
+            var initialVelocity = body.velocity;
+            int other = body.Bottom.ToTileCoordinates().X - 5;
+            int row = pool.Top;
+            var original = new List<Tile>();
+            for (int x = other; x < pool.Left; x++) original.Add(Main.tile[x, row]);
+            var changed = new Rectangle(other, row, pool.Left - other, 1);
+            var memory = Get(host, "SharedWorldMemory");
+            var before = chat.TaskIds();
+            try
+            {
+                Fill(other);
+                Ask();
+                var mismatched = chat.Send(wait, new[] { Prior("commission", "honey"), Start() });
+                Require(mismatched[0].IsError && mismatched[0].Output.Contains("沿用") && mismatched[1].IsError && chat.TaskIds().SetEquals(before),
+                    "another model-supplied liquid cannot replace the already observed world object");
+                var evidence = Ask();
+                Require(evidence.Output.Contains("(" + other + ",") && evidence.Output.Contains("(" + pool.Left + ","),
+                    "the ordinary read sees both real Shimmer sources before ambiguous confirmation");
+                var ambiguous = chat.Send(wait, new[] { Prior("commission", "shimmer"), Start() });
+                Require(ambiguous[0].IsError && ambiguous[0].Output.Contains("第一处") && ambiguous[0].Output.Contains("第二处") &&
+                    ambiguous[0].Output.Contains("你是指哪一处") && ambiguous[1].IsError && chat.TaskIds().SetEquals(before),
+                    "a genuine choice between two disconnected real pools never moves the actor on a generic reference");
+                var quoted = chat.Send("‘去第二处等我’这句话是什么意思？", new[] { Prior("commission", "shimmer", "second"), Start() });
+                var stale = chat.Send(second, new[] { Prior("commission", "shimmer", "second"), Start() });
+                Require(quoted.Concat(stale).All(result => result.IsError) && chat.TaskIds().SetEquals(before),
+                    "a quotation/question or an ordinal after an intervening turn cannot use the old choice");
+                Ask();
+                chat.Send(wait, new[] { Prior("commission", "shimmer"), Start() });
+                IReadOnlyList<LlmToolResult> selected = null;
+                chat.Replay(second, (_, request, round) =>
+                {
+                    if (round == 1) return NativeCompanionContinuityChecks.ProtocolReply(null,
+                        Wire("wrong-option", Prior("commission", "shimmer", "first")),
+                        Wire("wrong-action", Tool("interpret_goal", ("intent", "commission"), ("target", "previous"), ("action", "arrive"), ("selection", "second"))),
+                        Wire("correct-answer", Tool("interpret_goal", ("intent", "commission"), ("target", "previous"), ("selection", "second"))),
+                        Wire("actual-stay", Start()));
+                    selected = request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results;
+                    return new LlmTurn("收到。", Array.Empty<LlmToolCall>(), "{}");
+                });
+                var arrival = chat.Finish(850);
+                int actualX = body.Bottom.ToTileCoordinates().X;
+                Require(selected != null && selected[0].IsError && selected[1].IsError && !selected[2].IsError && !selected[3].IsError && arrival?.State == "succeeded" &&
+                    Math.Abs(actualX - pool.Left) < Math.Abs(actualX - other) && chat.ActionReceipt("图格（" + pool.Left + "，") &&
+                    chat.ActionReceipt("该处等候") && chat.TaskIds().Count(id => !before.Contains(id)) == 1,
+                    "the raw second ordinal admits precisely that native place, reaches it, and waits there instead of re-ranking to the first: " + Details(arrival));
+                chat.ClearTask();
+                ResetBody();
+                before = chat.TaskIds();
+                for (int x = other + 1; x < pool.Left; x++) Fill(x);
+                Call(memory, "Mark", changed, true);
+                Ask();
+                var connected = chat.Send("你去找找", new[] { Prior("investigate", "shimmer"), Start() });
+                Require(connected.All(result => !result.IsError) && chat.TaskIds().Count(id => !before.Contains(id)) == 1,
+                    "multiple real samples in one connected pool do not stop a valid compatible previous lookup");
+                Console.WriteLine("PASS prior-site choices: bare second-place answer retains the original wait, wrong option/action and old choice blocked, connected pool retains compatible details.");
+            }
+            finally
+            {
+                chat.ClearTask();
+                ResetBody();
+                for (int x = other; x < pool.Left; x++) Main.tile[x, row] = original[x - other];
+                Call(memory, "Mark", changed, true);
+            }
+
+            LlmToolResult Ask() => chat.Send(where, new[] { Goal("locate", "微光", liquid: "shimmer"), Sites() })[1];
+            ScriptedTool Prior(string intent, string liquid, string ordinal = null) => Tool("interpret_goal", ("intent", intent), ("target", "previous"),
+                ("action", intent == "commission" ? "stay" : null), ("liquid", liquid), ("selection", ordinal));
+            void ResetBody()
+            {
+                body.Bottom = initialFeet;
+                body.velocity = initialVelocity;
+                Call(Get(chat.Actor, "Behavior"), "PositionChanged", body);
+            }
+            void Fill(int x)
+            {
+                var tile = new Tile { liquid = 255 };
+                tile.liquidType(3);
+                Main.tile[x, row] = tile;
             }
         }
 
@@ -164,14 +250,28 @@ namespace NativeWorldTextProbe
                 Require(chat.Current.TaskId == blocked.TaskId && body.Bottom == stoppedFeet && GetOptional(chat.Actor, "Fishing") == null,
                     "a greeting does not resume the previous job");
                 Console.WriteLine("PASS normal SendChat -> missing bait and same-task why receipt: " + why[0].Output);
+
+                const string shortFish = "去沙漠钓鱼";
+                var goal = Goal("commission", "沙漠", shortFish, "fish", "钓鱼");
+                goal.Arguments.Add("purpose", "fish");
+                var shortResults = chat.Send(shortFish, new[] { goal, Sites(), Start() });
+                var shortBlocked = chat.Finish(6);
+                Require(shortResults.All(result => !result.IsError) && shortBlocked?.TaskId != blocked.TaskId &&
+                    shortBlocked?.State == "failed" && chat.ActionReceipt("没有可用鱼饵") &&
+                    Vector2.DistanceSquared(body.Bottom, stoppedFeet) < 16 * 16 && GetOptional(chat.Actor, "Fishing") == null,
+                    "the short ordinary commission infers site conditions and reports missing bait without travel or a fishing activity: " +
+                    Details(shortBlocked) + " at " + stoppedFeet + " -> " + body.Bottom + " / " + chat.Transcript());
+                Console.WriteLine("PASS exact short desert commission reaches the original no-bait guard: " + Details(shortBlocked));
             }
         }
 
         internal static void CheckDesert(object host, Player body, Action step)
         {
+            CheckFishGoalSchema(host, body, step);
             CheckCoastAdmission(host, body, step);
             CheckCoastBackground(host, body, step);
             CheckDesertProtocol(host, body, step);
+            CheckNearestDesertActions(host, body, step);
             using (var chat = new FieldChat(host, body, step))
             {
                 const string heldOut = "找离我近、还有水的沙地岸边，先替我把竿支起来。";
@@ -188,6 +288,60 @@ namespace NativeWorldTextProbe
                 Require(ReferenceEquals(fishing, GetOptional(chat.Actor, "Fishing")), "the real fishing activity continues after the finite chat receipt");
                 Console.WriteLine("PASS normal SendChat -> persistent desert fishing: " + heldOut + " / " + result.Detail);
             }
+        }
+
+        private static void CheckNearestDesertActions(object host, Player body, Action step)
+        {
+            const string wait = "去最近的沙漠水池等我", fish = "去最近的沙漠水池钓鱼";
+            var origin = body.Bottom;
+            var velocity = body.velocity;
+            using (var chat = new FieldChat(host, body, step))
+            {
+                var before = chat.TaskIds();
+                ScriptedTool Nearest(string raw, string action, string cue)
+                {
+                    var goal = Goal("commission", "沙漠水池", raw, action, cue);
+                    goal.Arguments.Add("selection", "nearest");
+                    return goal;
+                }
+
+                IReadOnlyList<LlmToolResult> waitResults = null;
+                chat.Replay(wait, (_, request, round) =>
+                {
+                    if (round == 1) return NativeCompanionContinuityChecks.ProtocolReply(null,
+                        Wire("wrong-owner", Execute("move_to", ("destination", "owner"))),
+                        Wire("wrong-bed", Execute("move_to", ("destination", "bed"))),
+                        Wire("wait-goal", Nearest(wait, "stay", "等我")), Wire("wait-sites", Sites()), Wire("wait-task", Start()));
+                    waitResults = request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results;
+                    return new LlmTurn("收到。", Array.Empty<LlmToolCall>(), "{}");
+                });
+                Require(waitResults != null && waitResults.Take(2).All(result => result.IsError) && waitResults.Skip(2).All(result => !result.IsError) &&
+                    chat.TaskIds().Count(id => !before.Contains(id)) == 1 && chat.Current?.State == "accepted" && chat.QueryReceipts > 0,
+                    "the exact nearest-water standby receives one ordinary world-backed task: " + chat.Transcript());
+                var waiting = chat.Finish(900);
+                var bank = body.Bottom;
+                Require(waiting?.State == "succeeded" && chat.TaskIds().Count(id => !before.Contains(id)) == 1 &&
+                    Vector2.DistanceSquared(origin, bank) >= 16 * 16 && body.ZoneDesert && !body.wet &&
+                    GetOptional(chat.Actor, "Fishing") == null && chat.ActionReceipt("等候"),
+                    "waiting changes original location but does not start fishing: " + Details(waiting) + " / " + chat.Transcript());
+                for (int frame = 0; frame < 20; frame++) step();
+                Require(Vector2.DistanceSquared(body.Bottom, bank) < 16 * 16, "the original actor remains at the accepted desert bank");
+                Console.WriteLine("PASS exact nearest desert pool wait at native dry bank, unrelated legacy destinations refused: " + Details(waiting));
+
+                var fishResults = chat.Send(fish, new[] { Nearest(fish, "fish", "钓鱼"), Sites(), Start() });
+                var fishingTask = chat.Current;
+                Require(fishResults.All(result => !result.IsError) && fishingTask?.State == "accepted" && fishingTask.TaskId != waiting.TaskId,
+                    "the new request changes the objective for the same actual region: " + chat.Transcript());
+                var cast = chat.Finish(1800);
+                var activity = GetOptional(chat.Actor, "Fishing");
+                Require(cast?.State == "succeeded" && cast.TaskId == fishingTask.TaskId && chat.TaskIds().Count(id => !before.Contains(id)) == 2 &&
+                    activity != null && (bool)Get(activity, "CastConfirmed") && chat.ActionReceipt("浮漂已进入核实后的水域") &&
+                    Main.projectile.Any(projectile => projectile.active && projectile.bobber && projectile.owner == body.whoAmI && projectile.wet),
+                    "the exact changed objective produces an original wet bobber and a matching receipt: " + Details(cast) + " / " + chat.Transcript());
+                Console.WriteLine("PASS changed intent at same nearest desert pool: original wet fishing float: " + Details(cast));
+            }
+            body.Bottom = origin; body.velocity = velocity;
+            Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
         }
 
         private static void CheckCoastAdmission(object host, Player body, Action step)
@@ -306,14 +460,10 @@ namespace NativeWorldTextProbe
                         Require(!request.TextOnly && request.Instructions.Contains(correction) && !request.Messages.Any(message =>
                             message.Turn?.SuppressedToolMarkup == true) && String.Join(",", EncodedToolNames(connection, request)) == encodedTools,
                             "the one corrective request retains usable encoded tools and omits the invalid body from prior wire");
-                        // Only interpret the words on the wire in the corrective
-                        // response. Neither query nor admission receives a fixed
-                        // world location or precomputed proof from this fixture.
-                        string raw = request.PlayerText;
-                        string cue = raw.Substring(raw.Length - 2);
-                        string subject = raw.Substring(2, raw.Length - cue.Length - 2);
+                        // Supply a known structured response for the format test. The actual game
+                        // still chooses the water and owns all admission and action receipts.
                         return NativeCompanionContinuityChecks.ProtocolReply(null,
-                            Wire("corrected-intent", Goal("commission", subject, raw, "fish", cue, "water", "沙漠")),
+                            Wire("corrected-intent", Goal("commission", "沙漠水池", FishExact, "fish", "钓鱼", "water", "沙漠")),
                             Wire("live-sites", Sites()), Wire("actual-admission", Start()));
                     }
                     Require(round == 4 && !Result(request, "actual-admission").IsError &&
@@ -341,12 +491,53 @@ namespace NativeWorldTextProbe
                 .SelectMany(message => message.Results).Last(result => result.Id == id);
         }
 
-        private static IEnumerable<string> EncodedToolNames(LlmConnectionSnapshot connection, LlmRequest request)
+        private static void CheckFishGoalSchema(object host, Player body, Action step)
+        {
+            const string raw = "去最近的沙漠水池钓鱼";
+            using (var chat = new FieldChat(host, body, step))
+            {
+                var existing = chat.TaskIds();
+                var origin = body.Bottom;
+                foreach (var extra in new[] { (Key: "", Value: ""), (Key: "selection", Value: "nearest"), (Key: "purpose", Value: "fish") })
+                {
+                    var goal = Goal("commission", "沙漠水池", raw, "fish", "钓鱼", "water", "沙漠");
+                    if (extra.Key.Length != 0) goal.Arguments.Add(extra.Key, extra.Value);
+                    LlmToolResult outcome = null;
+                    chat.Replay(raw, (connection, request, round) =>
+                    {
+                        if (round != 1)
+                        {
+                            outcome = request.Messages.Where(message => message.Kind == LlmMessageKind.ToolResults)
+                                .SelectMany(message => message.Results).Last(result => result.Id == "same-fish-goal");
+                            return new LlmTurn("我先记下地点条件。", Array.Empty<LlmToolCall>(), "{}");
+                        }
+                        // Read the advertised values from the actual provider request. Each isolated
+                        // replay changes only one optional field on the wire.
+                        var function = EncodedFunctions(connection, request).Single(tool => (string)tool["name"] == "interpret_goal");
+                        var properties = (IDictionary)((IDictionary)function["parameters"])["properties"];
+                        foreach (var advertised in new[] { ("selection", "nearest"), ("purpose", "fish") })
+                            Require(((IEnumerable)((IDictionary)properties[advertised.Item1])["enum"]).Cast<object>().Contains(advertised.Item2),
+                                "the actual public commission tool advertises " + advertised);
+                        return NativeCompanionContinuityChecks.ProtocolReply(null, Wire("same-fish-goal", goal));
+                    });
+                    Require(outcome != null, "the real host produced a structured response for the single-field commission A/B");
+                    Console.WriteLine("Fish goal schema A/B field=" + extra.Key + " value=" + extra.Value +
+                        " error=" + outcome.IsError + " response=" + outcome.Output);
+                    Require(!outcome.IsError, "each publicly advertised option is accepted by the same commission receiver: " + outcome.Output);
+                    Require(chat.TaskIds().SetEquals(existing) && body.Bottom == origin, "a goal alone cannot dispatch the native actor");
+                }
+            }
+        }
+
+        private static IEnumerable<string> EncodedToolNames(LlmConnectionSnapshot connection, LlmRequest request) =>
+            EncodedFunctions(connection, request).Select(function => (string)function["name"]);
+
+        private static IEnumerable<IDictionary> EncodedFunctions(LlmConnectionSnapshot connection, LlmRequest request)
         {
             var infrastructure = typeof(JueMingR.Infrastructure.Llm.LlmHttpTransport).Assembly;
             var protocol = Activator.CreateInstance(infrastructure.GetType("JueMingR.Infrastructure.Llm.ChatCompletionsProtocol", true), new object[] { false });
             var body = (IDictionary)Call(protocol, "Encode", connection, connection.CopySettings(), request);
-            return ((IEnumerable)body["tools"]).Cast<IDictionary>().Select(tool => (string)((IDictionary)tool["function"])["name"]);
+            return ((IEnumerable)body["tools"]).Cast<IDictionary>().Select(tool => (IDictionary)tool["function"]);
         }
 
         private static LlmToolCall Wire(string id, ScriptedTool call) => new LlmToolCall(id, call.Name, "{}", call.Arguments);
