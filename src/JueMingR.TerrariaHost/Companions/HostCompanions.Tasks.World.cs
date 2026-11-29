@@ -21,11 +21,13 @@ namespace JueMingR.TerrariaHost.Companions
             internal TileFact Before;
             internal Item Source;
             internal Item Auxiliary;
-            internal int Slot, Type, Stack, CreatedTile, CreatedWall, Previous = -1, Pulses, ProductType, ProductBefore;
+            internal int Slot, Type, Stack, CreatedTile, CreatedWall, Previous = -1, Pulses, ProductType, ProductBefore, PickedUpProduct;
             internal int AuxiliarySlot = -1, AuxiliaryStack, Facing;
             internal ArrivalSearch PickupSite;
-            internal bool ApproachingProduct;
-            internal bool EffectConfirmed;
+            internal WorldItem ProductDrop;
+            internal TaskTravel PickupTravel;
+            internal bool TracksMiningDrop => Operation == "mine" && ProductType > 0;
+            internal bool EffectConfirmed, ProductAmbiguous;
             internal NPC Critter;
             internal int CritterGeneration;
             internal uint CritterDeadline;
@@ -540,7 +542,8 @@ namespace JueMingR.TerrariaHost.Companions
                 hand.Auxiliary != null && (hand.Auxiliary.stack < hand.AuxiliaryStack ||
                 !ReferenceEquals(actor.Body.inventory[hand.AuxiliarySlot],hand.Auxiliary));
             bool authoritative = Main.netMode != 1 || hand.TileEcho;
-            int obtained = hand.ProductType == 0 ? 0 : Math.Max(0,CountTaskInventory(actor,hand.ProductType) - hand.ProductBefore);
+            int obtained = hand.TracksMiningDrop ? hand.PickedUpProduct : hand.ProductType == 0 ? 0 :
+                Math.Max(0,CountTaskInventory(actor,hand.ProductType) - hand.ProductBefore);
             CompanionTaskOutcome outcome = null;
             bool actualEffect = hand.Submitted && changed && WorldEffectMatches(hand,actual) &&
                 hand.ObjectPlaced?.Invoke() != false && authoritative;
@@ -566,38 +569,118 @@ namespace JueMingR.TerrariaHost.Companions
             else hand.Execution.Settle(outcome);
         }
 
+        internal void ObserveWorldProductBirth(Actor actor, Point point, WorldItem item)
+        {
+            var hand = actor.TaskWorldHand;
+            if (hand?.TracksMiningDrop == true && hand.Submitted && hand.Point == point && hand.ProductDrop == null &&
+                item?.active == true && item.type == hand.ProductType) hand.ProductDrop = item;
+        }
+
+        internal void ObserveGuestWorldProductBirth(WorldItem item, Actor personalOwner = null)
+        {
+            if (item?.active != true || item.IsAir) return;
+            var point = item.Center.ToTileCoordinates();
+            // Vanilla sends the new world item at the exact tile center. A
+            // position update or an already present ore is no birth witness.
+            if (Math.Abs(item.Center.X - (point.X * 16 + 8)) >= 1f || Math.Abs(item.Center.Y - (point.Y * 16 + 8)) >= 1f) return;
+            TaskWorldHand matched = null;
+            foreach (var actor in actors.Values)
+            {
+                var hand = actor.TaskWorldHand;
+                if (personalOwner != null && !ReferenceEquals(personalOwner, actor) || hand?.TracksMiningDrop != true ||
+                    !hand.SentToWorld || hand.Point != point || hand.ProductType != item.type) continue;
+                if (matched != null) matched.ProductAmbiguous = hand.ProductAmbiguous = true;
+                else matched = hand;
+            }
+            if (matched == null || matched.ProductAmbiguous) return;
+            if (matched.ProductDrop == null) matched.ProductDrop = item;
+            else if (!ReferenceEquals(matched.ProductDrop, item)) matched.ProductAmbiguous = true;
+        }
+
+        internal int WorldProductPickupBefore(Player player, WorldItem item)
+        {
+            var actor = Owned(player);
+            var hand = actor?.TaskWorldHand;
+            if (hand?.TracksMiningDrop != true || hand.ProductAmbiguous || !ReferenceEquals(hand.ProductDrop, item) ||
+                item.type != hand.ProductType) return -1;
+            return CountTaskInventory(actor, hand.ProductType);
+        }
+
+        internal void ObserveWorldProductPickup(Player player, WorldItem item, int before)
+        {
+            var actor = Owned(player);
+            var hand = actor?.TaskWorldHand;
+            if (hand?.TracksMiningDrop != true || !ReferenceEquals(hand.ProductDrop, item)) return;
+            hand.PickedUpProduct += Math.Max(0, CountTaskInventory(actor, hand.ProductType) - before);
+        }
+
         private void ApproachTaskProduct(Actor actor, TaskWorldHand hand)
         {
-            // A destroyed tile is not an inventory grant. Take an ordinary
-            // movement goal only toward a fresh matching drop near this work.
             if (hand.Operation != "mine" && hand.Operation != "axe") return;
-            if (hand.ApproachingProduct)
-            {
-                RotateTaskFooting(actor, hand.PickupSite);
-                if (actor.TaskTravel != null) return;
-                hand.ApproachingProduct = false;
-            }
             if (unchecked((int)(Main.GameUpdateCount-hand.NextPickupCheck)) < 0) return;
             hand.NextPickupCheck = Main.GameUpdateCount + 12;
+            if (hand.ProductDrop == null && !hand.TracksMiningDrop) FindTaskProduct(actor, hand);
+            var drop = hand.ProductDrop;
+            var body = actor.Body;
+            var currentTravel = hand.PickupTravel != null && ReferenceEquals(actor.TaskTravel, hand.PickupTravel) ? hand.PickupTravel : null;
+            // Keep one original item identity even while its native throw is
+            // moving. A replacement slot or another actor's pickup cannot
+            // silently turn into a second product or a new movement target.
+            if (hand.ProductAmbiguous || !CurrentTaskProduct(actor, hand, drop) || !body.CanPullItem(drop, body.ItemSpace(drop)) ||
+                InNativeGrabRange(CompanionNativeContact.Feet(body)))
+            {
+                if (currentTravel != null && !currentTravel.Arrived) HoldTaskHandPosition(hand.Execution);
+                return;
+            }
+            var point = drop.Center.ToTileCoordinates();
+            if (hand.PickupSite == null) hand.PickupSite = new ArrivalSearch { X=point.X, Y=point.Y, HorizontalRadius=3, VerticalRadius=5 };
+            else if (hand.PickupSite.X != point.X || hand.PickupSite.Y != point.Y) MoveArrivalCenter(hand.PickupSite, point);
+            if (currentTravel != null)
+            {
+                RotateTaskFooting(actor, hand.PickupSite, currentTravel.Arrived);
+                if (actor.TaskTravel != null && InNativeGrabRange(currentTravel.Feet)) return;
+                if (ReferenceEquals(actor.TaskTravel, currentTravel)) SetTaskTravel(actor, null);
+            }
+            if (FindTaskFooting(actor, hand.PickupSite, out var feet, out _) && InNativeGrabRange(feet))
+            {
+                actor.TaskControlId = hand.Execution.Job.Id;
+                hand.PickupTravel = new TaskTravel { Feet=feet, Name="作业掉落" };
+                SetTaskTravel(actor,hand.PickupTravel);
+            }
+            else if (actor.TaskTravel == null) HoldTaskHandPosition(hand.Execution);
+
+            bool InNativeGrabRange(Vector2 possibleFeet)
+            {
+                var topLeft = CompanionNativeContact.TopLeft(body, possibleFeet);
+                var grab = new Rectangle((int)topLeft.X, (int)topLeft.Y, body.width, body.height);
+                int range = body.GetItemGrabRange(drop);
+                grab.Inflate(range, range);
+                return grab.Intersects(drop.Hitbox);
+            }
+        }
+
+        private static bool CurrentTaskProduct(Actor actor, TaskWorldHand hand, WorldItem item)
+        {
+            if (item?.active != true || item.type != hand.ProductType || (uint)item.whoAmI >= (uint)Main.maxItems ||
+                item.playerIndexTheItemIsReservedFor != actor.Body.whoAmI && item.playerIndexTheItemIsReservedFor != 255) return false;
+            return ReferenceEquals(Main.item[item.whoAmI], item) || Main.netMode == 1 &&
+                actor.PersonalItems.TryGetValue(item.whoAmI, out var personal) && ReferenceEquals(personal, item);
+        }
+
+        private static void FindTaskProduct(Actor actor, TaskWorldHand hand)
+        {
             var center = new Vector2(hand.Point.X*16+8,hand.Point.Y*16+8);
             WorldItem drop = null;
             float closest = 56f * 56f;
             void Consider(WorldItem item)
             {
-                if (item == null || !item.active || item.type != hand.ProductType || item.timeSinceItemSpawned > 150 ||
-                    item.playerIndexTheItemIsReservedFor != actor.Body.whoAmI && item.playerIndexTheItemIsReservedFor != 255) return;
-                float distance = Vector2.DistanceSquared(item.Center,center);
+                if (!CurrentTaskProduct(actor, hand, item) || item.timeSinceItemSpawned > 150) return;
+                float distance = Vector2.DistanceSquared(item.Center, center);
                 if (distance < closest) { drop = item; closest = distance; }
             }
             if (Main.netMode == 1) foreach (var item in actor.PersonalItems.Values) Consider(item);
             foreach (var item in Main.item) Consider(item);
-            if (drop == null) return;
-            var point = drop.Center.ToTileCoordinates();
-            hand.PickupSite = hand.PickupSite ?? new ArrivalSearch { X=point.X,Y=point.Y,HorizontalRadius=3,VerticalRadius=5 };
-            if (!FindTaskFooting(actor,hand.PickupSite,out var feet,out _)) return;
-            hand.ApproachingProduct = true;
-            actor.TaskControlId = hand.Execution.Job.Id;
-            SetTaskTravel(actor,new TaskTravel { Feet=feet,Name="作业掉落" });
+            hand.ProductDrop = drop;
         }
 
         private static bool WorldEffectMatches(TaskWorldHand hand, TileFact actual)

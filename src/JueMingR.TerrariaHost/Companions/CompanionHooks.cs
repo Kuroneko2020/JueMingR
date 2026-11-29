@@ -57,11 +57,16 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Player),nameof(Player.UpdateSceneMetrics),nameof(ActorSceneMetricsBefore));
             Patch(typeof(Player),nameof(Player.UpdateBiomes),nameof(ActorBiomesBefore),finalizer:nameof(ActorBiomesAfter));
             Patch(typeof(Player),"PickupItem",nameof(UseBefore),finalizer:nameof(ScopeFinal));
+            Harmony.Patch(AccessTools.Method(typeof(Player), "PickupItem", new[] { typeof(WorldItem) }),
+                prefix: new HarmonyMethod(typeof(WorldProductPickup), nameof(WorldProductPickup.Before)),
+                postfix: new HarmonyMethod(typeof(WorldProductPickup), nameof(WorldProductPickup.After)));
             Patch(typeof(Player),"GrabItems",nameof(UseBefore),finalizer:nameof(ScopeFinal));
             Patch(typeof(Player),"GetItem_FillIntoOccupiedSlot",nameof(TaskChestPickupSlot));
             Patch(typeof(Player),"GetItem_FillEmptyInventorySlot",nameof(TaskChestPickupSlot));
             Patch(typeof(Player),"PurgeDD2EnergyCrystals",transpiler:nameof(TrackEnergyPurge));
             Patch(typeof(WorldItem),"UpdateItem",postfix:nameof(ItemOwner));
+            Patch(typeof(Item), nameof(Item.NewItem), postfix: nameof(WorldProductBirth), args: new[] { typeof(IEntitySource), typeof(Vector2),
+                typeof(int), typeof(int), typeof(int), typeof(NewItemOwnership), typeof(Vector2?), typeof(Item.NewItemModifier), typeof(bool) });
             Patch(typeof(Projectile),"AI",nameof(ProjectileBefore),finalizer:nameof(ScopeFinal),transpiler:nameof(DeferSharedProjectileHeal));
             Patch(typeof(Projectile), nameof(Projectile.NewProjectile), postfix: nameof(FishingProjectileSource), args: new[] {
                 typeof(IEntitySource), typeof(float), typeof(float), typeof(float), typeof(float), typeof(int), typeof(int),
@@ -115,6 +120,24 @@ namespace JueMingR.TerrariaHost.Companions
         internal static void Uninstall(){UninstallFishing();CompanionSupplyHooks.Uninstall();Harmony.UnpatchAll(Harmony.Id);installed=false;host=null;}
         internal static void ProjectileBorn(Player player,Projectile projectile){host?.ProjectileBorn(player,projectile);}
         internal static bool ProjectileCanDealDamage(Projectile projectile) => canDamage(projectile);
+        private static void WorldProductBirth(IEntitySource __0, int __result)
+        {
+            if (Main.netMode == 0 && current?.Actor is HostCompanions.Actor actor && __0 is EntitySource_TileBreak source &&
+                (uint)__result < (uint)Main.maxItems)
+                host?.ObserveWorldProductBirth(actor, source.TileCoords, Main.item[__result]);
+        }
+
+        private static class WorldProductPickup
+        {
+            internal static void Before(Player __instance, WorldItem __0, out int __state) =>
+                __state = host?.WorldProductPickupBefore(__instance, __0) ?? -1;
+
+            internal static void After(Player __instance, WorldItem __0, int __state)
+            {
+                if (__state >= 0) host?.ObserveWorldProductPickup(__instance, __0, __state);
+            }
+        }
+
         private static void FishingProjectileSource(IEntitySource __0, int __result)
         {
             if (host == null || (uint)__result >= (uint)Main.maxProjectiles) return;
@@ -478,6 +501,11 @@ namespace JueMingR.TerrariaHost.Companions
                         if (data[start + 1] == 14 && CompanionNativeContact.Loaded(x, y) && Main.tile[x, y].halfBrick())
                             __state = 5;
                     }
+                    else if (kind == MessageID.SyncItem && length >= 25)
+                    {
+                        int slot = BitConverter.ToInt16(data, start + 1);
+                        if ((uint)slot < (uint)Main.maxItems && Main.item[slot].IsAir) __state = 6;
+                    }
                 }
                 if (kind == 154 && host.PrimaryPingReceived()) { messageType = 154; return false; }
             }
@@ -508,6 +536,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (messageType == MessageID.TileManipulation && __state == 5)
                     host.ObserveGuestMineSlushLeveled(new Point(BitConverter.ToInt16(data, start + 2),
                         BitConverter.ToInt16(data, start + 4)));
+                if (messageType == MessageID.SyncItem && __state == 6)
+                    host.ObserveGuestWorldProductBirth(Main.item[BitConverter.ToInt16(data, start + 1)]);
                 if (messageType == MessageID.KillProjectile && length >= 13)
                 {
                     var key = (ProjectileKey)BitConverter.ToInt32(data, start + 1);

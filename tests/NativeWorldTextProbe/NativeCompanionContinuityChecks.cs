@@ -382,10 +382,42 @@ namespace NativeWorldTextProbe
             var memory = Get(host, "SharedWorldMemory");
             var dirt = new Rectangle(x, y, otherX - x + 1, 1);
             ulong tick = Main.GameUpdateCount;
+            bool observeCobaltPickup = false, controlledCobaltPickup = false;
+            uint pickupFrames = 0;
+            WorldItem cobaltDrop = null;
+            float cobaltBirthX = 0, cobaltTravel = 0;
+            var pickupTrace = new List<string>();
             void Index() => Call(memory, "Update", ++tick);
             void WorldTick()
             {
                 step();
+                if (observeCobaltPickup)
+                {
+                    pickupFrames++;
+                    var previousDrop = cobaltDrop;
+                    cobaltDrop = cobaltDrop ?? Main.item.FirstOrDefault(item => item?.active == true &&
+                        item.type == ItemID.CobaltOre && !drops.Contains(item));
+                    if (cobaltDrop != null && previousDrop == null)
+                    {
+                        cobaltBirthX = cobaltDrop.Center.X;
+                        // Select an ordinary end of the native throw range for
+                        // this exact real drop. Keep collision, reuse and pickup native.
+                        if (controlledCobaltPickup) cobaltDrop.velocity = new Vector2(-3f, -4f);
+                    }
+                    else if (cobaltDrop?.active == true) cobaltTravel = Math.Max(cobaltTravel, Math.Abs(cobaltDrop.Center.X - cobaltBirthX));
+                    if (pickupTrace.Count < 24 && (previousDrop != cobaltDrop || pickupFrames % 12 == 0))
+                    {
+                        var actor = Call(host, "Owned", body);
+                        var travel = GetOptional(actor, "TaskTravel");
+                        var hand = GetOptional(actor, "TaskWorldHand");
+                        pickupTrace.Add($"t={pickupFrames} feet={body.Bottom} actor={body.whoAmI} target=" +
+                            (travel == null ? "none" : $"{Get(travel, "Feet")}/{Get(travel, "Arrived")}") +
+                            $" hand={hand != null} ore={Ore()} blocked={body.preventAllItemPickups}" +
+                            (cobaltDrop == null ? " drop=none" : $" drop={cobaltDrop.whoAmI}/{cobaltDrop.active}/{cobaltDrop.Center}/{cobaltDrop.velocity}" +
+                            $" reserve={cobaltDrop.playerIndexTheItemIsReservedFor} delay={cobaltDrop.grabDelayPlayer}/{cobaltDrop.grabDelayTime}" +
+                            $" age={cobaltDrop.timeSinceItemSpawned} intersect={body.Hitbox.Intersects(cobaltDrop.Hitbox)}"));
+                    }
+                }
                 for (int i = 0; i < Main.maxItems; i++) if (Main.item[i]?.active == true && !drops.Contains(Main.item[i])) Main.item[i].UpdateItem(i);
                 Index();
             }
@@ -505,22 +537,42 @@ namespace NativeWorldTextProbe
                         Main.tile[x, y].active() && Main.tile[otherX, y].active() && Ore() == beforeOre && Ore(ItemID.CopperOre) == beforeCopper + 1,
                         "a tile changed between actual admission and the first native frame cannot move mining to a different specimen: " + Details(late));
 
-                    Main.tile[x, y] = OreTile();
-                    RecheckCobalt();
-                    var checkedId = chat.Task.TaskId;
-                    SendMine(mine, TileID.Cobalt, ItemID.CobaltOre, returnToOwner: true);
-                    Require(!chat.Result("mine").IsError && chat.Task?.State == "accepted" && chat.Task.TaskId != checkedId,
-                        "the explicit mining order is admitted after the fresh visit: " + chat.Result("mine").Output);
-                    chat.Close();
-                    var done = Finish(chat, WorldTick, 1000);
-                    Require(done?.State == "succeeded" && done.TaskId != visited.TaskId && !Main.tile[x, y].active() && Main.tile[otherX, y].active() &&
-                        Ore() == beforeOre + 1 && done.Attempts.Any(receipt => receipt.Operation == "mine_area" && receipt.Completed == 1) &&
-                        done.Attempts.Any(receipt => receipt.Operation == "move_to" && receipt.State == "succeeded") &&
-                        Math.Abs(body.Center.X - human.Center.X) < 16 * 5,
-                        "only the later explicit work breaks and picks up exactly one original tile and returns to the real owner: " + Details(done) + " / " + chat.Text);
+                    CompanionTaskSnapshot CheckCobaltPickup(bool controlled, int oreBeforePickup)
+                    {
+                        Main.tile[x, y] = OreTile();
+                        RecheckCobalt();
+                        var checkedId = chat.Task.TaskId;
+                        SendMine(mine, TileID.Cobalt, ItemID.CobaltOre, returnToOwner: true);
+                        Require(!chat.Result("mine").IsError && chat.Task?.State == "accepted" && chat.Task.TaskId != checkedId,
+                            "the explicit mining order is admitted after the fresh visit: " + chat.Result("mine").Output);
+                        chat.Close();
+                        pickupFrames = 0;
+                        cobaltDrop = null;
+                        cobaltTravel = 0;
+                        pickupTrace.Clear();
+                        observeCobaltPickup = true;
+                        controlledCobaltPickup = controlled;
+                        var finished = Finish(chat, WorldTick, 1000);
+                        observeCobaltPickup = false;
+                        bool sameMovingDropCollected = !controlled || cobaltDrop?.active == false && cobaltTravel >= 16f;
+                        if (finished?.State != "succeeded" || !sameMovingDropCollected)
+                            Console.WriteLine("COBALT native pickup: " + String.Join("\n", pickupTrace));
+                        Require(finished?.State == "succeeded" && finished.TaskId != visited.TaskId && !Main.tile[x, y].active() &&
+                            Main.tile[otherX, y].active() && sameMovingDropCollected && Ore() == oreBeforePickup + 1 &&
+                            finished.Attempts.Any(receipt => receipt.Operation == "mine_area" && receipt.Completed == 1) &&
+                            finished.Attempts.Any(receipt => receipt.Operation == "move_to" && receipt.State == "succeeded") &&
+                            Math.Abs(body.Center.X - human.Center.X) < 16 * 5,
+                            "only the later explicit work breaks and picks up exactly one original tile and returns to the real owner: " +
+                            Details(finished) + " / " + chat.Text);
+                        return finished;
+                    }
+
+                    var done = CheckCobaltPickup(false, beforeOre);
                     Console.WriteLine("PASS continuation held-out Cobalt F5: ambiguity and withdraw, nearest actual visit preserving two tiles: " + Details(visited));
                     Console.WriteLine("PASS native binding: stale old Cobalt does not retarget, newer explicit Copper is collected, and changing checked Cobalt after admission stops native mining: " + Details(late));
                     Console.WriteLine("PASS continuation separate explicit Cobalt world edit: one native collected ore, distant tile untouched, native owner return: " + Details(done));
+                    var moving = CheckCobaltPickup(true, beforeOre + 1);
+                    Console.WriteLine("PASS same native Cobalt drop moved " + cobaltTravel + " pixels and was collected before returning: " + Details(moving));
                 }
             }
             finally

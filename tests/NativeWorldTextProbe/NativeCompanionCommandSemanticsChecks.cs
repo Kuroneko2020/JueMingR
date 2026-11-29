@@ -495,6 +495,7 @@ namespace NativeWorldTextProbe
                 finally { Main.netMode = oldNet; Main.sectionManager = oldSections; }
                 Require(Finish(460).State == "succeeded" && !Main.tile[58,56].active() && View().Attempts.Single().Completed == 1,
                     "the authorized original guest evidence reaches the same excavation task without expanding the footprint: " + Snapshot());
+                VerifyGuestMiningProduct(host, actor);
                 NativeToolsChecks.Tile(58,55,TileID.Stone);
                 NativeToolsChecks.Tile(58,56,TileID.Stone);
                 Console.WriteLine("PASS original primary guest decode retains the server's 27 birth, cleared source, 17 placement and same-key 29 retirement.");
@@ -703,6 +704,76 @@ namespace NativeWorldTextProbe
                 body.Bottom=previousBody;
                 body.velocity=Vector2.Zero;
                 Call(Get(actor,"Behavior"),"PositionChanged",body);
+            }
+        }
+
+        private static void VerifyGuestMiningProduct(object host, object actor)
+        {
+            const short existingSlot = 380, birthSlot = 381, privateSlot = 382;
+            int oldNet = Main.netMode;
+            var personal = (Dictionary<int, WorldItem>)Get(actor, "PersonalItems");
+            var oldExisting = Main.item[existingSlot];
+            var oldBirth = Main.item[birthSlot];
+            var oldHand = GetOptional(actor, "TaskWorldHand");
+            personal.TryGetValue(privateSlot, out var oldPrivate);
+            var hand = Activator.CreateInstance(host.GetType().GetNestedType("TaskWorldHand", BindingFlags.NonPublic), true);
+            var center = new Vector2(58 * 16 + 8, 55 * 16 + 8);
+            var dimensions = new WorldItem(new Item(ItemID.CobaltOre));
+            var primary = new MessageBuffer { whoAmI = 256 };
+            try
+            {
+                Main.netMode = 1;
+                Main.item[existingSlot] = new WorldItem { whoAmI = existingSlot };
+                Main.item[birthSlot] = new WorldItem { whoAmI = birthSlot };
+                personal.Remove(privateSlot);
+                ReadPrimary(ItemFrame(MessageID.SyncItem, existingSlot));
+                Set(hand, "Operation", "mine");
+                Set(hand, "Point", new Point(58, 55));
+                Set(hand, "ProductType", (int)ItemID.CobaltOre);
+                Set(hand, "SentToWorld", true);
+                Set(actor, "TaskWorldHand", hand);
+                // Decode sync of the pre-existing ore, then a birth in a new
+                // slot at the same exact tile center. Only the latter qualifies.
+                ReadPrimary(ItemFrame(MessageID.SyncItem, existingSlot));
+                Require(Main.item[existingSlot].active && GetOptional(hand, "ProductDrop") == null,
+                    "updating a previous guest ore at the source tile does not create a mining receipt");
+                ReadPrimary(ItemFrame(MessageID.SyncItem, birthSlot));
+                Require(Main.item[birthSlot].active && ReferenceEquals(Main.item[birthSlot], GetOptional(hand, "ProductDrop")),
+                    "a newly decoded server item at the source tile becomes the exact guest pickup witness");
+                Call(host, "DecodePersonalItem", actor, ItemFrame(MessageID.SpawnInstancedItem, privateSlot));
+                Require(personal[privateSlot].active && (bool)Get(hand, "ProductAmbiguous"),
+                    "a competing personal drop is native evidence of ambiguity, not a new collection grant");
+                Console.WriteLine("PASS primary 21 and personal 90 bind true new mining items and reject a pre-existing or competing object.");
+            }
+            finally
+            {
+                Set(actor, "TaskWorldHand", oldHand);
+                Main.item[existingSlot] = oldExisting;
+                Main.item[birthSlot] = oldBirth;
+                if (oldPrivate == null) personal.Remove(privateSlot);
+                else personal[privateSlot] = oldPrivate;
+                Main.netMode = oldNet;
+            }
+
+            byte[] ItemFrame(byte type, short slot)
+            {
+                using (var channel = new MemoryStream())
+                using (var wire = new BinaryWriter(channel))
+                {
+                    wire.Write(type); wire.Write(slot);
+                    wire.Write(center.X - dimensions.width / 2f); wire.Write(center.Y - dimensions.height / 2f);
+                    wire.Write(-1f); wire.Write(-2f); wire.Write((short)1); wire.Write((byte)0); wire.Write((byte)0);
+                    wire.Write((short)ItemID.CobaltOre);
+                    wire.Flush();
+                    return channel.ToArray();
+                }
+            }
+
+            void ReadPrimary(byte[] packet)
+            {
+                Buffer.BlockCopy(packet, 0, primary.readBuffer, 0, packet.Length);
+                primary.ResetReader();
+                primary.GetData(0, packet.Length, out _);
             }
         }
     }
