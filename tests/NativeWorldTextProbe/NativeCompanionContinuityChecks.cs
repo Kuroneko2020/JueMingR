@@ -578,9 +578,17 @@ namespace NativeWorldTextProbe
             internal void Send(string raw, Func<LlmRequest, int, LlmTurn> replay)
             {
                 results.Clear(); Requests.Clear();
+                int planningRequests = 0;
                 var observed = new HashSet<LlmToolResult>();
                 fixture.Remote.Reply = request =>
                 {
+                    if (request.PlayerText == null && request.Instructions.Contains("此请求由游戏执行回执触发"))
+                    {
+                        // A settled obstruction can request its own follow-up before
+                        // the editor sends the next message. Do not borrow its tool round.
+                        System.Threading.Interlocked.Increment(ref planningRequests);
+                        return System.Threading.Tasks.Task.FromResult(Reply("保留原任务的实际回执。"));
+                    }
                     Requests.Add(request);
                     results.AddRange(request.Messages.Where(message => message.Kind == LlmMessageKind.ToolResults)
                         .SelectMany(message => message.Results).Where(observed.Add));
@@ -596,7 +604,11 @@ namespace NativeWorldTextProbe
                 Pump(() => !(bool)Get(View, "IsRunning"));
                 Require(Requests.Count > 0 && Requests.All(request => request.PlayerText == raw) &&
                     Entries.Last(entry => entry.Kind == "user").Text == raw,
-                    "physical F5 send reached ordinary Host with the original player's words: " + raw);
+                    "physical F5 send reached ordinary Host with the original player's words: " + raw +
+                    " / user rounds=" + String.Join(" | ", Requests.Select(request => request.PlayerText ?? "<missing>")) +
+                    " / planning rounds=" + System.Threading.Volatile.Read(ref planningRequests));
+                if (planningRequests != 0)
+                    Console.WriteLine("PASS separate receipt-triggered planning during physical F5 input: " + planningRequests + " / " + raw);
             }
 
             internal void Open()
