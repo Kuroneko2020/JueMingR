@@ -234,6 +234,9 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!ValidateTaskSteps(steps, 0, out var invalid))
             { RejectChatTool(command, invalid); return; }
+            if (run.ResumeGoal == null && run.Authority.RequestsCoastalQuestFishing && run.Authority.QuestFishingQuantity != 1 &&
+                steps.Any(step => step.Operation == "fish_at"))
+            { RejectChatTool(command, CoastalQuestQuantityLimit); return; }
             if (run.ResumeGoal == null && run.Authority.MayCommissionFishing &&
                 !steps.Any(step => step.Operation == "fish_at" || step.Operation == "investigate_site" && StepText(step.Arguments, "finish") == "fish"))
             {
@@ -249,6 +252,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!run.SubmittedPlans.TryGetValue(key, out var priorAdmission))
                 {
+                    if (ReportLegacySiteFishingAdmission(command, steps)) return;
                     // Preserve a specific exhausted item or currency grant
                     // on legacy input. The receipt still belongs to the first
                     // plan, and a differently shaped call cannot resubmit it.
@@ -337,6 +341,28 @@ namespace JueMingR.TerrariaHost.Companions
             else if (run.OnsiteRequested) run.OnsiteRejection = FormatTaskPublic(result);
             string receipt = FormatTask(result);
             CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result.TaskId == Guid.Empty, privateFact: receipt);
+        }
+
+        private bool ReportLegacySiteFishingAdmission(ChatCommand command, IReadOnlyList<CompanionTaskStep> proposed)
+        {
+            var run = command.Run;
+            var goal = run.Goal;
+            if (command.Call.Name != "execute_operation" || goal?.Action != "fish" ||
+                !run.SubmittedPlans.Values.Contains(goal.TaskId) || !taskLedger.TryGetValue(goal.TaskId, out var admitted) ||
+                proposed.Count != 1 || proposed[0].Operation != "fish_at" || admitted.Steps[0].Operation != "fish_at" ||
+                Shape(proposed[0]) != Shape(admitted.Steps[0])) return false;
+
+            // The old single-operation caller can read the existing admission.
+            // Its different quantity confers no permission to change or run the task again.
+            string receipt = FormatTask(admitted.View);
+            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id,
+                "沿用本轮已受理任务的回执。不同数量没有按新计划执行。\n" + receipt,
+                recoveryFact: ShortChatFact(receipt), repeated: true));
+            return true;
+
+            string Shape(CompanionTaskStep step) => PlanFingerprint(new[] { new CompanionTaskStep(step.Operation,
+                step.Arguments.Where(pair => pair.Key != "quantity").ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
+                step.Repeat, step.Condition, step.Each) });
         }
 
         private static CompanionTaskStep ReturnToOwnerStep() =>

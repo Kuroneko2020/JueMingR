@@ -365,11 +365,16 @@ namespace NativeWorldTextProbe
                         Wire("old-one", Execute("fish_at", ("destination", "right_ocean"), ("quantity", 1))),
                         Wire("old-two", Execute("fish_at", ("destination", "right_ocean"), ("quantity", 2))),
                         Wire("real-goal", Goal("commission", "右海岸", raw, "fish", "钓鱼")), Wire("only-admission", Start()),
-                        Wire("late-old", Execute("fish_at", ("destination", "right_ocean"), ("quantity", 2))));
+                        Wire("late-old", Execute("fish_at", ("destination", "right_ocean"), ("quantity", 2))),
+                        Wire("late-wrong-coast", Execute("fish_at", ("destination", "left_ocean"), ("quantity", 2))),
+                        Wire("modern-mismatch", Tool("start_local_task", ("operation", "fish_at"),
+                            ("arguments", new Dictionary<string, object> { ["destination"] = "right_ocean", ["quantity"] = 2 }))));
                     var results = request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results;
                     Require(results[0].IsError && results[1].IsError && !results[2].IsError && !results[3].IsError &&
-                        results[4].Repeated && results[4].Output == results[3].Output,
-                        "different planner quantities cannot open two legacy jobs and subsequent requests read the same admitted receipt");
+                        results[4].Repeated && results[4].Output.Contains("不同数量没有按新计划执行") &&
+                        results[4].Output.EndsWith(results[3].Output, StringComparison.Ordinal) && results[5].IsError && results[6].IsError,
+                        "the matching repeat only reads its admitted receipt; a wrong coast or modern changed request stays refused: " +
+                        String.Join(" | ", results.Select(result => result.Id + " " + result.IsError + "/" + result.Repeated + " " + result.Output)));
                     return new LlmTurn("收到。", Array.Empty<LlmToolCall>(), "{}");
                 });
                 var job = GetOptional(chat.Actor, "TaskWork");

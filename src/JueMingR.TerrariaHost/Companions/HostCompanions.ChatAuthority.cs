@@ -825,9 +825,11 @@ namespace JueMingR.TerrariaHost.Companions
                         return (declared || Move || Fish || Prepare) && (NamedCoast == null || StepText(args, "destination") == NamedCoast);
                     case "follow_owner": return declared || Follow;
                     case "stand_by": return declared || Wait;
-                    case "fish_at": return (declared || Fish) && repeats == 1 && (NamedCoast == null || StepText(args, "destination") == NamedCoast) &&
+                    case "fish_at": return (declared || Fish) && repeats == 1 &&
                         (Flag(args, "quest_fish") ? RequestsCoastalQuestFishing && QuestFishingQuantity == 1 &&
+                            StepText(args, "destination") == QuestFishingOcean &&
                             (!args.TryGetValue("quantity", out var questCount) || Equals(questCount, 1)) :
+                            !RequestsCoastalQuestFishing && (NamedCoast == null || StepText(args, "destination") == NamedCoast) &&
                             FishingQuantity(args.TryGetValue("quantity", out var fishCount) && fishCount is int fishQuantity ? fishQuantity : 0));
                     case "investigate_site":
                         return declared && !Flag(args, "finish_if_blocked") &&
