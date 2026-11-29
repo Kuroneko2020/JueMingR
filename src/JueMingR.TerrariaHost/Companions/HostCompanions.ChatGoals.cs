@@ -575,9 +575,13 @@ namespace JueMingR.TerrariaHost.Companions
                     prior.Liquid == "shimmer" || prior.Ore >= 0 || finish != null && quantity == 0) ||
                 action != "fish" && quantity != 0 || run.Authority.LocalSearchRadius.HasValue)
             { RejectChatTool(command, "本次行动或条件与刚才的地点不匹配。请保留该地点，或明确交代新的目标和条件。"); return; }
+            // A previous lookup supplies a world fact. The player still has to link this turn's
+            // action to it, even when the model leaves the optional evidence snippets out.
             if (!shortChoice && (!run.Authority.GroundGoalSource(evidence, cue) ||
-                (cue != null || finishCue != null) && !run.Authority.GroundPreviousSite(evidence, cue, action,
+                !run.Authority.GroundPreviousSite(evidence, cue, action,
                     finish == "stay" ? finishCue ?? "" : null, out _, ordinal) &&
+                !(questFish && run.Authority.GroundLocalGoal(evidence, prior.Subject, cue, action,
+                    finish == "stay" ? finishCue ?? "" : null, false, out _)) &&
                 !(action == "survey" && ordinal == null &&
                   run.Authority.GroundsSurvey(evidence, cue, finish == "stay" ? finish : null, finishCue, out _))))
             {

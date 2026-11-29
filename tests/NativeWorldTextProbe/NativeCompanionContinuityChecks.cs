@@ -158,18 +158,47 @@ namespace NativeWorldTextProbe
                 chat.NewTasks(before) == 0 && body.Bottom == origin,
                 "the original F5 query returns a game observation and leaves the independent model reply intact: " + chat.Text);
 
+            const string craft = "制作三支火把。";
+            foreach (string cue in new[] { null, "制作" })
+            {
+                var arguments = new Dictionary<string, object>
+                { ["intent"] = "commission", ["target"] = "previous", ["action"] = "arrive" };
+                if (cue != null) arguments["action_evidence"] = cue;
+                chat.Send(craft, (_, round) => round == 1 ?
+                    Tools(new LlmToolCall("substituted-place", "interpret_goal", "{}", arguments), Start()) : Reply());
+                Require(chat.Result("substituted-place").IsError && chat.Result("start").IsError &&
+                    chat.NewTasks(before) == 0 && body.Bottom == origin,
+                    "a verified single Shimmer pool supplies no travel authority for the new craft instruction: " + chat.Text);
+            }
+
             const string quoted = "刚才那句‘你去那里等我’是什么意思？";
             chat.Send(quoted, (_, round) => round == 1 ? Tools(PriorStandby(), Start()) : Reply());
             Require(chat.Result("prior-standby").IsError && chat.Result("start").IsError && chat.NewTasks(before) == 0 && body.Bottom == origin,
                 "quoting the same commission inside a question does not inherit the prior location's authority: " + chat.Text);
-            Ask();
+            var inventory = body.inventory.ToArray();
+            try
+            {
+                for (int slot = 0; slot < body.inventory.Length; slot++) body.inventory[slot] = new Item();
+                body.inventory[10] = new Item(ItemID.Wood);
+                body.inventory[11] = new Item(ItemID.Gel);
+                chat.Send(craft, (_, round) => round == 1 ? Tools(Tool("start_local_task", "exact-craft",
+                    ("operation", "craft_item"), ("arguments", new Dictionary<string, object>
+                    { ["item_type"] = (int)ItemID.Torch, ["amount"] = 3 }))) : Reply());
+                var crafted = Finish(chat, step, 40);
+                Require(!chat.Result("exact-craft").IsError && crafted?.State == "succeeded" && chat.NewTasks(before) == 1 &&
+                    crafted.Attempts.Single().Operation == "craft_item" && crafted.Attempts.Single().Completed == 3 &&
+                    body.inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack) == 3,
+                    "the same fresh instruction still executes its exact original three-torch recipe: " + Details(crafted));
+            }
+            finally { Array.Copy(inventory, body.inventory, inventory.Length); }
+            var afterCraft = chat.TaskIds();
 
             // The structured reply only identifies the previous target and requested action. No
             // coordinate, liquid kind or survey directive is supplied by the controlled provider.
             chat.Send(wait, (_, round) => round == 1 ? Tools(PriorStandby(), Start()) : Reply());
             var accepted = chat.Task;
             Require(!chat.Result("prior-standby").IsError && !chat.Result("start").IsError && accepted?.State == "accepted" &&
-                chat.NewTasks(before) == 1, "the screenshot's bare wait reuses the live query and admits exactly one task: " + chat.Text);
+                chat.NewTasks(afterCraft) == 1, "the explicit previous-place request still reuses the real same-world clue after intervening turns: " + chat.Text);
             chat.Close();
             var arrival = Finish(chat, step, 780);
             var bank = body.Bottom;
@@ -184,7 +213,7 @@ namespace NativeWorldTextProbe
             for (int frame = 0; frame < 24; frame++) step();
             Require(Vector2.DistanceSquared(bank, body.Bottom) < 16 * 16 && (int)Call(host, "EffectiveFollow", chat.Profile) == 0,
                 "the original actor actually stays at the confirmed site");
-            Console.WriteLine("PASS F5 exact prior-place Shimmer wait, quote denied and clean model reply preserved: " + Details(arrival));
+            Console.WriteLine("PASS F5 prior-place Shimmer wait after separate actual craft, substituted travel refused, quote and clean reply preserved: " + Details(arrival));
             Require((bool)Call(host, "SetManualFollow", chat.Profile.OwnerId, chat.Profile.Id, chat.Profile.Behavior.Follow),
                 "original manual input takes over the completed wait before the other scenario");
             Require(chat.TaskCard?.TaskId == arrival.TaskId && chat.TaskCard.State == "succeeded" &&
