@@ -101,8 +101,20 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex SiteLink = new Regex(
                 @"^(?:\s|的?(?:水池边|水面旁|水边|岸边|边上|旁边|附近|一带|周围|那里|那儿|里面|边|旁|里)|到达后|之后|然后|就|再|先|去)*$",
                 RegexOptions.CultureInvariant);
-            private static readonly Regex FishingPrincipal = new Regex(
-                @"^(?:钓(?!竿|位|点|场|具)|垂钓|(?:fish|cast)\b|(?:把|将)\s*(?:(?:这|那)[根支]|你(?:自己)?的|手里(?:的)?)?\s*(?:鱼|钓鱼?)?竿\s*(?:支|架|甩|抛|放)|(?:支|架|甩|抛|下)(?:鱼|钓鱼?)?竿)",
+            private const string FishingPrincipalPattern =
+                @"(?:钓(?!竿|位|点|场|具)|垂钓|\b(?:fish|cast)\b|(?:把|将)\s*(?:(?:这|那)[根支]|你(?:自己)?的|手里(?:的)?)?\s*(?:鱼|钓鱼?)?竿\s*(?:支|架|甩|抛|放)|(?:支|架|甩|抛|下)(?:鱼|钓鱼?)?竿)";
+            private static readonly Regex FishingPrincipal = new Regex("^" + FishingPrincipalPattern, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FishingPrincipals = new Regex(FishingPrincipalPattern, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FishingActionLead = new Regex(
+                @"^(?:去|过去|开始|继续|接着|原地|到了就|go(?:\s+and)?|start|continue|right here)?\s*$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FishingLocationLead = new Regex(
+                @"^(?:在|去(?:找)?|到|前往|走到|赶到|于)\s*(?<place>.{1,96}?)\s*(?:开始|接着|就)?$",
+                RegexOptions.CultureInvariant);
+            private static readonly Regex FishingLocationAsAction = new Regex(@"^(?:看|听|问|学|教|指导|观察|提醒|通知|劝|叫|陪|帮|跟)",
+                RegexOptions.CultureInvariant);
+            private static readonly Regex FishingNominalTail = new Regex(
+                @"^\s*(?:鱼(?:台|场|点|位|具|竿|池|区|方法|计划|的(?:地方|地点|办法))|(?:pond|tank|spot|rod|bait|equipment)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex FishingFinishLink = new Regex(
                 @"^\s*(?:钓?(?:[0-9一二两三四五六七八九十百零]+\s*[条尾])?鱼)?\s*(?:完成后|收竿后|之后|然后|后|再)\s*$",
@@ -185,6 +197,41 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex LocalMiningPlace = new Regex(
                 @"原地|这里|这儿|[你我](?:脚边|脚下|身边|旁边|附近)|\b(?:right here|(?:near|next to) (?:you|me)|at your feet|where you stand)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FootprintReference = new Regex(
+                @"(?:(?<owner>我)(?:的)?|你(?:的)?|队友(?:的)?)?(?:脚下|脚底|立足处|站立(?:点|的地方)(?:下面|下方)?)|" +
+                @"\b(?:under|beneath|below|at)\s+(?:(?<owner>my)|your)\s+(?:feet|footing)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex WholeMiningPredicate = new Regex(
+                @"(?:挖|铲|刨|凿|清)(?:个)?(?:干净|光|空|净)|(?:清|铲|挖)除殆尽|" +
+                @"(?:全(?:部|都|数)?|都|统统|一概)\s*(?:挖|铲|刨|凿|清)(?!矿)|" +
+                @"\b(?:remove|mine|dig out|break|clear)\s+(?:out\s+)?(?:all|every|the entire)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex LocativeActionLink = new Regex(@"^\s*(?:(?:的|那边|那里|附近|一带|先|就|再)\s*)*$",
+                RegexOptions.CultureInvariant);
+            private static readonly Regex NonCommissionEffect = new Regex(
+                @"被|已经|曾经|昨天|之前|(?:^|[^要])别|不用|无需|不要|不必|不许|禁止|能不能|如何|怎么|我(?:觉得|看到|看见|发现|听说|认为)|看来|看上去|" +
+                @"\b(?:was|were|already|have been|cannot|do not|don't|never|if|whether)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex SpawnReturnPredicate = new Regex(
+                @"^(?:(?:用|使用|喝下?)[^，,。！？!?;；]{1,32}?(?:来|然后)?\s*)?(?:返回|回到|回去|回(?=家|出生点|重生点|世界出生点|自己的)|传送(?:回|至|到)|(?:前往|去)(?=世界(?:出生|重生)点))\s*" +
+                @"(?:自己的|自己(?:的)?|队友(?:的)?|你(?:的)?)?\s*(?<site>世界出生点|世界重生点|出生点|重生点|家)|" +
+                @"^(?:(?:use|drink)\s+.{1,32}?\s+to\s+)?(?:return|go back|go|head back|teleport)\s+(?:to\s+)?" +
+                @"(?:(?:the|your|own)\s+)*(?<site>world spawn(?: point)?|spawn(?: point)?|home)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex MiningVerbWithObject = new Regex(@"(?:挖掉|铲掉|铲除|挖除|清除|清掉|拆掉|凿掉)",
+                RegexOptions.CultureInvariant);
+            private static readonly Regex WholeMiningObject = new Regex(@"(?:全部|所有|尽数|一整片|整片)(?:的)?",
+                RegexOptions.CultureInvariant);
+            private static readonly Regex MiningObjectLead = new Regex(
+                @"^\s*(?:(?>把|将|在内|在|从|内|的|这些|那些|这|那|一|处|片|堆|层|块|全(?:部|都|数)?|所有|尽数|整|就|先|再|" +
+                @"\b(?:the|a|all|every|entire|of|at|in|within|around|from|under|these|those)\b)\s*)*$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex MiningObjectEnd = new Regex(
+                @"^\s*(?:(?>块|们|全(?:部|都|数)?|都|尽数|统统|一概|也|吧|掉|走|\b(?:tiles?|blocks?|out|away)\b|[。.!！])\s*)*$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex MiningActionEnd = new Regex(
+                @"^\s*(?:(?:干净|掉|除|走|出来|了|吧|光|空|净)\s*|[。.!！])*$",
+                RegexOptions.CultureInvariant);
             private static readonly Regex WorkReturnClause = new Regex(
                 @"(?:^\s*(?:(?:完成|结束|挖完|采完|开采完|做完|完事)(?:后|之后|以后)?|然后|再)?|然后|之后)\s*(?:回来(?:跟我|跟着我|找我)?|回到我身边)\s*[。！!]*$|(?:^\s*|\b(?:then|afterwards|after that|once done)\s+)(?:come back|return)\s+to\s+me\s*[.!]*$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -429,6 +476,30 @@ namespace JueMingR.TerrariaHost.Companions
                 return revision || FishingEquipment.IsMatch(cue) && !FishingEquipmentName.IsMatch(cue);
             }
 
+            // Explicit native plans do not carry the model's commission cue.
+            // Apply the same principal and locate it in a real directive before
+            // allowing a native action that can spend bait.
+            private bool GroundsFishingDirective()
+            {
+                foreach (var directive in EffectClauses())
+                {
+                    if (Question.IsMatch(directive)) continue;
+                    foreach (Match cue in FishingPrincipals.Matches(directive))
+                    {
+                        if (!GroundFishingAction(directive, cue.Value, false)) continue;
+                        if ((cue.Value == "钓" || cue.Value.Equals("fish", StringComparison.OrdinalIgnoreCase)) &&
+                            FishingNominalTail.IsMatch(directive.Substring(cue.Index + cue.Length))) continue;
+                        string lead = directive.Substring(0, cue.Index);
+                        if (ObserveOrWaitCue.IsMatch(lead)) continue;
+                        if (FishingActionLead.IsMatch(lead) && GroundGoalSource(null, cue.Value)) return true;
+                        var site = FishingLocationLead.Match(lead);
+                        if (site.Success && !FishingLocationAsAction.IsMatch(site.Groups["place"].Value) &&
+                            GroundLocalGoal(null, site.Groups["place"].Value, cue.Value, "fish", null, false, out _)) return true;
+                    }
+                }
+                return false;
+            }
+
             private string LocalCueClause(int cueStart)
             {
                 int start = raw.LastIndexOfAny(LocalClauseStops, cueStart) + 1;
@@ -637,7 +708,7 @@ namespace JueMingR.TerrariaHost.Companions
             private bool Transfer => Deliver || Starts("转移", "搬", "存", "取", "拿", "从", "transfer", "store", "take", "withdraw");
             private bool SpendNearby => Contains("附近箱", "旁边的箱", "附近储存", "nearby chest", "nearby storage");
             internal bool Recall => (Starts("召回", "传送到我", "回我身边", "recall") || Use) && Contains("虫洞", "wormhole");
-            internal bool FishActivity => Fish && (!Move || Contains("这里", "这儿", "here")) && !LocalSearchRadius.HasValue;
+            internal bool FishActivity => Fish && GroundsFishingDirective() && (!Move || Contains("这里", "这儿", "here")) && !LocalSearchRadius.HasValue;
             internal bool ReferencesHeld => Contains("这件物品", "这件东西", "手里这件", "手上这件", "this item");
             internal bool NamesActorHand => Contains("你手里", "你手上", "你拿着", "you are holding");
             internal bool ReferencesLastShimmer => Contains("上次那个微光", "上次的微光", "之前那个微光", "last shimmer");
@@ -659,11 +730,14 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 foreach (var clause in clauses)
                 {
+                    var feet = FootprintReference.Match(clause);
+                    if (feet.Success && (WholeMiningPredicate.IsMatch(clause) ||
+                        MiningVerbWithObject.IsMatch(clause) && WholeMiningObject.IsMatch(clause)))
+                        return feet.Groups["owner"].Success ? "我脚下" : "你脚下";
                     var spatial=SpatialWork.Match(clause);
                     if (spatial.Success) return spatial.Groups["site"].Value.Trim().Trim('“','”','"','「','」','『','』');
-                    var feet = Regex.Match(clause, @"(?:[你我]?)脚下");
                     if (feet.Success && clause.IndexOf("挖", StringComparison.Ordinal) >= 0)
-                        return feet.Value;
+                        return feet.Groups["owner"].Success ? "我脚下" : "你脚下";
                 }
                 // A comma may separate the travel clause from the mining verb.
                 if (Mine)
@@ -742,10 +816,38 @@ namespace JueMingR.TerrariaHost.Companions
                     type == ItemID.LifeFruit && Contains("生命果", "life fruit");
             }
 
-            internal string SpawnDestination => !CanInterpretLocalAction ? null :
-                GroundEffectReference("世界出生点") || GroundEffectReference("world spawn") ? "world" :
-                GroundEffectReference("出生点") || GroundEffectReference("重生点") || GroundEffectReference("回家") ||
-                GroundEffectReference("spawn point") || GroundEffectReference("go home") ? "self" : null;
+            internal string SpawnDestination
+            {
+                get
+                {
+                    string destination = null;
+                    foreach (var clause in EffectClauses())
+                    {
+                        var action = SpawnReturnPredicate.Match(clause);
+                        if (!action.Success) continue;
+                        string follow = clause.Substring(action.Length).Trim().TrimEnd(LocalClauseStops).Trim();
+                        if (follow.Length != 0 && !WaitEffect.IsMatch(RemoveLocalCourtesy(follow.TrimStart('后')))) continue;
+                        string site = action.Groups["site"].Value;
+                        string next = site.StartsWith("世界", StringComparison.Ordinal) ||
+                            site.StartsWith("world ", StringComparison.OrdinalIgnoreCase) ? "world" : "self";
+                        if (destination != null && destination != next) return null;
+                        destination = next;
+                    }
+                    return destination;
+                }
+            }
+
+            private IEnumerable<string> EffectClauses()
+            {
+                if (!GroundGoalSource(null)) yield break;
+                foreach (var value in clauses)
+                {
+                    var clause = RemoveLocalCourtesy(value);
+                    if (!Narration.IsMatch(clause) && !Advisory.IsMatch(clause) && !IsTextClause(clause) &&
+                        !ReadOnly.IsMatch(clause) && !ObserveOrWaitOnly.IsMatch(clause) && !NonCommissionEffect.IsMatch(clause) &&
+                        (!QuotedClause.IsMatch(clause) || IsDirectedQuotedObject(clause))) yield return clause;
+                }
+            }
 
             private static bool IsRareUse(Item item) => item.consumable && (item.rare >= (int)ItemRarityColor.LightRed4 ||
                 item.type == ItemID.LifeCrystal || item.type == ItemID.LifeFruit || item.type == ItemID.ManaCrystal);
@@ -845,12 +947,14 @@ namespace JueMingR.TerrariaHost.Companions
                 switch (operation)
                 {
                     case "move_to":
-                        return (SpawnDestination == null ? declared || Move || Fish || Prepare :
-                            SpawnDestination == "world" && !Use && StepText(args, "destination") == "world_spawn") &&
-                            (NamedCoast == null || StepText(args, "destination") == NamedCoast);
+                        string destinationKind = StepText(args, "destination");
+                        if (destinationKind == "world_spawn")
+                            return SpawnDestination == "world" && !Use && Reserve(cost, "spawn travel", 0, repeats, 1);
+                        return SpawnDestination == null && (declared || Move || Fish || Prepare) &&
+                            (NamedCoast == null || destinationKind == NamedCoast);
                     case "follow_owner": return declared || Follow;
-                    case "stand_by": return declared || Wait;
-                    case "fish_at": return (declared || Fish) && repeats == 1 &&
+                    case "stand_by": return declared || GroundsFutureFinish("stand_by");
+                    case "fish_at": return GroundsFishingDirective() && repeats == 1 &&
                         (Flag(args, "quest_fish") ? RequestsCoastalQuestFishing && QuestFishingQuantity == 1 &&
                             StepText(args, "destination") == QuestFishingOcean &&
                             (!args.TryGetValue("quantity", out var questCount) || Equals(questCount, 1)) :
@@ -858,7 +962,7 @@ namespace JueMingR.TerrariaHost.Companions
                             FishingQuantity(args.TryGetValue("quantity", out var fishCount) && fishCount is int fishQuantity ? fishQuantity : 0));
                     case "investigate_site":
                         return declared && !Flag(args, "finish_if_blocked") &&
-                            (StepText(args, "finish") != "fish" || !RequestsCoastalQuestFishing && repeats == 1 &&
+                            (StepText(args, "finish") != "fish" || GroundsFishingDirective() && !RequestsCoastalQuestFishing && repeats == 1 &&
                                 FishingQuantity(args.TryGetValue("quantity", out var atSite) && atSite is int siteQuantity ? siteQuantity : 0));
                     case "attack_npc": return (declared || Attack) && !ClearArea;
                     case "guard": return Attack && !ClearArea && RadiusWithin(args,"leash_tiles");
@@ -1087,18 +1191,8 @@ namespace JueMingR.TerrariaHost.Companions
                     string scopeRef = StepText(args, "scope_evidence");
                     string materialRef = StepText(args, "material_evidence");
                     string effectRef = StepText(args, "effect_evidence");
-                    bool local = destination == "here" || destination == "companion";
-                    bool named = ContentSamples.ItemsByType.Values.Any(sample => sample.createTile == tileType &&
-                        (materialRef != null ? GroundEffectReference(materialRef) && NameMatches(sample.type, materialRef) :
-                            NamedItem(sample.type)));
-                    int? scope = LocalSearchRadius;
-                    bool feasible = scope.HasValue ? scope.Value <= 12 && args.TryGetValue("radius", out var proposed) &&
-                        Equals(proposed, scope.Value) : !args.ContainsKey("radius") &&
-                        (GroundEffectReference(scopeRef) || WorldSite?.Destination == destination);
-                    bool grounded = effectRef != null ? GroundGoalSource(effectRef) && GroundEffectReference(effectRef) :
-                        declared || WorldSite?.Destination == destination;
-                    if (!GroundGoalSource(null) || !grounded || !local || !named || !feasible || collect ||
-                        WorkCount.IsMatch(LocalRadiusPhrase.Replace(GameRequestText, "")) || args.ContainsKey("amount"))
+                    if ((destination != "here" && destination != "companion") || collect || args.ContainsKey("amount") ||
+                        !GroundWholeMiningEffect(args, destination, tileType, scopeRef, materialRef, effectRef))
                     {
                         cost.Denial = "请确认要全部挖除的方块和局部范围。脚下按发话时站位附近处理，较大的区域请给出不超过 12 格的半径。";
                         return false;
@@ -1115,6 +1209,72 @@ namespace JueMingR.TerrariaHost.Companions
                         ItemID.Search.GetName(product), product==ItemID.CopperOre ? "铜矿" : null))) return false;
                 return Reserve(cost,"world edit",0,amount,amount) &&
                     (!args.TryGetValue("radius",out var radius) || radius is int r && r<=RequestedNumber(RadiusPhrase,8));
+            }
+
+            // The operation, full quantity, native material and region must
+            // converge in the same player directive. Evidence fields can
+            // point out words, but neither a reference nor plan registration
+            // can authorize a different predicate or a larger footprint.
+            private bool GroundWholeMiningEffect(IReadOnlyDictionary<string, object> args, string destination,
+                int tileType, string scopeRef, string materialRef, string effectRef)
+            {
+                foreach (var clause in EffectClauses())
+                {
+                    var effect = WholeMiningPredicate.Match(clause);
+                    if (!effect.Success && WholeMiningObject.IsMatch(clause))
+                        effect = MiningVerbWithObject.Match(clause);
+                    if (!effect.Success || QuotedClause.Matches(clause).Cast<Match>().Any(quote =>
+                        effect.Index >= quote.Index && effect.Index < quote.Index + quote.Length)) continue;
+                    int citedAt = effectRef == null ? effect.Index : clause.IndexOf(effectRef, StringComparison.OrdinalIgnoreCase);
+                    if (citedAt < 0 || effectRef != null && (citedAt >= effect.Index + effect.Length ||
+                        citedAt + effectRef.Length <= effect.Index)) continue;
+                    var existingScope = FootprintReference.Match(clause);
+                    var radius = LocalRadiusPhrase.Match(clause);
+                    if (effect.Index != 0 && !clause.StartsWith("把", StringComparison.Ordinal) && !clause.StartsWith("将", StringComparison.Ordinal))
+                    {
+                        var origin = existingScope.Success ? existingScope : radius;
+                        int end = origin.Index + origin.Length;
+                        if (!origin.Success || end > effect.Index ||
+                            !clause.StartsWith("在", StringComparison.Ordinal) && !clause.StartsWith("从", StringComparison.Ordinal)) continue;
+                        string link = clause.Substring(end, effect.Index - end).Trim();
+                        if (!LocativeActionLink.IsMatch(link) && !link.StartsWith("把", StringComparison.Ordinal) &&
+                            !link.StartsWith("将", StringComparison.Ordinal)) continue;
+                    }
+                    if (WorkCount.IsMatch(LocalRadiusPhrase.Replace(clause, ""))) continue;
+                    string lead = clause.Substring(0, effect.Index), tail = clause.Substring(effect.Index + effect.Length);
+                    bool objectFirst = lead.IndexOf('把') >= 0 || lead.IndexOf('将') >= 0;
+                    if (objectFirst && !MiningActionEnd.IsMatch(tail)) continue;
+                    string directObject = objectFirst ? lead : tail;
+                    directObject = FootprintReference.Replace(LocalRadiusPhrase.Replace(directObject, ""), "");
+                    if (!ContentSamples.ItemsByType.Values.Any(item => item.createTile == tileType &&
+                        (materialRef == null ? new[] { Lang.GetItemNameValue(item.type), ItemID.Search.GetName(item.type) }
+                            .Any(name => NamesMiningObject(directObject, name)) :
+                            NameMatches(item.type, materialRef) && NamesMiningObject(directObject, materialRef)))) continue;
+                    if (args.TryGetValue("radius", out var requested))
+                    {
+                        if (!radius.Success || !Equals(requested, CoinNumber(radius.Groups["count"].Value))) continue;
+                    }
+                    else if (radius.Success || !existingScope.Success) continue;
+                    if (scopeRef != null && (!clueNamed(clause, scopeRef) ||
+                        !FootprintReference.IsMatch(scopeRef) && !LocalRadiusPhrase.IsMatch(scopeRef))) continue;
+                    string anchor = existingScope.Groups["owner"].Success || radius.Success &&
+                        (clause.Contains("我周围") || clause.Contains("以我为中心")) ? "here" : "companion";
+                    if (anchor == destination) return true;
+                }
+                return false;
+
+                bool clueNamed(string line, string label) => line.IndexOf(label, StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+
+            // A material used to locate another object grants no authority
+            // over that material. Require it to be the noun of the affected
+            // object after removing the separately verified footprint.
+            private static bool NamesMiningObject(string directObject, string name)
+            {
+                if (String.IsNullOrWhiteSpace(name)) return false;
+                int index = directObject.IndexOf(name, StringComparison.OrdinalIgnoreCase);
+                return index >= 0 && MiningObjectLead.IsMatch(directObject.Substring(0, index)) &&
+                    MiningObjectEnd.IsMatch(directObject.Substring(index + name.Length));
             }
 
             private bool NamedWithoutCount(int type) => clauses.Any(clause => new[] { "打开", "开袋", "开匣", "拆袋", "open" }

@@ -20,9 +20,12 @@ namespace NativeWorldTextProbe
                 Directory.CreateDirectory(Terraria.Program.SavePath);
                 NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 string package = Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PACKAGE_ID") ?? "continuous-processing-s-" + new string('5', 40);
+                string phase = Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PHASE");
                 if (!package.StartsWith("continuous-processing-s-", StringComparison.Ordinal)) throw new InvalidOperationException("Special package identity required.");
-                NativeQuickItemChecks.Run(NativeCompanionChatUiChecks.RunSpecialCold, processing: true, shortFeedback: true,
-                    candidateAssembly: Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PACKAGE_HOST"), candidatePackageId: package);
+                if (phase != "seed" && phase != "verify") throw new InvalidOperationException("Run Special seed and verify in separate processes using the same isolated output.");
+                NativeCompanionChatUiChecks.WithSpecialTransportSentinel(() => NativeQuickItemChecks.Run(
+                    context => NativeCompanionChatUiChecks.RunSpecialCold(context, phase == "seed"), processing: true, shortFeedback: true,
+                    candidateAssembly: Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PACKAGE_HOST"), candidatePackageId: package));
                 NativeScopeDispatch.Enter("companions-special-cold");
                 return 0;
             }

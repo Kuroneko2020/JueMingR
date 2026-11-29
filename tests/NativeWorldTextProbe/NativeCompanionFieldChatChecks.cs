@@ -298,15 +298,15 @@ namespace NativeWorldTextProbe
             using (var chat = new FieldChat(host, body, step))
             {
                 const string heldOut = "找离我近、还有水的沙地岸边，先替我把竿支起来。";
-                Vector2 origin = body.Bottom;
                 chat.Commission(heldOut, Goal("commission", "还有水的沙地岸边", heldOut, "fish", "把竿支起来", "water", "沙漠", "here"), "水");
                 var result = chat.Finish(2800);
                 var fishing = GetOptional(chat.Actor, "Fishing");
                 Require(result.State == "succeeded" && fishing != null && (bool)Get(fishing, "CastConfirmed") &&
-                    Vector2.DistanceSquared(origin, body.Bottom) >= 16 * 16 && body.ZoneDesert && body.Center.X / 16f > 227 &&
+                    body.ZoneDesert && body.Center.X / 16f > 227 &&
                     Main.projectile.Any(p => p.active && p.bobber && p.owner == body.whoAmI && p.wet) &&
                     chat.ActionReceipt("浮漂已进入核实后的水域"),
-                    "normal chat reaches the actual eligible desert pool and casts an original wet float: " + result.State + " / " + result.Detail);
+                    "normal chat starts persistent fishing at the actual eligible desert pool with an original wet float: " +
+                    Details(result) + " at " + body.Bottom + " / " + chat.Transcript());
                 for (int i = 0; i < 16; i++) step();
                 Require(ReferenceEquals(fishing, GetOptional(chat.Actor, "Fishing")), "the real fishing activity continues after the finite chat receipt");
                 Console.WriteLine("PASS normal SendChat -> persistent desert fishing: " + heldOut + " / " + result.Detail);
@@ -314,8 +314,21 @@ namespace NativeWorldTextProbe
             using (var chat = new FieldChat(host, body, step))
             {
                 var stand = body.Bottom;
-                const string onsite = "在沙漠水池钓鱼。";
                 var before = chat.Current?.TaskId;
+                const string observation = "沙漠水池就在旁边，原地待命。";
+                IReadOnlyList<LlmToolResult> wrong = null;
+                chat.Replay(observation, (_, request, round) =>
+                {
+                    if (round == 1) return NativeCompanionContinuityChecks.ProtocolReply(null,
+                        Wire("misread-standby", Goal("commission", "沙漠水池", observation, "fish", liquid: "water", biome: "沙漠")),
+                        Wire("unfounded-site", Sites()), Wire("unfounded-cast", Start()));
+                    wrong = request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results;
+                    return new LlmTurn("收到。", Array.Empty<LlmToolCall>(), "{}");
+                });
+                Require(wrong?.Count == 3 && wrong.All(row => row.IsError) && chat.Current?.TaskId == before &&
+                    GetOptional(chat.Actor, "Fishing") == null,
+                    "a nearby pond mentioned in a standby request provides no authority to cast: " + chat.Transcript());
+                const string onsite = "在沙漠水池钓鱼。";
                 var receipts = chat.Send(onsite, new[] { Goal("commission", "沙漠水池", onsite, "fish", liquid: "water", biome: "沙漠"), Sites() });
                 var result = chat.Finish(600);
                 Require(receipts.All(row => !row.IsError) && result?.TaskId != before && result?.State == "succeeded" &&
@@ -555,15 +568,17 @@ namespace NativeWorldTextProbe
                 }, streamedDraft: "我已经下竿，正在收鱼。", hideDraft: true);
                 var accepted = chat.Current;
                 Require(requests.Count == 4 && requests.Count(request => request.Instructions.Contains(correction)) == 1 && accepted?.State == "accepted" &&
-                    chat.TaskIds().Count(id => !existing.Contains(id)) == 1 && chat.Transcript().Contains("已接单") && !chat.Transcript().Contains("DSML"),
+                    chat.TaskIds().Count(id => !existing.Contains(id)) == 1 && chat.Transcript().Contains("已接单") &&
+                    chat.Transcript().Contains("这段回复未提供可执行的工具调用") && !chat.Transcript().Contains("尚未受理") &&
+                    !chat.Transcript().Contains("DSML"),
                     "body faults before and after admission produce exactly one correction and one native task: " + chat.Transcript());
                 var result = chat.Finish(2800);
                 var activity = GetOptional(chat.Actor, "Fishing");
                 Require(result?.State == "succeeded" && result.TaskId == accepted.TaskId && activity != null && (bool)Get(activity, "CastConfirmed") &&
-                    Vector2.DistanceSquared(origin, body.Bottom) >= 16 * 16 && body.ZoneDesert &&
+                    body.ZoneDesert &&
                     Main.projectile.Any(projectile => projectile.active && projectile.bobber && projectile.owner == body.whoAmI && projectile.wet) &&
                     chat.ActionReceipt("浮漂已进入核实后的水域") && chat.TaskIds().Count(id => !existing.Contains(id)) == 1,
-                    "the actual same one native fishing task walks, confirms biome, and owns a real wet float: " + Details(result) + " / " + chat.Transcript());
+                    "the same native fishing task confirms biome and owns a real wet float even from the current valid bank: " + Details(result) + " / " + chat.Transcript());
                 Console.WriteLine("PASS v2 exact SendChat: tools encoded=" + encodedTools + ", one structural recovery before admission, no repeated work after malformed body, actual wet float: " + Details(result));
             }
             body.Bottom = origin;

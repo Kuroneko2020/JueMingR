@@ -5,6 +5,7 @@ using System.Linq;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.ID;
 
@@ -29,10 +30,27 @@ namespace JueMingR.TerrariaHost.Companions
             internal CompanionTaskOutcome Result;
             internal int ScanFound, Expected, EmptySweeps;
             internal uint RecheckAt;
-            internal short FallingProjectile;
             internal HashSet<Point> Targets;
-            internal Dictionary<Point, (Projectile Body, int Identity, Point Last)> Falls;
-            internal HashSet<Point> Missing;
+            internal HashSet<int> FallingSlush;
+            internal HashSet<Point> ReleasedSlush;
+            internal Dictionary<int, GuestSlushFall> GuestSlush;
+            internal bool FeetOnly;
+            internal int Radius;
+
+            internal bool Contains(Point point)
+            {
+                int x = point.X - Center.X, y = point.Y - Center.Y;
+                return FeetOnly ? Math.Abs(x) <= 2 && y >= 0 && y < 4 : x * x + y * y <= Radius * Radius;
+            }
+        }
+
+        private sealed class GuestSlushFall
+        {
+            internal Point Source;
+            internal Point? Placed;
+            internal Point? Leveled;
+            internal uint PlacedAt;
+            internal bool Competing;
         }
 
         private void RegisterMiningTaskOperation() => RegisterTaskOperation("mine_area",
@@ -77,11 +95,15 @@ namespace JueMingR.TerrariaHost.Companions
                 if (all)
                 {
                     work.Targets = new HashSet<Point>();
-                    work.Falls = new Dictionary<Point, (Projectile, int, Point)>();
-                    work.Missing = new HashSet<Point>();
+                    work.FeetOnly = feetOnly;
+                    work.Radius = radius;
+                    if (tileType == TileID.Slush)
+                    {
+                        work.ReleasedSlush = new HashSet<Point>();
+                        work.FallingSlush = new HashSet<int>();
+                        work.GuestSlush = new Dictionary<int, GuestSlushFall>();
+                    }
                 }
-                if (all && TileID.Sets.Falling[tileType] && tileType == TileID.Slush)
-                    work.FallingProjectile = ProjectileID.SlushBall;
                 if (execution.Text("destination")=="companion")
                 {
                     work.Center=bound.WorkPoint ?? CompanionNativeContact.Feet(actor.Body).ToTileCoordinates();
@@ -108,14 +130,15 @@ namespace JueMingR.TerrariaHost.Companions
             if (work.Result!=null)
             {
                 var result=work.Result;
-                if (work.Work.Hand.EffectConfirmed)
+                bool fell = work.ReleasedSlush?.Remove(work.Work.Point) == true;
+                if (!fell && work.Work.Hand.EffectConfirmed)
                 {
                     work.Broken++;
                     work.Targets?.Remove(work.Work.Point);
                 }
                 if (collect && result.State=="succeeded") work.Obtained+=result.Completed;
                 work.Work=null; work.Result=null;
-                if (result.State!="succeeded") return MineProgress(work,result.State=="unconfirmed" ? "unconfirmed" :
+                if (!fell && result.State!="succeeded") return MineProgress(work,result.State=="unconfirmed" ? "unconfirmed" :
                     work.Broken>0 ? "partial" : "failed",result.Detail,collect);
             }
             if (!all && (work.Broken>=quota || collect && work.Obtained>=quota))
@@ -152,11 +175,6 @@ namespace JueMingR.TerrariaHost.Companions
             int centerX = feetOnly ? 2 : radius;
             int limit = Math.Min(cells, work.Scan + 32);
             bool measuring = work.EmptySweeps == 0;
-            bool InScope(Point point)
-            {
-                int x = point.X - work.Center.X, y = point.Y - work.Center.Y;
-                return feetOnly ? Math.Abs(x) <= 2 && y >= 0 && y < 4 : x * x + y * y <= radius * radius;
-            }
             for (; work.Scan < limit; work.Scan++)
             {
                 // Top-down mining minimizes releasing another permitted
@@ -170,7 +188,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var tile = new TileFact(Main.tile[point.X, point.Y]);
                 if (!tile.Active || tile.Type != type)
                 {
-                    if (!measuring && work.Targets.Remove(point)) work.Missing.Add(point);
+                    if (!measuring) work.Targets.Remove(point);
                     continue;
                 }
                 work.ScanFound++;
@@ -198,11 +216,11 @@ namespace JueMingR.TerrariaHost.Companions
                     "队友缺少能挖剩余方块的镐或钻头。" : "部分方块可能已经掉出授权范围或发生变化，无法确认全清。";
                 return MineProgress(work, work.Broken == 0 ? "failed" : "partial", reason, false);
             }
-            bool fell = ObserveMineFalls(work, type, InScope);
+            bool inFlight = work.FallingSlush?.Count > 0 || work.GuestSlush?.Count > 0;
             work.EmptySweeps++;
             work.Scan = work.ScanFound = 0;
             work.Unknown = work.MissingTool = false;
-            work.RecheckAt = Main.GameUpdateCount + (fell ? 24u : 8u);
+            work.RecheckAt = Main.GameUpdateCount + (inFlight ? 12u : 8u);
             return MineProgress(work, "running", "正在核对原版破格与尚未落定的方块。", false);
         }
 
@@ -225,46 +243,115 @@ namespace JueMingR.TerrariaHost.Companions
             return remaining.Count == 0;
         }
 
-        private static bool ObserveMineFalls(TaskMineArea work, int type, Func<Point, bool> inScope)
+        internal void ObserveMineSlushBirth(Projectile projectile, EntitySource_TileBreak source)
         {
-            if (work.FallingProjectile == 0 || Main.projectile == null || work.Missing.Count == 0) return false;
-            // Observe only an original target disappearing into a nearby
-            // native falling projectile. Never extend authorization to the
-            // entire column or to a final tile outside the original scope.
-            foreach (var source in work.Missing)
+            // A native tile-break source supplies the exact departure cell.
+            // Multiplayer projectile packets have no such local source.
+            foreach (var actor in actors.Values)
             {
-                if (!work.Falls.TryGetValue(source, out var fall))
+                if (!(actor.TaskWork?.Current?.State is TaskMineArea work) ||
+                    work.FallingSlush == null || !work.Targets.Remove(source.TileCoords)) continue;
+                work.FallingSlush.Add((int)projectile.key);
+                if (work.Work?.Point == source.TileCoords) work.ReleasedSlush.Add(source.TileCoords);
+            }
+        }
+
+        internal bool HasMineSlushInFlight(int key)
+        {
+            foreach (var actor in actors.Values)
+                if (actor.TaskWork?.Current?.State is TaskMineArea work && work.FallingSlush?.Contains(key) == true) return true;
+            return false;
+        }
+
+        internal void ObserveMineSlushLanding(int key, Point? placed)
+        {
+            foreach (var actor in actors.Values)
+            {
+                if (!(actor.TaskWork?.Current?.State is TaskMineArea work) || work.FallingSlush?.Remove(key) != true) continue;
+                if (placed is Point point && work.Contains(point)) work.Targets.Add(point);
+            }
+        }
+
+        internal void ObserveGuestMineSlushBirth(Projectile shot)
+        {
+            // NewProjectile sends the first server 27 before WorldGen
+            // adjusts the shot to (centerY+2, velocityY=.5). Only the
+            // actual birth can tie this key to a still-present source tile.
+            var cell = shot.Center.ToTileCoordinates();
+            bool nativeBirth = Math.Abs(shot.Center.X - (cell.X * 16 + 8)) < 1f &&
+                Math.Abs(shot.Center.Y - (cell.Y * 16 + 8)) < 1f &&
+                shot.velocity.X == 0f && shot.velocity.Y == 2.5f;
+            foreach (var actor in actors.Values)
+            {
+                if (!(actor.TaskWork?.Current?.State is TaskMineArea work) || work.GuestSlush == null) continue;
+                bool competing = false;
+                foreach (var pending in work.GuestSlush.Values)
                 {
-                    var body = Array.Find(Main.projectile, projectile => projectile?.active == true && projectile.type == work.FallingProjectile &&
-                        projectile.Center.ToTileCoordinates().X == source.X &&
-                        Math.Abs(projectile.Center.ToTileCoordinates().Y - source.Y) <= 1 &&
-                        !work.Falls.Values.Any(value => ReferenceEquals(value.Body, projectile)));
-                    if (body != null) work.Falls[source] = (body, (int)body.key, body.Center.ToTileCoordinates());
-                    continue;
+                    if (pending.Source.X != cell.X) continue;
+                    pending.Competing = true;
+                    competing = true;
                 }
-                if (fall.Body.active && (int)fall.Body.key == fall.Identity && fall.Body.type == work.FallingProjectile)
+                if (!nativeBirth || competing || !work.Targets.Contains(cell) ||
+                    !CompanionNativeContact.Loaded(cell.X, cell.Y) || !Main.tile[cell.X, cell.Y].active() ||
+                    Main.tile[cell.X, cell.Y].type != TileID.Slush ||
+                    Main.projectile.Any(other => other?.active == true && (int)other.key != (int)shot.key &&
+                        other.type == ProjectileID.SlushBall && other.Center.ToTileCoordinates().X == cell.X)) continue;
+                work.GuestSlush[(int)shot.key] = new GuestSlushFall { Source = cell };
+                if (work.Work?.Point == cell) work.ReleasedSlush.Add(cell);
+            }
+        }
+
+        internal void ObserveGuestMineSlushPlacement(Point point)
+        {
+            if (!CompanionNativeContact.Loaded(point.X, point.Y) || !Main.tile[point.X, point.Y].active() ||
+                Main.tile[point.X, point.Y].type != TileID.Slush) return;
+            foreach (var actor in actors.Values)
+            {
+                if (!(actor.TaskWork?.Current?.State is TaskMineArea work) || work.GuestSlush == null || !work.Contains(point)) continue;
+                foreach (var pending in work.GuestSlush.Values)
                 {
-                    work.Falls[source] = (fall.Body, fall.Identity, fall.Body.Center.ToTileCoordinates());
-                    continue;
-                }
-                // Native projectile centering and tile placement can differ
-                // by one row. Uncertain or out-of-scope landings stay partial.
-                for (int dy = 0; dy <= 1; dy++)
-                {
-                    var landed = new Point(fall.Last.X, fall.Last.Y + dy);
-                    if (!inScope(landed) || !CompanionNativeContact.Loaded(landed.X, landed.Y) ||
-                        !Main.tile[landed.X, landed.Y].active() || Main.tile[landed.X, landed.Y].type != type ||
-                        !work.Targets.Add(landed)) continue;
-                    break;
+                    var source = pending.Source;
+                    if (pending.Competing || source.X != point.X || source.Y >= point.Y ||
+                        !CompanionNativeContact.Loaded(source.X, source.Y) ||
+                        Main.tile[source.X, source.Y].active() && Main.tile[source.X, source.Y].type == TileID.Slush) continue;
+                    if (pending.Placed.HasValue) { pending.Competing = true; continue; }
+                    pending.Placed = point;
+                    pending.PlacedAt = Main.GameUpdateCount;
                 }
             }
-            foreach (var settled in work.Falls.Where(entry => !entry.Value.Body.active ||
-                (int)entry.Value.Body.key != entry.Value.Identity).Select(entry => entry.Key).ToArray())
+        }
+
+        internal void ObserveGuestMineSlushLeveled(Point point)
+        {
+            if (!CompanionNativeContact.Loaded(point.X, point.Y) || Main.tile[point.X, point.Y].halfBrick()) return;
+            foreach (var actor in actors.Values)
             {
-                work.Falls.Remove(settled);
-                work.Missing.Remove(settled);
+                if (!(actor.TaskWork?.Current?.State is TaskMineArea work) || work.GuestSlush == null) continue;
+                foreach (var pending in work.GuestSlush.Values)
+                    if (!pending.Competing && pending.Source.X == point.X && pending.Source.Y < point.Y)
+                        pending.Leveled = point;
             }
-            return work.Falls.Count != 0;
+        }
+
+        internal void ObserveGuestMineSlushEnd(Projectile shot, Vector2 serverPosition)
+        {
+            bool finite = !Single.IsNaN(serverPosition.X) && !Single.IsNaN(serverPosition.Y) &&
+                !Single.IsInfinity(serverPosition.X) && !Single.IsInfinity(serverPosition.Y);
+            foreach (var actor in actors.Values)
+            {
+                if (!(actor.TaskWork?.Current?.State is TaskMineArea work) || work.GuestSlush == null ||
+                    !work.GuestSlush.TryGetValue((int)shot.key, out var pending)) continue;
+                work.GuestSlush.Remove((int)shot.key);
+                if (!finite || pending.Competing || !(pending.Placed is Point placed) || Main.GameUpdateCount - pending.PlacedAt > 2) continue;
+                var impact = new Point((int)(serverPosition.X + shot.width / 2) / 16, (int)(serverPosition.Y + shot.height / 2) / 16);
+                // Same primary stream: the original server sends the exact
+                // tile placement immediately before retirement of this key.
+                // Missing/ambiguous packets leave the original work unconfirmed.
+                if (impact.X != placed.X || (impact.Y != placed.Y &&
+                    (impact.Y != placed.Y + 1 || impact != pending.Leveled))) continue;
+                work.Targets.Remove(pending.Source);
+                work.Targets.Add(placed);
+            }
         }
 
         private CompanionTaskOutcome AdvanceMineHand(TaskExecution execution,TaskMineArea work,int product)
@@ -278,7 +365,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!tile.active() || tile.type != work.Work.Before.Type)
                 {
                     work.Targets.Remove(work.Work.Point);
-                    work.Missing.Add(work.Work.Point);
+                    work.ReleasedSlush?.Remove(work.Work.Point);
                     work.Work = null;
                     return MineProgress(work, "running", "有目标离开了原图格，正在核查落点。", false);
                 }

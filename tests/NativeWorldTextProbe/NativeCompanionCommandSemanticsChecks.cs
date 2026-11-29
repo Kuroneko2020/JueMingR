@@ -11,6 +11,7 @@ using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.GameContent.Bestiary;
 using Terraria.GameContent.ItemDropRules;
 using Terraria.ID;
@@ -63,6 +64,8 @@ namespace NativeWorldTextProbe
                 toolReplies=null;
                 fixture.Remote.Reply=request=>
                 {
+                    if (request.PlayerText != text)
+                        return Task.FromResult(new LlmTurn("已查看后台目标。", Array.Empty<LlmToolCall>(), "{}"));
                     if (++rounds!=1)
                     {
                         toolReplies=request.Messages.LastOrDefault(message=>message.Kind==LlmMessageKind.ToolResults)?.Results;
@@ -209,6 +212,43 @@ namespace NativeWorldTextProbe
                     Node("fish_at",("destination","right_ocean")),delivery);
                 Require(toolReply?.IsError==true && toolReply.Output.Contains("搜索距离") && View()?.TaskId==beforeLegacy,
                     "mixing a delivery into a legacy fishing plan cannot erase the search radius");
+                var worldSpawn = Node("move_to", ("destination", "world_spawn"));
+                var coastFish = Node("fish_at", ("destination", "right_ocean"));
+                var fieldFish = Node("investigate_site", ("biome", "desert"), ("liquid", "water"),
+                    ("purpose", "fish"), ("finish", "fish"));
+                Dictionary<string, object> Requirement(IReadOnlyDictionary<string, object> step) => new Dictionary<string, object>
+                {
+                    ["intent"] = "plan", ["subject"] = "当前委托",
+                    ["requirements"] = new object[] { new Dictionary<string, object> { ["id"] = "当前步骤", ["steps"] = new object[] { step } } }
+                };
+                void RejectStagedEffect(string words, IReadOnlyDictionary<string, object> step)
+                {
+                    var feet = body.Bottom;
+                    var prior = View()?.TaskId;
+                    int supplies = body.inventory.Where(item => item != null && (item.bait > 0 || item.type == ItemID.RecallPotion)).Sum(item => item.stack);
+                    var submit = new LlmToolCall("staged-start", "start_local_task", "{}", new Dictionary<string, object>
+                        { ["steps"] = new object[] { step } });
+                    Send(words, "interpret_goal", Requirement(step), null, submit);
+                    Require(toolReplies?.Count == 2 && toolReplies.All(receipt => receipt.IsError) && View()?.TaskId == prior &&
+                        GetOptional(actor, "Fishing") == null && body.Bottom == feet &&
+                        body.inventory.Where(item => item != null && (item.bait > 0 || item.type == ItemID.RecallPotion)).Sum(item => item.stack) == supplies,
+                        "a real standby instruction rejects declaring and submitting an added effect: " + Receipts());
+                }
+                RejectStagedEffect("世界出生点有怪，你在原地待命。", worldSpawn);
+                RejectStagedEffect("右海岸就在旁边，原地待命。", coastFish);
+                RejectStagedEffect("沙漠水池就在旁边，原地待命。", fieldFish);
+                RejectStagedEffect("钓鱼台旁边有怪，你在原地待命。", fieldFish);
+                Send("钓鱼台旁边有怪，你在原地待命。", "start_fishing", new Dictionary<string, object>());
+                Require(toolReply?.IsError == true && View()?.TaskId == beforeLegacy && GetOptional(actor, "Fishing") == null,
+                    "a named fishing platform also cannot start the direct local fishing activity: " + Receipts());
+                foreach (var grounded in new[] { ("前往世界出生点。", worldSpawn), ("到右海边垂钓。", coastFish), ("在沙漠水池架竿。", fieldFish) })
+                {
+                    Send(grounded.Item1, "interpret_goal", Requirement(grounded.Item2));
+                    Require(toolReply?.IsError == false && View()?.TaskId == beforeLegacy,
+                        "a genuine directive can still register the corresponding native requirement: " + grounded.Item1 + " / " + Receipts());
+                    Call(host,"RestartChatContext",profile.OwnerId,profile.Id);
+                }
+                Console.WriteLine("PASS explicit stages cannot turn standby observations into world-spawn travel or either native fishing operation.");
                 Console.WriteLine("PASS semantic goal authority: actual movement and standby cues, ordered finish, literal range, narration and read-only guards.");
                 Console.WriteLine("PASS principal action: text delivery, nominal text and embedded finishing cues stay read-only, genuine locative and serial instructions still authorize.");
                 Call(host,"RestartChatContext",profile.OwnerId,profile.Id);
@@ -257,7 +297,8 @@ namespace NativeWorldTextProbe
                     ["evidence"]=newGoal,["action_evidence"]="钓鱼"
                 },null,StartGoal());
                 Require(toolReplies?.Count==2 && toolReplies.All(result=>!result.IsError) && View()?.State=="accepted",
-                    "the original fish commission owns a live game task before the revision fixture");
+                    "the original fish commission owns a live game task before the revision fixture: " +
+                    String.Join(" | ", toolReplies?.Select(result => result.Output) ?? Array.Empty<string>()) + " / " + Receipts());
                 Guid beforeRevision=View().TaskId;
                 const string incidental="半径五十格，风景真不错";
                 var fakeRevision=Revision(incidental,"半径五十格");
@@ -319,8 +360,8 @@ namespace NativeWorldTextProbe
                 Put(body,58); Put(human,58);
                 string slush = Lang.GetItemNameValue(ItemID.SlushBlock);
                 NativeToolsChecks.Tile(58,55,TileID.Slush);
-                NativeToolsChecks.Tile(58,56,TileID.Slush);
                 NativeToolsChecks.Tile(59,55,TileID.Slush);
+                NativeToolsChecks.Tile(59,56,TileID.Slush);
                 NativeToolsChecks.Tile(61,55,TileID.Slush);
                 var clearFootprint = Node("mine_area", ("destination","companion"), ("mode","break"), ("extent","all"),
                     ("tile_type",(int)TileID.Slush), ("material_evidence",slush), ("scope_evidence","站立点下面"),
@@ -329,17 +370,134 @@ namespace NativeWorldTextProbe
                 Plan("怎么把站立点下面的" + slush + "清干净？", null, clearFootprint);
                 Require(toolReply?.IsError == true && View().TaskId == beforeSlush && Main.tile[58,55].active(),
                     "a question containing the same typed material and location does not authorize terrain edits");
+                var ungrounded = ((Dictionary<string,object>)clearFootprint["arguments"]).ToDictionary(row => row.Key, row => row.Value);
+                ungrounded["effect_evidence"] = "待命";
+                string factAndWait = "站立点下面有" + slush + "，原地待命。";
+                Send(factAndWait, "start_local_task", new Dictionary<string,object> { ["operation"] = "mine_area", ["arguments"] = ungrounded });
+                Require(toolReply?.IsError == true && View().TaskId == beforeSlush,
+                    "a slush observation with a separate standby directive cannot authorize break/all");
+                ungrounded.Remove("effect_evidence");
+                var speculativeMine = new Dictionary<string,object> { ["operation"] = "mine_area", ["arguments"] = ungrounded };
+                Send(factAndWait, "interpret_goal", new Dictionary<string,object>
+                {
+                    ["intent"] = "plan", ["subject"] = "破格",
+                    ["requirements"] = new object[] { new Dictionary<string,object> { ["id"] = "清理", ["steps"] = new[] { speculativeMine } } }
+                });
+                Require(toolReply?.IsError == true && View().TaskId == beforeSlush,
+                    "plan registration cannot turn a reported slush tile into an authorized effect");
+                Plan("站立点下面的" + slush + "别清干净，先原地待命。", null, clearFootprint);
+                Require(toolReply?.IsError == true && View().TaskId == beforeSlush && Main.tile[58,55].active(),
+                    "an explicit negative containing the whole action is still a veto");
+                var wrongObject = ((Dictionary<string,object>)clearFootprint["arguments"]).ToDictionary(row => row.Key, row => row.Value);
+                wrongObject["effect_evidence"] = "全部挖";
+                string referenceOnly = "把站立点下面的" + slush + "旁边的石块全部挖掉。";
+                Send(referenceOnly, "start_local_task", new Dictionary<string,object> { ["operation"] = "mine_area", ["arguments"] = wrongObject });
+                Require(toolReply?.IsError == true && View().TaskId == beforeSlush && Main.tile[58,55].active(),
+                    "an admitted action on stone cannot be applied to nearby Slush used only as a landmark");
+                Plan(referenceOnly, null, Node("mine_area", wrongObject.Select(pair => (pair.Key, pair.Value)).ToArray()));
+                Require(toolReply?.IsError == true && View().TaskId == beforeSlush && Main.tile[58,55].active(),
+                    "plan registration cannot substitute the landmark material for the direct object either");
                 Plan("请将站立点下面的" + slush + "清干净。", () => Put(body,61), clearFootprint);
-                Require(toolReply?.IsError == false && Finish(520).State == "succeeded" &&
-                    !Main.tile[58,55].active() && !Main.tile[58,56].active() && !Main.tile[59,55].active() &&
+                Require(toolReply?.IsError == false, "grounded action admits the original footprint before settling: " + Receipts());
+                tick();
+                WorldGen.KillTile(58,56,noItem:true);
+                WorldGen.SquareTileFrame(58,55);
+                var fall = Main.projectile.FirstOrDefault(projectile => projectile.active && projectile.type == ProjectileID.SlushBall &&
+                    projectile.Center.ToTileCoordinates().X == 58);
+                Require(fall != null && !Main.tile[58,55].active(), "original tile framing released authorized slush as a native projectile");
+                bool settledSlush = false;
+                for (int wait = 0; wait < 520 && View().IsActive; wait++)
+                {
+                    tick();
+                    settledSlush |= Main.tile[58,56].active() && Main.tile[58,56].type == TileID.Slush;
+                }
+                Require(settledSlush && !fall.active && View().State == "succeeded" &&
+                    !Main.tile[58,55].active() && !Main.tile[58,56].active() && !Main.tile[59,55].active() && !Main.tile[59,56].active() &&
                     Main.tile[61,55].active() && Main.tile[61,55].type == TileID.Slush &&
                     View().Attempts.Single().Completed == 3,
-                    "a typed whole-area effect anchors to send-time feet and counts real layered slush breaks only: " +
+                    "native settled slush stays authorized only in the frozen footprint and counts only after real break: " +
                     Snapshot() + " / " + Receipts());
                 NativeToolsChecks.Tile(58,55,TileID.Stone);
                 NativeToolsChecks.Tile(58,56,TileID.Stone);
                 NativeToolsChecks.Tile(59,55,TileID.Stone);
+                NativeToolsChecks.Tile(59,56,TileID.Stone);
                 NativeToolsChecks.Tile(61,55,TileID.Stone);
+
+                Put(body,58);
+                NativeToolsChecks.Tile(58,55,TileID.Slush);
+                var directFootprint = ((Dictionary<string,object>)clearFootprint["arguments"]).ToDictionary(row => row.Key, row => row.Value);
+                directFootprint["effect_evidence"] = "挖干净";
+                Send("请在站立点下面挖干净" + slush + "。", "start_local_task", new Dictionary<string,object>
+                    { ["operation"] = "mine_area", ["arguments"] = directFootprint }, () => Put(body,60));
+                Require(toolReply?.IsError == false, "the same footprint may receive primary world evidence");
+                tick();
+                var projectileKey = new ProjectileKey(255, 798, 7);
+                var dimensions = new Projectile();
+                dimensions.SetDefaults(ProjectileID.SlushBall);
+                Vector2 initialCenter = new Vector2(58 * 16 + 8,55 * 16 + 8);
+                var oldSections = Main.sectionManager;
+                int oldNet = Main.netMode;
+                try
+                {
+                    Main.sectionManager = new WorldSections(2, 2);
+                    Main.sectionManager.SetSectionLoaded(0, 0);
+                    Main.netMode = 1;
+                    var decoder = new MessageBuffer { whoAmI = 256 };
+                    void Read(byte kind, Action<BinaryWriter> packet)
+                    {
+                        using (var wire = new MemoryStream())
+                        using (var writer = new BinaryWriter(wire))
+                        {
+                            writer.Write(kind);
+                            packet(writer);
+                            writer.Flush();
+                            byte[] data = wire.ToArray();
+                            Buffer.BlockCopy(data, 0, decoder.readBuffer, 0, data.Length);
+                            decoder.ResetReader();
+                            decoder.GetData(0, data.Length, out _);
+                        }
+                    }
+                    void TileMessage(byte action, short y, short type) => Read(MessageID.TileManipulation, wire =>
+                    { wire.Write(action); wire.Write((short)58); wire.Write(y); wire.Write(type); wire.Write((byte)0); });
+                    void ProjectileFrame(Vector2 center, float velocityY) => Read(MessageID.SyncProjectile, wire =>
+                    {
+                        wire.Write((int)projectileKey);
+                        wire.Write(center.X - dimensions.width / 2f);
+                        wire.Write(center.Y - dimensions.height / 2f);
+                        wire.Write(0f); wire.Write(velocityY); wire.Write((short)ProjectileID.SlushBall); wire.Write((byte)0);
+                    });
+
+                    // WorldGen spawns and publishes the first 27 before
+                    // changing vertical velocity or broadcasting the cleared cell.
+                    ProjectileFrame(initialCenter, 2.5f);
+                    Require(projectileKey.TryGetActive(out var original) && original.velocity.Y == 2.5f,
+                        "primary native decoder accepts the actual server birth shape");
+                    Read(MessageID.AreaTileChange, wire =>
+                    {
+                        wire.Write((short)58); wire.Write((short)55);
+                        wire.Write((byte)1); wire.Write((byte)1); wire.Write((byte)0);
+                        // The server's one-cell square carries the emptied tile's three flag bytes.
+                        wire.Write((byte)0); wire.Write((byte)0); wire.Write((byte)0);
+                    });
+                    ProjectileFrame(initialCenter + new Vector2(0, 2), 0.5f);
+                    Main.tile[58,56].ClearEverything();
+                    TileMessage(1,56,(short)TileID.Slush);
+                    Read(MessageID.KillProjectile, wire =>
+                    {
+                        wire.Write((int)projectileKey);
+                        wire.Write(initialCenter.X - dimensions.width / 2f);
+                        wire.Write(56 * 16 + 8 - dimensions.height / 2f);
+                    });
+                    Require(!Main.tile[58,55].active() && Main.tile[58,56].active() &&
+                        Main.tile[58,56].type == TileID.Slush && !projectileKey.TryGetActive(out _),
+                        "original primary terrain and terminal packets establish the settled tile and retired key");
+                }
+                finally { Main.netMode = oldNet; Main.sectionManager = oldSections; }
+                Require(Finish(460).State == "succeeded" && !Main.tile[58,56].active() && View().Attempts.Single().Completed == 1,
+                    "the authorized original guest evidence reaches the same excavation task without expanding the footprint: " + Snapshot());
+                NativeToolsChecks.Tile(58,55,TileID.Stone);
+                NativeToolsChecks.Tile(58,56,TileID.Stone);
+                Console.WriteLine("PASS original primary guest decode retains the server's 27 birth, cleared source, 17 placement and same-key 29 retirement.");
 
                 Put(body,58);
                 NativeToolsChecks.Tile(59,55,TileID.Slush);

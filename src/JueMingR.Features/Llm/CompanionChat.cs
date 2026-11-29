@@ -119,7 +119,7 @@ namespace JueMingR.Features.Llm
                 }
                 cancellation.ThrowIfCancellationRequested();
                 if (malformed == null && turn.SuppressedToolMarkup && turn.ToolCalls.Count == 0)
-                    malformed = "模型把工具调用写进了正文，游戏没有收到可执行的调用。";
+                    malformed = "模型把工具调用写进了正文，这段回复未提供可执行的工具调用。";
                 if (malformed == null && limit == null &&
                     (turn.ToolCalls.Any(call => String.IsNullOrWhiteSpace(call.Id) ||
                         call.Arguments == null || seen.Contains(call.Id)) ||

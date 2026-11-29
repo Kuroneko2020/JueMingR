@@ -10,6 +10,7 @@ using Terraria;
 using Terraria.DataStructures;
 using Terraria.GameInput;
 using Terraria.GameContent;
+using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
@@ -69,6 +70,9 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Projectile),"AI_075",transpiler:nameof(DrillTileGate));
             Patch(typeof(Projectile),"Damage",nameof(ProjectileBefore),nameof(ProjectileDamageAfter),nameof(ScopeFinal));
             Patch(typeof(Projectile),"Kill",nameof(ProjectileBefore),finalizer:nameof(ScopeFinal));
+            Harmony.Patch(AccessTools.Method(typeof(Projectile), "Kill", Type.EmptyTypes),
+                prefix: new HarmonyMethod(typeof(MineSlushLanding), nameof(MineSlushLanding.Before)),
+                postfix: new HarmonyMethod(typeof(MineSlushLanding), nameof(MineSlushLanding.After)));
             // 1.4.6 can reclaim a projectile without Kill effects. Its own
             // packet 29 still needs the leased actor's native owner scope.
             var despawn = AccessTools.Method(typeof(Projectile), "Despawn", Type.EmptyTypes);
@@ -113,8 +117,45 @@ namespace JueMingR.TerrariaHost.Companions
         internal static bool ProjectileCanDealDamage(Projectile projectile) => canDamage(projectile);
         private static void FishingProjectileSource(IEntitySource __0, int __result)
         {
-            if (host?.WantsFishingBackground != true || (uint)__result >= (uint)Main.maxProjectiles) return;
-            CompanionThreatField.RecordShotSource(Main.projectile[__result], __0);
+            if (host == null || (uint)__result >= (uint)Main.maxProjectiles) return;
+            var projectile = Main.projectile[__result];
+            if (Main.netMode == 0 && projectile.type == ProjectileID.SlushBall && __0 is EntitySource_TileBreak source)
+                host.ObserveMineSlushBirth(projectile, source);
+            if (host.WantsFishingBackground) CompanionThreatField.RecordShotSource(projectile, __0);
+        }
+
+        private static class MineSlushLanding
+        {
+            // Projectile.Kill can settle this original falling tile into an
+            // empty cell, shift up from a half brick, or drop an item instead.
+            // Compare the exact cell around the native call before granting a new target.
+            internal static void Before(Projectile __instance, out (int Key, Point? EmptyCell)? __state)
+            {
+                __state = null;
+                if (Main.netMode != 0 || !__instance.active || __instance.type != ProjectileID.SlushBall ||
+                    host?.HasMineSlushInFlight((int)__instance.key) != true) return;
+                int x = (int)(__instance.position.X + __instance.width / 2) / 16;
+                int y = (int)(__instance.position.Y + __instance.height / 2) / 16;
+                Point? empty = null;
+                if (CompanionNativeContact.Loaded(x, y))
+                {
+                    var tile = Main.tile[x, y];
+                    if (tile.nactive() && tile.halfBrick() && __instance.velocity.Y > 0f &&
+                        Math.Abs(__instance.velocity.Y) > Math.Abs(__instance.velocity.X)) y--;
+                    if (CompanionNativeContact.Loaded(x, y) && !Main.tile[x, y].active()) empty = new Point(x, y);
+                }
+                __state = ((int)__instance.key, empty);
+            }
+
+            internal static void After((int Key, Point? EmptyCell)? __state)
+            {
+                if (!__state.HasValue) return;
+                var state = __state.Value;
+                Point? placed = null;
+                if (state.EmptyCell is Point point && Main.tile[point.X, point.Y].active() &&
+                    Main.tile[point.X, point.Y].type == TileID.Slush) placed = point;
+                host?.ObserveMineSlushLanding(state.Key, placed);
+            }
         }
         internal static Scope Enter(HostCompanions.Actor actor,Vector2 point,bool inventory=false){return new Scope(actor,point,inventory,false);}
         // NewNPCInstanceInSlot must still allocate the decoded instance and
@@ -411,15 +452,33 @@ namespace JueMingR.TerrariaHost.Companions
             }
             return false;
         }
-        private static bool Packet(MessageBuffer __instance,int start,int length,ref int messageType,out bool __state)
+        private static bool Packet(MessageBuffer __instance,int start,int length,ref int messageType,out byte __state)
         {
-            __state = false;
+            __state = 0;
             if (Main.netMode != 1 || host == null) return true;
             if (host.Decoding == null && length > 0)
             {
                 byte kind = __instance.readBuffer[start];
-                __state = __instance.whoAmI == 256 &&
-                    (kind == 3 && Netplay.Connection?.State == 1 || kind == 7 && Netplay.Connection?.State == 3);
+                if (__instance.whoAmI == 256)
+                {
+                    var data = __instance.readBuffer;
+                    if (kind == 3 && Netplay.Connection?.State == 1 || kind == 7 && Netplay.Connection?.State == 3)
+                        __state = 1;
+                    else if (kind == MessageID.SyncProjectile && length >= 23 &&
+                        BitConverter.ToInt16(data, start + 21) == ProjectileID.SlushBall)
+                    {
+                        var key = (ProjectileKey)BitConverter.ToInt32(data, start + 1);
+                        if (key.Spawner == 255 && key.Index < Main.maxProjectiles && !key.TryGet(out _)) __state = 2;
+                    }
+                    else if (kind == MessageID.TileManipulation && length >= 8)
+                    {
+                        int x = BitConverter.ToInt16(data, start + 2), y = BitConverter.ToInt16(data, start + 4);
+                        if (data[start + 1] == 1 && BitConverter.ToInt16(data, start + 6) == TileID.Slush &&
+                            CompanionNativeContact.Loaded(x, y) && !Main.tile[x, y].active()) __state = 4;
+                        if (data[start + 1] == 14 && CompanionNativeContact.Loaded(x, y) && Main.tile[x, y].halfBrick())
+                            __state = 5;
+                    }
+                }
                 if (kind == 154 && host.PrimaryPingReceived()) { messageType = 154; return false; }
             }
             if (host.AcceptPrimary(__instance.readBuffer,start,length)) return true;
@@ -427,16 +486,36 @@ namespace JueMingR.TerrariaHost.Companions
             if (Netplay.Connection != null) Netplay.Connection.TimeOutTimer = 0;
             return false;
         }
-        private static void PacketAfter(MessageBuffer __instance,int start,int length,int messageType,bool __runOriginal,bool __state)
+        private static void PacketAfter(MessageBuffer __instance,int start,int length,int messageType,bool __runOriginal,byte __state)
         {
             if (!__runOriginal || Main.netMode != 1 || host == null || host.ReadingObservation || host.Decoding != null) return;
-            if (messageType == 3 && __state) host.HumanAccepted();
-            if (messageType == 7 && __state) host.HumanWorldArrived();
+            if (messageType == 3 && __state == 1) host.HumanAccepted();
+            if (messageType == 7 && __state == 1) host.HumanWorldArrived();
             if (messageType == 66 && length >= 4 && BitConverter.ToInt16(__instance.readBuffer,start+2)>0)
                 host.SharedHealApplied(__instance.readBuffer[start+1]);
             if (messageType == 23 || messageType == 28 || messageType == 54 || messageType == 60) host.PrimaryNpcApplied(__instance.readBuffer,start,length);
             if (__instance.whoAmI == 256)
             {
+                var data = __instance.readBuffer;
+                if (messageType == MessageID.SyncProjectile && __state == 2)
+                {
+                    var key = (ProjectileKey)BitConverter.ToInt32(data, start + 1);
+                    if (key.TryGetActive(out var projectile)) host.ObserveGuestMineSlushBirth(projectile);
+                }
+                if (messageType == MessageID.TileManipulation && __state == 4)
+                    host.ObserveGuestMineSlushPlacement(new Point(BitConverter.ToInt16(data, start + 2),
+                        BitConverter.ToInt16(data, start + 4)));
+                if (messageType == MessageID.TileManipulation && __state == 5)
+                    host.ObserveGuestMineSlushLeveled(new Point(BitConverter.ToInt16(data, start + 2),
+                        BitConverter.ToInt16(data, start + 4)));
+                if (messageType == MessageID.KillProjectile && length >= 13)
+                {
+                    var key = (ProjectileKey)BitConverter.ToInt32(data, start + 1);
+                    if (key.Spawner == 255 && key.Index < Main.maxProjectiles &&
+                        key.TryGet(out var projectile) && projectile.type == ProjectileID.SlushBall)
+                        host.ObserveGuestMineSlushEnd(projectile, new Vector2(BitConverter.ToSingle(data, start + 5),
+                            BitConverter.ToSingle(data, start + 9)));
+                }
                 if (messageType == 32) host.ObserveTaskChestPrimary(__instance.readBuffer, start, length);
                 if (messageType == 80 && length == 4)
                     host.ObserveTaskChestLease(__instance.readBuffer[start + 1], BitConverter.ToInt16(__instance.readBuffer, start + 2));

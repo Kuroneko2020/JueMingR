@@ -13,6 +13,7 @@ using JueMingR.Platform.Hotkeys;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
 using JueMingR.Features.Llm;
+using JueMingR.Infrastructure.Llm;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -27,38 +28,85 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionChatUiChecks
     {
-        internal static void RunSpecialCold(object context)
+        private static readonly Guid SpecialHistoryId = new Guid("8b96c7dc-fe46-49bb-bcf8-14b8ef5daa7d");
+        private const string SpecialHistoryText = "去钓鱼并一直跟随。";
+        private const string SpecialProfileName = "专用版检查";
+        private static int specialInference, specialDiscovery;
+
+        internal static void WithSpecialTransportSentinel(Action run)
+        {
+            var outlet = new Harmony("JueMingR.Tests.SpecialColdTransport");
+            specialInference = specialDiscovery = 0;
+            try
+            {
+                // Observe the actual transport from before Runtime composition.
+                // The simulated connection never makes a real network request.
+                outlet.Patch(AccessTools.Method(typeof(LlmHttpTransport), nameof(LlmHttpTransport.CompleteAsync)),
+                    prefix: new HarmonyMethod(AccessTools.Method(typeof(NativeCompanionChatUiChecks), nameof(RejectSpecialCompletion))));
+                outlet.Patch(AccessTools.Method(typeof(LlmHttpTransport), nameof(LlmHttpTransport.DiscoverAsync)),
+                    prefix: new HarmonyMethod(AccessTools.Method(typeof(NativeCompanionChatUiChecks), nameof(RejectSpecialDiscovery))));
+                run();
+            }
+            finally { outlet.UnpatchAll(outlet.Id); }
+        }
+
+        private static bool RejectSpecialCompletion(ref Task<LlmTurn> __result)
+        {
+            Interlocked.Increment(ref specialInference);
+            __result = Task.FromException<LlmTurn>(new InvalidOperationException("Unexpected Special inference."));
+            return false;
+        }
+
+        private static bool RejectSpecialDiscovery(ref Task<IReadOnlyList<LlmModelInfo>> __result)
+        {
+            Interlocked.Increment(ref specialDiscovery);
+            __result = Task.FromException<IReadOnlyList<LlmModelInfo>>(new InvalidOperationException("Unexpected Special discovery."));
+            return false;
+        }
+
+        internal static void RunSpecialCold(object context, bool seed)
         {
             var host = Get(context, "Companions");
+            var archive = Get(host, "profiles");
+            var connections = (LlmConnections)Get(host, "ChatConnections");
+            var store = (ILlmStore)Get(host, "chatStore");
+            NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(archive, "Ready") && (bool)Get(connections, "ready"); });
+            if (seed)
+            {
+                Require((bool)Call(host, "Create", SpecialProfileName), "ordinary character creation remains available in Special");
+                var createdId = (Guid)Get(host, "LastCreatedId");
+                NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Call(archive, "IsSaved", createdId); });
+            }
+            var profile = ((IEnumerable<CompanionProfile>)Get(host, "Profiles")).Single(item => item.Name == SpecialProfileName);
+            var id = profile.Id;
+            if (seed)
+            {
+                var draft = connections.Edit();
+                connections.ApplyPreset(draft, "ollama_local_chat");
+                draft.BaseUrl = "http://127.0.0.1:1";
+                draft.Model = "fixture-local-model";
+                connections.SaveAndUseAsync(draft).GetAwaiter().GetResult();
+                connections.SetEnabledAsync(true).GetAwaiter().GetResult();
+                var history = new LlmHistoryEntry(SpecialHistoryId, "user", SpecialHistoryText, DateTimeOffset.UtcNow);
+                store.SaveHistoryAsync(profile.OwnerId, id, new[] { history }).GetAwaiter().GetResult();
+                Console.WriteLine("SPECIAL COLD seed persisted actor=" + id + " history=" + SpecialHistoryId);
+            }
+            void CheckStoredInputs()
+            {
+                Require(connections.TryResolve(profile.OwnerId, id, out var connection, out _) && connection.Model == "fixture-local-model",
+                    "the enabled persisted connection is usable across Special startup");
+                var entries = store.LoadHistoryAsync(profile.OwnerId, id).GetAwaiter().GetResult();
+                Require(entries.Count == 1 && entries[0].Id == SpecialHistoryId && entries[0].Text == SpecialHistoryText,
+                    "the original persisted transcript remains available across Special startup");
+            }
+            CheckStoredInputs();
+            if (seed) return;
             var shell = Get(context, "Shell");
             var window = Get(shell, "CompanionUi");
             var state = Get(shell, "State");
             var layoutRenderer = Get(shell, "renderer");
             Call(layoutRenderer, "RefreshResources");
             Call(layoutRenderer, "Prepare", state, 900f, 640f, 1f);
-            var archive = Get(host, "profiles");
-            var connections = (LlmConnections)Get(host, "ChatConnections");
-            var store = (ILlmStore)Get(host, "chatStore");
-            var sentinel = new DiscoveryTransport();
-            Set(host, "chatTransport", sentinel);
-            Set(connections, "transport", sentinel);
-            NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(archive, "Ready") && (bool)Get(connections, "ready"); });
-            Require((bool)Call(host, "Create", "专用版检查"), "ordinary character creation remains available in Special");
-            var id = (Guid)Get(host, "LastCreatedId");
-            NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Call(archive, "IsSaved", id); });
-            var profile = ((IEnumerable<CompanionProfile>)Get(host, "Profiles")).Single(item => item.Id == id);
-            var draft = connections.Edit();
-            connections.ApplyPreset(draft, "ollama_local_chat");
-            draft.Model = "fixture-local-model";
-            connections.SaveAndUseAsync(draft).GetAwaiter().GetResult();
-            connections.SetEnabledAsync(true).GetAwaiter().GetResult();
-            Require(connections.TryResolve(profile.OwnerId, id, out _, out _), "a usable isolated connection is present during the Special pump");
-            var history = new LlmHistoryEntry(Guid.NewGuid(), "user", "去钓鱼并一直跟随。", DateTimeOffset.UtcNow);
-            store.SaveHistoryAsync(profile.OwnerId, id, new[] { history }).GetAwaiter().GetResult();
-            new Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(AccessTools.Method(typeof(Player), nameof(Player.Spawn)),
-                HarmonyPatchType.Prefix, "JueMingR.Tests.QuickItemOutlets");
-            NativeCompanionCoreLifecycleChecks.PrepareHuman();
-            Require((bool)Call(host, "Join", id), "Special starts a real ordinary companion with existing chat history");
             var area = Get(Get(state, "Layout"), "Viewport");
             Call(window, "Toggle", area);
             Call(window, "SelectProfile", id);
@@ -70,10 +118,11 @@ namespace NativeWorldTextProbe
                 !keys.Any(key => key.StartsWith("chat/", StringComparison.Ordinal) || key.StartsWith("model/", StringComparison.Ordinal)) && (int)Get(window, "page") == 0,
                 "Special starts with only ordinary companion entry points and rejects indirect opening of the hidden pages");
             for (int i = 0; i < 32; i++) { NativeQuickItemChecks.BeginWorldStep(); Call(context, "UpdateRuntime"); }
-            Require(sentinel.Inference == 0 && sentinel.Reads == 0 && ((IList)Get(host, "chatRuns")).Count == 0 &&
-                ((IDictionary)Get(host, "taskLedger")).Count == 0, "cold runtime pump does not dispatch model transport or restore a task from existing history");
-            Require(store.LoadHistoryAsync(profile.OwnerId, id).GetAwaiter().GetResult().Single().Id == history.Id &&
-                connections.TryResolve(profile.OwnerId, id, out _, out _), "Special preserves the isolated history and connection across normal pump");
+            Require(Volatile.Read(ref specialInference) == 0 && Volatile.Read(ref specialDiscovery) == 0 &&
+                ((IList)Get(host, "chatRuns")).Count == 0 && ((IDictionary)Get(host, "taskLedger")).Count == 0,
+                "cold Runtime initialization and pump dispatch no transport and restore no task from existing history");
+            CheckStoredInputs();
+            Console.WriteLine("SPECIAL COLD existing actor=" + id + " history=" + SpecialHistoryId);
             Console.WriteLine("PASS Special hidden pages, persisted history and enabled connection: actual startup composition and runtime pump issued zero transport calls and no chat task.");
         }
 

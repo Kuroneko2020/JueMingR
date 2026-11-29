@@ -380,6 +380,139 @@ namespace NativeWorldTextProbe
                         " selected=" + originalSelection + " -> " + body.selectedItem + " spawn=" + Main.spawnTileX +
                         " follow=" + Call(host, "FishingFollowsOwner", actor) + " camera=" + Main.cameraX + "," + Main.cameraY);
                     Console.WriteLine("PASS real HTTP tool schema and correlation through native home recall, standby and suppressed malformed finish.");
+
+                    var homeInventory = body.inventory.ToArray();
+                    var homeTerrain = Main.tile;
+                    string priorWorldName = Main.worldName;
+                    int previousBedX = body.SpawnX, previousBedY = body.SpawnY;
+                    var nativeRoomExtent = typeof(WorldGen).GetField("lastMaxTilesY",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                    int previousRoomHeight = (int)nativeRoomExtent.GetValue(null);
+                    try
+                    {
+                        Main.tile = (Tile[,])homeTerrain.Clone();
+                        for (int x = 82; x <= 88; x++)
+                            for (int y = 42; y <= 48; y++)
+                            {
+                                Main.tile[x,y] = new Tile();
+                                if (y == 48) NativeToolsChecks.Tile(x,y,TileID.Stone);
+                            }
+                        var recallStart = new Vector2(85 * 16 + 8 - body.width / 2f, 48 * 16 - body.height);
+                        for (int slot = 0; slot < body.inventory.Length; slot++) body.inventory[slot] = new Item();
+                        body.inventory[47] = new Item(ItemID.RecallPotion) { stack = 1 };
+                        void SpawnRequest(string words, string destination, bool expectPermit, bool stay = false)
+                        {
+                            Require((bool)Call(host, "RestartChatContext", profile.OwnerId, profile.Id),
+                                "start a fresh visible context for each spawn fixture");
+                            object home = new Dictionary<string, object> { ["operation"] = "return_to_spawn",
+                                ["arguments"] = new Dictionary<string, object> { ["destination"] = destination } };
+                            var steps = stay ? new[] { home, (object)new Dictionary<string, object> { ["operation"] = "stand_by" } } :
+                                new[] { home };
+                            var spawn = new LlmToolCall("typed-home", "start_local_task", "{}", new Dictionary<string, object>
+                            { ["steps"] = steps });
+                            received = null;
+                            int callsWithTools = 0;
+                            remote.Reply = request =>
+                            {
+                                if (request.PlayerText != words) return Task.FromResult(textReply());
+                                var last = request.Messages.Last();
+                                if (last.Kind != LlmMessageKind.ToolResults)
+                                {
+                                    if (!request.TextOnly && request.Tools.Any(definition => definition.Name == "start_local_task"))
+                                        Interlocked.Increment(ref callsWithTools);
+                                    return Task.FromResult(calls(spawn));
+                                }
+                                received = last.Results.ToArray();
+                                return Task.FromResult(textReply());
+                            };
+                            Sent(words);
+                            NativeUseUntilReply();
+                            Require(callsWithTools == 1 && received?.Single().IsError == !expectPermit, words + " / exchanges " + callsWithTools + " / " +
+                                String.Join(" | ", received?.Select(row => row.Output) ?? Array.Empty<string>()) +
+                                " / " + String.Join(" | ", Entries().Reverse().TakeWhile(entry => entry.Kind != "user").Select(entry => entry.Text)));
+                        }
+                        void SetBody(Vector2 location)
+                        {
+                            body.position = location;
+                            body.velocity = Vector2.Zero;
+                            body.statLife = body.statLifeMax2;
+                            Call(Get(actor, "Behavior"), "PositionChanged", body);
+                        }
+                        CompanionTaskSnapshot SpawnCard() =>
+                            (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, null);
+
+                        SetBody(recallStart);
+                        var priorTaskId = SpawnCard().TaskId;
+                        SpawnRequest("出生点有怪，你在这里待命。", "self", expectPermit: false);
+                        Require(body.inventory[47].stack == 1 && SpawnCard().TaskId == priorTaskId,
+                            "mentioning a spawn in a standby request cannot authorize use or teleport");
+                        SpawnRequest("回到你的重生点，原地等我。", "self", expectPermit: true, stay: true);
+                        var consumed = SpawnCard();
+                        Require(consumed.State == "succeeded" && body.inventory[47].IsAir &&
+                            consumed.Attempts.Count(receipt => receipt.Operation == "return_to_spawn" && receipt.Issued &&
+                                receipt.State == "succeeded" && receipt.Detail.Contains("世界出生点")) == 1 &&
+                            Math.Abs(body.Center.X - Main.spawnTileX * 16) < 64 &&
+                            consumed.Attempts.Any(receipt => receipt.Operation == "stand_by" && receipt.State == "succeeded"),
+                            "a lone native recall potion is consumed once and actually reaches the default home spawn: " + consumed.Detail);
+
+                        int roomRight = Main.maxTilesX - 12, roomLeft = roomRight - 14;
+                        int roomFloor = Math.Min(40, Main.maxTilesY - 12), roomTop = roomFloor - 12;
+                        int furnitureLeft = roomLeft + 4;
+                        for (int x = roomLeft; x <= roomRight; x++)
+                            for (int y = roomTop; y <= roomFloor; y++)
+                            {
+                                Main.tile[x,y] = new Tile();
+                                if (x == roomLeft || x == roomRight || y == roomTop || y == roomFloor)
+                                    NativeToolsChecks.Tile(x,y,TileID.Stone);
+                                else Main.tile[x,y].wall = WallID.Wood;
+                            }
+                        NativeBlueprintWorldMatchChecks.InitializeMetadata();
+                        // The headless fixture supplies a real tile array
+                        // without loading a world file. Initialize the bounds
+                        // normally set by the original world allocation.
+                        nativeRoomExtent.SetValue(null, Main.maxTilesY);
+                        var bed = Terraria.ObjectData.TileObjectData.GetTileData(TileID.Beds, 0);
+                        Require(WorldGen.PlaceObject(furnitureLeft + bed.Origin.X, roomFloor - 2 + bed.Origin.Y, TileID.Beds, true, direction: -1),
+                            "original bedroom construction places all bed tiles");
+                        int bedX = Enumerable.Range(furnitureLeft, 4).FirstOrDefault(x => Player.CheckSpawn(x, roomFloor));
+                        Require(bedX != 0, "native room check recognizes the bed's original spawn coordinate: " + WorldGen.roomCheckFailureReason);
+                        Main.worldName = priorWorldName ?? "isolated spawn task";
+                        body.ChangeSpawn(bedX, roomFloor);
+                        Require(body.SpawnX == bedX && body.SpawnY == roomFloor, "original bed spawn is active during world-spawn comparison");
+                        SetBody(recallStart);
+                        body.inventory[47] = new Item(ItemID.RecallPotion) { stack = 1 };
+                        body.inventory[48] = new Item(ItemID.ShellphoneOcean);
+                        SpawnRequest("返回世界出生点。", "world", expectPermit: true);
+                        var wrongForm = SpawnCard();
+                        Require(wrongForm.State == "failed" && wrongForm.Attempts.All(row => !row.Issued) &&
+                            body.inventory[47].stack == 1 && body.inventory[48].type == ItemID.ShellphoneOcean &&
+                            Math.Abs(body.Center.X - bedX * 16) > 64,
+                            "a valid bed and a phone in Ocean form cannot turn world-spawn travel into a potion or wrong destination use: " + wrongForm.Detail);
+                        body.inventory[48] = new Item(ItemID.ShellphoneSpawn);
+                        int worldX = Main.spawnTileX, worldY = Main.spawnTileY;
+                        body.Spawn_GetPositionAtWorldSpawn(ref worldX, ref worldY);
+                        SpawnRequest("返回世界出生点，原地等我。", "world", expectPermit: true, stay: true);
+                        body.FindSpawn();
+                        var atWorldSpawn = SpawnCard();
+                        var phoneUse = atWorldSpawn.Attempts.Single(row => row.Operation == "return_to_spawn");
+                        Require(atWorldSpawn.State == "succeeded" && Math.Abs(body.Center.X - (worldX * 16 + 8)) < 64 &&
+                            body.SpawnX == bedX && body.inventory[47].stack == 1 &&
+                            phoneUse.Value == ((int)ItemID.ShellphoneSpawn).ToString(),
+                            "the native world-spawn phone form arrives there without spending the potion or unsetting the bed: " +
+                            atWorldSpawn.State + " " + atWorldSpawn.Detail + " position=" + body.Center + " world=" + worldX + "," + worldY +
+                            " bed=" + body.SpawnX + "/" + bedX + " potion=" + body.inventory[47].stack + " used=" + phoneUse.Value);
+                        Console.WriteLine("PASS true native lone recall potion debit, bed/world destination distinction, and the wrong phone form remains unused.");
+                    }
+                    finally
+                    {
+                        if (Main.worldName != null && body.SpawnX != previousBedX) body.RemoveSpawn();
+                        body.SpawnX = previousBedX;
+                        body.SpawnY = previousBedY;
+                        Main.worldName = priorWorldName;
+                        Main.tile = homeTerrain;
+                        nativeRoomExtent.SetValue(null, previousRoomHeight);
+                        Array.Copy(homeInventory, body.inventory, homeInventory.Length);
+                    }
                 }
                 finally { body.statLife = life; body.inventory[49] = prior; body.inventory[48] = priorSecond; body.inventory[47] = priorThird; }
                 CheckColdKnowledgeAndStrategy(host, remote, human, body, profile, nativeStep, Ended, Sent);
