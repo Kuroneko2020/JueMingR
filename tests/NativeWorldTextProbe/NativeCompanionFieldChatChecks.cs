@@ -319,11 +319,12 @@ namespace NativeWorldTextProbe
                     if (round == 1) return NativeCompanionContinuityChecks.ProtocolReply(null,
                         Wire("wrong-owner", Execute("move_to", ("destination", "owner"))),
                         Wire("wrong-bed", Execute("move_to", ("destination", "bed"))),
+                        Wire("wrong-finish", Nearest(wait, "arrive", "去")),
                         Wire("wait-goal", Nearest(wait, "stay", "等我")), Wire("wait-sites", Sites()), Wire("wait-task", Start()));
                     waitResults = request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results;
                     return new LlmTurn("收到。", Array.Empty<LlmToolCall>(), "{}");
                 });
-                Require(waitResults != null && waitResults.Take(2).All(result => result.IsError) && waitResults.Skip(2).All(result => !result.IsError) &&
+                Require(waitResults != null && waitResults.Take(3).All(result => result.IsError) && waitResults.Skip(3).All(result => !result.IsError) &&
                     chat.TaskIds().Count(id => !before.Contains(id)) == 1 && chat.Current?.State == "accepted" && chat.QueryReceipts > 0,
                     "the exact nearest-water standby receives one ordinary world-backed task: " + chat.Transcript());
                 var waiting = chat.Finish(900);
@@ -415,6 +416,33 @@ namespace NativeWorldTextProbe
                     Equals(quest.Arguments["quest_fish"], true) && !quest.Arguments.ContainsKey("quantity"),
                     "only the coast of the quest-fish action is admitted and omitted quantity retains the native quest default of one");
                 Console.WriteLine("PASS v2 quest fishing: excess and vague counts plus unpunctuated identity question rejected; actual coast accepted with native count default.");
+                chat.ClearTask();
+
+                var ordinary = new Dictionary<string, object>
+                {
+                    ["operation"] = "investigate_site",
+                    ["arguments"] = new Dictionary<string, object> { ["liquid"] = "water", ["purpose"] = "fish", ["finish"] = "fish" }
+                };
+                var rightQuest = new Dictionary<string, object>
+                {
+                    ["operation"] = "fish_at",
+                    ["arguments"] = new Dictionary<string, object> { ["destination"] = "right_ocean", ["quest_fish"] = true, ["quantity"] = 1 }
+                };
+                ScriptedTool Declare(Dictionary<string, object> stepToDeclare) => Tool("interpret_goal", ("intent", "plan"), ("subject", "渔夫任务鱼"),
+                    ("requirements", new object[] { new Dictionary<string, object> { ["id"] = "取得任务鱼", ["steps"] = new object[] { stepToDeclare } } }));
+                ScriptedTool Submit(Dictionary<string, object> steps) => Tool("start_local_task", ("steps", new object[] { steps }));
+                const string exactQuest = "你去右海岸钓一条任务鱼";
+                existing = chat.TaskIds();
+                var substitute = chat.Send(exactQuest, new[] { Declare(ordinary), Submit(ordinary) });
+                Require(substitute.All(result => result.IsError) && chat.TaskIds().SetEquals(existing),
+                    "a declared ordinary pool and continuous fishing cannot satisfy the original quest fish: " +
+                    String.Join(" | ", substitute.Select(result => result.Output)));
+                var realQuest = chat.Send(exactQuest, new[] { Declare(rightQuest), Submit(rightQuest) });
+                Require(realQuest.All(result => !result.IsError) && chat.TaskIds().Count(id => !existing.Contains(id)) == 1 &&
+                    chat.Current?.State == "accepted",
+                    "the equivalent structured native quest-fish plan can still start with one fish on the requested coast: " +
+                    String.Join(" | ", realQuest.Select(result => result.Output)));
+                chat.ClearTask();
             }
         }
 

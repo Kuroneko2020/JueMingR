@@ -21,6 +21,8 @@ namespace JueMingR.TerrariaHost.Companions
         private void InterpretGoalRequirements(ChatCommand command, bool revision)
         {
             var run = command.Run;
+            if (!revision && run.RequiresSiteStandby)
+            { RejectChatTool(command, SiteStandbyRegistrationRequired); return; }
             var args = command.Call.Arguments;
             if (!ChatFields(args, "intent", "subject", "evidence", "requirements", "forbid_wormhole", "goal_id") ||
                 !ChatString(args, "subject", 96, out string subject) || !revision && String.IsNullOrWhiteSpace(subject) ||

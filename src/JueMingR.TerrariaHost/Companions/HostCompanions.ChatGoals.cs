@@ -202,6 +202,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!CompatibleSitePurpose(action, purpose, intent == GoalIntent.Locate))
             { RejectChatTool(command, "purpose 与行动不一致。钓鱼用 fish，调查用 observe，前往或等待用 stand，也可以省略。"); return; }
+            if (intent == GoalIntent.Commission && run.RequiresSiteStandby && action != "stay" && finish != "stay")
+            { RejectChatTool(command, "本条委托要求到现场等候，请保留该收尾。"); return; }
             if (intent != GoalIntent.Locate && !PreserveRequestedSiteFinish(run.Authority, ref finish))
             { RejectChatTool(command, "本条委托要求完成后返回，不能改为留在原处。"); return; }
             string groundedOcean = ChatAuthority.ChatOceanDestination(subject);

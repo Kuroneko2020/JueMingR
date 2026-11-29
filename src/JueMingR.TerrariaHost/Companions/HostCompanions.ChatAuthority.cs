@@ -833,7 +833,7 @@ namespace JueMingR.TerrariaHost.Companions
                             FishingQuantity(args.TryGetValue("quantity", out var fishCount) && fishCount is int fishQuantity ? fishQuantity : 0));
                     case "investigate_site":
                         return declared && !Flag(args, "finish_if_blocked") &&
-                            (StepText(args, "finish") != "fish" || repeats == 1 &&
+                            (StepText(args, "finish") != "fish" || !RequestsCoastalQuestFishing && repeats == 1 &&
                                 FishingQuantity(args.TryGetValue("quantity", out var atSite) && atSite is int siteQuantity ? siteQuantity : 0));
                     case "attack_npc": return (declared || Attack) && !ClearArea;
                     case "guard": return Attack && !ClearArea && RadiusWithin(args,"leash_tiles");

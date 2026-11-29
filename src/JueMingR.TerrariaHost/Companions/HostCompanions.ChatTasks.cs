@@ -246,6 +246,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (run.Intent == GoalIntent.Chat || run.Intent == GoalIntent.Status || run.Intent == GoalIntent.Locate)
             { RejectChatTool(command, "本轮只查看信息，未受理游戏动作。"); return; }
+            if (run.RequiresSiteStandby && (siteGoal ?? run.Goal)?.Action == null)
+            { RejectChatTool(command, SiteStandbyRegistrationRequired); return; }
 
             string key = PlanFingerprint(steps);
             if (run.SubmittedPlans.Count != 0)
@@ -381,6 +383,7 @@ namespace JueMingR.TerrariaHost.Companions
                 steps.Last().Operation == "follow_owner" && ReturnsToOwnerStep(steps[steps.Count - 2]));
         }
         private const string CoastalQuestQuantityLimit = "原版每日渔夫任务只需要一条任务鱼。这次没有接单。";
+        private const string SiteStandbyRegistrationRequired = "请先登记实际要去等候的现场地点，再提交保留该地点和等候安排的步骤。";
 
         private bool AuthorizeChatPlan(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,out ChatAuthority.Cost cost,out FishingAnchor anchor,
             bool declared = false)
