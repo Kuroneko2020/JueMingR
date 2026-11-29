@@ -333,7 +333,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (manual && (behavior.Follow != (profile.SettingValue(CompanionSetting.Follow) != 0) ||
                     behavior.AttackEnabled != (profile.SettingValue(CompanionSetting.Attack) != 0)))
                 {
-                    if (actors.TryGetValue(id, out var intentActor)) RetireTaskForActor(intentActor, "玩家已手动修改队友行为。");
+                    if (actors.TryGetValue(id, out var intentActor))
+                        RetireTaskForActor(intentActor, "玩家已手动修改队友行为。", preserveCompleted: true);
                     InvalidateChatAction(id, "已采用手动行为设置，撤回待执行的模型指令。");
                 }
                 if (actors.TryGetValue(id, out var a) && !a.Closing)

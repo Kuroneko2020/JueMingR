@@ -148,7 +148,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return Result(false, "当前不能切换钓鱼模式。");
             InvalidateChatAction(id, "已采用手动钓鱼设置，撤回待执行的模型指令。");
             bool wasFishing = FishingActive(actor);
-            RetireTaskForActor(actor, "玩家已手动修改钓鱼活动。");
+            RetireTaskForActor(actor, "玩家已手动修改钓鱼活动。", preserveCompleted: true);
             if (!enabled && wasFishing && !FishingActive(actor)) return RestoreFishingFollow(actor);
             if (enabled == FishingActive(actor)) return true;
             if (!enabled) return EndFishingActivity(actor, follow: true);
@@ -197,7 +197,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (profile == null || IsFishing(ownerId,id)) return false;
             if (actors.TryGetValue(id,out var actor))
             {
-                RetireTaskForActor(actor,manual?"已交回玩家手动跟随控制。":"已按玩家当前消息修改跟随设置。");
+                RetireTaskForActor(actor, manual ? "已交回玩家手动跟随控制。" : "已按玩家当前消息修改跟随设置。",
+                    preserveCompleted: manual);
                 if (manual) InvalidateChatAction(id,"已采用玩家手动跟随控制。");
             }
             var preferences = profile.Behavior;

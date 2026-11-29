@@ -332,11 +332,14 @@ namespace JueMingR.TerrariaHost.Companions
             return job.View;
         }
 
-        private bool RetireTaskForActor(Actor actor, string reason)
+        private bool RetireTaskForActor(Actor actor, string reason, bool preserveCompleted = false)
         {
             bool had = actor.TaskWork != null || actor.TaskTravel != null || actor.TaskCombat != null;
             if (actor.TaskWork != null) EndTask(actor, actor.TaskWork, "cancelled", reason);
-            else if (actor.TaskControlId!=Guid.Empty && taskLedger.TryGetValue(actor.TaskControlId,out var held))
+            // Taking manual control releases a settled hold without changing its actual outcome.
+            // A task with later live goal stages still needs explicit retirement.
+            else if (actor.TaskControlId != Guid.Empty && taskLedger.TryGetValue(actor.TaskControlId, out var held) &&
+                (!preserveCompleted || held.State != "succeeded" || IsCurrentGoalTask(actor.Profile.OwnerId, actor.Profile.Id, held.Id)))
                 ChangeTask(held,"cancelled",reason,true);
             ClearTaskControl(actor);
             return had;

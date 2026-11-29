@@ -24,6 +24,7 @@ namespace NativeWorldTextProbe
             Guid finishedTask;
             CompanionProfile first;
             (string Reference, Point Anchor) sharedPool;
+            var surveyOrigin = body.Bottom;
             using (var chat = new PhysicalChat(context, host, body))
             {
                 first = chat.Profile;
@@ -94,6 +95,11 @@ namespace NativeWorldTextProbe
                 chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
                 Require(chat.NewTasks(acceptedBefore) == 1 && chat.Task?.TaskId == finishedTask && chat.Result("start").IsError,
                     "stale chat consent cannot reopen a proposal retired by the original manual control path");
+                var completed = chat.TaskCard;
+                Require(completed?.TaskId == finishedTask && completed.State == "succeeded" &&
+                    completed.Attempts.Select(row => row.AttemptId).SequenceEqual(arrived.Attempts.Select(row => row.AttemptId)) &&
+                    (int)Call(host, "EffectiveFollow", chat.Profile) == (first.Behavior.Follow ? 1 : 0),
+                    "manual Follow takes real control and retains the successful native card and exact attempt identities");
 
                 Ask();
                 chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
@@ -114,7 +120,7 @@ namespace NativeWorldTextProbe
                 var returned = Finish(chat, step, 480);
                 Require(returned.State == "succeeded" && Math.Abs(body.Center.X - human.Center.X) < 16 * 5,
                     "the real body returns to the owner, with its own return receipt: " + Details(returned));
-                sharedPool = CheckChangedPool(host, chat, step, pool, arrived.Attempts.Last().Value, go);
+                sharedPool = CheckChangedPool(host, chat, body, surveyOrigin, step, pool, arrived.Attempts.Last().Value, go);
                 Console.WriteLine("PASS continuation exact Shimmer F5: pure query, malformed before/after grounding, tool limit, one accepted job after close and status: " + follow.Output);
                 Console.WriteLine("PASS continuation on the same actor: manual withdrawal, exact four-tile revision replacing prior task, and native return: " + Details(returned));
             }
@@ -181,6 +187,9 @@ namespace NativeWorldTextProbe
             Console.WriteLine("PASS F5 exact prior-place Shimmer wait, quote denied and clean model reply preserved: " + Details(arrival));
             Require((bool)Call(host, "SetManualFollow", chat.Profile.OwnerId, chat.Profile.Id, chat.Profile.Behavior.Follow),
                 "original manual input takes over the completed wait before the other scenario");
+            Require(chat.TaskCard?.TaskId == arrival.TaskId && chat.TaskCard.State == "succeeded" &&
+                chat.TaskCard.Attempts.Select(row => row.AttemptId).SequenceEqual(arrival.Attempts.Select(row => row.AttemptId)),
+                "taking manual control releases the completed native standby while preserving its successful card and attempts");
             body.Bottom = origin; body.velocity = velocity;
             Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
             chat.Open();
@@ -230,10 +239,11 @@ namespace NativeWorldTextProbe
             chat.Open();
         }
 
-        private static (string Reference, Point Anchor) CheckChangedPool(object host, PhysicalChat chat, Action step,
-            Rectangle pool, string reference, string go)
+        private static (string Reference, Point Anchor) CheckChangedPool(object host, PhysicalChat chat, Player body, Vector2 departure,
+            Action step, Rectangle pool, string reference, string go)
         {
             var memory = Get(host, "SharedWorldMemory");
+            var actor = Call(host, "Owned", body);
             ulong tick = Main.GameUpdateCount;
             Point Anchor()
             {
@@ -262,15 +272,19 @@ namespace NativeWorldTextProbe
                 Call(memory, "Mark", changed, true);
                 int totalCells = Main.maxTilesX * Main.maxTilesY;
                 Pump(() => ((string)Get(memory, "SiteCoverage")).Contains(totalCells + "/" + totalCells));
+                body.Bottom = departure;
+                body.velocity = Vector2.Zero;
+                Call(Get(actor, "Behavior"), "PositionChanged", body);
                 chat.Close(); chat.Open();
                 chat.Send("微光池在哪儿？", (_, round) => round == 1 ? Tools(Locate("微光池"), Sites()) : Reply());
                 Require(!chat.Result("sites").IsError && chat.Result("sites").Output.Contains(reference),
                     "a named saved resource lookup gives the real memory reference before the new terrain inspection: " + chat.Text);
                 chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
                 Require(!chat.Result("start").IsError && chat.Task?.State == "accepted", "actual changed pool is received for fresh native survey: " + chat.Text);
+                var survey = chat.Task.TaskId;
                 chat.Close();
-                for (int i = 0; i < 480 && chat.Task.IsActive && !chat.Task.Detail.Contains("正在前往"); i++) step();
-                Require(chat.Task.IsActive && chat.Task.Detail.Contains("正在前往"),
+                for (int i = 0; i < 480 && chat.Task.IsActive && !Travelling(); i++) step();
+                Require(Travelling(),
                     "the named saved reference is a lead for actual native travel before certification: " + Details(chat.Task));
                 var worldSession = Get(memory, "live");
                 var saved = Get(worldSession, "Saved");
@@ -288,7 +302,8 @@ namespace NativeWorldTextProbe
                 }
                 finally { Set(worldSession, "Saved", saved); }
                 var revised = Finish(chat, step, 740);
-                Require(revised?.State == "succeeded" && revised.Attempts.Last().Value == reference,
+                Require(revised?.State == "succeeded" && revised.TaskId == survey && revised.Attempts.Last().Value == reference &&
+                    Vector2.DistanceSquared(body.Bottom, departure) > 16 * 16,
                     "one overlapping pool retains its durable ID after a new original survey: " + Details(revised));
                 Pump(() => Read().State == "succeeded" && Read().Completed > oldRevision);
                 var updated = Anchor();
@@ -296,6 +311,10 @@ namespace NativeWorldTextProbe
                     "revised shared reference names real connected wet terrain after the old anchor column dries: " + Read().Detail);
                 Console.WriteLine("PASS named Shimmer re-survey: original wet column dried, native save wait recovered, shared record updated in place: " + Read().Detail);
                 return (reference, updated);
+
+                bool Travelling() => chat.Task?.TaskId == survey && chat.Task.IsActive && (Guid)Get(actor, "TaskControlId") == survey &&
+                    GetOptional(actor, "TaskTravel") is object travel && !(bool)Get(travel, "Arrived") && !(bool)Get(travel, "Temporary") &&
+                    Vector2.DistanceSquared((Vector2)Get(travel, "Feet"), departure) > 16 * 16;
             }
             finally
             {
@@ -558,6 +577,7 @@ namespace NativeWorldTextProbe
             internal object TaskJob(Guid id) => ((IDictionary)Get(host, "taskLedger"))[id];
             internal CompanionTaskSnapshot TaskById(Guid id) => (CompanionTaskSnapshot)Call(host, "GetTask", Profile.OwnerId, Profile.Id, id);
             internal CompanionTaskSnapshot Task => (CompanionTaskSnapshot)Call(host, "GetTask", Profile.OwnerId, Profile.Id, null);
+            internal CompanionTaskSnapshot TaskCard => (CompanionTaskSnapshot)GetOptional(View, "Task");
             private IReadOnlyList<LlmHistoryEntry> Entries => (IReadOnlyList<LlmHistoryEntry>)Get(View, "Entries");
             private IEnumerable<LlmHistoryEntry> Latest => Entries.Reverse().TakeWhile(entry => entry.Kind != "user");
             internal string Text => String.Join(" | ", Latest.Reverse().Select(entry => entry.Text));

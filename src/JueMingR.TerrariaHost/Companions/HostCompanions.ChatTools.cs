@@ -371,7 +371,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 CancelUnstartedGoal(chat, "玩家已接管，原委托没有开始。");
                 chat.ControlEpoch++;
-                if (chat.Goal != null) { chat.Goal.Cancelled = true; chat.Goal.PlanPending = false; }
+                if (HasLiveGoal(chat)) { chat.Goal.Cancelled = true; chat.Goal.PlanPending = false; }
                 if (chat.Current != null) StopChat(chat, reason, true);
             }
         }
