@@ -33,6 +33,8 @@ namespace NativeWorldTextProbe
                 ClearWorld();
                 CheckPonds();
                 ClearWorld();
+                CheckConnectedSurfaceEvidence();
+                ClearWorld();
                 CheckOpening();
                 ClearWorld();
                 CheckSeat();
@@ -165,6 +167,62 @@ namespace NativeWorldTextProbe
             Main.tile[source.X, source.Y].type = TileID.Stone;
             Require(!(bool)current.Invoke(cast, new object[] { read }), "terrain changes invalidate the cached flight path");
             Console.WriteLine("PASS AI fishing opening prediction uses native collision, bounded steps and terrain validation ({0} turns, peak {1} simulated steps).", turns, longestTurn);
+        }
+
+        private static void CheckConnectedSurfaceEvidence()
+        {
+            // This is the same 274-tile geometry as the field scene,
+            // translated horizontally to fit this smaller native world.
+            var a = new Point(105, 104);
+            var b = new Point(114, 104);
+            Water(105, 109, 104, 121);
+            Water(114, 123, 104, 121);
+            Water(110, 113, 121, 121);
+            var water = HostType("CompanionFishingWater");
+            var pond = water.GetNestedType("Pond", Flags);
+            var link = water.GetNestedType("PondLink", Flags);
+            var read = (Func<int, int, Tile>)((x, y) => Main.tile[x, y]);
+            var native = typeof(Projectile).GetMethod("GetFishingPondState", Flags);
+            var measure = pond.GetMethod("Advance", Flags);
+            var advance = link.GetMethod("Advance", Flags);
+            var first = Make(pond, a);
+            var second = Make(pond, b);
+            CheckVolume(a, first, 90);
+            CheckVolume(b, second, 180);
+
+            var proof = Make(link, first, second);
+            var unsettled = Main.tile[111, 121];
+            Main.tile[111, 121] = null;
+            Require(CheckLink(proof) == "Unknown" && !(bool)Get(proof, "Connected"),
+                "a gap in the only physical channel suspends the link");
+            Main.tile[111, 121] = unsettled;
+            Require(CheckLink(proof) == "Ready" && (bool)Get(proof, "Connected"),
+                "the same search resumes on real terrain and proves the nonvertical connection");
+            Main.tile[111, 121] = new Tile();
+            var isolated = Make(link, first, second);
+            Require(CheckLink(isolated) == "Ready" && !(bool)Get(isolated, "Connected"),
+                "same height and nearby native volumes do not connect across a dry break");
+            Console.WriteLine("PASS native pond volumes 90/180, physical same-height connection, delayed bridge and independent-pool control.");
+
+            void CheckVolume(Point start, object entry, int expected)
+            {
+                object[] nativeArgs = { start.X, start.Y, false, false, 0, 0 };
+                native.Invoke(null, nativeArgs);
+                Require(measure.Invoke(entry, new object[] { 500, read }).ToString() == "Ready" &&
+                    (int)nativeArgs[4] == expected && FieldInt(entry, "Count") == expected, "separate native entry volume");
+            }
+
+            string CheckLink(object feature)
+            {
+                for (int slice = 0; slice < 30; slice++)
+                {
+                    object[] args = { 20, read };
+                    string state = advance.Invoke(feature, args).ToString();
+                    Require((int)args[0] >= 0, "connection reads respect every granted slice");
+                    if (state != "Pending") return state;
+                }
+                throw new InvalidOperationException("local connection did not finish in the bounded scene");
+            }
         }
 
         private static void CheckSeat()

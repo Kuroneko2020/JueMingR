@@ -316,7 +316,23 @@ namespace JueMingR.TerrariaHost.World
                 }
                 if (!candidates.TryGetValue(material, out var locations))
                     candidates.Add(material, locations = new List<Point>());
-                locations.Add(new Point(read.X + start % read.W, read.Y + start / read.W));
+                int first = locations.Count;
+                if (bit == 1)
+                {
+                    // An indexed component can have several disjoint exposed
+                    // rows or two openings on one row. Keep each opening as a
+                    // search seed; the native pond/arc checks still decide use.
+                    for (int cursor = 0; cursor < size; cursor++)
+                    {
+                        int cell = open[cursor];
+                        if (Surface(cell) && (cell % read.W == 0 ||
+                            read.Cells[cell - 1].SiteLiquid != material - LiquidBase || !Surface(cell - 1))) Add(cell);
+                    }
+                }
+                if (locations.Count == first) Add(start);
+
+                bool Surface(int cell) => cell < read.W || read.Cells[cell - read.W].SiteLiquid < 0;
+                void Add(int cell) => locations.Add(new Point(read.X + cell % read.W, read.Y + cell / read.W));
 
                 void Visit(int index)
                 {
@@ -338,6 +354,7 @@ namespace JueMingR.TerrariaHost.World
 
         private void InstallPage(Session session, MaterialPage page, bool current, bool witness = true)
         {
+            session.Pages.TryGetValue(page.Id, out var previousPage);
             if (witness) session.SiteDemand.Remove(page.Id);
             InvalidateVerifiedPage(session, page.Id);
             session.Pages[page.Id] = page;
@@ -346,7 +363,14 @@ namespace JueMingR.TerrariaHost.World
                 session.VerifiedPages.Add(page.Id);
                 ApplyCounts(session, page, 1);
             }
-            session.PublishSitePage(page.Id);
+            // Site cursors still see every replacement. A failed goal needs
+            // new resource evidence, not a new timestamp for the same seeds.
+            // Local support, water proof and biome edits have their own scopes.
+            int[] changedMaterials = current && page.SiteParts != null ? page.SiteParts
+                .Where(entry => previousPage?.SiteParts == null || !previousPage.SiteParts.TryGetValue(entry.Key, out var parts) ||
+                    !entry.Value.SequenceEqual(parts) || page.Counts[entry.Key] != previousPage.Counts[entry.Key])
+                .Select(entry => entry.Key).ToArray() : null;
+            session.PublishSitePage(page.Id, changedMaterials);
             if (session.CandidatePages.TryGetValue(page.Id, out var prior))
                 foreach (var id in prior)
                 {

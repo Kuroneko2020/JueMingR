@@ -31,6 +31,7 @@ namespace JueMingR.TerrariaHost.Companions
             private bool honey, lava;
             private int count;
             internal readonly int Row;
+            internal readonly Point Start;
             internal bool Eligible => Count >= 75;
             internal int Count => honey ? (int)(count * 1.5) : count;
             internal int Liquid => lava ? 1 : honey ? 2 : 0;
@@ -40,7 +41,7 @@ namespace JueMingR.TerrariaHost.Companions
             private Rectangle RectangleFromRow(int first, int end) => new Rectangle(first, Row, Math.Max(0, end - first), 1);
 
             internal Pond(Point start)
-            { left = right = start.X; x = start.X; Row = y = start.Y; }
+            { Start = start; left = right = start.X; x = start.X; Row = y = start.Y; }
 
             internal Result Advance(ref int budget, Func<int, int, Tile> read) => Measure(ref budget, read,0);
             internal Result ReadSurface(ref int budget, Func<int, int, Tile> read) => Measure(ref budget, read, 0, surfaceOnly: true);
@@ -98,41 +99,80 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        // The original horizontal pond measure proves water volume for one
-        // entry row. A second row belongs to that pond only if there is
-        // actual continuous liquid between the measured surfaces.
+        // Native volume remains a property of each entry. A local four-way
+        // liquid path is separate evidence that two entries belong together.
         internal sealed class PondLink
         {
-            private readonly int firstRow, lastRow, end, liquid;
-            private int x, y;
+            private readonly Rectangle area, destination;
+            private readonly int liquid;
+            private readonly Queue<Point> frontier;
+            private readonly HashSet<Point> visited;
+            private List<Point> deferred;
             internal bool Connected { get; private set; }
+            internal Point? Missing => deferred?.Count > 0 ? deferred[0] : (Point?)null;
+            internal Rectangle ProofBounds { get; private set; }
 
             internal PondLink(Pond from, Pond to)
             {
-                firstRow = y = Math.Min(from.Row, to.Row);
-                lastRow = Math.Max(from.Row, to.Row);
-                x = Math.Max(from.SurfaceBounds.Left, to.SurfaceBounds.Left);
-                end = Math.Min(from.SurfaceBounds.Right, to.SurfaceBounds.Right);
                 liquid = from.Liquid;
-                if (from.Liquid != to.Liquid) x = end;
-                Connected = from.Row == to.Row && x < end;
+                if (liquid != to.Liquid) return;
+                var source = from.SurfaceBounds;
+                destination = to.SurfaceBounds;
+                Connected = source.Intersects(destination);
+                if (Connected) return;
+
+                // Only candidates in the local cast search use the link.
+                // Leave a local detour in all directions, without walking a
+                // whole ocean to connect two unrelated surfaces.
+                const int margin = Radius / 16;
+                Point start = new Point(Math.Max(source.Left, Math.Min(source.Right - 1, to.Start.X)), from.Row);
+                if (Math.Abs(start.X - to.Start.X) > margin * 3 || Math.Abs(start.Y - to.Start.Y) > margin * 3) return;
+                area = new Rectangle(Math.Min(start.X, to.Start.X), Math.Min(start.Y, to.Start.Y),
+                    Math.Abs(start.X - to.Start.X) + 1, Math.Abs(start.Y - to.Start.Y) + 1);
+                area.Inflate(margin, margin);
+                frontier = new Queue<Point>();
+                visited = new HashSet<Point>();
+                Enqueue(start);
             }
 
             internal Result Advance(ref int budget, Func<int, int, Tile> read)
             {
-                while (budget > 0 && x < end && !Connected)
+                if (Connected || frontier == null) return Result.Ready;
+                if (frontier.Count == 0 && deferred != null)
                 {
-                    budget--;
-                    var tile = read(x, y);
-                    if (tile == null) return Result.Unknown;
-                    if (!MeasureTile(tile) || tile.liquidType() != liquid)
-                    {
-                        x++;
-                        y = firstRow;
-                    }
-                    else if (++y > lastRow) Connected = true;
+                    foreach (var cell in deferred) frontier.Enqueue(cell);
+                    deferred.Clear();
                 }
-                return Connected || x >= end ? Result.Ready : Result.Pending;
+                while (budget > 0 && frontier.Count > 0)
+                {
+                    --budget;
+                    Point cell = frontier.Dequeue();
+                    var tile = read(cell.X, cell.Y);
+                    if (tile == null)
+                    {
+                        if (deferred == null) deferred = new List<Point>();
+                        deferred.Add(cell);
+                        continue;
+                    }
+                    var observed = new Rectangle(cell.X, cell.Y, 1, 1);
+                    ProofBounds = ProofBounds.Width == 0 ? observed : Rectangle.Union(ProofBounds, observed);
+                    if (!MeasureTile(tile) || tile.liquidType() != liquid) continue;
+                    if (destination.Contains(cell))
+                    {
+                        Connected = true;
+                        return Result.Ready;
+                    }
+                    Enqueue(new Point(cell.X - 1, cell.Y));
+                    Enqueue(new Point(cell.X + 1, cell.Y));
+                    Enqueue(new Point(cell.X, cell.Y - 1));
+                    Enqueue(new Point(cell.X, cell.Y + 1));
+                }
+                return frontier.Count > 0 ? Result.Pending : deferred?.Count > 0 ? Result.Unknown : Result.Ready;
+            }
+
+            private void Enqueue(Point cell)
+            {
+                if (area.Contains(cell) && WorldGen.InWorld(cell.X, cell.Y, 10) && visited.Add(cell)) frontier.Enqueue(cell);
             }
         }
 

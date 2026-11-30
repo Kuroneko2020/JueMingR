@@ -34,7 +34,7 @@ namespace JueMingR.TerrariaHost.World
         private sealed partial class Session
         {
             internal long SitePageSequence, SiteCatalogSequence;
-            internal readonly int[] ChangedSitePages = new int[SitePageHistory];
+            internal readonly (int Id, int[] Materials)[] ChangedSitePages = new (int, int[])[SitePageHistory];
             internal readonly Dictionary<int, long> SitePageVersions = new Dictionary<int, long>();
             internal int SiteTerrainSequence;
             internal readonly (int Revision, Rectangle Area)[] SiteTerrainChanges =
@@ -43,10 +43,10 @@ namespace JueMingR.TerrariaHost.World
             internal void PublishSiteTerrain(Rectangle area) =>
                 SiteTerrainChanges[SiteTerrainSequence++ % SiteTerrainHistory] = (Revision, area);
 
-            internal void PublishSitePage(int page)
+            internal void PublishSitePage(int page, int[] materials = null)
             {
                 long sequence = ++SitePageSequence;
-                ChangedSitePages[(int)(sequence % SitePageHistory)] = page;
+                ChangedSitePages[(int)(sequence % SitePageHistory)] = (page, materials);
                 SitePageVersions[page] = sequence;
             }
         }
@@ -120,12 +120,13 @@ namespace JueMingR.TerrariaHost.World
             bool related = false;
             for (int budget = 64; budget > 0 && cursor < session.SitePageSequence; budget--)
             {
-                var id = session.ChangedSitePages[(int)(++cursor % SitePageHistory)];
+                var change = session.ChangedSitePages[(int)(++cursor % SitePageHistory)];
+                int id = change.Id;
                 if (DistanceSquared(NearestInside(origin, Bounds(session, id)), origin) > maximum ||
-                    !session.VerifiedPages.Contains(id) || !session.Pages.TryGetValue(id, out var page)) continue;
+                    !session.VerifiedPages.Contains(id)) continue;
                 related |= ore == TileID.Count ?
-                    page.Counts.Keys.Any(key => key >= 0 && key < TileID.Count && TileID.Sets.Ore[key]) :
-                    liquid < 0 && ore < 0 || page.Counts.ContainsKey(material);
+                    change.Materials?.Any(key => key >= 0 && key < TileID.Count && TileID.Sets.Ore[key]) == true :
+                    liquid < 0 && ore < 0 || change.Materials?.Contains(material) == true;
             }
             return related;
         }
@@ -337,7 +338,7 @@ namespace JueMingR.TerrariaHost.World
             {
                 if (cursor.ChangeSequence < session.SitePageSequence)
                 {
-                    id = session.ChangedSitePages[(int)(++cursor.ChangeSequence % SitePageHistory)];
+                    id = session.ChangedSitePages[(int)(++cursor.ChangeSequence % SitePageHistory)].Id;
                     return true;
                 }
                 id = -1;
