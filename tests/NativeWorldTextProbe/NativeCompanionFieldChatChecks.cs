@@ -904,12 +904,12 @@ namespace NativeWorldTextProbe
                             GetOptional(chat.Actor, "Fishing") == null && body.inventory.Where(item => item.bait > 0).Sum(item => item.stack) == bait,
                             "a contradictory model cannot spend bait or create a task from the player's non-fishing statement: " + words);
                     }
-                    foreach (string action in new[] { "arrive", "stay" })
+                    foreach (string action in new[] { "arrive", "stay", "survey", "observe" })
                     {
                         var unauthorized = Goal("commission", "沙漠", action: action);
                         unauthorized.Arguments["commit"] = true;
                         Require(chat.Send("沙漠的景色真漂亮。", new[] { unauthorized }).Single().IsError &&
-                            chat.TaskIds().SetEquals(existing), "a site appraisal confers no travel or standby control");
+                            chat.TaskIds().SetEquals(existing), "a site appraisal confers no writable site control: " + action);
                     }
                     Console.WriteLine("PASS actual chat rejects prohibited, travel-only and descriptive fishing without task or bait change.");
                     IReadOnlyList<LlmToolResult> incorrect = null;
@@ -1009,6 +1009,28 @@ namespace NativeWorldTextProbe
                     var quoted = chat.Send("资料举了“去沙漠钓三条鱼。”的例子。你去沙漠钓鱼。", new[] { same }).Single();
                     Require(!quoted.IsError && chat.Current.TaskId == actual.TaskId && ReferenceEquals(activity, GetOptional(chat.Actor, "Fishing")),
                         "an earlier quote containing the same action and an unrelated count cannot shadow the actual later commission: " + quoted.Output);
+                    var surveyIds = chat.TaskIds();
+                    var inventedSurvey = Goal("commission", "沙漠", action: "survey");
+                    inventedSurvey.Arguments["commit"] = true;
+                    var surveyStep = new Dictionary<string, object>
+                    {
+                        ["operation"] = "investigate_site",
+                        ["arguments"] = new Dictionary<string, object>
+                        { ["biome"] = "desert", ["purpose"] = "observe", ["finish"] = "survey" }
+                    };
+                    var stagedSurvey = Tool("interpret_goal", ("intent", "plan"), ("subject", "调查沙漠"),
+                        ("requirements", new object[]
+                        {
+                            new Dictionary<string, object> { ["id"] = "现场调查", ["steps"] = new[] { surveyStep } }
+                        }));
+                    const string appraisal = "沙漠的景色真漂亮。";
+                    var typedSurveyDenial = chat.Send(appraisal, new[] { inventedSurvey }).Single();
+                    var stagedSurveyDenials = chat.Send(appraisal, new[] { stagedSurvey, Tool("start_local_task", ("steps", new[] { surveyStep })) });
+                    Require(typedSurveyDenial.IsError && stagedSurveyDenials.All(row => row.IsError) && surveyIds.SetEquals(chat.TaskIds()) &&
+                        chat.Current.TaskId == actual.TaskId && chat.Current.GoalId == actual.GoalId &&
+                        ReferenceEquals(activity, GetOptional(chat.Actor, "Fishing")) && body.Bottom == bank,
+                        "a descriptive message cannot start a durable survey or replace the live goal through either public route");
+                    Console.WriteLine("PASS site appraisal rejects typed and staged surveys while preserving the current original task and wet fishing.");
                     chat.Send(exact, new[] { Goal("commission", "沙漠", action: "fish", biome: "snow") });
                     var followup = chat.Send("？", new[] { Tool("interpret_goal", ("intent", "status")), Start() });
                     Require(!followup[0].IsError && followup[0].Output.Contains("最近另一次尝试尚未受理") &&
@@ -1091,6 +1113,21 @@ namespace NativeWorldTextProbe
                         }
                     }
                     finally { human.Bottom = humanFeet; }
+
+                    body.Bottom = new Vector2(77 * 16 + 8, origin.Y);
+                    body.velocity = Vector2.Zero;
+                    Call(Get(chat.Actor, "Behavior"), "PositionChanged", body);
+                    for (int i = 0; i < 4; i++) step();
+                    Require(!body.ZoneDesert, "the fresh survey begins outside the native desert");
+                    Vector2 surveyOrigin = body.Bottom;
+                    var newSurvey = chat.Send("去沙漠调查一下。", new[] { inventedSurvey }).Single();
+                    var completedSurvey = chat.Finish(2400);
+                    Require(!newSurvey.IsError && completedSurvey.State == "succeeded" && body.ZoneDesert &&
+                        Vector2.DistanceSquared(surveyOrigin, body.Bottom) > 16 * 16 &&
+                        completedSurvey.Attempts.Any(row => row.Operation == "investigate_site" && row.Detail.Contains("已到场核实")),
+                        "a natural survey request reaches the original biome and gets a real survey receipt: " + newSurvey.Output +
+                        " / " + Details(completedSurvey) + " at " + body.Bottom);
+                    Console.WriteLine("PASS natural desert survey commission reaches the native biome: " + Details(completedSurvey));
 
                 }
             }

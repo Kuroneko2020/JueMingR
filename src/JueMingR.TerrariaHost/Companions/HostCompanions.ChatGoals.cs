@@ -284,7 +284,7 @@ namespace JueMingR.TerrariaHost.Companions
                 finish == "stay" && (action == "fish" && quantity == 0 && fishingFinish == null || action == "observe") ||
                 action != "fish" && quantity != 0 || action == "fish" && !revised && !run.Authority.FishingQuantity(quantity) ||
                 intent != GoalIntent.Locate && (action == "observe" ||
-                    !(revised && action == "fish" ? run.Authority.GroundGoalSource(evidence) : run.Authority.GroundSiteIntent(evidence, action, finish)) ||
+                    !run.Authority.GroundSiteIntent(evidence, action, finish, retainsAcceptedEffect: revised) ||
                     run.Authority.WorldSite != null))
             { RejectChatTool(command, ChatAuthority.Denied); return; }
 

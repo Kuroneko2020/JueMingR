@@ -109,6 +109,12 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex SiteAppraisal = new Regex(
                 @"(?:很|真|挺|太|比较|特别|非常|确实|最)(?:有趣|好玩|无聊|舒服|漂亮|有意思|适合|值得|容易|难)|(?:is|was|would be)\s+(?:really\s+|very\s+)?(?:fun|interesting|easy|hard|nice|beautiful)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex SurveyEffect = new Regex(
+                @"调查|探查|勘察|勘查|查勘|核实|确认|找找|看看|看一看|查看|瞧瞧|\b(?:survey|inspect|investigate|scout|look around|take a look|check out)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex SurveyOnSite = new Regex(
+                @"^(?:实地|现场|到场后?|亲自|(?:on site|in person)\b)|^(?:在|就地|(?:at|by|near)\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex LocativeWait = new Regex(
                 @"^(?:在|就地|原地|留在|去|到|前往|走到|(?:at|by|near|go to|head to)\b).+?(?:等候?|待命|待着|留守|歇|休息|站着|\b(?:wait|stay|remain|rest|stand by)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -460,27 +466,38 @@ namespace JueMingR.TerrariaHost.Companions
                 SiteBiomes.Any(biome => NamesBiome(subject ?? "", biome) && NamesBiome(raw, biome)) ||
                 NamedChatLiquid(subject ?? "") is string liquid && NamedChatLiquid(raw) == liquid);
 
-            internal bool GroundSiteIntent(string evidence, string action, string finish)
+            internal bool GroundSiteIntent(string evidence, string action, string finish, bool retainsAcceptedEffect = false)
             {
                 if (!GroundGoalSource(evidence)) return false;
-                // A place, positive description, or travel request cannot
-                // authorize spending bait. Model intent may supply method and
-                // references after the player's own statement supplies the effect.
-                var sources = SiteSources().ToArray();
-                if (action == "fish" && !GroundsFishingDirective()) return false;
-                if (action != "fish" && GroundsFishingDirective() && MayCommissionFishing) return false;
-                if (action == "arrive" && !SiteActionClauses().Any(clause => TravelEffect.IsMatch(clause) ||
-                    WaitEffect.IsMatch(clause) || LocativeWait.IsMatch(clause))) return false;
-                if (action == "stay" && !SiteActionClauses().Any(clause => WaitEffect.IsMatch(clause) ||
-                    LocativeWait.IsMatch(clause))) return false;
+                // All writable site intents need the player's own effect.
+                // An identified location by itself grants no movement, stay,
+                // fishing, or survey with a world-memory write.
+                if (!retainsAcceptedEffect && (action != "fish" && GroundsFishingDirective() && MayCommissionFishing ||
+                    !GroundsSiteEffect(action))) return false;
                 if (finish == "stay" && action != "stay")
                 {
+                    var sources = SiteSources().ToArray();
                     int lastWait = Array.FindLastIndex(sources, clause => ObserveOrWaitCue.IsMatch(clause));
                     if (lastWait < 0 || sources.Skip(lastWait + 1).Any(clause => TravelEffect.IsMatch(RemoveLocalCourtesy(clause))))
                         return false;
                 }
                 return true;
             }
+
+            private bool GroundsSiteEffect(string action)
+            {
+                switch (action)
+                {
+                    case "fish": return GroundsFishingDirective();
+                    case "arrive": return SiteActionClauses().Any(clause => TravelEffect.IsMatch(clause) || IsSiteWait(clause));
+                    case "stay": return SiteActionClauses().Any(IsSiteWait);
+                    case "survey": return SiteActionClauses().Any(clause => SurveyEffect.IsMatch(clause) &&
+                        (TravelEffect.IsMatch(clause) || SurveyOnSite.IsMatch(clause)));
+                    default: return false;
+                }
+            }
+
+            private static bool IsSiteWait(string clause) => WaitEffect.IsMatch(clause) || LocativeWait.IsMatch(clause);
 
             private static readonly Regex BaitExhausted = new Regex(
                 @"(?:没(?:有)?|缺(?:少)?)\s*(?:可用的?)?(?:鱼饵|钓饵|饵)|(?:鱼饵|钓饵|饵料|饵)[^，,。！？]{0,12}(?:用完|用光|耗尽|耗光|见底|没了)|\b(?:out of bait|bait\s+(?:runs out|is gone))\b",
@@ -920,10 +937,11 @@ namespace JueMingR.TerrariaHost.Companions
                             !RequestsCoastalQuestFishing && (NamedCoast == null || StepText(args, "destination") == NamedCoast) &&
                             (remainingEffect || FishingQuantity(args.TryGetValue("quantity", out var fishCount) && fishCount is int fishQuantity ? fishQuantity : 0)));
                     case "investigate_site":
-                        return (StepText(args, "finish") == "fish"
-                                ? (remainingEffect || GroundsFishingDirective()) && !RequestsCoastalQuestFishing && repeats == 1 &&
-                                  (remainingEffect || FishingQuantity(args.TryGetValue("quantity", out var atSite) && atSite is int siteQuantity ? siteQuantity : 0))
-                                : declared);
+                        string siteFinish = StepText(args, "finish");
+                        if (siteFinish == "fish")
+                            return (remainingEffect || GroundsFishingDirective()) && !RequestsCoastalQuestFishing && repeats == 1 &&
+                                (remainingEffect || FishingQuantity(args.TryGetValue("quantity", out var atSite) && atSite is int siteQuantity ? siteQuantity : 0));
+                        return declared && (siteFinish == "observe" || GroundSiteIntent(null, siteFinish, null));
                     case "attack_npc": return (declared || Attack) && !ClearArea;
                     case "guard": return Attack && !ClearArea && RadiusWithin(args,"leash_tiles");
                     case "clear_area":
