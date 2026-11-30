@@ -36,6 +36,7 @@ namespace JueMingR.ArchitectureTests
             var expected = new HashSet<string>(StringComparer.Ordinal)
             {
                 "JueMingR.Platform.Llm.ILlmConnectionValidator", "JueMingR.Platform.Llm.ILlmStore", "JueMingR.Platform.Llm.ILlmTransport",
+                "JueMingR.Platform.Llm.LlmCompletion", "JueMingR.Platform.Llm.LlmCompletionState", "JueMingR.Platform.Llm.LlmExchangeDiagnostic",
                 "JueMingR.Platform.Llm.LlmConnectionDraft", "JueMingR.Platform.Llm.LlmConnectionInfo", "JueMingR.Platform.Llm.LlmConnectionSecrets",
                 "JueMingR.Platform.Llm.LlmConnectionSettings", "JueMingR.Platform.Llm.LlmConnectionSnapshot", "JueMingR.Platform.Llm.LlmConnectionTest",
                 "JueMingR.Platform.Llm.LlmException", "JueMingR.Platform.Llm.LlmFailure", "JueMingR.Platform.Llm.LlmHistoryEntry",
