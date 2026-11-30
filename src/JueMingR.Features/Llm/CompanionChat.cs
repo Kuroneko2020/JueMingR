@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,6 +15,8 @@ namespace JueMingR.Features.Llm
             new LlmToolDefinition("check_connection", "Return a local connection test marker.",
                 "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}")
         };
+        public const string OneToolGameLimit =
+            "一次工具调用可以查询游戏信息。受理新行动至少需要两次，先判读委托，再提交方案。";
 
         // Keep a completed assistant tool group and ALL its results together.
         // The caller commits the working wire segment only on normal completion.
@@ -27,7 +30,7 @@ namespace JueMingR.Features.Llm
             Func<bool> recoverActionFormat = null,
             Func<IReadOnlyList<LlmToolDefinition>, IReadOnlyList<LlmToolDefinition>> selectTools = null,
             Func<bool> recoverPendingAction = null, Guid processId = default, Func<bool> hostAdmitted = null,
-            bool trustedRuntimeEvent = false, SemaphoreSlim network = null)
+            bool trustedRuntimeEvent = false, SemaphoreSlim network = null, int? providerBudgetSeconds = null)
         {
             int remaining = Math.Max(0, connection.MaxToolCalls);
             int maxTurns = connection.MaxModelTurns;
@@ -48,6 +51,8 @@ namespace JueMingR.Features.Llm
             var observed = new List<(int Priority, string Text)>();
             var diagnostics = new List<LlmExchangeDiagnostic>(8);
             var diagnosticSettings = connection.CopySettings();
+            TimeSpan providerBudget = TimeSpan.FromSeconds(providerBudgetSeconds ?? 0);
+            bool singleToolPlayerTurn = selectTools != null && connection.MaxToolCalls == 1;
             string playerText = trustedRuntimeEvent ? null : originalText;
             pendingFacts = pendingFacts ?? Array.Empty<LlmHistoryEntry>();
             void Publish(long size, int turns) => progress?.Invoke(new LlmChatProgress(size, connection.InputBudget,
@@ -76,12 +81,14 @@ namespace JueMingR.Features.Llm
                 const string stalledReason = "连续查询没有得到新资料，请根据已核实的回执回答。";
                 string limit = availableTools.Count == 0
                     ? unavailableReason ?? GameToolsUnavailable(connection) ?? "本轮没有可用的游戏工具。"
-                    : remaining == 0 ? "已达到本轮工具调用次数上限。"
+                    : remaining == 0 ? singleToolPlayerTurn ? OneToolGameLimit : "已达到本轮工具调用次数上限。"
                     : stalledProposalUsed || stalled && !stalledProposal ? stalledReason
                     : round + 1 == maxTurns && !pendingAction ? "已达到本轮模型往返次数上限。" : null;
                 // Preserve the schema and completed tool pairs for private
                 // reasoning replay. Text-only intent never grants execution.
                 string requestInstructions = limit == null ? instructions : instructions + "\n请只用文字回复。当前不接受工具调用。" + limit;
+                if (limit == null && singleToolPlayerTurn)
+                    requestInstructions += "\n" + OneToolGameLimit;
                 bool correctionRound = correctingAction || stalledProposal;
                 if (stalledProposal)
                 {
@@ -146,13 +153,32 @@ namespace JueMingR.Features.Llm
                 string malformed = null;
                 try
                 {
-                    if (network != null) await network.WaitAsync(cancellation).ConfigureAwait(false);
-                    try
+                    // Only acquisition and the provider exchange spend the background network deadline.
+                    // A decoded tool proposal can wait for the game thread under its own identity.
+                    using (var deadline = providerBudgetSeconds.HasValue ? CancellationTokenSource.CreateLinkedTokenSource(cancellation) : null)
                     {
-                        if (!(transport is ILlmRequestMeter)) request.MarkSent();
-                        turn = await transport.CompleteAsync(connection, request, text, cancellation).ConfigureAwait(false);
+                        var clock = deadline == null ? null : Stopwatch.StartNew();
+                        if (deadline != null)
+                        {
+                            if (providerBudget <= TimeSpan.Zero)
+                                throw new LlmException(LlmFailure.Timeout, "后台模型请求已用完本轮网络时限。");
+                            deadline.CancelAfter(providerBudget);
+                        }
+                        var requestToken = deadline?.Token ?? cancellation;
+                        try
+                        {
+                            if (network != null) await network.WaitAsync(requestToken).ConfigureAwait(false);
+                            try
+                            {
+                                if (!(transport is ILlmRequestMeter)) request.MarkSent();
+                                turn = await transport.CompleteAsync(connection, request, text, requestToken).ConfigureAwait(false);
+                            }
+                            finally { network?.Release(); }
+                        }
+                        catch (OperationCanceledException) when (deadline?.IsCancellationRequested == true && !cancellation.IsCancellationRequested)
+                        { throw new LlmException(LlmFailure.Timeout, "后台模型请求已用完本轮网络时限。"); }
+                        finally { if (clock != null) providerBudget -= clock.Elapsed; }
                     }
-                    finally { network?.Release(); }
                 }
                 catch (LlmException error) when (request.WasSent &&
                     (error.Failure == LlmFailure.Protocol || error.Failure == LlmFailure.Incomplete))
@@ -181,8 +207,9 @@ namespace JueMingR.Features.Llm
                     malformed = "模型返回的工具参数或调用编号不完整，游戏没有执行这批调用。";
                 if (malformed != null)
                 {
-                    bool canCorrect = request.Completion?.State != LlmCompletionState.Truncated &&
-                        request.Completion?.State != LlmCompletionState.Interrupted && recoverActionFormat?.Invoke() == true;
+                    var completion = request.Completion?.State;
+                    bool canCorrect = (completion == null || completion == LlmCompletionState.Open || completion == LlmCompletionState.Invalid ||
+                        completion == LlmCompletionState.Complete) && remaining > 0 && recoverActionFormat?.Invoke() == true;
                     // Do not retain a malformed assistant block. Retry only
                     // where another tools-enabled exchange already fits the limits.
                     if (!correctedAction && canCorrect && limit == null && round + 2 < maxTurns)
@@ -211,6 +238,8 @@ namespace JueMingR.Features.Llm
                     if (limit != null && turn.SuppressedToolMarkup)
                         return Recover(limit + "回复中的工具标记已过滤。", turn.Text);
                     wire.Add(LlmMessage.Assistant(turn));
+                    if (singleToolPlayerTurn && remaining == 0 && recoverPendingAction?.Invoke() == true)
+                        notice = OneToolGameLimit;
                     return notice == null ? turn : new LlmTurn(turn.Text, turn.ToolCalls, turn.WireJson, notice, turn.Usage);
                 }
                 if (limit != null)
@@ -227,7 +256,7 @@ namespace JueMingR.Features.Llm
                         cancellation.ThrowIfCancellationRequested();
                         if (remaining == 0)
                         {
-                            notice = "已达到本轮工具调用次数上限。超出的调用未执行。";
+                            notice = (singleToolPlayerTurn ? OneToolGameLimit : "已达到本轮工具调用次数上限。") + "超出的调用未执行。";
                             results.Add(new LlmToolResult(call.Id, "rejected：" + notice, true));
                             continue;
                         }
@@ -443,7 +472,9 @@ namespace JueMingR.Features.Llm
                     return Task.FromResult(new LlmToolResult(call.Id, "JMR_LOCAL_TOOL_OK", false));
                 }, null, token).ConfigureAwait(false);
             bool succeeded = executed == 1 && final.LocalNotice == null && !String.IsNullOrWhiteSpace(final.Text);
-            return new LlmConnectionTest(succeeded ? "工具调用、回填和最终回复均已完成。" : "模型未完成测试工具闭环。", succeeded);
+            return new LlmConnectionTest(succeeded ? "连接测试的调用、回填和最终回复均已完成。" +
+                (connection.MaxToolCalls == 1 ? OneToolGameLimit : "") :
+                final.LocalNotice ?? "模型未完成测试工具闭环。", succeeded);
         }
     }
 }

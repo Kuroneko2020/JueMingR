@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.GameContent;
 using JueMingR.Platform.Llm;
 using JueMingR.Platform.Companions;
 
@@ -15,7 +16,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static LlmToolDefinition GoalTravelTool => ChatTool("revise_goal_travel",
             "更新已受理目标的交通办法，保留同一 GoalId、阶段、地点、完成量、收尾和原生回执。" +
             "required_pylon 确实必须走晶塔；preferred_pylon 优先比较晶塔；forbidden_pylon 继续用其他合法路线；walk 只走陆路；auto 恢复自动。" +
-            "source_pylon 和 destination_pylon 可省略，让游戏选择；如需指定，先用 find_game 的 observe_travel 取得当前真实引用。" +
+            "source_pylon 和 destination_pylon 可省略以保留已有指定塔，缺省的塔由游戏选择。指定时先用 find_game 的 observe_travel 核实真实引用。" +
             "如果玩家只修改虫洞禁用状态，照填当前 mode，省略晶塔引用。" +
             "前台先判读玩家对当前目标的改法，后台使用已有许可与实时事实。",
             "\"goal_id\":{\"type\":\"string\"},\"mode\":" + GoalTravelModes + "," +
@@ -60,6 +61,8 @@ namespace JueMingR.TerrariaHost.Companions
                 var last = current.Receipts.LastOrDefault();
                 fact.Add(goal.Id.ToString("N") + ":" + goal.Version + ":" + current.Cursor + ":" + current.State +
                     ":" + last?.Reason + ":" + last?.AttemptId + ":" + last?.Completed);
+                lines.Insert(1, "已指定出发塔：" + PylonAt(goal.SourcePylon) + "，到达塔：" + PylonAt(goal.DestinationPylon) +
+                    (goal.ForbidWormhole ? "，当前目标禁止虫洞。" : "。"));
             }
             if (actor.TaskTravel is TaskTravel travel)
             {
@@ -70,31 +73,45 @@ namespace JueMingR.TerrariaHost.Companions
                 fact.Add(route.StageTarget.ToTileCoordinates() + ":" + route.QueryStatus + ":" + route.Waiting + ":" +
                     route.Scope + ":" + navigator.PylonCandidates + ":" + navigator.PylonConfirmed);
             }
-            run.ObservedPylons.Clear();
-            run.ObservedPylonsAtTurn = Volatile.Read(ref run.Progress)?.ModelTurns ?? 0;
+            int turn = Volatile.Read(ref run.Progress)?.ModelTurns ?? 0;
+            int count = 0;
             var pylons = Main.PylonSystem?.Pylons;
             if (pylons != null)
                 foreach (var pylon in pylons)
                 {
                     var point = new Point(pylon.PositionInTiles.X, pylon.PositionInTiles.Y);
                     string reference = PylonTaskReference(pylon);
-                    run.ObservedPylons.Add(reference);
+                    count++;
+                    // A fresh snapshot cannot erase already delivered evidence.
+                    // Admission still checks the tower against live registration.
+                    if (!run.ObservedPylons.ContainsKey(reference)) run.ObservedPylons.Add(reference, turn);
                     bool loaded = CompanionNativeContact.Loaded(point.X, point.Y);
                     fact.Add(reference + ":" + loaded);
                     lines.Add(PylonTaskName(pylon) + "，引用 " + reference + "，位置 " + point.X + "," + point.Y +
                         (loaded ? "，局部地形已加载" : "，局部地形待加载") +
                         (Vector2.DistanceSquared(actor.Body.Center, pylon.PositionInTiles.ToWorldCoordinates()) < 128f * 128f ? "，身体在附近" : ""));
                 }
-            if (run.ObservedPylons.Count == 0) lines.Add("当前没有已登记晶塔。");
+            if (count == 0) lines.Add("当前没有已登记晶塔。");
             CompleteCapabilityQuery(command, "travel-observation", String.Join("\n", lines),
                 "已查看目标交通与登记的晶塔。", String.Join("\n", fact.OrderBy(row => row, StringComparer.Ordinal)));
+
+            string PylonAt(Point? point)
+            {
+                if (!point.HasValue) return "未指定";
+                var registered = Main.PylonSystem?.Pylons;
+                if (registered != null)
+                    foreach (var pylon in registered)
+                        if (pylon.PositionInTiles.X == point.Value.X && pylon.PositionInTiles.Y == point.Value.Y)
+                            return PylonTaskName(pylon);
+                return "原指定塔当前未登记";
+            }
         }
 
         private bool ResolveGoalPylon(ChatRun run, string reference, out Point? point)
         {
             point = null;
             if (reference == null) return true;
-            if (!PylonReferencesDelivered(run) || !run.ObservedPylons.Contains(reference) || Main.PylonSystem?.Pylons == null) return false;
+            if (!PylonReferenceDelivered(run, reference) || Main.PylonSystem?.Pylons == null) return false;
             foreach (var pylon in Main.PylonSystem.Pylons)
                 if (PylonTaskReference(pylon) == reference)
                 {
@@ -109,21 +126,24 @@ namespace JueMingR.TerrariaHost.Companions
             if (name == null) return ResolveGoalPylon(run, reference, out point);
             point = null;
             var pylons = Main.PylonSystem?.Pylons;
-            if (pylons == null || !PylonReferencesDelivered(run)) return false;
+            if (pylons == null) return false;
+            string matched = null;
             foreach (var pylon in pylons)
             {
                 string id = PylonTaskReference(pylon);
-                if (reference != null && id != reference || !run.ObservedPylons.Contains(id)) continue;
+                if (reference != null && id != reference) continue;
                 if (!String.Equals(PylonTaskName(pylon), name, StringComparison.OrdinalIgnoreCase) &&
                     !PylonChineseName(pylon.TypeOfPylon).Split(' ').Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
                 if (point.HasValue) return false;
                 point = new Point(pylon.PositionInTiles.X, pylon.PositionInTiles.Y);
+                matched = id;
             }
-            return point.HasValue;
+            return matched != null && PylonReferenceDelivered(run, matched);
         }
 
-        private static bool PylonReferencesDelivered(ChatRun run) =>
-            run.ObservedPylonsAtTurn < (Volatile.Read(ref run.Progress)?.ModelTurns ?? 0);
+        private static bool PylonReferenceDelivered(ChatRun run, string reference) =>
+            run.ObservedPylons.TryGetValue(reference, out int observedAt) &&
+            observedAt < (Volatile.Read(ref run.Progress)?.ModelTurns ?? 0);
 
         private void ReviseGoalTravel(ChatCommand command, Actor actor)
         {
@@ -146,28 +166,37 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "实际工作阶段已变化。\n" + FormatTask(job.View), code: "goal_stale"); return; }
             var permission = run.Semantics;
             string wormhole = permission?.WormholePermission;
+            bool clearsPylon = permission?.ClearSourcePylon == true || permission?.ClearDestinationPylon == true;
             bool restrictionOnly = run.ResumeGoal == null && wormhole != null && permission.Travel == null &&
-                method == goal.TravelMethod && entry == null && exit == null;
+                !clearsPylon && method == goal.TravelMethod && entry == null && exit == null;
             bool forbidWormhole = wormhole == null ? goal.ForbidWormhole : wormhole == "forbid" || run.Authority.ForbidsWormhole;
             bool fixedTravel = goal.TravelMethod == CompanionTravelMethod.RequirePylon ||
                 goal.TravelMethod == CompanionTravelMethod.ForbidPylon || goal.TravelMethod == CompanionTravelMethod.Walk;
-            bool authorized = run.ResumeGoal == null ? permission?.Act == "revise" &&
-                (permission.Travel == method || restrictionOnly) : !fixedTravel ||
+            bool authorized = run.ResumeGoal == null ? permission?.Act == "revise" && permission.Effects.Count == 0 &&
+                (permission.Travel == method || restrictionOnly || clearsPylon && permission.Travel == null && method == goal.TravelMethod) : !fixedTravel ||
                 goal.TravelMethod == method && entry == null && exit == null;
             if (!authorized)
             { RejectChatTool(command, "这项改法超出该目标现有的交通许可。原有任务继续。"); return; }
             bool usingPylon = method == CompanionTravelMethod.RequirePylon || method == CompanionTravelMethod.PreferPylon;
             if ((!usingPylon && (entry != null || exit != null)) ||
+                permission?.ClearSourcePylon == true && entry != null || permission?.ClearDestinationPylon == true && exit != null ||
                 !ResolveNamedGoalPylon(run, run.Semantics?.SourcePylonName, entry, out var from) ||
-                !ResolveNamedGoalPylon(run, run.Semantics?.DestinationPylonName, exit, out var to) || (from.HasValue && from == to))
-            { RejectChatTool(command, "该晶塔引用尚未由本轮现场观察核实，或已经失效。原有任务继续。"); return; }
-            if (restrictionOnly || run.ResumeGoal != null && method == CompanionTravelMethod.RequirePylon)
-            {
-                from = goal.SourcePylon;
-                to = goal.DestinationPylon;
-            }
-            if (!restrictionOnly && !HasRemainingTravel(actor, job))
-            { RejectChatTool(command, "当前阶段已无待换的交通路段。\n" + FormatTask(job.View), code: "travel_finished"); return; }
+                !ResolveNamedGoalPylon(run, run.Semantics?.DestinationPylonName, exit, out var to))
+            { RejectChatTool(command, "该晶塔引用尚未由本轮现场观察核实，或已经失效。请先查 observe_travel；原有任务继续。", code: "travel_reference"); return; }
+            if (goal.SourcePylon.HasValue && from.HasValue && from != goal.SourcePylon && permission?.SourcePylonName == null ||
+                goal.DestinationPylon.HasValue && to.HasValue && to != goal.DestinationPylon && permission?.DestinationPylonName == null)
+            { RejectChatTool(command, "须保留还未撤回的出发或到达晶塔。原有任务继续。", code: "travel_restriction"); return; }
+            from = permission?.ClearSourcePylon == true ? null : from ?? goal.SourcePylon;
+            to = permission?.ClearDestinationPylon == true ? null : to ?? goal.DestinationPylon;
+            if (from.HasValue && from == to)
+            { RejectChatTool(command, "出发与抵达不能使用同一座晶塔。请先核实指定的晶塔。", code: "travel_reference"); return; }
+            string travelUnavailable = restrictionOnly ? null : TravelChangeUnavailable(actor, job);
+            if (travelUnavailable != null)
+            { RejectChatTool(command, travelUnavailable + "\n" + FormatTask(job.View), code: "travel_finished"); return; }
+            var navigator = actor.Behavior.Navigator;
+            if (!restrictionOnly && method == CompanionTravelMethod.RequirePylon &&
+                navigator.HasTaskPylonReceipt(job.Id, null, null) && !navigator.HasTaskPylonReceipt(job.Id, from, to))
+            { RejectChatTool(command, "当前路段已完成一次原版晶塔传送，原来的抵达记录与后续接驳继续。", code: "travel_finished"); return; }
             if (goal.TravelMethod == method && goal.SourcePylon == from && goal.DestinationPylon == to && goal.ForbidWormhole == forbidWormhole)
             { ReplyToGoal(command, "当前目标已采用该交通方案。\n" + FormatTask(job.View), repeated: true); return; }
             if (RejectRepeatedChatWrite(command)) return;
@@ -211,12 +240,14 @@ namespace JueMingR.TerrariaHost.Companions
             // The proposal only changes travel. Resume the host-computed
             // remainder with the original account, stages and output slots.
             var priorReceipts = GoalOutputSlots(job, job.Cursor);
-            var outputSlots = goal.Stages == null ? null : MapRemainingGoalOutputs(goal, job, remaining, remaining);
-            if (goal.Stages != null && outputSlots == null) return false;
+            var priorAdjacent = PreviousGoalReceipt(job, job.Cursor);
+            var outputSlots = job.GoalOutputMap == null ? null : MapRemainingGoalOutputs(goal, job, remaining, remaining);
+            int offset = job.GoalStepOffset + job.Cursor;
+            if ((job.GoalOutputMap != null && outputSlots == null) ||
+                !ReferencesEarlierGoalSteps(remaining, offset, outputSlots, priorReceipts, UsableGoalOutput(priorAdjacent))) return false;
             snapshot = SubmitGoalTask(TaskIdentity(run.Boundary), job.Title, remaining, job.StepAnchors[job.Cursor],
                 Guid.NewGuid(), goal.Id, goal.ForbidWormhole, job.Cursor == 0 ? job.ExactFirstItem : null,
-                PreviousGoalReceipt(job, job.Cursor),
-                job.GoalStepOffset + job.Cursor, priorReceipts, run.ProcessId, run.HistoryEpoch,
+                priorAdjacent, offset, priorReceipts, run.ProcessId, run.HistoryEpoch,
                 job.RequireWorldSpawn, job.PreferObservedShore, method, source, destination, outputSlots);
             if (snapshot.TaskId == Guid.Empty) return false;
             goal.PreviousTasks.Add(job.Id);
@@ -227,18 +258,28 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private static bool CanChangeTravel(JueMingR.Platform.Companions.CompanionTaskStep step) =>
-            step.Operation == "move_to" || step.Operation == "investigate_site" || step.Operation == "fish_at" ||
-            step.Operation == "mine_area" || step.Operation == "clear_area";
+        private bool CanChangeTravel(CompanionTaskStep step) =>
+            taskOperations.TryGetValue(step.Operation, out var operation) && operation.SeeksTravel && !IsGoalObservation(step) &&
+            (step.Operation != "use_furniture" || StepText(step.Arguments, "action") != "stand") &&
+            (step.Operation != "transfer_item" || TaskStepInputs(step).OfType<string>().Any(source =>
+                source.StartsWith("chest:", StringComparison.Ordinal) || IsStepReference(source)));
 
-        private static bool HasRemainingTravel(Actor actor, TaskJob job)
+        private string TravelChangeUnavailable(Actor actor, TaskJob job)
         {
-            if (job.Cursor >= job.Steps.Count || !CanChangeTravel(job.Steps[job.Cursor])) return false;
-            if (actor.TaskControlId != job.Id) return true;
-            if (actor.Fishing?.OwnerTaskId == job.Id) return false;
-            if (job.Current?.State is TaskFish && actor.TaskTravel?.Arrived == true && !actor.TaskTravel.Temporary)
-                return false;
-            return true;
+            if (OwnsContinuousFishing(actor, job.Id) || actor.Fishing?.OwnerTaskId == job.Id)
+                return "队友已经开始这个目标的钓鱼，仍会按原委托继续。";
+            if (actor.TaskWork == job && actor.TaskControlId == job.Id && actor.TaskTravel is TaskTravel travel)
+            {
+                if (travel.Arrived || travel.LocalHold || job.Current?.WorksiteReached == true)
+                    return "队友已到达本阶段的作业地点，原作业继续。";
+                return null;
+            }
+            if (job.Current?.WorksiteReached == true || job.Current?.Issued == true)
+                return "队友正在现场操作，原作业继续。";
+            // A native work phase that is still finding a stand can accept
+            // method constraints before it publishes its next TaskTravel.
+            return job.Cursor < job.Steps.Count && CanChangeTravel(job.Steps[job.Cursor]) ? null :
+                "当前阶段没有待换的交通路段。";
         }
 
         private void RecallGoalThroughOwner(ChatCommand command, Actor actor)
@@ -249,23 +290,38 @@ namespace JueMingR.TerrariaHost.Companions
             if (!ChatFields(args, "goal_id", "end_old_work") || !ChatString(args, "goal_id", 36, out var id) ||
                 !ChatBool(args, "end_old_work", out var end) || id != null && end == true || run.ResumeGoal != null ||
                 (id == null ? run.Semantics?.Act != "commission" : run.Semantics?.Act != "revise") ||
-                !run.Semantics.Allows("recall_to_owner", args) ||
+                run.Semantics.Effects.Count != (end == true ? 2 : 1) ||
+                run.Semantics.Effects[0].Effect != "recall_to_owner" || !run.Semantics.Allows("recall_to_owner", args) ||
                 end == true && !run.Semantics.Allows("stop_activity", NoOperationArguments))
             { RejectChatTool(command, ChatAuthority.Denied); return; }
 
+            string dedup = "chat_wormhole:" + (id ?? "") + ":" + (end == true);
+            if (run.Consumed.TryGetValue(dedup, out var admitted))
+            {
+                command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, admitted.Output(), admitted.IsError,
+                    recoveryFact: admitted.Label(), repeated: true));
+                return;
+            }
             var goal = chat.Goal;
             TaskJob job = null;
             if (id != null && (!Guid.TryParse(id, out var target) || goal == null || target != goal.Id ||
                 !HasLiveGoal(chat) || goal.ForbidWormhole && run.Semantics.WormholePermission != "allow" ||
                 run.Semantics.WormholePermission == "forbid" || goal.PlanningPaused || run.GoalAtSend != goal.Id ||
                 run.GoalVersionAtSend != goal.Version || chat.ControlEpoch != run.StartingControlEpoch ||
-                !taskLedger.TryGetValue(goal.TaskId, out job) || actor.Generation != job.Identity.Activation ||
-                HasUnsettledResource(job)))
+                !taskLedger.TryGetValue(goal.TaskId, out job) || actor.Generation != job.Identity.Activation))
             { RejectChatTool(command, "目标、虫洞许可或上次原版结算已变化。原有任务继续。"); return; }
             if (job?.GoalWormholePending == true)
             { RejectChatTool(command, "同一目标已有一项虫洞传送未获最终回执。", repeated: true); return; }
+            if (job != null && HasUnsettledResource(job))
+            { RejectChatTool(command, "当前已提交的原版操作仍在结算，原作业继续。", code: "goal_waiting"); return; }
             var step = new CompanionTaskStep("recall_to_owner", NoOperationArguments);
-            if (!run.Authority.Plan(new[] { step }, out var cost))
+            var steps = new[] { step };
+            if (id == null && run.SubmittedPlans.ContainsKey(PlanFingerprint(steps)))
+            {
+                SubmitChatTask(command, TaskIdentity(run.Boundary), "召回队友", steps);
+                return;
+            }
+            if (!run.Authority.Plan(steps, out var cost))
             { RejectChatTool(command, cost.Denial); return; }
             if (!QueryManualRecall(actor.Profile.Id, out var failure))
             { RejectChatTool(command, failure); return; }
@@ -273,10 +329,10 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 // A free-body one-off remains an ordinary native task.
                 // The existing Task attempt owns late water/movement echoes.
-                SubmitChatTask(command, TaskIdentity(run.Boundary), "召回队友", new[] { step });
+                SubmitChatTask(command, TaskIdentity(run.Boundary), "召回队友", steps);
                 return;
             }
-            var card = NewChatAction(command, job == null ? "召回队友" : "当前目标经虫洞到玩家处", "chat_wormhole");
+            var card = NewChatAction(command, job == null ? "召回队友" : "当前目标经虫洞到玩家处", dedup, markAccepted: false);
             if (card == null) return;
             card.TaskId = job?.Id.ToString("N");
             if (job != null) job.GoalWormholePending = true;
@@ -284,6 +340,11 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 bool stillAwaiting = state == "running" || pendingLateResult;
                 if (job != null) job.GoalWormholePending = stillAwaiting;
+                // Single-player confirmation can run inside TryRecall.
+                // Publish actual admission before the awaiting provider round
+                // can mistake this synchronous receipt for an unhandled order.
+                if (state == "succeeded" || state == "running" || state == "unconfirmed")
+                    MarkChatEffectAccepted(run);
                 if (state == "succeeded" && end == true && chat.ControlEpoch == run.StartingControlEpoch &&
                     chat.Goal == goal && ChatIdentityCurrent(run))
                 {
@@ -301,9 +362,11 @@ namespace JueMingR.TerrariaHost.Companions
             if (!issued)
             {
                 if (job != null) job.GoalWormholePending = false;
+                run.Consumed.Remove(dedup);
                 if (!card.Settled) CompleteChatAction(command, card, "failed", "未能提交传送。");
                 return;
             }
+            MarkChatEffectAccepted(run);
             run.Authority.Commit(cost);
             if (job != null && chat.Goal == goal)
             {

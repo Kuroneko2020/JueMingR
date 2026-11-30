@@ -323,12 +323,16 @@ namespace NativeWorldTextProbe
                 case "先查跨阶段落脚点，再去这个点。":
                     return NativeCompanionChatChecks.SemanticGrant(text, "move_to");
                 case "去左海岸钓三条鱼，然后回来，别用虫洞药水。":
-                    return NativeCompanionChatChecks.SemanticGrant(text, "fish_at", "move_to");
+                    return SealedEffects(Args(("effect", "fish_at"), ("scope", Args(("quantity", 3)))),
+                        Args(("effect", "move_to"), ("scope", Args(("destination", "owner")))));
                 case "去左海岸等我。":
                     return NativeCompanionChatChecks.SemanticGrant(text, "move_to", "stand_by");
                 case "制作三支火把，然后原地等我。":
-                case "制作三支火把，等你的背包有泥土块后原地待命。":
                     return NativeCompanionChatChecks.SemanticGrant(text, "craft_item", "stand_by");
+                case "制作三支火把，等你的背包有泥土块后原地待命。":
+                    return SealedEffects(Args(("effect", "craft_item")), Args(("effect", "stand_by"), ("evidence", text),
+                        ("condition", Args(("observation", "has_item"),
+                            ("arguments", Args(("item_type", (int)ItemID.DirtBlock))), ("expected", true), ("wait", true)))));
                 case "你先在原地等一下，再跟着我。":
                     return NativeCompanionChatChecks.SemanticGrant(text, "stand_by", "follow_owner");
                 case "后续先看一下地标，再跟着我。":
@@ -353,6 +357,9 @@ namespace NativeWorldTextProbe
             if (text.StartsWith("装上", StringComparison.Ordinal)) return NativeCompanionChatChecks.SemanticGrant(text, "equip_item");
             if (text.StartsWith("卸下", StringComparison.Ordinal)) return NativeCompanionChatChecks.SemanticGrant(text, "unequip_item");
             return null;
+
+            LlmTurn SealedEffects(params object[] effects) => Calls(Tool("fixture-player-meaning", "interpret_player_request",
+                ("act", "commission"), ("evidence", text), ("effects", effects)));
         }
 
         internal static void CheckMaterialDiscovery(object host, Player body, NativeCompanionChatChecks.Transport transport, Action tick,

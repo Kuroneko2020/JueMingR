@@ -77,13 +77,16 @@ namespace JueMingR.TerrariaHost.Companions
             return prior.Id;
         }
 
-        private static bool ResolvePlayerSiteConditions(ChatRun run, ref string biome, ref string liquid, out string denial, bool locate = false, bool fishing = true)
+        private static bool ResolvePlayerSiteConditions(ChatRun run, ref string biome, ref string liquid, out string denial,
+            bool locate = false, bool fishing = true, PlayerEffect grant = null)
         {
             // Only stable, independently identifiable game nouns are resolved
             // here. The model supplies the meaning of the action and references.
-            var sources = locate ? new[] { run.Authority.LocationText } : run.Authority.SiteSources(fishing).ToArray();
+            var authority = run.ResumeGoal?.Permission ?? run.Authority;
+            var permission = run.ResumeGoal?.PlayerPermission ?? run.Semantics;
+            var sources = locate ? new[] { authority.LocationText } : ScopedSiteSources(authority, permission, grant, fishing);
             var areas = SiteBiomes.Where(row => row.Key != "shimmer" && sources.Any(source => NamesBiome(source, row))).Take(2).ToArray();
-            var liquids = sources.Select(NamedChatLiquid).Where(value => value != null).Distinct().Take(2).ToArray();
+            var liquids = sources.SelectMany(NamedChatLiquids).Distinct().Take(2).ToArray();
             if (areas.Length > 1 || liquids.Length > 1)
             { denial = "本条消息涉及不同群系或液体，请确定这次要去的地点。"; return false; }
             if (areas.Length == 1 && biome != null && biome != areas[0].Key)
@@ -96,23 +99,50 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
+        private static string[] ScopedSiteSources(ChatAuthority authority, PlayerSemantics permission, PlayerEffect grant, bool fishing)
+        {
+            string subject = grant == null ? null : StepText(grant.Scope, "subject");
+            if (!String.IsNullOrWhiteSpace(grant?.Source))
+                return subject == null ? new[] { grant.Source } : new[] { grant.Source, subject };
+            var scopes = permission?.Effects.Where(effect => effect.Effect == "move_to" && StepText(effect.Scope, "destination") != "owner" || effect.Effect == "fish_at" ||
+                effect.Effect == "investigate_site" || effect.Effect == "stand_by" && NamesSiteSelector(effect.Scope)).Take(2).ToArray();
+            var sources = authority.SiteSources(fishing).ToArray();
+            if (scopes?.Length != 2) return subject == null ? sources : sources.Append(subject).ToArray();
+            if (grant == null) return Array.Empty<string>();
+
+            // Compatibility with older seals without per-effect quotations:
+            // inspect clauses naming this object's native selectors only.
+            string biome = StepText(grant.Scope, "biome"), liquid = StepText(grant.Scope, "liquid");
+            var matching = sources.Where(source => (subject == null || NamesSite(source, subject)) &&
+                (biome == null || SiteBiomes.Any(row => row.Key == biome && NamesBiome(source, row))) &&
+                (liquid == null || NamedChatLiquids(source).Contains(liquid)) &&
+                (subject != null || biome != null || liquid != null)).ToArray();
+            return subject == null ? matching : matching.Append(subject).ToArray();
+        }
+
         private static bool RunsSiteFishing(CompanionTaskStep step) => step.Operation == "fish_at" ||
             step.Operation == "investigate_site" && StepText(step.Arguments, "finish") == "fish";
 
         private bool TryResolveFishingEffect(ChatAuthority authority, int proposedType, bool? proposedStop,
-            out int type, out string condition, out string denial, PlayerSemantics player = null)
+            out int type, out string condition, out string denial, PlayerSemantics player = null, PlayerEffect grant = null)
         {
-            var clauses = authority.FishingProductClauses();
+            var scopedAuthority = grant?.SourceAuthority ?? authority;
+            var clauses = grant?.Source != null ? new[] { grant.Source } :
+                player?.Effects.Count(effect => effect.Effect == "fish_at") > 1 ? ScopedSiteSources(authority, player, grant, fishing: true) :
+                authority.FishingProductClauses();
+            int sealedType = grant?.Scope.TryGetValue("item_type", out var requestedItem) == true && requestedItem is int itemType ? itemType :
+                player?.UniqueScopeValue("fish_at", "item_type") is int single ? single : 0;
             var products = companionFishDirectory.KnownProducts().Where(row => row.Kind == FishKind.Item)
                 .Where(row => NamesProduct(Fishing.FishingCatalog.Name(row)) || NamesProduct(ItemID.Search.GetName(row.Id)) ||
-                    player?.UniqueScopeValue("fish_at", "item_type") is int named && named == row.Id &&
-                    (authority.ContainsRaw(Fishing.FishingCatalog.Name(row)) || authority.ContainsRaw(ItemID.Search.GetName(row.Id))))
+                    sealedType == row.Id && (scopedAuthority.ContainsRaw(Fishing.FishingCatalog.Name(row)) ||
+                        scopedAuthority.ContainsRaw(ItemID.Search.GetName(row.Id))))
                 .Take(2).ToArray();
             type = products.Length == 1 ? products[0].Id : 0;
-            condition = authority.FishingFinishCondition;
+            condition = grant?.Source != null || player?.Effects.Count(effect => effect.Effect == "fish_at") <= 1 || player == null ?
+                scopedAuthority.FishingFinishCondition : null;
             denial = null;
             if (products.Length > 1) denial = "本条消息提到多个不同渔获，请确认这次要哪一种。";
-            else if (proposedType != 0 && proposedType != type)
+            else if (sealedType != 0 && sealedType != type || proposedType != 0 && proposedType != type)
                 denial = "鱼种筛选须保留本条消息指定的原版渔获。";
             else if (proposedStop.HasValue && proposedStop.Value != (condition != null))
                 denial = "收竿条件须保留本条消息指定的鱼饵或背包状态。";
@@ -122,6 +152,49 @@ namespace JueMingR.TerrariaHost.Companions
                 name.Any(character => character > 127) ? NamesSite(clause, name) :
                     Regex.IsMatch(clause, "(?<![A-Za-z0-9_])" + Regex.Escape(name) + "(?![A-Za-z0-9_])",
                         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+        }
+
+        private PlayerEffect MatchFishingGrant(ChatRun run, CompanionTaskStep step, out bool ambiguous)
+        {
+            var grants = (run.ResumeGoal?.PlayerPermission ?? run.Semantics)?.Effects.Where(effect => effect.Effect == "fish_at").ToArray();
+            ambiguous = false;
+            if (grants == null || grants.Length == 0) return null;
+            if (grants.Length == 1) return grants[0];
+            var facts = NativeSiteFacts(run, step);
+            var scoped = grants.Where(grant => grant.Scope.All(pair => pair.Key == "quantity" || pair.Key == "subject" ||
+                !facts.TryGetValue(pair.Key, out var value) || Equals(value, pair.Value))).ToArray();
+            if (scoped.Length == 1) return scoped[0];
+            ambiguous = scoped.Length == 0 || scoped.Skip(1).Any(grant =>
+                !SameArguments(scoped[0].Scope.Where(pair => pair.Key != "quantity").ToDictionary(pair => pair.Key, pair => pair.Value),
+                    grant.Scope.Where(pair => pair.Key != "quantity").ToDictionary(pair => pair.Key, pair => pair.Value)) ||
+                !String.Equals(scoped[0].Source, grant.Source, StringComparison.Ordinal));
+            return ambiguous ? null : scoped[0];
+        }
+
+        private IReadOnlyDictionary<string, object> NativeSiteFacts(ChatRun run, CompanionTaskStep step)
+        {
+            var args = step.Arguments.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+            bool field = step.Operation == "investigate_site";
+            string destination = StepText(args, "destination");
+            string reference = StepText(args, field ? "site" : "reference");
+            if (field)
+                args["destination"] = StepText(args, "relative_to") == "here" ? "here" : "site";
+            if (destination == "left_ocean" || destination == "right_ocean")
+            {
+                args["biome"] = "ocean";
+                args["liquid"] = "water";
+            }
+            if ((field || IsSiteDestination(destination, reference)) && reference != null &&
+                actors.TryGetValue(run.Boundary.Profile, out var actor) && TryResolveSite(reference, actor, out var witness))
+            {
+                var spec = witness.Spec;
+                if (spec.Biome != null) args["biome"] = spec.Biome;
+                if (spec.Liquid >= 0) args["liquid"] = spec.Liquid == 0 ? "water" : spec.Liquid == 1 ? "lava" : spec.Liquid == 2 ? "honey" : "shimmer";
+                args["radius"] = spec.Radius;
+                args["relative_to"] = spec.Around;
+                args["purpose"] = spec.Purpose;
+            }
+            return args;
         }
 
         private bool FishingHereVerified(ChatRun run, FishingAnchor anchor, string biome, string liquid, int radius)
@@ -141,7 +214,7 @@ namespace JueMingR.TerrariaHost.Companions
             var water = new CompanionFishingWater(feet);
             int budget = 2 * (2 * naturalReach + 2) * (2 * naturalReach + 2);
             return water.Advance(ref budget, ReadFishingTile) == CompanionFishingWater.Result.Ready &&
-                water.Entries.Any(entry => SiteDistance(spec.Center, entry.Cell) <= (long)radius * radius &&
+                water.Entries.Any(entry => spec.Includes(entry.Cell) &&
                     ActualSiteResource(entry.Cell, spec, true) && SiteFootingNearWater(actor.Body, feet, entry.Cell, null, out _));
         }
 
@@ -152,6 +225,7 @@ namespace JueMingR.TerrariaHost.Companions
             denial = null;
             const int nearby = CompanionFishingWater.Radius / 16;
             var goal = run.ResumeGoal ?? run.Goal;
+            var player = goal?.PlayerPermission ?? run.Semantics;
             for (int i = 0; i < steps.Count; i++)
             {
                 var step = steps[i];
@@ -170,8 +244,11 @@ namespace JueMingR.TerrariaHost.Companions
                     { denial = "钓鱼步骤须保留当前委托已确定的鱼种和收竿条件。"; return false; }
                 }
                 else if (!TryResolveFishingEffect(run.Authority, requestedType, requestedStop, out fishType, out condition, out denial,
-                    goal?.PlayerPermission ?? run.Semantics))
+                    player, MatchFishingGrant(run, step, out bool ambiguous)) || ambiguous)
+                {
+                    if (ambiguous) denial = "请为每个钓鱼步骤提供能区分本条委托中地点或鱼种的原版条件。";
                     return false;
+                }
                 if (options.TryGetValue("finish_when", out var when) && !Equals(when, condition))
                 { denial = "收竿条件须来自当前委托指定的鱼饵或背包状态。"; return false; }
                 bool bindsEffect = fishType > 0 || condition != null;
@@ -189,10 +266,13 @@ namespace JueMingR.TerrariaHost.Companions
                     continue;
                 }
                 string biome = null, liquid = null;
-                if (!ResolvePlayerSiteConditions(run, ref biome, ref liquid, out denial)) return false;
+                var grant = MatchFishingGrant(run, step, out _);
+                if (!ResolvePlayerSiteConditions(run, ref biome, ref liquid, out denial, grant: grant)) return false;
                 biome = goal?.Biome ?? biome;
                 liquid = goal?.Liquid ?? liquid;
-                if (biome == null && liquid == null && !run.Authority.LocalSearchRadius.HasValue)
+                var effectAuthority = grant?.SourceAuthority ?? run.Authority;
+                int? requestedRadius = FishingGrantRadius(player, grant, effectAuthority);
+                if (biome == null && liquid == null && !requestedRadius.HasValue)
                 {
                     if (bindsEffect) Bind(new CompanionTaskStep(step.Operation, options, step.Repeat, step.Condition, step.Each), i);
                     continue;
@@ -201,9 +281,10 @@ namespace JueMingR.TerrariaHost.Companions
                 // "Here" is the send-time player's location. The bounded
                 // native scout can reuse a confirmed shore here, but cannot
                 // downgrade the biome or silently reinterpret a remote place.
-                int radius = run.Authority.LocalSearchRadius ?? goal?.Radius ?? 0;
+                int radius = requestedRadius ?? goal?.Radius ?? 0;
                 if (radius == 0) radius = nearby;
-                string around = ExplicitSiteOrigin(run.Authority.GameRequestText);
+                string around = ExplicitSiteOrigin(effectAuthority.GameRequestText) ??
+                    StepText(grant?.Scope ?? NoOperationArguments, "relative_to");
                 var anchor = goal?.Anchor ?? run.Anchor;
                 if (step.Each.Count != 0 || step.Condition != null || step.Repeat != 1 ||
                     step.Arguments.ContainsKey("quest_fish") || step.Arguments.ContainsKey("reference") ||
@@ -253,13 +334,24 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
+        private static int? FishingGrantRadius(PlayerSemantics player, PlayerEffect grant, ChatAuthority authority)
+        {
+            if (!(player?.Effects.Count(effect => effect.Effect == "fish_at") > 1 && grant?.Source == null) &&
+                authority.LocalSearchRadius is int radius) return radius;
+            return grant?.Scope.TryGetValue("radius", out var bound) == true && bound is int scoped ? scoped : (int?)null;
+        }
+
         private bool AuthorizeFishingStep(ChatRun run, CompanionTaskStep step, FishingAnchor anchor, out string denial)
         {
             var args = step.Arguments;
+            var player = run.ResumeGoal?.PlayerPermission ?? run.Semantics;
+            var grant = MatchFishingGrant(run, step, out bool ambiguous);
+            if (ambiguous) { denial = "缺少本钓鱼步骤与玩家所委托地点、鱼种的对应条件。"; return false; }
+            var effectAuthority = grant?.SourceAuthority ?? run.Authority;
             int requestedType = args.TryGetValue("item_type", out var filter) && filter is int item ? item : 0;
             bool requestedStop = args.TryGetValue("finish_if_blocked", out var stop) && Equals(stop, true);
             if (!TryResolveFishingEffect(run.Authority, requestedType, requestedStop, out int type, out string condition, out denial,
-                run.ResumeGoal?.PlayerPermission ?? run.Semantics)) return false;
+                player, grant)) return false;
             if (type != requestedType || condition != StepText(args, "finish_when"))
             { denial = "钓鱼步骤须保留本条委托指定的鱼种和收竿条件。"; return false; }
 
@@ -285,16 +377,18 @@ namespace JueMingR.TerrariaHost.Companions
             else if (!field && (destination == "left_ocean" || destination == "right_ocean"))
             { declaredBiome = biome = "ocean"; declaredLiquid = liquid = "water"; }
 
-            if (!ResolvePlayerSiteConditions(run, ref biome, ref liquid, out denial)) return false;
+            if (!ResolvePlayerSiteConditions(run, ref biome, ref liquid, out denial, grant: grant)) return false;
             if (declaredBiome != biome || declaredLiquid != liquid)
             { denial = "钓鱼步骤没有保留委托指定的群系或水域。请登记原条件，由队友查证合适的水边。"; return false; }
-            if (field && StepText(args, "relative_to") == "here" && ExplicitSiteOrigin(run.Authority.GameRequestText) != "here" &&
+            var multi = player?.Effects.Count(effect => effect.Effect == "fish_at") > 1;
+            string origin = (!multi || grant?.Source != null ? ExplicitSiteOrigin(effectAuthority.GameRequestText) : null) ??
+                StepText(grant?.Scope ?? NoOperationArguments, "relative_to");
+            if (field && StepText(args, "relative_to") == "here" && origin != "here" &&
                 !FishingHereVerified(run, anchor, biome, liquid ?? "water", ChatSiteRadius(args)))
             { denial = "当前发送位置附近还不能核实委托指定的群系和水域。"; return false; }
-            int? radius = run.Authority.LocalSearchRadius;
-            if (radius.HasValue && !(witness != null && witness.Spec.Radius == radius ||
-                field && ChatSiteRadius(args) == radius && (ExplicitSiteOrigin(run.Authority.GameRequestText) is string around
-                    ? StepText(args, "relative_to") == around : true)))
+            int? radius = FishingGrantRadius(player, grant, effectAuthority);
+            if (radius.HasValue && !(witness != null && witness.Spec.Radius == radius && (origin == null || witness.Spec.Around == origin) ||
+                field && ChatSiteRadius(args) == radius && (origin == null || StepText(args, "relative_to") == origin)))
             { denial = ChatAuthority.ScopedSearchRequired; return false; }
             return true;
         }

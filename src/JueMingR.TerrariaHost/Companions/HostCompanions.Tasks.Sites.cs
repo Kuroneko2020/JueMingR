@@ -15,7 +15,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const string SiteReferenceSeparator = " · ";
         private static readonly int AnySiteOre = TileID.Count;
 
-        private readonly struct SiteSpec
+        internal readonly struct SiteSpec
         {
             internal readonly string Biome, Purpose, Around, Reference;
             internal readonly int Liquid, Radius, Ore;
@@ -23,6 +23,20 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly Point Center;
             internal SiteSpec(string biome, string purpose, string around, string reference, int liquid, int radius, Point center, int ore)
             { Biome = biome; Purpose = purpose; Around = around; Reference = reference; Liquid = liquid; Radius = radius; Center = center; Ore = ore; }
+
+            // The authorized location is the actual wet entry (or resource
+            // tile). A dry stance may sit outside it to reach that entry.
+            internal bool Includes(Point point) => Radius == 0 || SiteDistance(Center, point) <= (long)Radius * Radius;
+
+            internal Rectangle ClipWetRow(Rectangle row)
+            {
+                if (Radius == 0 || row.Width == 0) return row;
+                long dy = row.Y - Center.Y;
+                long horizontal = (long)Radius * Radius - dy * dy;
+                if (horizontal < 0) return Rectangle.Empty;
+                int reach = (int)Math.Sqrt(horizontal);
+                return Rectangle.Intersect(row, new Rectangle(Center.X - reach, row.Y, 2 * reach + 1, 1));
+            }
         }
 
         private sealed class SiteCandidate
@@ -73,7 +87,7 @@ namespace JueMingR.TerrariaHost.Companions
                 "Pass the returned cursor to continue reading the same reference and criteria without moving the companion.",
                 QueryTaskSites, fields.Concat(new[] { new TaskField("limit", "integer", min: 1, max: 8),
                     new TaskField("cursor", max: 40) }).ToArray());
-            RegisterTaskOperation("investigate_site", "Investigate a described site using game-side scouting and optional arrival, waiting or fishing. " +
+            RegisterTravelTaskOperation("investigate_site", "Investigate a described site using game-side scouting and optional arrival, waiting or fishing. " +
                 "With finish=observe, read evidence without travelling.",
                 TaskInvestigateSite, CancelSiteTask, fields.Concat(new[] { new TaskField("site", max: 64),
                     new TaskField("finish", "string", true, 1, 10, "arrive", "stay", "fish", "observe", "survey"),
@@ -366,7 +380,7 @@ namespace JueMingR.TerrariaHost.Companions
             void Add(Point point, bool surface, bool clue, bool biome, string evidence, long time = 0, Rectangle? bounds = null,
                 string memory = null, Point? footing = null)
             {
-                if (!WorldGen.InWorld(point.X, point.Y, 4) || spec.Radius > 0 && SiteDistance(spec.Center, point) > (long)spec.Radius * spec.Radius)
+                if (!WorldGen.InWorld(point.X, point.Y, 4) || !spec.Includes(point))
                     return;
                 if (results.TryGetValue(point, out var existing) && (!existing.Clue || clue && existing.BiomeClue))
                 {
@@ -412,6 +426,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool ActualSiteResource(Point point, SiteSpec spec, bool surface, out Point? unknown)
         {
+            unknown = null;
+            if (!spec.Includes(point)) return false;
             if (spec.Ore < 0) return ActualSiteLiquid(point, spec.Liquid, surface, out unknown);
             unknown = WorldTileKnowledge.CellKnown(point.X, point.Y) ? (Point?)null : point;
             int ore = SiteOreAt(point);

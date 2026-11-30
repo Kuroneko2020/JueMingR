@@ -398,6 +398,58 @@ namespace JueMingR.ArchitectureTests
             }
         }
 
+        private static async Task SingleToolPlayerBudget()
+        {
+            var connection = Connection("openai_official_chat", false, modelTurns: 5, toolCalls: 1);
+            var available = new[] {
+                new LlmToolDefinition("find_game", "Read game facts", "{\"type\":\"object\"}"),
+                new LlmToolDefinition("interpret_player_request", "Read the player's instruction", "{\"type\":\"object\"}"),
+                new LlmToolDefinition("start_local_task", "Submit a new action", "{\"type\":\"object\"}")
+            };
+            foreach (bool wantsAction in new[] { false, true })
+            {
+                bool sealedAction = false;
+                int requests = 0, dispatched = 0;
+                using (var transport = new LlmHttpTransport(_ => new Fixture(http =>
+                {
+                    string json = http.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    if (++requests == 1)
+                    {
+                        Require(json.Contains(CompanionChat.OneToolGameLimit) && !json.Contains("\"name\":\"start_local_task\""),
+                            "the first exchange can only query or interpret");
+                        return Json(StructuredChatCall("read", wantsAction ? "interpret_player_request" : "find_game"));
+                    }
+                    Require(json.Contains("\"tool_choice\":\"none\"") && json.Contains("verified local read"),
+                        "the one legitimate read reaches the provider's closing exchange");
+                    return Json(ChatTextReply("已核对。"));
+                })))
+                {
+                    var result = await CompanionChat.RunAsync(transport, connection, "Read or act",
+                        new List<LlmMessage> { LlmMessage.User("当前玩家消息") }, available,
+                        (call, _) =>
+                        {
+                            dispatched++;
+                            sealedAction = call.Name == "interpret_player_request";
+                            return Task.FromResult(new LlmToolResult(call.Id, "verified local read"));
+                        }, null, CancellationToken.None,
+                        selectTools: tools => sealedAction ? tools : tools.Take(2).ToArray(),
+                        recoverPendingAction: () => sealedAction).ConfigureAwait(false);
+                    Require(requests == 2 && dispatched == 1 && result.Text == "已核对。" &&
+                        result.LocalNotice == (wantsAction ? CompanionChat.OneToolGameLimit : null),
+                        "one tool admits a read only, with a specific notice for an unsubmitted new action");
+                }
+            }
+            int testRequests = 0;
+            using (var transport = new LlmHttpTransport(_ => new Fixture(http => ++testRequests == 1
+                ? Json(StructuredChatCall("test", "check_connection"))
+                : Json(ChatTextReply("测试完成。")))))
+            {
+                var test = await CompanionChat.TestToolsAsync(transport, connection, CancellationToken.None).ConfigureAwait(false);
+                Require(test.Success && testRequests == 2 && test.Description.Contains(CompanionChat.OneToolGameLimit),
+                    "a successful protocol test presents the separate game action budget");
+            }
+        }
+
         private static async Task DetailReacquisition()
         {
             var original = Connection("deepseek_official_chat", false, modelTurns: 8, toolCalls: 12);

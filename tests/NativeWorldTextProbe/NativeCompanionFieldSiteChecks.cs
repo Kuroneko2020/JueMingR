@@ -46,12 +46,16 @@ namespace NativeWorldTextProbe
                 var request = new Dictionary<string, object>(args) { ["limit"] = 8 };
                 return (CompanionTaskOutcome)Call(host, "TryGetTaskObservation", identity, "query_sites", request, Anchor());
             }
-            CompanionTaskSnapshot Start(string title, Dictionary<string, object> args, string finish, string site = null)
+            CompanionTaskSnapshot Start(string title, Dictionary<string, object> args, string finish, string site = null,
+                bool preferObservedShore = false)
             {
                 var accepted = new Dictionary<string, object>(args) { ["finish"] = finish };
                 if (site != null) accepted["site"] = site;
                 var operation = new CompanionTaskStep("investigate_site", accepted);
-                var task = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, title, new[] { operation }, Anchor(), Guid.NewGuid());
+                var task = !preferObservedShore
+                    ? (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, title, new[] { operation }, Anchor(), Guid.NewGuid())
+                    : (CompanionTaskSnapshot)Call(host, "SubmitGoalTask", identity, title, new[] { operation }, Anchor(), Guid.NewGuid(),
+                        Guid.NewGuid(), false, null, null, 0, null, null, 0L, false, true, null, null, null, null);
                 Require(task.State == "accepted", title + " accepted by the ordinary task owner: " + task.Detail);
                 return task;
             }
@@ -491,6 +495,91 @@ namespace NativeWorldTextProbe
                     Call(host, "SetFishing", profile.OwnerId, profile.Id, false);
                 }
 
+                RebuildField(450, 230);
+                var missingScenePool = new Rectangle(176, floor - 1, 10, 9);
+                var loadedScenePool = new Rectangle(91, floor - 1, 10, 9);
+                Fill(missingScenePool, 0);
+                Fill(loadedScenePool, 0);
+                for (int x = 82; x < 255; x++)
+                    for (int y = 100; y < 137; y++) Main.tile[x, y] = Solid(TileID.Sand);
+                PutBody(human, null, 177);
+                PutBody(body, actor, 139);
+                PutBody(sibling, other, 65);
+                Index();
+                var needsScene = Start("到岸后等待原版群系的缺格", desert, "fish");
+                for (int i = 0; i < 120 && GetOptional(actor, "TaskTravel") == null; i++) step();
+                var sceneTravel = GetOptional(actor, "TaskTravel");
+                Require(needsScene.IsActive && sceneTravel != null, "an original stand was offered on the first site");
+                var sceneFeet = (Vector2)Get(sceneTravel, "Feet");
+                body.Bottom = sceneFeet;
+                body.velocity = Vector2.Zero;
+                for (int i = 0; i < 12 && !(bool)Get(sceneTravel, "Arrived"); i++) Call(host, "Control", actor);
+                Require((bool)Get(sceneTravel, "Arrived") && body.Bottom.ToTileCoordinates().X < 200 && !body.wet,
+                    "original navigation accepts the real dry stand in the known section");
+                var sceneExecution = Get(Get(actor, "TaskWork"), "Current");
+                var measuredScene = Get(sceneExecution, "State");
+                // Publish the already loaded backup's observation before
+                // injecting section flags into the native scene consumer.
+                bool observedBackup = false;
+                for (int i = 0; i < 12 && !observedBackup; i++)
+                {
+                    foreach (var candidate in (IEnumerable)Call(host, "ReadSiteCandidates", actor,
+                        Get(measuredScene, "Spec"), Get(measuredScene, "Index"), false, 64))
+                    {
+                        Call(measuredScene, "Add", candidate);
+                        observedBackup |= !(bool)Get(candidate, "Clue") && loadedScenePool.Contains((Point)Get(candidate, "Point"));
+                    }
+                }
+                Require(observedBackup || ((IEnumerable)Get(measuredScene, "Observed")).Cast<object>()
+                    .Any(candidate => loadedScenePool.Contains((Point)Get(candidate, "Point"))),
+                    "the original task has a verified alternate observation in the loaded section");
+                var sectionsBeforeMark = Main.sectionManager;
+                Main.sectionManager = new WorldSections(3, 2);
+                Main.sectionManager.SetSectionLoaded(0, 0);
+                try
+                {
+                    Main.netMode = 1;
+                    Call(host, "InvalidateActorEnvironment", actor);
+                    PumpSiteOnly();
+                    var atGap = SiteState();
+                    var deferred = ((IEnumerable)Get(atGap, "Deferred")).Cast<object>().Single();
+                    var missing = (Point)Get(deferred, "Missing");
+                    Require(Netplay.GetSectionX(missing.X) == 1 &&
+                        !(bool)Get(deferred, "BiomeRejected") && ReferenceEquals(Get(deferred, "Travel"), sceneTravel),
+                        "arrived candidate stores the missing original biome section and keeps its native contact without rejection");
+                    for (int i = 0; i < 30 && !Chose(loadedScenePool); i++) PumpSiteOnly();
+                    Require(Chose(loadedScenePool) && !Main.sectionManager.SectionLoaded(1, 0),
+                        "another loaded pool is actually chosen before the missing original section arrives");
+                    Fill(loadedScenePool, -1);
+                    Main.sectionManager.SetSectionLoaded(1, 0);
+                    bool reopened = false;
+                    for (int i = 0; i < 60 && !reopened; i++)
+                    {
+                        PumpSiteOnly();
+                        reopened = Chose(missingScenePool) && !((IEnumerable)Get(SiteState(), "Deferred")).Cast<object>().Any();
+                    }
+                    Require(reopened, "original section confirmation reopens the exact candidate after the alternative drains");
+                    Console.WriteLine("PASS R5 field biome gap: native dry contact preserved, another loaded site chosen, primary section ACK reopens the original candidate.");
+
+                    void PumpSiteOnly()
+                    {
+                        // Keep the original local body lease and invoke the
+                        // admitted site's actual consumer with client flags.
+                        // The original section manager still owns visibility.
+                        NativeQuickItemChecks.BeginWorldStep();
+                        Call(host, "TaskInvestigateSite", sceneExecution);
+                    }
+                    object SiteState() => Get(sceneExecution, "State");
+                    bool Chose(Rectangle pool) => GetOptional(SiteState(), "Chosen") is object choice &&
+                        !(bool)Get(choice, "Clue") && pool.Contains((Point)Get(choice, "Point"));
+                }
+                finally
+                {
+                    Main.netMode = formerMode;
+                    Main.sectionManager = sectionsBeforeMark;
+                    ClearTask();
+                }
+
                 RebuildField(250, 230);
                 for (int x = 67; x <= 152; x++)
                     for (int y = 100; y < 142; y++) Main.tile[x, y] = Solid(TileID.Sand);
@@ -511,6 +600,61 @@ namespace NativeWorldTextProbe
                     (int)Get(Get(terraceFishing, "Pond"), "Row") == lowerSurface.Top,
                     $"native wet cast uses the lower connected surface while retaining the original measured upper pool: {terrace.State}/{terrace.Detail}");
                 Console.WriteLine("PASS field sites one connected pool with different water surface heights and native wet float at the lower opening.");
+
+                RebuildField(450, 230);
+                var connectedA = new Rectangle(365, 104, 5, 18);
+                var connectedB = new Rectangle(374, 104, 10, 18);
+                Fill(new Rectangle(330, floor, 100, 1), -1);
+                for (int x = 330; x <= 430; x++) Main.tile[x, 104] = Solid(TileID.Stone);
+                Fill(connectedA, 0);
+                Fill(connectedB, 0);
+                Fill(new Rectangle(370, 121, 4, 1), 0);
+                for (int x = 364; x <= 370; x++) Main.tile[x, 102] = Solid(TileID.Stone);
+                for (int y = 103; y <= 120; y++)
+                    for (int x = 370; x <= 373; x++) Main.tile[x, y] = Solid(TileID.Stone);
+                body.Bottom = human.Bottom = new Vector2(384 * 16 + 8, 104 * 16);
+                body.velocity = human.velocity = Vector2.Zero;
+                Call(Get(actor, "Behavior"), "PositionChanged", body);
+                Index();
+                var bothSurfaces = Criteria(null, "水", "fish");
+                bothSurfaces.Remove("biome");
+                var evidence = Read(bothSurfaces);
+                var chosenA = TokenAt(evidence, connectedA.Left, connectedA.Right - 1);
+                Require(chosenA != null && TokenAt(evidence, connectedB.Left, connectedB.Right - 1) != null,
+                    "the same indexed component has both separated surface witnesses: " + evidence.Detail);
+                var bonded = new CompanionTaskStep("fish_at",
+                    new Dictionary<string, object> { ["destination"] = "site", ["reference"] = chosenA });
+                var bondedTask = Finish((CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "同高连通水面", new[] { bonded },
+                    Anchor(), Guid.NewGuid()), 2200);
+                var bondedActivity = GetOptional(actor, "Fishing");
+                Require(bondedTask.State == "succeeded" && bondedActivity != null && WetAt(connectedB) && !WetAt(connectedA) &&
+                    connectedA.Contains((Point)Get(Get(bondedActivity, "RequiredPond"), "Start")) &&
+                    connectedB.Contains((Point)Get(Get(bondedActivity, "Pond"), "Start")),
+                    "an explicit first entry proves the connected alternate surface and wets a real bobber there: " +
+                    bondedTask.Detail + " body=" + body.Bottom);
+                Console.WriteLine("PASS R5 field site: one 274-cell indexed pond, two same-height entries and a real cast in the connected open entry.");
+
+                RebuildField(250, 230);
+                var scopedA = new Rectangle(71, floor - 1, 9, 9);
+                var scopedB = new Rectangle(88, floor - 1, 9, 9);
+                Fill(scopedA, 0);
+                Fill(scopedB, 0);
+                PutBody(human, null, 80);
+                PutBody(body, actor, 84);
+                PutBody(sibling, other, 65);
+                Index();
+                var localScope = Criteria(null, "水", "fish");
+                localScope.Remove("biome");
+                localScope["radius"] = 5;
+                var scoped = Finish(Start("发话处五格以内钓鱼", localScope, "fish", preferObservedShore: true), 2200);
+                var scopedActivity = GetOptional(actor, "Fishing");
+                var scopedBobber = NativeCompanionFishingLineChecks.WetBobber(body);
+                Require(scoped.State == "succeeded" && scopedActivity != null && WetAt(scopedA) && !WetAt(scopedB) &&
+                    scopedA.Contains((Point)Get(Get(scopedActivity, "RequiredPond"), "Start")) &&
+                    scopedBobber != null && Math.Abs(scopedBobber.Center.ToTileCoordinates().X - 80) <= 4,
+                    "the more convenient independent pool cannot replace the send-point range: " + scoped.Detail +
+                    " wet=" + scopedBobber?.Center.ToTileCoordinates());
+                Console.WriteLine("PASS R5 field site: original local shortcut, A and B each 81 cells, frozen radius chose A and actual bobber wet within range.");
 
                 RebuildField(250, 230);
                 for (int x = 67; x <= 152; x++)
@@ -576,6 +720,131 @@ namespace NativeWorldTextProbe
                     $"revised={String.Join(",", revisedStands)}");
                 Console.WriteLine($"PASS field sites slit rejected exact stand {brokenStand} at frame {refusedAt}; " +
                     $"after an unrelated edit, different stances {String.Join(",", revisedStands)} led to a wet float and a native Bass in the same pond.");
+
+                ClearTask();
+                var openingChange = new Rectangle(83, floor - 5, 3, 5);
+                Fill(openingChange, -1);
+                Call(memory, "Mark", openingChange, true);
+                PutBody(human, null, 82);
+                PutBody(body, actor, 82);
+                var continuous = Finish(Start("在沙漠水池一直钓", desert, "fish"), 2600);
+                var firstWet = NativeCompanionFishingLineChecks.WetBobber(body);
+                var firstActivity = GetOptional(actor, "Fishing");
+                Require(continuous.State == "succeeded" && firstWet != null && firstActivity != null && WetAt(behindWall),
+                    "the same shore begins an unbounded commission on a real native wet float");
+                var firstStand = ((Vector2)Get(firstActivity, "FeetGoal")).ToTileCoordinates();
+                int firstWetKey = (int)firstWet.key;
+                for (int x = 83; x <= 85; x++) Main.tile[x, floor - 5] = Solid(TileID.Stone);
+                for (int y = floor - 4; y <= floor - 1; y++) Main.tile[85, y] = Solid(TileID.Stone);
+                Main.tile[85, floor - 1].halfBrick(true);
+                Call(memory, "Mark", openingChange, true);
+                bool movedAfterWet = false;
+                for (int frame = 0; frame < 5200; frame++)
+                {
+                    step();
+                    var recovered = GetOptional(actor, "Fishing");
+                    var current = NativeCompanionFishingLineChecks.WetBobber(body);
+                    if (recovered == null || current == null || (int)current.key == firstWetKey || !WetAt(behindWall)) continue;
+                    if (((Vector2)Get(recovered, "FeetGoal")).ToTileCoordinates() == firstStand) continue;
+                    var owner = GetOptional(actor, "ContinuousSiteFishing");
+                    movedAfterWet = owner != null && Equals(Get(Get(owner, "Job"), "Id"), continuous.TaskId);
+                    if (movedAfterWet) break;
+                }
+                Require(movedAfterWet, "closing the opening after an actual wet cast moves the same active commission to a usable stand: first=" +
+                    firstStand + " body=" + body.Bottom + " fishing=" + (GetOptional(actor, "Fishing") != null));
+                Console.WriteLine("PASS R5 continuous field fishing: blocked first launch after real wet float, moved to another bank and wetted a new float under the same task.");
+
+                RebuildField(400, 230);
+                var rejectedSandBank = new Rectangle(91, floor - 1, 10, 9);
+                var otherDryBiome = new Rectangle(252, floor - 1, 10, 9);
+                Fill(rejectedSandBank, 0);
+                Fill(otherDryBiome, 0);
+                PutBody(human, null, 85);
+                PutBody(body, actor, 86);
+                PutBody(sibling, other, 65);
+                Index();
+                var sandRetry = Start("实际沙量变化后继续原来的钓鱼委托", desert, "fish");
+                for (int i = 0; i < 400 && !RememberedSandFailure(); i++) step();
+                Require(RememberedSandFailure(), "the first candidate really failed its original scene input");
+                Main.tile[350, 179] = Solid(TileID.Stone);
+                Call(memory, "Mark", new Rectangle(350, 179, 1, 1), true);
+                Index();
+                for (int i = 0; i < 8; i++) step();
+                Require(RememberedSandFailure(), "an out-of-footprint edit leaves the same candidate's real rejection in place");
+                var drySand = new Rectangle(59, 100, 95, 38);
+                for (int x = drySand.Left; x < drySand.Right; x++)
+                    for (int y = drySand.Top; y < drySand.Bottom; y++) Main.tile[x, y] = Solid(TileID.Sand);
+                Call(memory, "Mark", drySand, true);
+                Index();
+                sandRetry = Finish(sandRetry, 3100);
+                Require(sandRetry.State == "succeeded" && body.ZoneDesert && WetAt(rejectedSandBank) && !WetAt(otherDryBiome),
+                    "pure sand in the native scene's read footprint reopens the original untouched pond in the same task: " + sandRetry.Detail);
+                Console.WriteLine("PASS R5 biome dependency: unrelated edit retained the rejection; dry sand reopened the original pond and confirmed a native wet float.");
+
+                bool RememberedSandFailure()
+                {
+                    var active = GetOptional(actor, "TaskWork");
+                    var execution = active == null ? null : GetOptional(active, "Current");
+                    var state = execution == null ? null : GetOptional(execution, "State");
+                    return state != null && GetOptional(state, "RecheckCandidates") is IDictionary failures &&
+                        failures.Keys.Cast<object>().Any(key => rejectedSandBank.Contains((Point)Get(key, "Item1")));
+                }
+
+                RebuildField(450, 230);
+                PutBody(human, null, 85);
+                PutBody(body, actor, 86);
+                PutBody(sibling, other, 89);
+                Main.PylonSystem.Pylons.Add(new TeleportPylonInfo
+                {
+                    PositionInTiles = new Point16(265, floor - 1), TypeOfPylon = TeleportPylonType.Desert
+                });
+                Index();
+                var teamFirst = Start("两名队友同时查一片现场", desert, "fish");
+                var secondProfile = (CompanionProfile)Get(other, "Profile");
+                var secondIdentity = new CompanionTaskIdentity(secondProfile.OwnerId, secondProfile.Id, identity.WorldSession,
+                    (long)Get(other, "Generation"), secondProfile.DataEpoch);
+                var secondCriteria = new Dictionary<string, object>(desert) { ["finish"] = "fish" };
+                var savedSecondInventory = sibling.inventory[5];
+                sibling.inventory[5] = new Item(ItemID.Worm) { stack = 20 };
+                try
+                {
+                    var teamSecond = (CompanionTaskSnapshot)Call(host, "SubmitTask", secondIdentity, "第二名队友现场任务",
+                        new[] { new CompanionTaskStep("investigate_site", secondCriteria) }, Anchor(), Guid.NewGuid());
+                    for (int i = 0; i < 120 && (!InTransit(actor) || !InTransit(other)); i++) step();
+                    Require(teamFirst.State == "accepted" && teamSecond.State == "accepted" && InTransit(actor) && InTransit(other),
+                        "both original bodies are moving to an admitted clue before new water evidence");
+                    long firstCursor = SiteCursor(actor), secondCursor = SiteCursor(other);
+                    var teamPool = new Rectangle(230, floor - 1, 10, 9);
+                    Fill(teamPool, 0);
+                    Call(memory, "Mark", teamPool, true);
+                    Index();
+                    bool firstRead = false, secondRead = false;
+                    for (int frame = 0; frame < 30 && (!firstRead || !secondRead); frame++)
+                    {
+                        step();
+                        long nextFirst = SiteCursor(actor), nextSecond = SiteCursor(other);
+                        bool advancedFirst = nextFirst > firstCursor, advancedSecond = nextSecond > secondCursor;
+                        Require(!advancedFirst || !advancedSecond, "the published on-route site work has one team consumer per game step");
+                        firstRead |= advancedFirst; secondRead |= advancedSecond;
+                        firstCursor = nextFirst; secondCursor = nextSecond;
+                    }
+                    Require(firstRead && secondRead, "both in-transit tasks eventually consume the relevant newly published resource page");
+                    Console.WriteLine("PASS R5 team site workload: both live bodies in transit read the newly verified page, with one scouting reader per step.");
+                }
+                finally
+                {
+                    sibling.inventory[5] = savedSecondInventory;
+                    Call(host, "StopTask", secondProfile.OwnerId, secondProfile.Id, null);
+                }
+
+                bool InTransit(object role) => GetOptional(role, "TaskTravel") is object travel && !(bool)Get(travel, "Arrived");
+                long SiteCursor(object role)
+                {
+                    var active = GetOptional(role, "TaskWork");
+                    var execution = active == null ? null : GetOptional(active, "Current");
+                    var state = execution == null ? null : GetOptional(execution, "State");
+                    return state == null ? -1 : (long)Get(Get(state, "Index"), "ChangeSequence");
+                }
 
                 // Six different indexed pages offer genuine liquid and only
                 // a far seventh page eventually publishes qualifying water.
@@ -803,6 +1072,33 @@ namespace NativeWorldTextProbe
                     "an earlier-read diagonal pool cannot take precedence over the nearer verified axial pool in a later page: " +
                     nextPage.State + "/" + nextPage.Detail + " first=" + firstChoice + " feet=" + body.Bottom);
                 Console.WriteLine("PASS field sites: the first admitted water destination is the nearer later-page axial pool, followed by real arrival.");
+                // The focused site route runs the same actual request and
+                // native death/catch paths without its unrelated chat suites.
+                {
+                    RebuildField(250, 230);
+                    var catchPool = new Rectangle(90, floor - 1, 11, 9);
+                    Fill(catchPool, 0);
+                    PutBody(human, null, 85);
+                    PutBody(body, actor, 86);
+                    PutBody(sibling, other, 65);
+                    body.inventory[5] = new Item(ItemID.Worm) { stack = 20 };
+                    Index();
+                    int spawnX = Main.spawnTileX, spawnY = Main.spawnTileY;
+                    var fishingLine = body.armor[4];
+                    try
+                    {
+                        Main.spawnTileX = 86;
+                        Main.spawnTileY = floor;
+                        body.armor[4] = new Item(ItemID.HighTestFishingLine);
+                        NativeCompanionFieldChatChecks.CheckFishingProgressAfterDeath(host, body, step, catchPool);
+                    }
+                    finally
+                    {
+                        body.armor[4] = fishingLine;
+                        Main.spawnTileX = spawnX;
+                        Main.spawnTileY = spawnY;
+                    }
+                }
             }
             finally
             {

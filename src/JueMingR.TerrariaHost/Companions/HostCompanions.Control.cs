@@ -34,7 +34,7 @@ namespace JueMingR.TerrariaHost.Companions
             if(p.dead || !p.active){RetireTaskForBodyChange(a,"队友死亡或身体已失效。");a.TaskLastFeet=null;CancelCompanionItemOnce(a);a.Combat.ResetHand();a.Status="等待复活";return;}
             var behavior=a.Preferences;
             bool attackEnabled = TaskAttackEnabled(a);
-            bool taskPaused = a.TaskWork?.Paused == true;
+            bool taskPaused = (a.TaskWork ?? a.ContinuousSiteFishing?.Job)?.Paused == true;
             var combat=a.Combat;
             combat.Armed = default;
             var fishing = a.Fishing;

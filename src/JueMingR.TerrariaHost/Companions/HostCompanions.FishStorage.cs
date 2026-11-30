@@ -39,11 +39,14 @@ namespace JueMingR.TerrariaHost.Companions
         internal sealed class FishingGrant
         {
             internal Actor Actor;
+            internal TaskExecution Attempt;
+            internal TaskFish AttemptTally;
+            internal CompanionBobber ProductSource;
             internal int Type, Prefix, Mode;
-            internal int BeforeTaskInventory;
+            internal int BeforeTaskInventory, Accepted;
             internal Item Overflow;
             internal long Generation;
-            internal bool Produced;
+            internal bool Produced, Settled;
         }
 
         private Player fishStorageClientSnapshot;
@@ -116,21 +119,30 @@ namespace JueMingR.TerrariaHost.Companions
             int mode = a.Preferences.Fishing.StoreMode;
             var line = a.FishingLine;
             if (Main.ServerSideCharacter || !line.PullReceived || !FishingActivityOwns(a, bobber, out var tracked) || !tracked.Pullable ||
+                tracked.ProductObserved ||
                 !FishingObservation.Live(tracked.Body, a.Body) || type <= 0 || type >= ItemID.Count ||
                 type >= ItemID.CopperCoin && type <= ItemID.PlatinumCoin)
                 return null;
-            int prior = TaskCatchBefore(a,type);
+            var tally = line.PullTally;
+            int prior = tally != null && (tally.Type == 0 || tally.Type == type) ? CountTaskInventory(a, type) : -1;
             if (mode == 2 && ActorQuestType(a) != type) mode = 0;
             if (mode == 0 && prior < 0) return null;
-            return new FishingGrant { Actor = a, Type = type, Mode = mode, Generation = a.Generation, BeforeTaskInventory = prior };
+            return new FishingGrant
+            {
+                Actor = a, Type = type, Mode = mode, Generation = a.Generation, BeforeTaskInventory = prior,
+                Attempt = prior >= 0 ? line.PullAttempt : null, AttemptTally = prior >= 0 ? tally : null, ProductSource = tracked
+            };
         }
 
         internal void FinishFishingGrant(FishingGrant grant)
         {
-            if (grant == null || !grant.Produced || grant.Actor.Closing || grant.Generation != grant.Actor.Generation) return;
+            if (grant == null || !grant.Produced || grant.Settled) return;
+            grant.Settled = true;
+            grant.ProductSource.ProductObserved = true;
             var a = grant.Actor;
+            RecordTaskCatch(grant);
+            if (a.Closing || grant.Generation != a.Generation) return;
             a.Dirty = true;
-            RecordTaskCatch(a,grant.Type,grant.BeforeTaskInventory,grant.Overflow);
             if (grant.Mode == 0 || grant.Mode != a.Preferences.Fishing.StoreMode) return;
             var line = a.FishingLine;
             if (line.Storage == null) line.Storage = new CompanionFishStorage();

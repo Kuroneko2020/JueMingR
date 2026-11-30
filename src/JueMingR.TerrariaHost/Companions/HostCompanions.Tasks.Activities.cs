@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using JueMingR.Features.Combat;
 using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.Combat;
@@ -10,16 +11,17 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions
     {
-        private sealed class TaskFish
+        internal sealed class TaskFish
         {
             internal ArrivalSearch Site;
             internal FishingActivity Activity;
             internal DukeFishing Duke;
             internal int Type, Quantity, Caught;
             internal bool Quest, FinishOnBait, FinishOnOverflow;
+            internal bool MissingBait;
             internal bool FinishIfBlocked => FinishOnBait || FinishOnOverflow;
             internal Item Overflow;
-            internal uint NextCapacityCheck, ActiveFishingTicks;
+            internal uint NextCapacityCheck, NextBaitCheck, ActiveFishingTicks;
 
             internal bool ActiveFishingExpired() => Activity.CastConfirmed && !Activity.Defending &&
                 Activity.GearNotice == 0 && !Activity.AwaitingTile.HasValue && ++ActiveFishingTicks > 216000;
@@ -54,11 +56,13 @@ namespace JueMingR.TerrariaHost.Companions
                     FishingNativeBait(actor.Body, out int bait, out _);
                     if (bait <= 0)
                     {
-                        if (execution.Flag("notify_no_bait")) NotifyTaskFishing(actor.Profile.OwnerId,actor.Profile.Id,actor.Body.name + "缺少可用鱼饵。");
+                        NotifyMissingTaskBait(execution);
                         return FinishFishingOn(execution, "bait") ?
-                            TaskOutcome("succeeded","队友现无可用鱼饵，已按委托结束钓鱼，本步渔获 0 件。",0,"0") :
-                            TaskOutcome("failed", "队友没有可用鱼饵。");
+                            TaskOutcome("succeeded", "队友现无可用鱼饵，已按委托结束钓鱼，实际渔获 " +
+                                FishingDisplayCount(execution, 0) + " 件。", 0, "0") :
+                            TaskOutcome(FishingDisplayCount(execution, 0) > 0 ? "waiting" : "failed", "队友没有可用鱼饵。", reason: "fishing_bait");
                     }
+                    execution.FishingBaitNotice = false;
                 }
                 work = new TaskFish { Site = site, Type = fish, Quest = quest, Quantity = execution.Number("quantity", quest ? 1 : 0) };
                 work.Duke = request;
@@ -108,11 +112,7 @@ namespace JueMingR.TerrariaHost.Companions
                 work.Activity.Duke = work.Duke;
                 if (work.Duke != null) dukeFishingActors++;
                 if (execution.Flag("notify_no_bait"))
-                {
-                    var identity = execution.Job.Identity;
-                    string name = actor.Body.name;
-                    work.Activity.ChatNeedsBait = () => NotifyTaskFishing(identity.OwnerId,identity.ProfileId,name + "缺少可用鱼饵。");
-                }
+                    work.Activity.ChatNeedsBait = () => NotifyMissingTaskBait(execution);
             }
             if (!ReferenceEquals(actor.Fishing, work.Activity))
                 return TaskOutcome("cancelled", "原钓鱼活动已结束。", work.Caught);
@@ -129,7 +129,7 @@ namespace JueMingR.TerrariaHost.Companions
                 execution.Job.KeepControl = execution.StepIndex == execution.Job.Steps.Count - 1;
                 SetTaskTravel(actor, new TaskTravel
                 { Feet = actor.TaskLastFeet.Value, Arrived = true, LocalHold = true, Name = work.Site.Name });
-                return TaskOutcome("succeeded", "实际取得所需渔获 " + work.Caught + " 件。", work.Caught,
+                return TaskOutcome("succeeded", "实际取得所需渔获 " + FishingDisplayCount(execution, work.Caught) + " 件。", work.Caught,
                     work.Type > 0 ? work.Type.ToString() : null);
             }
             if (work.Quantity == 0 && !work.FinishIfBlocked && work.Activity.CastConfirmed)
@@ -138,14 +138,31 @@ namespace JueMingR.TerrariaHost.Companions
                 execution.Job.KeepControl = execution.StepIndex == execution.Job.Steps.Count - 1;
                 return TaskOutcome("succeeded", "浮漂已进入可用水域，队友会继续钓鱼。", 0, work.Site.Reference);
             }
-            if (work.FinishOnOverflow && work.Overflow != null || work.FinishOnBait && work.Activity.GearNotice == 2)
+            // The hand cannot report fresh gear while an old line is still
+            // being retired. Sample native bait independently at a bounded
+            // rate so the task continues to publish its real partial count.
+            uint now = Main.GameUpdateCount;
+            if (unchecked((int)(now - work.NextBaitCheck)) >= 0)
+            {
+                work.NextBaitCheck = now + 12;
+                FishingNativeBait(actor.Body, out int availableBait, out _);
+                work.MissingBait = availableBait <= 0;
+            }
+            if (work.FinishOnOverflow && work.Overflow != null || work.FinishOnBait && work.MissingBait)
             {
                 string blocker = work.FinishOnOverflow && work.Overflow != null ? "主背包无法承接实际渔获" : "鱼饵已用完";
                 actor.TaskLastFeet = work.Activity.FeetGoal;
                 EndFishingActivity(actor);
-                return TaskOutcome("succeeded",blocker + "，已按委托结束钓鱼，实际渔获 " + work.Caught + " 件。",
+                return TaskOutcome("succeeded",blocker + "，已按委托结束钓鱼，实际渔获 " + FishingDisplayCount(execution, work.Caught) + " 件。",
                     work.Caught,work.Caught.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
+            if (work.MissingBait)
+            {
+                NotifyMissingTaskBait(execution);
+                return TaskOutcome("waiting", "队友没有可用鱼饵。已实际取得 " + FishingDisplayCount(execution, work.Caught) + " 件渔获。",
+                    work.Caught, reason: "fishing_bait");
+            }
+            execution.FishingBaitNotice = false;
             if (TaskFishCapacityBlocked(actor, work))
                 return TaskOutcome("waiting","已钓到目标鱼，但主背包暂时放不下。清出空间后继续。",work.Caught);
             if (work.ActiveFishingExpired())
@@ -155,7 +172,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             return TaskOutcome(work.Activity.Defending || work.Activity.GearNotice != 0 || work.Activity.AwaitingTile.HasValue ?
                 "waiting" : "running", (work.Activity.Status ?? "正在前往钓位") +
-                (work.Quantity == 0 ? "" : "，渔获 " + work.Caught + "/" + work.Quantity), work.Caught);
+                (work.Quantity == 0 ? "" : "，渔获 " + FishingDisplayCount(execution, work.Caught) + "/" +
+                    FishingDisplayCount(execution, work.Quantity)), work.Caught);
         }
 
         private static bool FishingAlreadyAtSendPoint(Actor actor, FishingAnchor anchor)
@@ -184,20 +202,137 @@ namespace JueMingR.TerrariaHost.Companions
             if (execution.Actor.TaskControlId == execution.Job.Id) SetTaskTravel(execution.Actor, null);
         }
 
-        private static int TaskCatchBefore(Actor actor, int type)
+        private static TaskExecution CurrentFishingExecution(Actor actor)
         {
-            var work = CurrentTaskFish(actor);
-            return work?.Activity != null && ReferenceEquals(work.Activity, actor.Fishing) &&
-                (work.Type == 0 || work.Type == type) ? CountTaskInventory(actor, type) : -1;
+            var activity = actor.Fishing;
+            if (activity == null) return null;
+            var current = actor.TaskWork?.Current;
+            if (ReferenceEquals(ExecutionFish(current)?.Activity, activity)) return current;
+            var continuing = actor.ContinuousSiteFishing;
+            return ReferenceEquals(ExecutionFish(continuing)?.Activity, activity) ? continuing : null;
         }
 
-        private void RecordTaskCatch(Actor actor,int type,int prior,Item overflow)
+        private static TaskFish ExecutionFish(TaskExecution execution) => execution?.State is SiteWork site ?
+            site.Fish : execution?.State as TaskFish;
+
+        private static bool RunsFishingCatch(TaskExecution execution) => execution != null &&
+            (execution.Operation == "fish_at" ||
+                execution.Operation == "investigate_site" && execution.Text("finish") == "fish");
+
+        private static int NativeFishingCount(TaskExecution execution) => execution?.State is SiteWork site
+            ? site.Caught + (site.Fish?.Caught ?? 0)
+            : (execution?.State as TaskFish)?.Caught ?? 0;
+
+        private static int CarriedFishingCount(TaskJob job, int step, int iteration) =>
+            iteration == 0 && job.FishingCarryStep == step ? job.FishingCarry : 0;
+
+        private static int FishingDisplayCount(TaskExecution execution, int count) =>
+            CarriedFishingCount(execution.Job, execution.StepIndex, execution.Iteration) + count;
+
+        private static bool IsFishingReceipt(CompanionTaskAttempt receipt, TaskJob job) =>
+            receipt.Operation == "fish_at" || receipt.Operation == "investigate_site" &&
+                receipt.StepIndex < job.Steps.Count && StepText(job.Steps[receipt.StepIndex].Arguments, "finish") == "fish";
+
+        private void CarryGoalFishingProgress(TaskJob previous, Guid replacementId)
         {
-            if (prior < 0) return;
-            var work = CurrentTaskFish(actor);
-            if (work?.Activity == null || !ReferenceEquals(work.Activity, actor.Fishing) ||
-                work.Type != 0 && work.Type != type) return;
-            work.Caught += Math.Max(0, CountTaskInventory(actor,type) - prior);
+            if (previous.GoalId == Guid.Empty || previous.Cursor >= previous.Steps.Count ||
+                !taskLedger.TryGetValue(replacementId, out var replacement) || replacement.GoalId != previous.GoalId) return;
+            var taken = previous.Receipts.LastOrDefault(row => row.StepIndex == previous.Cursor && row.Iteration == previous.Iteration);
+            if (taken?.Completed > 0 && IsFishingReceipt(taken, previous))
+            {
+                var priorStep = previous.Steps[previous.Cursor];
+                var arguments = priorStep.Each.Count == 0 ? priorStep.Arguments :
+                    MergeTaskArguments(priorStep.Arguments, priorStep.Each[previous.Iteration]);
+                if (!arguments.TryGetValue("quantity", out var requested) || !(requested is int quantity) || quantity <= 0) return;
+                int remaining = quantity - taken.Completed + CarriedFishingCount(previous, previous.Cursor, previous.Iteration);
+                if (remaining <= 0) return;
+                arguments.TryGetValue("item_type", out var species);
+                int? output = NativeGoalSlot(previous, previous.Cursor);
+                for (int i = 0; i < replacement.Steps.Count; i++)
+                {
+                    var candidate = replacement.Steps[i];
+                    if (candidate.Operation != "fish_at" && (candidate.Operation != "investigate_site" ||
+                        StepText(candidate.Arguments, "finish") != "fish")) continue;
+                    candidate.Arguments.TryGetValue("item_type", out var newSpecies);
+                    if (Equals(species, newSpecies) && candidate.Arguments.TryGetValue("quantity", out var outstanding) &&
+                        Equals(remaining, outstanding) && (replacement.GoalOutputMap == null || output == NativeGoalSlot(replacement, i)))
+                    {
+                        // The admitted replacement already asks for the
+                        // remainder. Old effects carry into its receipt.
+                        replacement.FishingCarry = taken.Completed;
+                        replacement.FishingCarryStep = i;
+                        return;
+                    }
+                }
+            }
+        }
+
+        private static CompanionTaskOutcome RetainFishingEffect(TaskExecution execution, CompanionTaskOutcome outcome)
+        {
+            if (!RunsFishingCatch(execution)) return outcome;
+            var job = execution.Job;
+            int prior = execution.ReceiptIndex < 0 ? 0 : job.Receipts[execution.ReceiptIndex].Completed;
+            int cumulative = CarriedFishingCount(job, execution.StepIndex, execution.Iteration) + NativeFishingCount(execution);
+            return TaskOutcome(outcome.State, outcome.Detail, Math.Max(prior, cumulative), outcome.Value, outcome.Reason,
+                outcome.ObservationEvidence);
+        }
+
+        private static string FishingConclusion(TaskExecution execution, string detail)
+        {
+            if (!RunsFishingCatch(execution)) return detail;
+            int caught = CarriedFishingCount(execution.Job, execution.StepIndex, execution.Iteration) + NativeFishingCount(execution);
+            return caught > 0 ? detail + " 此次委托已实际取得 " + caught + " 件渔获。" : detail;
+        }
+
+        private bool ConfirmFinishedFishingAtRetirement(Actor actor)
+        {
+            var execution = actor.TaskWork?.Current;
+            var fishing = ExecutionFish(execution);
+            if (!RunsFishingCatch(execution) || fishing == null || fishing.Quantity <= 0 || fishing.Caught < fishing.Quantity)
+                return false;
+            EndFishingActivity(actor);
+            SettleTaskStep(execution, TaskOutcome("succeeded", FishingConclusion(execution, "已完成指定渔获。"),
+                value: fishing.Type > 0 ? fishing.Type.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+            return true;
+        }
+
+        internal static void ReadAcceptedFishingProduct(FishingGrant grant)
+        {
+            if (grant.BeforeTaskInventory >= 0)
+                grant.Accepted = Math.Max(0, CountTaskInventory(grant.Actor, grant.Type) - grant.BeforeTaskInventory);
+        }
+
+        private void RecordTaskCatch(FishingGrant grant)
+        {
+            var execution = grant.Attempt;
+            if (execution == null) return;
+            var actor = grant.Actor;
+            // The grant captures both the attempt and its activity-local
+            // tally at native entry. A later handoff cannot claim this fish.
+            var work = grant.AttemptTally;
+            work.Caught += grant.Accepted;
+            if (execution.State is SiteWork site && !ReferenceEquals(site.Fish, work))
+                site.Caught += grant.Accepted;
+            if (!ReferenceEquals(CurrentFishingExecution(actor), execution) || !ReferenceEquals(actor.Fishing, work.Activity))
+            {
+                if (grant.Accepted > 0 && execution.ReceiptIndex >= 0)
+                {
+                    var prior = execution.Job.Receipts[execution.ReceiptIndex];
+                    execution.Settle(TaskOutcome(prior.State, FishingConclusion(execution, "已核对迟到的原版渔获。"),
+                        value: prior.Value, reason: prior.Reason));
+                }
+                return;
+            }
+            if (grant.Accepted > 0 && ReferenceEquals(actor.ContinuousSiteFishing, execution) && execution.ReceiptIndex >= 0)
+            {
+                var job = execution.Job;
+                var prior = job.Receipts[execution.ReceiptIndex];
+                var detail = TaskOutcome(prior.State, prior.Detail, value: prior.Value, reason: prior.Reason);
+                job.Receipts[execution.ReceiptIndex] = new CompanionTaskAttempt(execution.AttemptId, execution.StepIndex,
+                    execution.Iteration, execution.Operation, RetainFishingEffect(execution, detail));
+                PublishTask(job, false);
+            }
+            var overflow = grant.Overflow;
             if (overflow == null || work.Overflow != null ||
                 (work.Quantity == 0 ? !work.FinishIfBlocked : work.Caught >= work.Quantity)) return;
             work.Overflow = overflow;
@@ -212,8 +347,15 @@ namespace JueMingR.TerrariaHost.Companions
             PublishChatTaskFact(ownerId,profileId,message);
         }
 
-        private static TaskFish CurrentTaskFish(Actor actor) => actor.TaskWork?.Current?.State is SiteWork site ?
-            site.Fish : actor.TaskWork?.Current?.State as TaskFish;
+        private void NotifyMissingTaskBait(TaskExecution execution)
+        {
+            if (!execution.Flag("notify_no_bait") || execution.FishingBaitNotice) return;
+            execution.FishingBaitNotice = true;
+            var actor = execution.Actor;
+            NotifyTaskFishing(actor.Profile.OwnerId, actor.Profile.Id, actor.Body.name + "缺少可用鱼饵。");
+        }
+
+        private static TaskFish CurrentTaskFish(Actor actor) => ExecutionFish(CurrentFishingExecution(actor));
 
         private static bool TaskFishingCapacityBlocked(Actor actor) => CurrentTaskFish(actor) is TaskFish work &&
             ReferenceEquals(work.Activity,actor.Fishing) && work.Overflow != null;

@@ -17,6 +17,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly List<CompanionBobber> Bobbers = new List<CompanionBobber>(4);
             internal FishingHand Staged, Issued;
             internal FishingActivity CastActivity;
+            internal TaskExecution PullAttempt;
+            internal TaskFish PullTally;
             internal Item Rod;
             internal int RodSlot = -1;
             internal int RodLiquid = -2;
@@ -34,7 +36,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal sealed class CompanionBobber
         {
             internal FishingBobber Body;
-            internal bool Qualified, Pullable;
+            internal bool Qualified, Pullable, ProductObserved;
         }
 
         private readonly FishingCatalog companionFishDirectory = new FishingCatalog();
@@ -300,6 +302,8 @@ namespace JueMingR.TerrariaHost.Companions
             line.DryCutSlot = -1;
             line.Issued = FishingHand.None;
             line.CastActivity = null;
+            line.PullAttempt = null;
+            line.PullTally = null;
             line.Catalog?.Clear();
         }
 
@@ -321,6 +325,8 @@ namespace JueMingR.TerrariaHost.Companions
             line.Ending = line.Cutting = line.PullReceived = line.Confirmed = line.SawWet = false;
             line.Issued = FishingHand.None;
             line.CastActivity = null;
+            line.PullAttempt = null;
+            line.PullTally = null;
             line.DryCutSlot = -1;
             line.Rod = null;
             line.RodSlot = -1;
@@ -354,6 +360,10 @@ namespace JueMingR.TerrariaHost.Companions
             var line = a.FishingLine;
             if (line.Issued != FishingHand.Pull || line.IssuedAt != Main.GameUpdateCount ||
                 line.PullReceived || !ReferenceEquals(rod, line.Rod)) return false;
+            // Capture the original executor at native reel entry. Its own
+            // tracked product can reach GetItem after controls were released.
+            line.PullAttempt = CurrentFishingExecution(a);
+            line.PullTally = ExecutionFish(line.PullAttempt);
             foreach (var b in line.Bobbers)
                 b.Pullable = b.Qualified && FishingObservation.Live(b.Body, a.Body) && b.Body.Projectile.ai[0] == 0;
             return true;

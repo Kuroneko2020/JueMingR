@@ -44,7 +44,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void RegisterTaskShimmer()
         {
-            RegisterTaskOperation("shimmer_item", "让队友走到已观察的微光池或当前世界共享的 memory: 地标，到场复核后投入指定数量并观察原版结果。",
+            RegisterTravelTaskOperation("shimmer_item", "让队友走到已观察的微光池或当前世界共享的 memory: 地标，到场复核后投入指定数量并观察原版结果。",
                 ShimmerTaskItem, CancelTaskShimmer, new TaskField("target", required: true, min: 1, max: 64),
                 new TaskField("item_type", "integer", true, 1, ItemID.Count - 1), new TaskField("amount", "integer", true, 1, 99999),
                 new TaskField("held_at_send", "boolean"));
@@ -97,7 +97,12 @@ namespace JueMingR.TerrariaHost.Companions
                     return WaitForShimmerTerrain(actor, work, point);
                 return TaskShimmerResult(work, work.Confirmed > 0 ? "partial" : "failed", "原目标已无可确认的微光。");
             }
-            if (!TryTaskShimmerPosition(execution, work, out var travel)) return travel;
+            execution.WorksiteReached = TryTaskShimmerPosition(execution, work, out var travel);
+            if (!execution.WorksiteReached) return travel;
+            if (!TaskPylonRequirementMet(actor, execution.Job))
+                return TaskOutcome(work.Confirmed > 0 ? "partial" : "failed",
+                    "队友已在微光投放位置，未取得本次要求的晶塔传送回执，当前没有投放。", work.Confirmed,
+                    reason: "travel_finished");
             if (work.MemoryReference != null && CompanionNativeContact.ObservedSupport(actor.Body))
                 SharedWorldMemory.RecordShimmerFooting(work.MemoryReference, CompanionNativeContact.Feet(actor.Body).ToTileCoordinates());
             if (!FishingHandFree(actor.Body) || actor.Body.IsStackingItems()) return TaskOutcome("waiting", "等队友结束手中操作再投入。", work.Confirmed);

@@ -37,16 +37,16 @@ namespace JueMingR.TerrariaHost.Companions
             var budget = new TaskField("budget_copper", "integer", true, 0, Int32.MaxValue);
             var amount = new TaskField("amount", "integer", true, 1, 9999);
             RegisterTaskObservation("shop_quote", "核对已看到的商店 NPC 是否在队友原版交互范围、是否卖指定物品和队友当前价格。不消费。", ShopTaskQuote, item, npc);
-            RegisterTaskOperation("buy_item", "前往场上的商人，按指定数量和总铜币预算从队友的钱包购买当场在售物品。",
+            RegisterTravelTaskOperation("buy_item", "前往场上的商人，按指定数量和总铜币预算从队友的钱包购买当场在售物品。",
                 BuyTaskItems, CancelTravelTask, item, amount, budget, npc);
-            RegisterTaskOperation("sell_item", "前往场上的商人，出售队友自己主背包的指定物品和数量，可指定槽。不会出售收藏物品。",
+            RegisterTravelTaskOperation("sell_item", "前往场上的商人，出售队友自己主背包的指定物品和数量，可指定槽。不会出售收藏物品。",
                 SellTaskItems, CancelTravelTask, item, amount, npc, slot);
-            RegisterTaskOperation("reforge_item", "到哥布林工匠处给指定装备重铸，使用队友的铜币预算和次数上限；可在达到指定词缀时停止。",
+            RegisterTravelTaskOperation("reforge_item", "到哥布林工匠处给指定装备重铸，使用队友的铜币预算和次数上限；可在达到指定词缀时停止。",
                 ReforgeTaskItem, CancelTravelTask, item, budget, npc, slot,
                 new TaskField("attempts", "integer", min: 1, max: 32), new TaskField("stop_prefix", "integer", min: 1, max: PrefixID.Count - 1));
-            RegisterTaskOperation("nurse_heal", "前往护士。在队友已允许护士补给时执行一次正常治疗，按现行钱包规则和本次最高预算结算。",
+            RegisterTravelTaskOperation("nurse_heal", "前往护士。在队友已允许护士补给时执行一次正常治疗，按现行钱包规则和本次最高预算结算。",
                 HealTaskNurse, CancelTravelTask, budget, npc);
-            RegisterTaskOperation("turn_in_angler", "在渔夫处提交该队友当天实际拥有的任务鱼，核对该队友累计次数、奖励和当天资格。",
+            RegisterTravelTaskOperation("turn_in_angler", "在渔夫处提交该队友当天实际拥有的任务鱼，核对该队友累计次数、奖励和当天资格。",
                 TurnInTaskAngler, CancelTravelTask, npc);
             RegisterOtherServiceTasks();
         }
@@ -104,7 +104,16 @@ namespace JueMingR.TerrariaHost.Companions
             if (!TaskNpcObserved(target)) return TaskOutcome("waiting", "正在等待该 NPC 的最新资料。", visit.Count);
             if (actor.Body.stinky || actor.Body.ownedProjectileCounts[ProjectileID.WireKite] > 0)
                 return ServiceVisitResult(visit, "failed", "队友当前状态不允许与城镇 NPC 交互。");
-            if (AtServiceNpc(actor, target)) return null;
+            execution.WorksiteReached = AtServiceNpc(actor, target);
+            if (execution.WorksiteReached)
+            {
+                if (!TaskPylonRequirementMet(actor, execution.Job))
+                    return TaskOutcome(visit.Count > 0 ? "partial" : "failed",
+                        "队友已经进入 NPC 的原版交互范围，未取得本次要求的晶塔传送回执，当前没有提交服务。",
+                        visit.Count, reason: "travel_finished");
+                if (actor.TaskControlId == execution.Job.Id) SetTaskTravel(actor, null);
+                return null;
+            }
 
             Point tile = target.Bottom.ToTileCoordinates();
             var area = visit.Arrival;

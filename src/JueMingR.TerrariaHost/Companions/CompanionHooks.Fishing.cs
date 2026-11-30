@@ -65,6 +65,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!__runOriginal || __state == null) return;
             __state.Produced = true;
+            HostCompanions.ReadAcceptedFishingProduct(__state);
             if (__state.BeforeTaskInventory >= 0 && __result != null && !__result.IsAir)
                 __state.Overflow = __result.Clone();
         }

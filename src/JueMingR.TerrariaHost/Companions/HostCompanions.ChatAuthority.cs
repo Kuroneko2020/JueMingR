@@ -647,6 +647,11 @@ namespace JueMingR.TerrariaHost.Companions
 
             internal int FishingLimit(PlayerSemantics player)
             {
+                // Distinct grants carry distinct quotas, even when the player
+                // repeats the same number for two places. Their native plans
+                // must still match the per-effect quantities.
+                if (player?.Effects.Count(effect => effect.Effect == "fish_at") > 1)
+                    return player.FishingQuantity ?? -1;
                 int known = RequestedFishingQuantity();
                 return known > 0 ? known : player?.FishingQuantity ?? known;
             }
@@ -917,7 +922,8 @@ namespace JueMingR.TerrariaHost.Companions
                 bool remainingEffect = false, PlayerSemantics player = null)
             {
                 cost = new Cost();
-                if (LocalSearchRadius.HasValue && (steps.Any(step => step.Operation == "move_to" || step.Operation == "fish_at" && StepText(step.Arguments, "destination") != "site") ||
+                if ((player == null || player.Effects.Count <= 1) && LocalSearchRadius.HasValue &&
+                    (steps.Any(step => step.Operation == "move_to" || step.Operation == "fish_at" && StepText(step.Arguments, "destination") != "site") ||
                     steps.All(step => step.Operation == "stand_by" || step.Operation == "follow_owner")))
                 {
                     cost.Denial = ScopedSearchRequired;
@@ -996,7 +1002,7 @@ namespace JueMingR.TerrariaHost.Companions
                             return (remainingEffect || !ForbidsFishing && (player?.FishingEffect == true || GroundsFishingDirective())) &&
                                 !RequestsCoastalQuestFishing && repeats == 1 &&
                                 (remainingEffect || ReserveFishing(args, cost, FishingLimit(player)));
-                        return declared && (siteFinish == "observe" || GroundSiteIntent(null, siteFinish, null));
+                        return declared && (siteFinish == "observe" || player?.Act != null && player.Act != "read");
                     case "attack_npc": return (declared || Attack) && !ClearArea;
                     case "guard": return Attack && !ClearArea && RadiusWithin(args,"leash_tiles");
                     case "clear_area":

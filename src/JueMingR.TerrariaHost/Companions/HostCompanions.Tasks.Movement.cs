@@ -111,13 +111,13 @@ namespace JueMingR.TerrariaHost.Companions
         {
             TaskField destination = new TaskField("destination", "string", true, 1, 24, TravelLocationContract.Destinations);
             TaskField reference = new TaskField("reference", "string", false, 1, 120);
-            RegisterTaskOperation("move_to", "Reach an observed destination on the real body. Here means the send-time location. Use a returned reference for NPCs or a saved map marker.",
+            RegisterTravelTaskOperation("move_to", "Reach an observed destination on the real body. Here means the send-time location. Use a returned reference for NPCs or a saved map marker.",
                 TravelTask, CancelTravelTask, destination, reference);
             RegisterTaskOperation("stand_by", "Hold the companion's current location using normal movement and local safety.",
                 StandByTask);
             RegisterTaskOperation("follow_owner", "Start following the real owner until the player changes the activity.", FollowTask);
             RegisterTaskOperation("recall_to_owner", "Use the native wormhole recall at the admitted payer slot and wait for its result.", RecallTask);
-            RegisterTaskOperation("fish_at", "Fish at the resolved destination. Quantity zero waits for a real wet cast then keeps fishing. Positive quantities count actual catches. " +
+            RegisterTravelTaskOperation("fish_at", "Fish at the resolved destination. Quantity zero waits for a real wet cast then keeps fishing. Positive quantities count actual catches. " +
                 "Only on explicit request, finish_if_blocked ends this step with the observed catch count when out of bait or after actual inventory overflow.",
                 FishTask, CancelFishingTask, destination, reference, new TaskField("item_type","integer", false, 1, ItemID.Count - 1),
                 new TaskField("quantity","integer", false, 0, 100), new TaskField("quest_fish","boolean"),
@@ -126,7 +126,7 @@ namespace JueMingR.TerrariaHost.Companions
                 FishTask,CancelFishingTask,destination,reference);
             RegisterTaskOperation("attack_npc", "Engage the observed enemy within a fixed pursuit radius. The NPC reference includes instance generation.",
                 AttackTask, CancelCombatTask, new TaskField("target","string",true, 1), new TaskField("leash_tiles","integer",false,4,100));
-            RegisterTaskOperation("guard", "Guard the owner or a fixed location with the existing combat system and a bounded pursuit radius.",
+            RegisterTravelTaskOperation("guard", "Guard the owner or a fixed location with the existing combat system and a bounded pursuit radius.",
                 GuardTask, null, new TaskField("destination","string",true,1,16,"owner","here","task_target"),
                 new TaskField("leash_tiles","integer",false,4,100));
             RegisterTaskOperation("cease_fire", "Release combat input and temporarily hold fire without changing saved preferences.",
@@ -489,11 +489,11 @@ namespace JueMingR.TerrariaHost.Companions
             SetTaskTravel(actor, null);
         }
 
-        private static CompanionTaskOutcome TaskFootingWait(ArrivalSearch area) => area.TerrainStalled ?
-            TaskOutcome("blocked", "目标附近有原版地形经重试仍未收到，落脚点尚无法确认。", reason: "site_coverage_incomplete") :
+        private static CompanionTaskOutcome TaskFootingWait(ArrivalSearch area, int completed = 0) => area.TerrainStalled ?
+            TaskOutcome("blocked", "目标附近有原版地形经重试仍未收到，落脚点尚无法确认。", completed, reason: "site_coverage_incomplete") :
             area.Awaiting.HasValue ?
-            TaskOutcome("waiting", "正在等待目标附近的原版地形。", reason: "waiting_for_world") :
-            TaskOutcome("running", "正在核对目标附近可用的站位。", reason: "search_budget");
+            TaskOutcome("waiting", "正在等待目标附近的原版地形。", completed, reason: "waiting_for_world") :
+            TaskOutcome("running", "正在核对目标附近可用的站位。", completed, reason: "search_budget");
 
         private CompanionTaskOutcome TaskTravelProgress(Actor actor, string travelling, int completed = 0)
         {
@@ -721,22 +721,36 @@ namespace JueMingR.TerrariaHost.Companions
         private void SetTaskTravel(Actor actor, TaskTravel target)
         {
             if (ReferenceEquals(actor.TaskTravel,target)) return;
+            var owner = actor.TaskWork ?? actor.ContinuousSiteFishing?.Job;
+            if (target != null && owner?.Current != null && owner.Active && !owner.Paused)
+                actor.TaskControlId = owner.Id;
+            if (owner?.Current is TaskExecution current && actor.TaskControlId == current.Job.Id)
+            {
+                // Receiving the native route or reaching the worksite are body
+                // facts. A temporary safety controller has no authority over them.
+                if (target != null) current.WorksiteReached = target.Arrived;
+                else if (actor.TaskTravel?.Arrived == true) current.WorksiteReached = true;
+            }
             bool followChanged = (actor.TaskTravel?.FollowOwner == true) != (target?.FollowOwner == true);
-            if (actor.TaskWork?.Paused != true && target != null && actor.TaskTravel is TaskTravel previous && previous.Feet == target.Feet &&
+            if (owner?.Paused != true && target != null && actor.TaskTravel is TaskTravel previous && previous.Feet == target.Feet &&
                 previous.FollowOwner == target.FollowOwner)
             {
                 if (target.Arrived) previous.Arrived = true;
                 previous.LocalHold = target.LocalHold;
                 previous.Name = target.Name;
-                ApplyTaskTravelMethod(actor, actor.TaskWork);
+                ApplyTaskTravelMethod(actor, owner);
                 return;
             }
             actor.TaskTravel = target;
-            ApplyTaskTravelMethod(actor, actor.TaskWork);
+            ApplyTaskTravelMethod(actor, owner);
             // Navigator owns coordinate and method changes. Clearing a
             // rejected stand while looking for another is not a new intent.
             if (followChanged) actor.AutoTeleport?.ResetObservation();
         }
+
+        private static bool TaskPylonRequirementMet(Actor actor, TaskJob job) =>
+            job.TravelMethod != CompanionTravelMethod.RequirePylon ||
+                actor.Behavior.Navigator.HasTaskPylonReceipt(job.Id, job.SourcePylon, job.DestinationPylon);
 
         private void ApplyTaskTravelMethod(Actor actor, TaskJob job)
         {
@@ -780,6 +794,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Restoring a persisted off preference must hold here, without
             // sending the body back to where it was before the independent job.
             if (actor.TaskControlId!=Guid.Empty && !actor.Profile.Behavior.Follow) actor.Behavior.ResumeStandbyAt(actor.Body);
+            actor.ContinuousSiteFishing = null;
             actor.TaskControlId = Guid.Empty;
             SetTaskTravel(actor,null);
             if (actor.TaskCombat != null)

@@ -35,7 +35,7 @@ namespace JueMingR.TerrariaHost.Companions
             job.GoalWormholePending || job.Current?.Issued == true || job.Receipts.Any(row => row.Issued &&
                 (row.State == "running" || row.State == "waiting" || row.State == "blocked" || row.State == "unconfirmed"));
 
-        private static bool OverlapsUnsettledResource(TaskJob job, IReadOnlyList<CompanionTaskStep> proposed)
+        private bool OverlapsUnsettledResource(TaskJob job, IReadOnlyList<CompanionTaskStep> proposed)
         {
             bool SameEffect(CompanionTaskStep old, CompanionTaskStep next)
             {
@@ -104,7 +104,8 @@ namespace JueMingR.TerrariaHost.Companions
             string liquid = spec.Liquid == 0 ? "water" : spec.Liquid == 1 ? "lava" : spec.Liquid == 2 ? "honey" :
                 spec.Liquid == 3 ? "shimmer" : null;
             string checkedBiome = biome, checkedLiquid = liquid;
-            if (!ResolvePlayerSiteConditions(run, ref checkedBiome, ref checkedLiquid, out denial, fishing: false)) return false;
+            if (!ResolvePlayerSiteConditions(run, ref checkedBiome, ref checkedLiquid, out denial,
+                fishing: false, grant: run.Semantics.Effects.FirstOrDefault())) return false;
             if (checkedBiome != biome || checkedLiquid != liquid ||
                 run.Authority.LocalSearchRadius is int radius && spec.Radius != radius ||
                 ExplicitSiteOrigin(run.Authority.GameRequestText) is string origin && spec.Around != origin)
@@ -135,7 +136,9 @@ namespace JueMingR.TerrariaHost.Companions
                 return false;
             // Read-only observations may establish the next candidate.
             // Compare only the actions that change the work or its finish.
-            if (!steps.Any(UsesStepReference)) steps = steps.Where(step => !IsGoalObservation(step)).ToArray();
+            if (!steps.Any(UsesStepReference))
+                steps = steps.Where((step, index) => !IsGoalObservation(step) &&
+                    !IsAuxiliaryApproach(steps, index, goal.PlayerPermission)).ToArray();
             if (run.ResumeGoal == null && goal.RevisionTaskId != Guid.Empty &&
                 (!actors.TryGetValue(run.Boundary.Profile, out var actor) ||
                  !(goal.Action == "return" ? ReturnTaskCurrent(actor, goal.RevisionTaskId) : RevisionTaskCurrent(actor, goal.RevisionTaskId))))
@@ -181,6 +184,11 @@ namespace JueMingR.TerrariaHost.Companions
                     TryChatSite(reference, mover, goal.Anchor, goal.Biome, goal.Liquid, goal.Purpose, goal.RelativeTo,
                         goal.Reference, goal.Radius, goal.Ore);
             if (siteStandby && !separateHold) return false;
+            if (goal.Action == "fish" && work.Operation == "fish_at" && IsSiteDestination(destination, reference))
+                return (goal.ChosenSite == null || goal.ChosenSite == reference) && SiteOperationMatches(goal, work) &&
+                    actors.TryGetValue(run.Boundary.Profile, out var fisher) &&
+                    TryChatSite(reference, fisher, goal.Anchor, goal.Biome, goal.Liquid, goal.Purpose, goal.RelativeTo,
+                        goal.Reference, goal.Radius, goal.Ore);
             return goal.Biome == null && goal.Liquid == null && goal.Ore < 0 &&
                 (destination == "reference" || destination == "memory" && goal.PriorPlace == reference) &&
                 reference != null && (goal.PriorPlace == reference || ExactChatDestination(reference, goal.Subject)) &&
@@ -277,11 +285,11 @@ namespace JueMingR.TerrariaHost.Companions
                 goal.PlanPending = false;
                 return;
             }
-            if (job.State == "succeeded" && goal.AdmittedStages != 0)
+            if ((job.State == "succeeded" || job.State == "skipped") && goal.AdmittedStages != 0)
             {
                 // A skipped conditional operation cannot count as the effect
                 // promised by an accepted requirement.
-                if (job.Receipts.Any(row => row.State == "skipped" && NativeGoalSlot(job, row.StepIndex).HasValue))
+                if (SkippedRequiredStep(job))
                 {
                     goal.Progress = "部分必要步骤未执行，目标尚未完成。";
                     goal.AwaitingBody = goal.PlanningPaused = goal.PlanPending = false;
@@ -305,6 +313,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void RetireTaskForBodyChange(Actor actor, string reason)
         {
+            bool caughtBeforeRetirement = ConfirmFinishedFishingAtRetirement(actor);
             if (chats.TryGetValue((actor.Profile.OwnerId, actor.Profile.Id), out var chat) && chat.Goal != null &&
                 !chat.Goal.AwaitingBody && HasLiveGoal(chat) && (actor.TaskWork == null || chat.Goal.TaskId == actor.TaskWork.Id))
             {
@@ -312,7 +321,7 @@ namespace JueMingR.TerrariaHost.Companions
                 goal.AwaitingBody = true;
                 goal.BodyVersion++;
                 goal.PlanPending = true;
-                goal.PlanningPaused |= actor.TaskWork?.Paused == true;
+                goal.PlanningPaused |= (actor.TaskWork ?? actor.ContinuousSiteFishing?.Job)?.Paused == true;
                 chat.ControlEpoch++;
                 if (chat.Current != null) StopChat(chat, "队友状态已变化，等待重新核对任务资格。", keepNotice: true);
                 // An issued action can still settle on the old identity. Retire its
@@ -325,7 +334,44 @@ namespace JueMingR.TerrariaHost.Companions
                     return;
                 }
             }
-            RetireTaskForActor(actor, reason);
+            // A native grant may complete the last unit after the previous
+            // task tick. Death retires body control while retaining that effect.
+            if (caughtBeforeRetirement && actor.TaskWork == null) ClearTaskControl(actor);
+            else RetireTaskForActor(actor, reason);
+        }
+
+        private bool ResumeBoundFishingGoal(ChatSession chat, ChatGoal goal, TaskJob job, Actor actor, ChatBoundary current)
+        {
+            if (!goal.AwaitingBody || !goal.PlanPending || chat.Current != null || actor.TaskWork != null ||
+                actor.TaskControlId != Guid.Empty || job.State != "cancelled" || job.Steps.Count != 1 || job.Cursor != 0 ||
+                job.Iteration != 0 || job.Steps[0].Repeat != 1 || job.Steps[0].Each.Count != 0 || job.Steps[0].Condition != null ||
+                job.TravelMethod == CompanionTravelMethod.RequirePylon) return false;
+            var caught = job.Receipts.LastOrDefault();
+            if (caught == null || caught.Completed == 0 || !IsFishingReceipt(caught, job)) return false;
+            var remaining = RemainingGoalPlan(job, goal);
+            if (remaining?.Count != 1) return false;
+            var args = remaining[0].Arguments;
+            if (!args.TryGetValue("quantity", out var amount) || !(amount is int quantity) || quantity <= 0 ||
+                StepText(args, "site") != null || StepText(args, "destination") == "site") return false;
+
+            // The original single action and its old anchor already have
+            // authority. A legal respawn needs only the remaining catch.
+            // A fixed site's old witness or a changed method still needs
+            // the ordinary continuation path and fresh observation.
+            var continued = SubmitGoalTask(TaskIdentity(current), job.Title, remaining, job.StepAnchors[0], Guid.NewGuid(), goal.Id,
+                job.ForbidWormhole, priorStageReceipt: job.PriorStageReceipt, goalStepOffset: job.GoalStepOffset,
+                priorGoalReceipts: job.PriorGoalReceipts, chatProcess: job.ChatProcess, chatHistoryEpoch: job.ChatHistoryEpoch,
+                requireWorldSpawn: job.RequireWorldSpawn, preferObservedShore: job.PreferObservedShore,
+                travelMethod: job.TravelMethod, sourcePylon: job.SourcePylon, destinationPylon: job.DestinationPylon,
+                goalOutputMap: job.GoalOutputMap);
+            if (continued.TaskId == Guid.Empty) return false;
+            CarryGoalFishingProgress(job, continued.TaskId);
+            goal.PreviousTasks.Add(job.Id);
+            goal.TaskId = continued.TaskId;
+            goal.Boundary = current;
+            goal.AwaitingBody = goal.PlanPending = false;
+            chat.ControlEpoch++;
+            return true;
         }
 
         private bool IsCurrentGoalTask(Guid ownerId, Guid profileId, Guid taskId) =>
@@ -333,11 +379,15 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool PreserveGoalReceipt(TaskJob job) =>
             job.GoalId != Guid.Empty && chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) &&
-            chat.Goal?.Id == job.GoalId && (HasLiveGoal(chat) || HasUnsettledResource(job) || chat.Goal.ReplacingTask == job.Id) &&
+            chat.Goal?.Id == job.GoalId && (HasLiveGoal(chat) || HasUnsettledResource(job) || chat.Goal.ReplacingTask == job.Id ||
+                job.Receipts.Any(row => row.Completed > 0 && IsFishingReceipt(row, job))) &&
             (chat.Goal.TaskId == job.Id || chat.Goal.PreviousTasks.Contains(job.Id));
 
         private static bool HasFutureStage(ChatGoal goal, TaskJob job) => goal.Stages != null &&
-            goal.NextStage < goal.Stages.Count && job.State == "succeeded" && !job.Receipts.Any(row => row.State == "skipped");
+            goal.NextStage < goal.Stages.Count && (job.State == "succeeded" || job.State == "skipped") && !SkippedRequiredStep(job);
+
+        private static bool SkippedRequiredStep(TaskJob job) => job.Receipts.Any(row => row.State == "skipped" &&
+            NativeGoalSlot(job, row.StepIndex).HasValue && job.Steps[row.StepIndex].Condition?.Wait != false);
 
         private CompanionTaskSnapshot CurrentGoalTask(ChatSession chat) => CurrentGoalTask(chat, GetTask(chat.Owner, chat.Profile));
 
@@ -361,14 +411,13 @@ namespace JueMingR.TerrariaHost.Companions
                 var activity = actor.Fishing;
                 // Keep the real wet-cast receipt when presenting the ongoing
                 // lease. Later pauses use the current native activity status.
-                return activity.CastConfirmed && !activity.Defending && activity.GearNotice == 0 && !activity.AwaitingTile.HasValue
+                return activity?.CastConfirmed == true && !activity.Defending && activity.GearNotice == 0 && !activity.AwaitingTile.HasValue
                     ? WithGoalState("running", latest.Detail)
-                    : WithGoalState("waiting", activity.Status ?? "队友正在核对当前钓位。");
+                    : WithGoalState("waiting", ContinuousFishingStatus(actor) ?? "队友正在核对当前钓位。");
             }
             if (goal.Stages == null) return latest;
-            if (goal.NextStage >= goal.Stages.Count || latest.State != "succeeded") return latest;
-            bool skipped = latest.Attempts.Any(row => row.State == "skipped");
-            return WithGoalState("blocked", skipped ? "部分必要步骤未执行，目标尚未完成。" :
+            if (goal.NextStage >= goal.Stages.Count || latest.State != "succeeded" && latest.State != "skipped") return latest;
+            return WithGoalState("blocked", goal.AdmittedStages != 0 ? "部分必要步骤未执行，目标尚未完成。" :
                 "当前阶段已完成，等待下一阶段：" + goal.Stages[goal.NextStage].Id + "。");
 
             CompanionTaskSnapshot WithGoalState(string state, string detail) => new CompanionTaskSnapshot(latest.TaskId, state,
@@ -378,7 +427,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         // A blocked local route is still owned by the native navigator.
         // Only a settled failure can hand control back to the goal planner.
-        private static bool BlocksGoal(TaskJob job) => job.State == "failed" || job.State == "partial" || job.State == "skipped";
+        private static bool BlocksGoal(TaskJob job) => job.State == "failed" || job.State == "partial" ||
+            job.State == "skipped" && SkippedRequiredStep(job);
 
         private static string GoalEvent(ChatGoal goal, TaskJob job, long revision)
         {
@@ -391,12 +441,12 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void PumpGoalPlans()
         {
-            if (chatRuns.Count >= 8) return;
             foreach (var chat in chats.Values)
             {
                 var goal = chat.Goal;
                 if (goal == null || goal.Cancelled || goal.PlanningPaused || chat.Planner != null || chat.Clearing != null ||
                     !taskLedger.TryGetValue(goal.TaskId, out var job)) continue;
+                if (chatRuns.Count >= 8 && !goal.AwaitingBody) continue;
                 bool advance = HasFutureStage(goal, job);
                 bool diagnostic = !advance && !goal.AwaitingBody;
                 if (HasUnsettledResource(job)) continue;
@@ -410,6 +460,12 @@ namespace JueMingR.TerrariaHost.Companions
                 if (
                     !ChatConnections.TryResolve(chat.Owner, chat.Profile, out var connection, out _) ||
                     !CompanionChat.CanOfferGameTools(connection)) continue;
+                if (goal.AwaitingBody && goal.PlanPending)
+                {
+                    var current = ChatBoundaryOf(profile, connection, ChatPresenceOf(profile, out _));
+                    if (ResumeBoundFishingGoal(chat, goal, job, actor, current)) continue;
+                }
+                if (chatRuns.Count >= 8) continue;
                 bool resourcesImproved = GoalResourcesImproved(goal, job, actor);
                 var blocker = job.Receipts.LastOrDefault()?.Reason;
                 if (diagnostic && (blocker == "fishing_bait" || blocker == "fishing_gear") && !resourcesImproved)
@@ -434,7 +490,6 @@ namespace JueMingR.TerrariaHost.Companions
                 goal.PlanningProblem = null;
                 if (diagnostic && !retry) goal.DiagnosticPlanningCount++;
                 StartGoalPlan(chat, goal, job, connection, eventKey, retry, methodEvent);
-                if (chatRuns.Count >= 8) break;
             }
         }
 
@@ -457,16 +512,27 @@ namespace JueMingR.TerrariaHost.Companions
 
         private long GoalWorldRevision(ChatGoal goal, TaskJob job, Actor actor)
         {
-            if (SharedWorldMemory == null || goal.SiteCursor == SharedWorldMemory.SitePageVersion || job.Cursor >= job.Steps.Count)
+            var memory = SharedWorldMemory;
+            if (memory == null || job.Cursor >= job.Steps.Count)
                 return goal.WorldRevision;
+            bool dependencyChanged = false;
+            if (job.SiteReadBounds?.Length > 0 && job.SiteEvidenceRevision != memory.SiteTerrainStamp)
+            {
+                dependencyChanged = job.SiteReadBounds.Any(area => memory.SiteTerrainChanged(area, job.SiteEvidenceRevision));
+                job.SiteEvidenceRevision = memory.SiteTerrainStamp;
+            }
+            if (goal.SiteCursor == memory.SitePageVersion)
+                return dependencyChanged ? goal.WorldRevision + 1 : goal.WorldRevision;
             var next = job.Steps[job.Cursor];
             if (next.Operation != "investigate_site") return goal.WorldRevision;
             var args = next.Arguments;
             if (!TrySiteSpec(actor, job.StepAnchors[job.Cursor], StepText(args, "biome"), StepText(args, "liquid"),
                 StepText(args, "purpose"), StepText(args, "relative_to"), StepText(args, "reference"),
                 args.TryGetValue("radius", out var r) && r is int radius ? radius : 0, out var spec,
-                args.TryGetValue("ore_type", out var o) && o is int ore ? ore : -1)) return goal.WorldRevision;
-            return SharedWorldMemory.ReadRelevantSiteEvidence(ref goal.SiteCursor, spec.Center, spec.Radius, spec.Liquid, spec.Ore)
+                args.TryGetValue("ore_type", out var o) && o is int ore ? ore : -1))
+                return dependencyChanged ? goal.WorldRevision + 1 : goal.WorldRevision;
+            bool siteIndexChanged = memory.ReadRelevantSiteEvidence(ref goal.SiteCursor, spec.Center, spec.Radius, spec.Liquid, spec.Ore);
+            return dependencyChanged || siteIndexChanged
                 ? goal.WorldRevision + 1 : goal.WorldRevision;
         }
 
@@ -531,13 +597,13 @@ namespace JueMingR.TerrariaHost.Companions
                 UsageEpoch = chat.UsageEpoch, Anchor = goal.Anchor, Authority = goal.Permission ?? new ChatAuthority(""), ToolsEnabled = true,
                 ResumeGoal = goal, ResumeTask = job.Id, ResumeVersion = goal.Version, StartingControlEpoch = chat.ControlEpoch,
                 ResumeCursor = job.Cursor, ResumeStage = goal.NextStage,
+                ResumeUnsettled = HasUnsettledResource(job), ResumeReceipts = job.View.Attempts,
                 PlanningEventKey = eventKey, RetriedPlan = retry,
                 Wire = wire, Stop = CancellationTokenSource.CreateLinkedTokenSource(chatLifetime.Token)
             };
             chat.Planner = run;
             chatRuns.Add(run);
             var token = run.Stop.Token;
-            run.Stop.CancelAfter(TimeSpan.FromSeconds(connection.RunTimeoutSeconds));
             // The shared network lease spans a provider exchange only. A
             // background write deferred for a new player may not occupy the
             // very network capacity that player's turn needs to release it.
@@ -546,6 +612,7 @@ namespace JueMingR.TerrariaHost.Companions
                         (call, ct) => QueueChatTool(run, call, ct), null, token, originalText: plannerEvent,
                         trustedRuntimeEvent: true,
                         network: chatNetwork,
+                        providerBudgetSeconds: connection.RunTimeoutSeconds,
                         recoverActionFormat: () => Volatile.Read(ref run.AcceptedEffect) == 0,
                         processId: run.ProcessId, hostAdmitted: () => Volatile.Read(ref run.AcceptedEffect) != 0,
                         progress: update => Volatile.Write(ref run.Progress, update),
@@ -563,8 +630,16 @@ namespace JueMingR.TerrariaHost.Companions
             return chat.Goal == goal && !goal.Cancelled && !goal.PlanningPaused &&
                 goal.TaskId == run.ResumeTask && goal.Version == run.ResumeVersion &&
                 chat.ControlEpoch == run.StartingControlEpoch && goal.NextStage == run.ResumeStage &&
-                taskLedger.TryGetValue(run.ResumeTask, out var job) && job.Cursor == run.ResumeCursor;
+                taskLedger.TryGetValue(run.ResumeTask, out var job) && job.Cursor == run.ResumeCursor &&
+                HasUnsettledResource(job) == run.ResumeUnsettled &&
+                (ReferenceEquals(run.ResumeReceipts, job.View.Attempts) ||
+                    EffectReceiptFacts(run.ResumeReceipts).SequenceEqual(EffectReceiptFacts(job.View.Attempts)));
         }
+
+        private static IEnumerable<(Guid Attempt, string State, int Amount, string Value)> EffectReceiptFacts(
+            IReadOnlyList<CompanionTaskAttempt> attempts) =>
+            attempts.Where(row => row.Issued || row.Completed > 0 || row.Value != null)
+                .Select(row => (row.AttemptId, row.State, row.Completed, row.Value));
 
         private void FinishGoalPlan(ChatRun run)
         {
@@ -610,7 +685,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (result.Length == 0) return result;
             var first = result[0];
             var current = job.Receipts.LastOrDefault(row => row.StepIndex == job.Cursor && row.Iteration == job.Iteration);
-            int complete = current?.Completed ?? 0;
+            int complete = Math.Max(0, (current?.Completed ?? 0) - CarriedFishingCount(job, job.Cursor, job.Iteration));
             long copper = current?.CopperSpent ?? 0;
             int remainingRepeats = first.Each.Count == 0 ? first.Repeat - job.Iteration : 1;
             var bindings = first.Each.Skip(job.Iteration).ToArray();
@@ -702,9 +777,9 @@ namespace JueMingR.TerrariaHost.Companions
                 if (admitted == 0 || !AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true))
                 { RejectChatTool(command, cost?.Denial ?? "后续计划须满足尚未完成的阶段要求和原许可。"); return; }
             }
-            else if (!reselectedSite && (remaining.Count == 0 || !PreservesStageRequirements(remaining, steps, goal.Permission)))
+            else if (!reselectedSite && (remaining.Count == 0 || !PreservesStageRequirements(remaining, steps, goal)))
             {
-                bool switchBeforeEffects = !job.Receipts.Any(row => row.Issued || row.Completed > 0 && HasStageEffect(job.Steps[row.StepIndex]));
+                bool switchBeforeEffects = !job.Receipts.Any(row => row.Issued || row.Completed > 0 && HasStageEffect(job, goal, row.StepIndex));
                 bool alternateRegisteredStage = switchBeforeEffects && goal.Stages != null &&
                     MatchGoalStages(goal, steps, out outputSlots) == admitted && admitted != 0;
                 bool alternateSite = switchBeforeEffects && goal.Action != null && AllowedSitePlan(run, goal, steps, localSkill: false);
@@ -728,7 +803,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // Recheck method authority while retaining any stock or
                 // budget already committed to a partially completed stage.
                 if (previousCost != null) { goal.Permission.Release(previousCost); releasedCost = true; }
-                bool hasEffects = job.Receipts.Any(row => row.Issued || row.Completed > 0 && HasStageEffect(job.Steps[row.StepIndex]));
+                bool hasEffects = job.Receipts.Any(row => row.Issued || row.Completed > 0 && HasStageEffect(job, goal, row.StepIndex));
                 bool allowed = AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true, remainingEffect: hasEffects);
                 if (allowed && hasEffects)
                 {
@@ -757,7 +832,7 @@ namespace JueMingR.TerrariaHost.Companions
             int offset = job.GoalStepOffset + completedPrefix;
             var priorReceipts = GoalOutputSlots(job, completedPrefix);
             var priorAdjacent = PreviousGoalReceipt(job, completedPrefix);
-            if (goal.Stages != null && outputSlots == null)
+            if (job.GoalOutputMap != null && outputSlots == null)
             {
                 outputSlots = MapRemainingGoalOutputs(goal, job, remaining, steps);
                 if (outputSlots == null)
@@ -767,7 +842,7 @@ namespace JueMingR.TerrariaHost.Companions
                     return;
                 }
             }
-            if (!ReferencesEarlierGoalSteps(steps, offset, outputSlots, priorReceipts, priorAdjacent != null))
+            if (!ReferencesEarlierGoalSteps(steps, offset, outputSlots, priorReceipts, UsableGoalOutput(priorAdjacent)))
             {
                 if (releasedCost) goal.Permission.Commit(previousCost);
                 RejectChatTool(command, "步骤只能引用同一目标中位于它之前的实际回执。");
@@ -790,6 +865,7 @@ namespace JueMingR.TerrariaHost.Companions
             goal.TaskId = result.TaskId != Guid.Empty ? result.TaskId : previous;
             if (result.TaskId != Guid.Empty)
             {
+                if (!advance) CarryGoalFishingProgress(job, result.TaskId);
                 if (cost != null) goal.Permission.Commit(cost);
                 goal.AwaitingBody = false;
                 goal.Boundary = run.Boundary;
@@ -814,7 +890,7 @@ namespace JueMingR.TerrariaHost.Companions
                 new Dictionary<int, CompanionTaskAttempt>();
             foreach (var rows in job.Receipts.Where(row => row.StepIndex < completedPrefix && NativeGoalSlot(job, row.StepIndex).HasValue)
                 .GroupBy(row => NativeGoalSlot(job, row.StepIndex).Value))
-                priorReceipts[rows.Key] = rows.LastOrDefault(row => row.State == "succeeded" && row.Value != null) ?? rows.Last();
+                priorReceipts[rows.Key] = rows.Last();
             return priorReceipts;
         }
 
@@ -829,7 +905,7 @@ namespace JueMingR.TerrariaHost.Companions
             int split = remaining.Count - remainingCount;
             int? Slot(int index) => NativeGoalSlot(job, job.Cursor + Math.Max(0, index - split));
             return split >= 0 && TryProjectOutputs(remaining, Slot, proposed, 0, ReferencedGoalSlots(goal),
-                goal.Permission, slots, out int end) && proposed.Skip(end).All(IsGoalObservation) ? slots : null;
+                goal, slots, out int end) && proposed.Skip(end).All(IsGoalObservation) ? slots : null;
         }
 
         private static CompanionTaskAttempt PreviousGoalReceipt(TaskJob job, int completedPrefix)
@@ -850,7 +926,8 @@ namespace JueMingR.TerrariaHost.Companions
             IReadOnlyList<int?> slots = null, IReadOnlyDictionary<int, CompanionTaskAttempt> settled = null,
             bool includesAdjacentReceipt = false)
         {
-            var available = new HashSet<int>(settled == null ? Array.Empty<int>() : settled.Keys);
+            var available = new HashSet<int>(settled == null ? Array.Empty<int>() :
+                settled.Where(row => UsableGoalOutput(row.Value)).Select(row => row.Key));
             for (int index = 0; index < steps.Count; index++)
             {
                 foreach (var value in TaskStepInputs(steps[index]))
@@ -868,5 +945,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             return true;
         }
+
+        private static bool UsableGoalOutput(CompanionTaskAttempt receipt) =>
+            receipt?.State == "succeeded" && receipt.Value != null;
     }
 }

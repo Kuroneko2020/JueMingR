@@ -40,6 +40,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskTravel TaskTravel;
             internal TaskCombat TaskCombat;
             internal Guid TaskControlId;
+            internal TaskExecution ContinuousSiteFishing;
             internal TaskWorldHand TaskWorldHand;
             internal Dictionary<string,TargetTile> TaskTiles;
             internal Vector2? TaskLastFeet;

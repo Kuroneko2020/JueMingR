@@ -53,7 +53,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Competing;
         }
 
-        private void RegisterMiningTaskOperation() => RegisterTaskOperation("mine_area",
+        private void RegisterMiningTaskOperation() => RegisterTravelTaskOperation("mine_area",
             "到当前世界的已记矿点或明确的近处位置，重新观察同种前景并依次原版采矿。collect 要求实际入包；break 只计真实破格。" +
             "amount 与 extent 二选一。范围内全挖填 extent=all、mode=break，脚下使用发话时站位；" +
             "effect_evidence、scope_evidence、material_evidence 引用玩家当前原话中的动作、范围和方块。",

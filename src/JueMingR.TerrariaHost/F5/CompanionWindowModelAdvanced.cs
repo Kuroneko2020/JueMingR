@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using JueMingR.Features.Llm;
 using JueMingR.Platform.Llm;
 
 namespace JueMingR.TerrariaHost.F5
@@ -54,6 +55,7 @@ namespace JueMingR.TerrariaHost.F5
                     1, 24, value => modelDraft.MaxModelTurns = value ?? 0, "自动管理");
                 ModelOptionalInteger("tool-steps", "每条消息最多工具调用次数", modelDraft.MaxToolCalls < 0 ? (int?)null : modelDraft.MaxToolCalls,
                     0, 64, value => modelDraft.MaxToolCalls = value ?? -1, "自动管理");
+                if (modelDraft.MaxToolCalls == 1) ModelParagraph(CompanionChat.OneToolGameLimit);
             }
 
             ModelHeading("自定义参数");

@@ -294,8 +294,13 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static string PlayerChatFact(string text) => ChatPrivateState.Replace(ChatPrivateReference.Replace(text ?? "", ""), "").Trim();
 
+        private static bool CorrectableAdmission(string code) =>
+            code == "travel_reference" || code == "site_witness";
+
         private static void RejectChatTool(ChatCommand command, string text, bool repeated = false, string code = "tool_rejected")
         {
+            string correction = CorrectableAdmission(code) ? ObservationEvidence(command.Run.Goal?.Id, code) : null;
+            if (correction != null) repeated |= !command.Run.QueryEvidence.Add(correction);
             if (!repeated && (command.Call.Name == "start_local_task" || command.Call.Name == "interpret_goal" ||
                 command.Call.Name == "revise_goal_travel" || command.Call.Name == "recall_via_owner"))
                 {
@@ -307,7 +312,8 @@ namespace JueMingR.TerrariaHost.Companions
                 (text != ChatAuthority.Denied || command.Run.OnsiteRejection == null))
                 command.Run.OnsiteRejection = text;
             command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "rejected：" + text + (code == "tool_rejected" ? "" : "\n原因类别：" + code), true,
-                recoveryFact: ShortChatFact(text), repeated: repeated));
+                recoveryFact: ShortChatFact(text), repeated: repeated, evidenceChanged: false, factIdentity: null,
+                correctionIdentity: repeated ? null : correction));
         }
 
         // A result card is visible at admission and replaced in-place on
@@ -448,6 +454,12 @@ namespace JueMingR.TerrariaHost.Companions
             var run = command.Run;
             var action = NewChatAction(command, "开始钓鱼", markAccepted: false);
             if (action == null) return;
+            if (actor.Fishing == null && actor.ContinuousSiteFishing is TaskExecution continuing)
+            {
+                action.TaskId = continuing.Job.Id.ToString("N");
+                CompleteChatAction(command, action, "running", ContinuousFishingStatus(actor) ?? "队友正在核对同一委托的钓位。");
+                return;
+            }
             if (actor.Fishing != null)
             {
                 action.TaskId = actor.Fishing.ChatTaskId;

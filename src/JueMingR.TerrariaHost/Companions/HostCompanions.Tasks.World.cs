@@ -273,7 +273,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Without a job-owned stance the ordinary standby anchor or
             // Follow can carry a waiting hand away from its native target.
             actor.TaskControlId=execution.Job.Id;
-            SetTaskTravel(actor,new TaskTravel { Feet=CompanionNativeContact.Feet(actor.Body),Name="作业位置" });
+            SetTaskTravel(actor,new TaskTravel { Feet=CompanionNativeContact.Feet(actor.Body),Arrived=true, LocalHold=true, Name="作业位置" });
         }
 
         private static bool WorldTargetCurrent(TileFact old, TileFact current, string operation)

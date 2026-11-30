@@ -15,7 +15,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal ArrivalSearch Site;
         }
 
-        private void RegisterCritterTaskOperation() => RegisterTaskOperation("catch_critter",
+        private void RegisterCritterTaskOperation() => RegisterTravelTaskOperation("catch_critter",
             "Walk to and catch the exact observed creature with a real suitable bug net. Count only a native capture received by the companion.",
             CatchTaskCritter,CancelWorldUse,new TaskField("target","string",true,1,64),new TaskField("item_type","integer",false,1,ItemID.Count-1));
 
@@ -35,7 +35,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!TaskCritterCurrent(work.Target,work.Generation))
                 return TaskOutcome("failed","未接近原来观察到的活体目标。");
             if (actor.TaskWorldHand != null) return TaskOutcome("waiting","正在等队友结束上一件原版用物。");
-            if (!CompanionMotionAction.Near(body.Center,work.Target.Center,36f,32f))
+            execution.WorksiteReached = CompanionMotionAction.Near(body.Center,work.Target.Center,36f,32f);
+            if (!execution.WorksiteReached)
             {
                 var tile=work.Target.Bottom.ToTileCoordinates();
                 if (work.Site==null || Math.Abs(tile.X-work.Site.X)>2 || Math.Abs(tile.Y-work.Site.Y)>2)
@@ -54,6 +55,8 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 return TaskTravelProgress(actor, "正在接近原来观察到的活体目标。");
             }
+            if (!TaskPylonRequirementMet(actor, execution.Job))
+                return TaskOutcome("failed", "队友已在原版捕捉范围内，当前没有能补做指定晶塔传送的路段。", reason: "travel_finished");
             int requested=execution.Number("item_type");
             for(int slot=0;slot<CompanionBehavior.MainInventorySlots;slot++)
             {

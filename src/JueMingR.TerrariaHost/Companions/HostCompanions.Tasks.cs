@@ -46,7 +46,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private sealed class TaskOperation
         {
-            internal bool Observation;
+            internal bool Observation, SeeksTravel;
             internal LlmToolDefinition Tool;
             internal TaskField[] Fields;
             internal Func<TaskExecution, CompanionTaskOutcome> Run;
@@ -78,6 +78,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal int GoalStepOffset;
             internal IReadOnlyDictionary<int, CompanionTaskAttempt> PriorGoalReceipts;
             internal IReadOnlyList<int?> GoalOutputMap;
+            internal int FishingCarry, FishingCarryStep = -1;
+            internal Rectangle[] SiteReadBounds;
+            internal int SiteEvidenceRevision;
             internal CompanionTaskIdentity Identity;
             internal string Title, State = "accepted", Detail = "任务已受理。";
             internal int Cursor, Iteration;
@@ -109,7 +112,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal int StepIndex, Iteration, ReceiptIndex = -1;
             internal bool Beginning = true;
             internal bool CaptureObservationEvidence;
-            internal bool ArrivalStandbyRevoked;
+            internal bool FishingBaitNotice;
+            internal bool ArrivalStandbyRevoked, WorksiteReached;
             internal long? CopperNeeded;
             internal uint StartedAt;
             internal IReadOnlyDictionary<string, object> Arguments;
@@ -130,6 +134,13 @@ namespace JueMingR.TerrariaHost.Companions
         private void RegisterTaskOperation(string id, string description, Func<TaskExecution, CompanionTaskOutcome> step,
             Action<TaskExecution> cancel = null, params TaskField[] fields) =>
             RegisterTaskDefinition(id, description, step, cancel, false, fields);
+
+        private void RegisterTravelTaskOperation(string id, string description, Func<TaskExecution, CompanionTaskOutcome> step,
+            Action<TaskExecution> cancel, params TaskField[] fields)
+        {
+            RegisterTaskOperation(id, description, step, cancel, fields);
+            taskOperations[id].SeeksTravel = true;
+        }
 
         private void RegisterTaskObservation(string id, string description, Func<TaskExecution, CompanionTaskOutcome> observe,
             params TaskField[] fields) => RegisterTaskDefinition(id, description, observe, null, true, fields);
@@ -299,9 +310,10 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal CompanionTaskSnapshot PauseTask(CompanionTaskIdentity identity, Guid taskId, bool paused)
         {
-            if (!TaskActor(identity, out var actor) || actor.TaskWork?.Id != taskId)
+            if (!TaskActor(identity, out var actor))
                 return TaskRejected("", "任务已结束或不属于这名队友。");
-            var job = actor.TaskWork;
+            var job = actor.TaskWork ?? actor.ContinuousSiteFishing?.Job;
+            if (job?.Id != taskId) return TaskRejected("", "任务已结束或不属于这名队友。");
             if (job.Paused == paused) return job.View;
             job.Paused = paused;
             if (paused)
@@ -318,7 +330,8 @@ namespace JueMingR.TerrariaHost.Companions
                 job.PausedTravel = null;
                 job.PausedCombat = null;
             }
-            ChangeTask(job, paused ? "paused" : "running", paused ? "任务已暂停，已提交的动作继续结算。" : "已恢复任务。", true);
+            ChangeTask(job, paused ? "paused" : actor.TaskWork == null ? "succeeded" : "running",
+                paused ? "任务已暂停，已提交的动作继续结算。" : "已恢复任务。", true);
             return job.View;
         }
 
@@ -358,11 +371,12 @@ namespace JueMingR.TerrariaHost.Companions
                 conversation.Goal.Cancelled = true;
                 conversation.Goal.PlanPending = false;
             }
-            if (job.Active) RetireTaskForActor(actor, "已停止当前任务。");
+            if (ReferenceEquals(actor.TaskWork, job)) RetireTaskForActor(actor, "已停止当前任务。");
             else
             {
+                string detail = FishingConclusion(actor.ContinuousSiteFishing, "已停止持续活动。");
                 ClearTaskControl(actor);
-                ChangeTask(job, "cancelled", "已停止持续活动。", true);
+                ChangeTask(job, "cancelled", detail, true);
             }
             return job.View;
         }
@@ -375,7 +389,7 @@ namespace JueMingR.TerrariaHost.Companions
             // A task with later live goal stages still needs explicit retirement.
             else if (actor.TaskControlId != Guid.Empty && taskLedger.TryGetValue(actor.TaskControlId, out var held) &&
                 (!preserveCompleted || held.State != "succeeded" || IsCurrentGoalTask(actor.Profile.OwnerId, actor.Profile.Id, held.Id)))
-                ChangeTask(held,"cancelled",reason,true);
+                ChangeTask(held,"cancelled",FishingConclusion(actor.ContinuousSiteFishing, reason),true);
             ClearTaskControl(actor);
             return had;
         }
@@ -505,16 +519,14 @@ namespace JueMingR.TerrariaHost.Companions
                         index = job.Cursor - 1;
                         while (index >= 0 && (adjacent ? !job.GoalOutputMap[index].HasValue : job.GoalOutputMap[index] != slot)) index--;
                     }
-                    // Select the step and its last attempt before considering
-                    // success for $previous. Explicit selection can still retrieve
-                    // an earlier successful iteration of the named step.
-                    var prior = index < job.Cursor ? job.Receipts.LastOrDefault(item => item.StepIndex == index &&
-                        (adjacent || item.State == "succeeded" && item.Value != null)) : null;
-                    if (prior == null && index >= 0 && index < job.Cursor)
-                        prior = job.Receipts.LastOrDefault(item => item.StepIndex == index);
+                    // A slot records the native result of its actual final
+                    // attempt. An older iteration cannot cover a skipped or
+                    // unavailable receipt that a later step depends on.
+                    var prior = index >= 0 && index < job.Cursor ?
+                        job.Receipts.LastOrDefault(item => item.StepIndex == index) : null;
                     if (adjacent && index == -1) prior = job.PriorStageReceipt;
                     if (!adjacent && index < 0) job.PriorGoalReceipts?.TryGetValue(slot, out prior);
-                    value = prior?.State == "succeeded" ? prior.Value : null;
+                    value = UsableGoalOutput(prior) ? prior.Value : null;
                     if (value == null && missingReceipt == null)
                         missingReceipt = text + (prior == null ? " 没有任务回执。" : prior.State == "skipped" ?
                             " 指向已跳过的步骤。" : prior.State != "succeeded" ? " 指向尚未成功的步骤。" : " 未返回可用结果。");
@@ -532,7 +544,12 @@ namespace JueMingR.TerrariaHost.Companions
         private void PumpTask(Actor actor)
         {
             var job = actor.TaskWork;
-            if (job == null || unchecked((int)(Main.GameUpdateCount - job.NextTick)) < 0) return;
+            if (job == null)
+            {
+                PumpContinuousSiteFishing(actor);
+                return;
+            }
+            if (unchecked((int)(Main.GameUpdateCount - job.NextTick)) < 0) return;
             job.NextTick = Main.GameUpdateCount + 1;
             if (!TaskActor(job.Identity, out _))
             { EndTask(actor, job, "cancelled", "世界、队友身体或档案已变化。"); ClearTaskControl(actor); return; }
@@ -625,6 +642,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (execution.ReceiptIndex < 0 && !current) return;
             var old = execution.ReceiptIndex < 0 ? null : job.Receipts[execution.ReceiptIndex];
+            if (current) SaveSiteFailureEvidence(execution, outcome.State);
+            outcome = RetainFishingEffect(execution, outcome);
             if (current) job.CopperNeeded = execution.CopperNeeded;
             long copperSpent = execution.State is ServiceVisit visit ? visit.Spent : 0;
             if (old != null && old.State == outcome.State && old.Detail == outcome.Detail &&
@@ -687,7 +706,7 @@ namespace JueMingR.TerrariaHost.Companions
                     // A field commission publishes its actual arrival or
                     // wet-float receipt. Pure site observations never store
                     // SiteWork and keep their private reference rows scoped.
-                    string fieldReceipt = execution.Operation == "investigate_site" && execution.State is SiteWork ||
+                    string fieldReceipt = execution.Operation == "investigate_site" && execution.State is SiteWork || RunsFishingCatch(execution) ||
                         execution.Operation == "mine_area" || execution.Operation == "return_to_spawn" ? outcome.Detail : null;
                     if (execution.Operation == "stand_by" && job.Receipts.LastOrDefault(row =>
                         row.StepIndex == execution.StepIndex - 1 && ConfirmedItemTeleport(row)) is CompanionTaskAttempt spawn)
@@ -737,8 +756,13 @@ namespace JueMingR.TerrariaHost.Companions
             if (job.Cursor == job.Steps.Count)
             {
                 int skipped = job.Receipts.Count(receipt=>receipt.State=="skipped");
-                bool ran = job.Receipts.Any(receipt=>receipt.State=="succeeded");
-                if (!ran && skipped > 0) EndTask(actor,job,"skipped","条件均未满足，未执行任务动作。");
+                // A successful prerequisite observation does not stand in for
+                // a skipped action. A job consisting of observations may
+                // complete from its own real observation receipts.
+                bool hasWork = job.Steps.Any(step => !IsGoalObservation(step));
+                bool completedWork = job.Receipts.Any(row => row.State == "succeeded" &&
+                    (!hasWork || !IsGoalObservation(job.Steps[row.StepIndex])));
+                if (!completedWork && skipped > 0) EndTask(actor,job,"skipped","条件均未满足，未执行任务动作。");
                 else EndTask(actor,job,"succeeded",skipped == 0 ? finalDetail ?? "任务已完成。" : "已完成满足条件的步骤，部分步骤未执行。");
             }
             else ChangeTask(job, job.Paused ? "paused" : "running", "已结算前一步，准备下一步。", false);
@@ -753,6 +777,7 @@ namespace JueMingR.TerrariaHost.Companions
             job.ArrivalStandby = null;
             if (ReferenceEquals(actor.TaskWork, job)) actor.TaskWork = null;
             job.State = state;
+            if (state == "cancelled") detail = FishingConclusion(step, detail);
             job.Detail = detail;
             if (step != null)
             {
@@ -760,7 +785,8 @@ namespace JueMingR.TerrariaHost.Companions
                 catch (Exception) { /* The owner's native completion remains authoritative. */ }
                 if (step.ReceiptIndex >= 0 && !step.Issued && state == "cancelled")
                     job.Receipts[step.ReceiptIndex] = new CompanionTaskAttempt(step.AttemptId, step.StepIndex, step.Iteration,
-                        step.Operation, TaskOutcome("cancelled", "未开始的动作已撤回。"));
+                        step.Operation, RetainFishingEffect(step, TaskOutcome("cancelled",
+                            RunsFishingCatch(step) ? detail : "未开始的动作已撤回。")));
             }
             if ((state != "succeeded" || job.Independent && !job.KeepControl) && actor.TaskControlId == job.Id)
                 ClearTaskControl(actor);

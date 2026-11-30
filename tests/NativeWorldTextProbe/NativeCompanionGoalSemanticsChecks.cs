@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -72,14 +73,17 @@ namespace NativeWorldTextProbe
                 Exception fixtureFailure = null;
                 using (var transport = new LlmHttpTransport(_ => new LocalResponse(body =>
                 {
-                    lock (response)
+                    try
                     {
-                        try { return response.Dequeue()(body); }
-                        catch (Exception failure) { fixtureFailure = failure; throw; }
+                        Func<string, string> exchange;
+                        lock (response) exchange = response.Dequeue();
+                        return exchange(body);
                     }
+                    catch (Exception failure) { lock (response) fixtureFailure = failure; throw; }
                 })))
                 {
-                    Call(host, "ConfigureChat", new LlmConnections(presets, store, transport), transport, store);
+                    var connections = new LlmConnections(presets, store, transport);
+                    Call(host, "ConfigureChat", connections, transport, store);
                     object View() => Call(host, "GetChat", profile.OwnerId, profileId);
                     void PumpUntil(Func<bool> check) => NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return check(); });
                     void Send(string text, params Func<string, string>[] provider)
@@ -335,8 +339,236 @@ namespace NativeWorldTextProbe
                     bool ActualPoolSeen(string wire) => wire.Contains("已见到液体") && Enumerable.Range(pool, 5).Any(x =>
                         Enumerable.Range(floor - 3, 3).Any(y => wire.Contains("(" + x + "," + y + ")")));
                     bool compareOldSiteStay = Environment.GetEnvironmentVariable("JUEMINGR_SITE_STAY_COMPARE_378") == "1";
+                    if (!compareOldSiteStay)
+                    {
+                        CheckSealedPlanScope();
+                        CheckSameSubmissionAfterPylonObservation();
+                        CheckBackgroundServiceTravel();
+                    }
                     CheckSiteStayEquivalence();
                     if (compareOldSiteStay) return;
+
+                    void CheckSealedPlanScope()
+                    {
+                        object SiteMove(string id, string finish = null)
+                        {
+                            var fields = Fields(("intent", "commission"), ("action", "arrive"), ("subject", "微光池"),
+                                ("liquid", "shimmer"), ("purpose", "stand"), ("commit", true));
+                            if (finish != null) fields["finish"] = finish;
+                            return Use(id, "interpret_goal", fields);
+                        }
+                        int before = ledger.Count;
+                        foreach (string sourceWords in new[] { "去微光池。", "去「微光池」，不要回来。" })
+                        {
+                            Send(sourceWords,
+                                _ => Meaning(sourceWords, Grant("move_to", ("subject", "微光池"), ("liquid", "shimmer"))),
+                                _ => Turn(SiteMove("injected-return", "return"), SiteMove("injected-hold", "stay")),
+                                wire =>
+                                {
+                                    Require(ledger.Count == before && wire.Split(new[] { "player_effect" }, StringSplitOptions.None).Length >= 3,
+                                        "no site wrapper can add return or standby to a sealed arrival");
+                                    return Turn(SiteMove("corrected-site-move"));
+                                },
+                                _ => Text("已受理原本的到场。"));
+                            Require(++before == ledger.Count && TaskView()?.StepCount == 1,
+                                "the same correction turn admits only the original arrival");
+                            Require((bool)Call(host, "StopChatTask", profile.OwnerId, profileId, TaskView().TaskId), "stop isolated arrival");
+                        }
+
+                        const string first = "在离我六十格内的沙漠水池钓两条鱼";
+                        const string second = "去雪原水池五十五格内再钓两条鱼";
+                        const string compound = first + "，然后" + second + "。";
+                        object FishScope(string biome, int radius, string origin, string evidence)
+                        {
+                            var result = (Dictionary<string, object>)Grant("fish_at", ("biome", biome), ("liquid", "water"),
+                                ("radius", radius), ("relative_to", origin), ("quantity", 2));
+                            result["evidence"] = evidence;
+                            return result;
+                        }
+                        object FishStage(string biome, int radius, string origin, int count = 2) =>
+                            Fields(("operation", "investigate_site"), ("arguments", Fields(("finish", "fish"), ("purpose", "fish"),
+                                ("biome", biome), ("liquid", "water"), ("relative_to", origin), ("radius", radius), ("quantity", count))));
+                        var desert = FishStage("desert", 60, "here");
+                        var snow = FishStage("snow", 55, "companion");
+                        Send(compound,
+                            _ => Meaning(compound, FishScope("desert", 60, "here", first), FishScope("snow", 55, "companion", second)),
+                            _ => Turn(Task("fish-omitted", desert), Task("fish-reversed", snow, desert), Task("fish-overquota", FishStage("desert", 60, "here", 3), snow)),
+                            wire =>
+                            {
+                                Require(ledger.Count == before && wire.Contains("全部请求的效果及对象"),
+                                    "omitted, reordered and greater catches do not admit");
+                                return Turn(Task("fish-independent", desert, snow));
+                            },
+                            _ => Text("已受理沙漠与雪原各两条。"));
+                        Require(++before == ledger.Count && TaskView()?.StepCount == 2,
+                            "both separately scoped catches use one admitted native plan with their own caps");
+                        var fishing = ((IEnumerable<CompanionTaskStep>)Get(ledger[TaskView().TaskId], "Steps")).ToArray();
+                        Require(fishing.All(step => Equals(step.Arguments["quantity"], 2)) &&
+                            Equals(fishing[0].Arguments["biome"], "desert") && Equals(fishing[1].Arguments["biome"], "snow") &&
+                            Equals(fishing[0].Arguments["radius"], 60) && Equals(fishing[1].Arguments["radius"], 55),
+                            "the body receives both actual amounts, biomes and independent radii in order");
+                        Require((bool)Call(host, "StopChatTask", profile.OwnerId, profileId, TaskView().TaskId), "stop isolated fishing");
+
+                        var condition = Fields(("observation", "has_item"), ("arguments", Fields(("item_type", (int)ItemID.Meowmere))),
+                            ("expected", true), ("wait", false));
+                        var read = Fields(("operation", "observe_settings"));
+                        var conditionalFollow = Fields(("operation", "follow_owner"), ("condition", condition));
+                        const string always = "请跟着我。";
+                        Send(always,
+                            _ => Meaning(always, Grant("follow_owner")),
+                            _ => Turn(Task("ungranted-condition", read, conditionalFollow)),
+                            _ => Text("未受理添加的条件。"));
+                        Require(ledger.Count == before, "a read-only prerequisite cannot let a proposed condition skip required following");
+                        const string optional = "只有背包里有彩虹猫之刃才跟着我。";
+                        var optionalGrant = Fields(("effect", "follow_owner"), ("evidence", optional), ("condition", condition));
+                        Send(optional,
+                            _ => Meaning(optional, optionalGrant),
+                            _ => Turn(Task("granted-condition", read, conditionalFollow)),
+                            _ => Text("已受理原话中的条件。"));
+                        for (int i = 0; i < 20 && TaskView()?.IsActive == true; i++) scene.StepOwner(Vector2.Zero);
+                        Require(ledger.Count == before + 1 && TaskView()?.State == "skipped" &&
+                            TaskView().Attempts.Any(row => row.Operation == "observe_settings" && row.State == "succeeded") &&
+                            TaskView().Attempts.Any(row => row.Operation == "follow_owner" && row.State == "skipped"),
+                            "explicit optional work records its genuine skip independently from the successful observation");
+                        Console.WriteLine("PASS sealed site tails, ordered independently scoped catches and actual optional-work receipts.");
+                    }
+
+                    void CheckSameSubmissionAfterPylonObservation()
+                    {
+                        var pylonSystem = Main.PylonSystem;
+                        try
+                        {
+                            Main.PylonSystem = new TeleportPylonsSystem();
+                            NativeCompanionFacilityFollowChecks.PlacePylon(source, pylonRow, TeleportPylonType.Victory);
+                            NativeCompanionFacilityFollowChecks.PlacePylon(exit, pylonRow, TeleportPylonType.Underground);
+                            string from = Lang.GetItemNameValue(ItemID.TeleportationPylonVictory);
+                            string to = Lang.GetItemNameValue(ItemID.TeleportationPylonUnderground);
+                            string words = "从" + from + "传送到" + to + "，再走到微光池。";
+                            var proposalChat = ((System.Collections.IDictionary)Get(host, "chats"))[(profile.OwnerId, profileId)];
+                            Guid pending = Guid.Empty;
+                            int before = ledger.Count;
+                            object Commit(string id) => Use(id, "interpret_goal", Fields(("intent", "commission"), ("action", "arrive"),
+                                ("subject", "微光池"), ("liquid", "shimmer"), ("commit", true)));
+                            Send(words,
+                                _ => Turn(Use("seal-two-pylons", "interpret_player_request", Fields(("act", "commission"), ("evidence", words),
+                                    ("effects", new[] { Grant("move_to", ("liquid", "shimmer")) }), ("travel", "required_pylon"),
+                                    ("source_pylon_name", from), ("destination_pylon_name", to)))),
+                                _ => Turn(Commit("no-pylon-evidence")),
+                                wire =>
+                                {
+                                    pending = (Guid)Get(Get(proposalChat, "PendingGoal"), "Id");
+                                    Require(wire.Contains("travel_reference") && ledger.Count == before,
+                                        "first admission requires actual pylon references and submits no task");
+                                    return Turn(Use("real-pylon-evidence", "find_game", Fields(("kind", "observe"), ("operation", "observe_travel"))),
+                                        Commit("same-exchange-cannot-consume"));
+                                },
+                                wire =>
+                                {
+                                    Require(wire.Contains(from) && wire.Contains(to) && ledger.Count == before &&
+                                        pending == (Guid)Get(Get(proposalChat, "PendingGoal"), "Id"), "the unchanged failure does not submit or replace the goal");
+                                    return Turn(Use("repeat-current-pylon-observation", "find_game",
+                                        Fields(("kind", "observe"), ("operation", "observe_travel"))), Commit("admit-after-delivered-evidence"));
+                                },
+                                _ => Text("已按同一委托受理。"));
+                            Require(ledger.Count == before + 1 && TaskView()?.GoalId == pending &&
+                                Get(ledger[TaskView().TaskId], "TravelMethod").ToString() == "RequirePylon",
+                                "delivered native pylon evidence permits exactly one admission under the same goal");
+                            Require((bool)Call(host, "StopChatTask", profile.OwnerId, profileId, TaskView().TaskId), "stop isolated pylon trip");
+                            Console.WriteLine("PASS a missing native pylon dependency can be corrected in the same sealed goal, with no duplicate admission.");
+                        }
+                        finally { Main.PylonSystem = pylonSystem; }
+                    }
+
+                    void CheckBackgroundServiceTravel()
+                    {
+                        var formerNpc = Main.npc[2];
+                        var preferences = (CompanionBehavior)Get(scene.Actor, "Preferences");
+                        bool formerNurse = preferences.AllowNurse;
+                        int formerLife = resident.statLife;
+                        try
+                        {
+                            player.Bottom = resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
+                            preferences.AllowNurse = true;
+                            resident.statLife = 30;
+                            Main.npc[2] = NativeCompanionFacilityFollowChecks.PylonResident(NPCID.Nurse, 2, 96, floor);
+                            const string visit = "去找护士治疗，预算一金币。";
+                            Send(visit, _ => Meaning(visit, Grant("nurse_heal", ("budget_copper", 10000))),
+                                _ => Turn(Task("nurse-work", Fields(("operation", "nurse_heal"),
+                                    ("arguments", Fields(("budget_copper", 10000)))))), _ => Text("已受理前往护士。"));
+                            var task = TaskView();
+                            Require(task?.IsActive == true, "the native service was admitted from the real chat submission gate");
+                            var serviceJob = ledger[task.TaskId];
+                            for (int i = 0; i < 36 && GetOptional(scene.Actor, "TaskTravel") == null && TaskView()?.IsActive == true; i++)
+                                scene.StepOwner(Vector2.Zero);
+                            var travel = GetOptional(scene.Actor, "TaskTravel");
+                            Require(travel != null && !(bool)Get(travel, "Arrived") && TaskView()?.IsActive == true,
+                                "actual native service owns a still-open TaskTravel: " + TaskView()?.Detail);
+                            var serviceChat = ((System.Collections.IDictionary)Get(host, "chats"))[(profile.OwnerId, profileId)];
+                            Require(connections.TryResolve(profile.OwnerId, profileId, out var link, out _), "same fixture link");
+                            var shortBudget = link.CopySettings();
+                            shortBudget.RunTimeoutSeconds = 1;
+                            var plannerLink = new LlmConnectionSnapshot(link.Id, link.WireIdentity, shortBudget,
+                                link.Preset, link.Secrets, link.Endpoint, link.DiscoveryEndpoint);
+                            using (var statusReading = new ManualResetEventSlim())
+                            using (var releaseStatus = new ManualResetEventSlim())
+                            {
+                                lock (response)
+                                {
+                                    response.Enqueue(_ => Turn(Use("front-status-only", "interpret_goal", Fields(("intent", "status")))));
+                                    response.Enqueue(wire =>
+                                    {
+                                        Require(wire.Contains(task.TaskId.ToString("N")), "status reply received the real service task");
+                                        statusReading.Set();
+                                        Require(releaseStatus.Wait(TimeSpan.FromSeconds(5)), "fixture may finish its foreground read");
+                                        return Text("队友正在前往护士。");
+                                    });
+                                    response.Enqueue(_ => Turn(Use("background-walk", "revise_goal_travel", Fields(
+                                        ("goal_id", task.GoalId.ToString("N")), ("mode", "walk")))));
+                                    response.Enqueue(wire =>
+                                    {
+                                        Require(wire.Contains("已受理当前目标的交通改法"), "background receives the one live method revision");
+                                        return Text("已按现在的交通办法继续。");
+                                    });
+                                }
+                                try
+                                {
+                                    var send = new object[] { profile.OwnerId, profileId, "队友走到哪了？", null };
+                                    Require((bool)Call(host, "SendChat", send), "foreground progress read begins");
+                                    PumpUntil(() => statusReading.IsSet);
+                                    Call(host, "StartGoalPlan", serviceChat, Get(serviceChat, "Goal"), serviceJob, plannerLink, "isolate-front-priority", false, "exhausted");
+                                    var planner = Get(serviceChat, "Planner");
+                                    PumpUntil(() => GetOptional(planner, "DeferredWrite") != null);
+                                    var elapsed = Stopwatch.StartNew();
+                                    PumpUntil(() => elapsed.ElapsedMilliseconds >= 1150);
+                                    Require(GetOptional(planner, "DeferredWrite") != null && Get(serviceJob, "TravelMethod").ToString() == "Automatic" &&
+                                        ((SemaphoreSlim)Get(host, "chatNetwork")).CurrentCount == 1,
+                                        "the already-decoded proposal survives the old deadline without holding a provider slot or stealing the active route");
+                                }
+                                finally { releaseStatus.Set(); }
+                                PumpUntil(() => GetOptional(serviceChat, "Planner") == null && !(bool)Get(View(), "IsRunning"));
+                                lock (response)
+                                {
+                                    if (fixtureFailure != null) throw new InvalidOperationException("Service interleaving fixture failed.", fixtureFailure);
+                                    Require(response.Count == 0, "one background proposal and one closing exchange");
+                                }
+                            }
+                            Require(TaskView()?.GoalId == task.GoalId && TaskView()?.TaskId == task.TaskId,
+                                "the deferred method retains the original native service task");
+                            Require(ReferenceEquals(travel, Get(scene.Actor, "TaskTravel")) && Get(travel, "Method").ToString() == "Walk",
+                                "the actual nurse travel consumes the changed method, worker=" + Get(serviceJob, "TravelMethod") +
+                                " body=" + Get(travel, "Method") + " lease=" + Get(scene.Actor, "TaskControlId"));
+                            Require(((SemaphoreSlim)Get(host, "chatNetwork")).CurrentCount == 2,
+                                "both provider slots return after the foreground and the resumed plan finish");
+                            Require((bool)Call(host, "StopChatTask", profile.OwnerId, profileId, task.TaskId), "stop isolated service trip");
+                            Console.WriteLine("PASS the actual nurse route changes in place after a foreground read outlasts the old background deadline.");
+                        }
+                        finally
+                        {
+                            Main.npc[2] = formerNpc;
+                            preferences.AllowNurse = formerNurse;
+                            resident.statLife = formerLife;
+                        }
+                    }
 
                     void CheckSiteStayEquivalence()
                     {
@@ -806,16 +1038,27 @@ namespace NativeWorldTextProbe
                                 player.Bottom = resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
                                 player.velocity = resident.velocity = Vector2.Zero;
                                 int fishBefore = BassCount();
+                                var workAtBank = FishReference("reference", bankReference);
+                                var bankPlan = new[] { Move(bankReference), workAtBank };
                                 Send(bankRequest,
                                     _ => Meaning(bankRequest, Grant("fish_at", ("destination", "reference"), ("reference", bankReference), ("quantity", 1))),
                                     _ => Turn(Observe(bank.Name)),
                                     input =>
                                     {
                                         Require(input.Contains(bankReference), "the genuine bank reference was returned by the original marker query");
-                                        return Turn(Task("shared-reference", Move(bankReference), FishReference("reference", bankReference)));
+                                        if (Environment.GetEnvironmentVariable("JUEMINGR_SITE_STAY_COMPARE_378") == "1")
+                                            return Turn(Task("shared-reference", bankPlan));
+                                        return Turn(Use("bank-alternatives", "interpret_goal", Fields(("intent", "plan"),
+                                            ("subject", bank.Name), ("requirements", new[] { Fields(("id", "verified-catch"),
+                                                ("steps", new[] { workAtBank }), ("alternatives", new[] { bankPlan })) }))),
+                                            Use("bank-approach", "start_local_task", Fields(("steps", bankPlan))));
                                     },
                                     _ => Text("已受理岸边钓鱼。"));
                                 Require(ledger.Count == beforeApproach + 1, "the common consumed reference admits the approach and fish task together");
+                                if (Environment.GetEnvironmentVariable("JUEMINGR_SITE_STAY_COMPARE_378") != "1")
+                                    Require(GetOptional(ledger[TaskView().TaskId], "GoalOutputMap") is IReadOnlyList<int?> outputs &&
+                                        outputs.Count == 2 && outputs[0] == null && outputs[1] == 0,
+                                        "adding the equivalent approach preserves the catch's stable goal output");
                                 Projectile bobber = null;
                                 for (int tick = 0; tick < 1600 && bobber == null && TaskView()?.IsActive == true; tick++)
                                 {

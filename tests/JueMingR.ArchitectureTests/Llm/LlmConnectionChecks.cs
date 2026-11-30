@@ -34,6 +34,7 @@ namespace JueMingR.ArchitectureTests
             Run(failures, "DSML stream, closing reply, public archive and structured call isolation", ToolMarkupInText);
             Run(failures, "provider completion independent of public markup", ToolCompletionMetadata);
             Run(failures, "provider refusal and window endings cannot be retried or dispatched", KnownProviderStops);
+            Run(failures, "manual single-tool budget allows reads and tests but cannot admit a new action", SingleToolPlayerBudget);
             Run(failures, "evicted capability details can be recovered to executable length", DetailReacquisition);
             Run(failures, "atomic persistent usage and latest connection identity", UsageArchive);
             Run(failures, "DPAPI, prepared replacement, references and public history", PersistentConfiguration);

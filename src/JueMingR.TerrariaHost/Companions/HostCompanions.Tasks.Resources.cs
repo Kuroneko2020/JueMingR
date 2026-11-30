@@ -49,7 +49,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             RegisterTaskObservation("resource_sources", "查当前队友、主人、可访问个人储存和附近世界箱的资源来源。Value 为首个可确认的有货端点。",
                 QueryTaskResources, new TaskField("item_type", "integer", min: 1, max: ItemID.Count - 1));
-            RegisterTaskOperation("transfer_item", "按数量和最低保留数移动物品。端点由 resource_sources 提供。联机世界箱和主人、个人银行或另一世界箱之间的转移，拆成两步并使用 self_inventory（队友背包）中转；第二步数量用第一步已确认数量。",
+            RegisterTravelTaskOperation("transfer_item", "按数量和最低保留数移动物品。端点由 resource_sources 提供。联机世界箱和主人、个人银行或另一世界箱之间的转移，拆成两步并使用 self_inventory（队友背包）中转；第二步数量用第一步已确认数量。",
                 TransferTaskItems, CancelTaskChestTransfer,
                 new TaskField("item_type", "integer", true, 1, ItemID.Count - 1), new TaskField("amount", "integer", true, 1, 99999),
                 new TaskField("source", required: true, min: 1, max: 64), new TaskField("destination", required: true, min: 1, max: 64),
@@ -205,7 +205,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (backpack.Owner || backpack.Area != CompanionInventoryArea.Inventory)
                     return TaskOutcome("failed", "联机世界箱请用队友背包中转，再按已确认数量移动到主人或个人储存。");
             }
-            if (chest != null && !TaskChestReachable(actor, chest)) return ApproachTaskChest(execution, chest);
+            execution.WorksiteReached = chest == null || TaskChestReachable(actor, chest);
+            if (!execution.WorksiteReached) return ApproachTaskChest(execution, chest);
             if (Main.netMode == 1 && chest != null)
                 return BeginTaskChestTransfer(execution, source, destination);
             return CommitTaskTransfer(execution, source, destination);

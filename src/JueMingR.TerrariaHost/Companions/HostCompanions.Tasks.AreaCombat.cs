@@ -20,7 +20,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskExecution Travel;
         }
 
-        private void RegisterAreaCombat() => RegisterTaskOperation("clear_area",
+        private void RegisterAreaCombat() => RegisterTravelTaskOperation("clear_area",
             "以玩家发送消息的位置为圆心，按图格半径一次清场。只处理一次现场观察中的实例，持续守卫请用 guard。",
             ClearAreaTask,CancelAreaCombat,new TaskField("radius","integer",true,1,100),new TaskField("include_friendly","boolean"));
 

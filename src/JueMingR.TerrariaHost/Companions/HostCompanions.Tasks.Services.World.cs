@@ -62,7 +62,7 @@ namespace JueMingR.TerrariaHost.Companions
             RegisterTaskObservation("housing_status",
                 "检查 observe_tiles 的同世界室内点或消息发送位置。用原版封闭墙体、空间及家具规则诊断；不改房和居住者。",
                 ReadTaskHousing, target);
-            RegisterTaskOperation("use_furniture", "走进已观察家具的原版范围，坐下、睡觉、设置该队友的床位或起身。",
+            RegisterTravelTaskOperation("use_furniture", "走进已观察家具的原版范围，坐下、睡觉、设置该队友的床位或起身。",
                 UseTaskFurniture, CancelTravelTask, target, new TaskField("action", required: true, min: 1, max: 16,
                     options: new[] { "sit", "sleep", "set_spawn", "stand" }));
             var naturalEvent = new TaskField("event", min: 1, max: 12, options: new[] { "martian", "empress" });
@@ -141,7 +141,11 @@ namespace JueMingR.TerrariaHost.Companions
             Point point = site.Target.Point;
             int x = point.X, y = point.Y;
             var reached = ReachServiceTile(actor, site, action == "sit" ? 40 : action == "sleep" ? 96 : 0);
+            execution.WorksiteReached = reached == null;
             if (reached != null) return reached;
+            if (!TaskPylonRequirementMet(actor, execution.Job))
+                return TaskOutcome("failed", "队友已在家具的原版交互范围内，当前没有能补做指定晶塔传送的路段。",
+                    reason: "travel_finished");
             if (!TileObjectData.TryGetTileBounds(x, y, out Rectangle bounds))
                 return TaskOutcome("waiting", "等待原版家具的完整多格结构资料。");
             if (WorldTileKnowledge.FirstUnknownSection(bounds) is Point furnitureGap)
@@ -218,7 +222,7 @@ namespace JueMingR.TerrariaHost.Companions
             // position through normal task movement ownership so trying to return
             // to the old standby anchor does not immediately generate a stand input.
             actor.TaskControlId = execution.Job.Id;
-            SetTaskTravel(actor, new TaskTravel { Feet = CompanionNativeContact.Feet(actor.Body), Arrived = true });
+            SetTaskTravel(actor, new TaskTravel { Feet = CompanionNativeContact.Feet(actor.Body), Arrived = true, LocalHold = true });
             return TaskOutcome("succeeded", detail, 1);
         }
 

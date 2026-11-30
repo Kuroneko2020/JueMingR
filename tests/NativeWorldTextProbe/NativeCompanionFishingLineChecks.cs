@@ -562,10 +562,13 @@ namespace NativeWorldTextProbe
             UpdateActorsAndProjectiles(first, second);
         }
 
+        internal static Action BeforeProjectileUpdates;
+
         internal static void UpdateActorsAndProjectiles(Player first, Player second = null)
         {
             first.Update(first.whoAmI);
             second?.Update(second.whoAmI);
+            BeforeProjectileUpdates?.Invoke();
             int previous = Main.ProjectileUpdateLoopIndex;
             try
             {

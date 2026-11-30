@@ -35,7 +35,7 @@ namespace JueMingR.TerrariaHost.Companions
             RegisterTaskOperation("open_container", "沿原版打开队友背包中的袋、匣或钓鱼箱，按实际数量停止。金锁盒消耗钥匙须明确 allow_key。",
                 OpenTaskContainer, null, new TaskField("item_type", "integer", true, 1, ItemID.Count - 1),
                 new TaskField("amount", "integer", true, 1, 99999), new TaskField("allow_key", "boolean"));
-            RegisterTaskOperation("extract_item", "走到 observe_tiles 返回的原版提炼机，用指定材料提炼，并报告实际已入包的产物。",
+            RegisterTravelTaskOperation("extract_item", "走到 observe_tiles 返回的原版提炼机，用指定材料提炼，并报告实际已入包的产物。",
                 ExtractTaskItems, CancelWorldUse, new TaskField("target", required: true, min: 1, max: 64),
                 new TaskField("item_type", "integer", true, 1, ItemID.Count - 1), new TaskField("amount", "integer", true, 1, 99999));
             RegisterTaskShimmer();

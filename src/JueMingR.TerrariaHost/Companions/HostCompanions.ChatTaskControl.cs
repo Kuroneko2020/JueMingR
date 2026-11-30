@@ -21,7 +21,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool SetChatTaskPaused(Guid ownerId, Guid profileId, Guid taskId, bool paused)
         {
             if (!CanPauseChatTask(ownerId, profileId, taskId) || !taskLedger.TryGetValue(taskId, out var job)) return false;
-            if (job.Active && PauseTask(job.Identity, taskId, paused).State == "rejected") return false;
+            if ((job.Active || actors.TryGetValue(profileId, out var actor) && actor.ContinuousSiteFishing?.Job == job) &&
+                PauseTask(job.Identity, taskId, paused).State == "rejected") return false;
             if (chats.TryGetValue((ownerId, profileId), out var chat) && chat.Goal?.TaskId == taskId)
             {
                 chat.Goal.PlanningPaused = paused;

@@ -213,7 +213,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool OnsiteRequested, FieldWorkCandidate;
             internal string RequestedStandbySite;
             internal bool RequiresSiteStandby => RequestedStandbySite != null;
-            internal int OnsiteReady, OnsiteAttempted, OnsiteNeedsChoice;
+            internal int OnsiteReady, OnsiteNeedsChoice;
             internal int AcceptedEffect;
             internal int NetworkExchanges;
             internal string OnsiteRejection, OnsiteUnavailable;
@@ -223,6 +223,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal ChatGoal ResumeGoal;
             internal Guid ResumeTask, StatusTask;
             internal int ResumeVersion, ResumeCursor, ResumeStage;
+            internal bool ResumeUnsettled;
+            internal IReadOnlyList<CompanionTaskAttempt> ResumeReceipts;
+            internal ChatCommand DeferredWrite;
+            internal Guid DeferredFor;
             internal long StatusRevision;
             internal string StatusState, StatusDetail;
             internal string PlanningEventKey;
@@ -246,8 +250,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly Dictionary<int, string> InventorySourceBySlot = new Dictionary<int, string>();
             internal readonly HashSet<string> QueryFacts = new HashSet<string>(StringComparer.Ordinal);
             internal readonly HashSet<string> QueryEvidence = new HashSet<string>(StringComparer.Ordinal);
-            internal readonly HashSet<string> ObservedPylons = new HashSet<string>(StringComparer.Ordinal);
-            internal int ObservedPylonsAtTurn;
+            internal readonly Dictionary<string, int> ObservedPylons = new Dictionary<string, int>(StringComparer.Ordinal);
             internal readonly Dictionary<string, ChatResult> Consumed = new Dictionary<string, ChatResult>(StringComparer.Ordinal);
             internal readonly Dictionary<string, Guid> SubmittedPlans = new Dictionary<string, Guid>(StringComparer.Ordinal);
             internal readonly Dictionary<Guid, ChatStrategyCandidate> StrategyCandidates = new Dictionary<Guid, ChatStrategyCandidate>();
@@ -519,7 +522,8 @@ namespace JueMingR.TerrariaHost.Companions
                         selectTools: definitions => SelectPlayerChatTools(run, definitions),
                         recoverPendingAction: () => Volatile.Read(ref run.Semantics)?.Act is string act &&
                             act != "read" && Volatile.Read(ref run.AcceptedEffect) == 0 &&
-                            Volatile.Read(ref run.OnsiteNeedsChoice) == 0 && run.ActionRejection == null,
+                            Volatile.Read(ref run.OnsiteNeedsChoice) == 0 &&
+                            (run.ActionRejection == null || CorrectableAdmission(run.RejectionCode)),
                         processId: run.ProcessId, hostAdmitted: () => Volatile.Read(ref run.AcceptedEffect) != 0,
                         network: chatNetwork));
             reason = "";
@@ -689,26 +693,32 @@ namespace JueMingR.TerrariaHost.Companions
 
             // A completed background reply only places intent here. Drain a
             // bounded number of commands inside the existing owner Update.
-            List<ChatCommand> deferred = null;
-            for (int i = 0; i < 4 && chatCommands.TryDequeue(out var command); i++)
+            int work = 0;
+            for (int index = 0; index < chatRuns.Count && work < 4; index++)
             {
-                if (command.Cancellation.IsCancellationRequested || !ChatRunCurrent(command.Run) ||
-                    !ChatIdentityCurrent(command.Run) || !ChatConnectionCurrent(command.Run))
-                {
-                    command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "superseded：本轮指令已失效。", true));
-                    continue;
-                }
-                var front = command.Run.Conversation.Current;
-                if (command.Run.ResumeGoal != null && front?.GoalAtSend == command.Run.ResumeGoal.Id &&
-                    front.Semantics?.Act != "read" && front.AcceptedEffect == 0 && !IsReadPlayerChatCall(command.Call))
-                {
-                    (deferred ?? (deferred = new List<ChatCommand>())).Add(command);
-                    continue;
-                }
-                DispatchChatTool(command);
+                var run = chatRuns[index];
+                var command = run.DeferredWrite;
+                if (command == null) continue;
+                var front = BlockingChatFront(command);
+                if (front?.Id == run.DeferredFor && !command.Cancellation.IsCancellationRequested) continue;
+                run.DeferredWrite = null;
+                RunQueuedChatTool(command);
+                work++;
             }
-            if (deferred != null)
-                foreach (var command in deferred) chatCommands.Enqueue(command);
+            for (; work < 4 && chatCommands.TryDequeue(out var command); work++)
+            {
+                var front = BlockingChatFront(command);
+                if (front != null && !command.Cancellation.IsCancellationRequested && ChatRunCurrent(command.Run))
+                {
+                    // Yield once to the competing foreground message. Its own
+                    // run timeout bounds this local wait. A later message
+                    // cannot extend the wait for this already-decoded proposal.
+                    command.Run.DeferredFor = front.Id;
+                    command.Run.DeferredWrite = command;
+                    continue;
+                }
+                RunQueuedChatTool(command);
+            }
 
             PumpGoalPlans();
 
@@ -756,6 +766,26 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!chat.ReadFailed) WriteChat(chat);
                 }
             }
+        }
+
+        private ChatRun BlockingChatFront(ChatCommand command)
+        {
+            var run = command.Run;
+            var foreground = run.Conversation.Current;
+            return run.ResumeGoal != null && foreground?.GoalAtSend == run.ResumeGoal.Id &&
+                foreground.Semantics?.Act != "read" && foreground.AcceptedEffect == 0 &&
+                !IsReadPlayerChatCall(command.Call) ? foreground : null;
+        }
+
+        private void RunQueuedChatTool(ChatCommand command)
+        {
+            if (command.Cancellation.IsCancellationRequested || !ChatRunCurrent(command.Run) ||
+                !ChatIdentityCurrent(command.Run) || !ChatConnectionCurrent(command.Run))
+            {
+                command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "superseded：本轮指令已失效。", true));
+                return;
+            }
+            DispatchChatTool(command);
         }
 
         private void PumpChatUsage(ChatRun run)

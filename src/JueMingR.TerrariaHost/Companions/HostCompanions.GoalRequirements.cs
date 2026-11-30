@@ -49,7 +49,7 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "新委托不使用已有目标编号。"); return; }
 
             var basis = requirements.SelectMany(stage => stage.Options[0]).ToArray();
-            if (!PlayerAllowsPlan(run, basis, complete: true))
+            if (!PlayerAllowsPlan(run, basis))
             { RejectChatTool(command, "登记内容须保留原话中全部请求的效果及对象。"); return; }
             bool prohibit = forbid == true || run.Authority.ForbidsWormhole;
             if (!CompleteRequestedFinish(run.Authority, basis) ||
@@ -64,7 +64,7 @@ namespace JueMingR.TerrariaHost.Companions
                 foreach (var alternative in requirements[index].Options.Skip(1))
                 {
                     var variant = requirements.SelectMany((stage, slot) => slot == index ? alternative : stage.Options[0]).ToArray();
-                    if (!PlayerAllowsPlan(run, variant, complete: true))
+                    if (!PlayerAllowsPlan(run, variant))
                     { RejectChatTool(command, "候选方案超出玩家已明确委托的效果或数量。"); return; }
                     if (!AuthorizeChatPlan(run, variant, out cost, out _, declared: true))
                     { RejectChatTool(command, cost.Denial ?? "候选路线超出原委托的权限。"); return; }
@@ -80,7 +80,7 @@ namespace JueMingR.TerrariaHost.Companions
             var referencedSlots = ReferencedGoalSlots(goal);
             foreach (var stage in requirements)
                 foreach (var option in stage.Options)
-                    if (!TryProjectStage(stage, option, 0, referencedSlots, goal.Permission, new int?[option.Count], out int end) ||
+                    if (!TryProjectStage(stage, option, 0, referencedSlots, goal, new int?[option.Count], out int end) ||
                         option.Skip(end).Any(step => !IsGoalObservation(step)))
                     {
                         RejectChatTool(command, "候选方案缺少后续要求依赖的原生回执。");
@@ -108,11 +108,11 @@ namespace JueMingR.TerrariaHost.Companions
             foreach (var option in change[0].Options)
             {
                 var original = stages[index].Options[0];
-                bool sameEffect = PreservesStageRequirements(original, option, goal.Permission);
+                bool sameEffect = PreservesStageRequirements(original, option, goal);
                 if (!sameEffect && !(SimpleFinish(original.Last()) && SimpleFinish(option.Last()) && original.Last().Operation != option.Last().Operation &&
                       run.Semantics.Allows(option.Last().Operation, option.Last().Arguments) &&
                       run.Authority.GroundsFutureFinish(option.Last().Operation) &&
-                      PreservesStageRequirements(original.Take(original.Count - 1).Append(option.Last()).ToArray(), option, goal.Permission)))
+                      PreservesStageRequirements(original.Take(original.Count - 1).Append(option.Last()).ToArray(), option, goal)))
                 { RejectChatTool(command, "这项调整丢失了原委托的地点、动作或数量。请保留未明确改变的要求。"); return; }
                 replacesEffect |= !sameEffect;
                 // Unchanged production effects keep the original grant. The revision only
@@ -131,7 +131,7 @@ namespace JueMingR.TerrariaHost.Companions
                     .Append(proposedStage.Options[0].Last()).ToArray();
             }
             foreach (var option in proposedStage.Options)
-                if (!TryProjectStage(proposedStage, option, 0, referencedSlots, goal.Permission, new int?[option.Count], out int end) ||
+                if (!TryProjectStage(proposedStage, option, 0, referencedSlots, goal, new int?[option.Count], out int end) ||
                     option.Skip(end).Any(step => !IsGoalObservation(step)))
                 { RejectChatTool(command, "后面的要求还引用这一步的结果，请保留对应的原版回执。"); return; }
             stages[index] = proposedStage;
@@ -197,19 +197,17 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private bool IsGoalObservation(CompanionTaskStep step) =>
-            taskOperations.TryGetValue(step.Operation, out var operation) && operation.Observation;
+            taskOperations.TryGetValue(step.Operation, out var operation) && operation.Observation ||
+            step.Operation == "investigate_site" && StepText(step.Arguments, "finish") == "observe";
 
         private bool PreservesStageRequirements(IReadOnlyList<CompanionTaskStep> required, IReadOnlyList<CompanionTaskStep> option,
-            ChatAuthority permission, bool keepOutputSlots = false)
+            ChatGoal goal)
         {
-            // Read-only preparation is optional unless it occupies a slot
-            // consumed by a planned native receipt reference.
-            bool usesStepReference = keepOutputSlots || required.All(IsGoalObservation);
-            var requiredEffects = usesStepReference ? required : required.Where(step => !IsGoalObservation(step)).ToArray();
-            var proposedEffects = usesStepReference ? option : option.Where(step => !IsGoalObservation(step)).ToArray();
-            return requiredEffects.Count != 0 && requiredEffects.Count == proposedEffects.Count &&
-                requiredEffects.Zip(proposedEffects, (left, right) =>
-                    SameTaskEffect(EffectOnly(left, permission), EffectOnly(right, permission))).All(same => same);
+            var referenced = goal.Stages == null ? new HashSet<int>() : ReferencedGoalSlots(goal);
+            // Stable slot validation is repeated with the actual admitted map
+            // when replacing an already-running remainder. Here compare effects.
+            return required.Count != 0 && TryProjectOutputs(required, _ => null, option, 0, referenced,
+                goal, new int?[option.Count], out int end) && option.Skip(end).All(IsGoalObservation);
         }
 
         private static bool SameTaskEffect(CompanionTaskStep left, CompanionTaskStep right)
@@ -227,11 +225,12 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool SameArguments(IReadOnlyDictionary<string, object> left, IReadOnlyDictionary<string, object> right) =>
             left.Count == right.Count && left.All(field => right.TryGetValue(field.Key, out var value) && Equals(value, field.Value));
 
-        private static CompanionTaskStep EffectOnly(CompanionTaskStep step, ChatAuthority permission)
+        private static CompanionTaskStep EffectOnly(CompanionTaskStep step, ChatGoal goal)
         {
                 // The replaceable method carries the detailed native arguments.
                 // These projections describe the effect both methods must deliver.
                 if (step.Each.Count != 0) return step;
+                var permission = goal.Permission;
                 string operation = step.Operation;
                 if (permission?.SpawnDestination == "world" && !permission.NamesSpawnMethod && step.Repeat == 1 &&
                     (operation == "move_to" && StepText(step.Arguments, "destination") == "world_spawn" ||
@@ -245,7 +244,8 @@ namespace JueMingR.TerrariaHost.Companions
                     (operation != "mine_area" || pair.Key != "effect_evidence" && pair.Key != "scope_evidence" && pair.Key != "material_evidence"))
                     .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
                 if (operation == "investigate_site" && StepText(args, "finish") == "fish" &&
-                    (args.ContainsKey("biome") || args.ContainsKey("liquid")))
+                    (args.ContainsKey("biome") || args.ContainsKey("liquid")) &&
+                    !FixedFishingReference(goal, StepText(args, "site")))
                     args.Remove("site");
                 else if (operation == "investigate_site" && StepText(args, "finish") == "fish" && StepText(args, "site") != null &&
                     !args.ContainsKey("item_type") && !args.ContainsKey("finish_if_blocked") ||
@@ -261,6 +261,57 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 return new CompanionTaskStep(operation, args, step.Repeat, step.Condition);
         }
+
+        private static bool FixedFishingReference(ChatGoal goal, string reference) =>
+            reference != null && (reference == goal.ChosenSite ||
+                goal.PlayerPermission?.Effects.Any(grant => StepText(grant.Scope, "reference") == reference) == true);
+
+        private bool SameStageStep(CompanionTaskStep expected, CompanionTaskStep offered, ChatGoal goal, bool receiptNeeded)
+        {
+            if (SameTaskEffect(EffectOnly(expected, goal), EffectOnly(offered, goal))) return true;
+            if (!RunsSiteFishing(expected) || !RunsSiteFishing(offered) || expected.Each.Count != 0 ||
+                offered.Each.Count != 0 || expected.Repeat != offered.Repeat ||
+                !MatchesEffectCondition(expected.Condition, offered.Condition) ||
+                expected.Condition?.TimeoutTicks != offered.Condition?.TimeoutTicks ||
+                !actors.TryGetValue(goal.Boundary.Profile, out var actor)) return false;
+            var first = expected.Arguments;
+            var second = offered.Arguments;
+            int quantity = ChatSiteNumber(first, "quantity");
+            int type = ChatSiteNumber(first, "item_type");
+            if (quantity != ChatSiteNumber(second, "quantity") || type != ChatSiteNumber(second, "item_type") ||
+                StepText(first, "finish_when") != StepText(second, "finish_when") ||
+                !SameFlag(first, second, "quest_fish") || !SameFlag(first, second, "finish_if_blocked") ||
+                receiptNeeded && expected.Operation != offered.Operation && (quantity <= 0 || type <= 0) ||
+                !TryFishingStageSite(expected, actor, goal.Anchor, out var firstScope, out var firstReference) ||
+                !TryFishingStageSite(offered, actor, goal.Anchor, out var secondScope, out var secondReference)) return false;
+            if ((FixedFishingReference(goal, firstReference) || FixedFishingReference(goal, secondReference)) &&
+                firstReference != secondReference) return false;
+            return firstScope.Equals(secondScope);
+
+            bool SameFlag(IReadOnlyDictionary<string, object> left, IReadOnlyDictionary<string, object> right, string field) =>
+                (left.TryGetValue(field, out var a) && Equals(a, true)) == (right.TryGetValue(field, out var b) && Equals(b, true));
+        }
+
+        private bool TryFishingStageSite(CompanionTaskStep step, Actor actor, FishingAnchor anchor,
+            out SiteSpec scope, out string reference)
+        {
+            scope = default;
+            var args = step.Arguments;
+            bool field = step.Operation == "investigate_site";
+            reference = StepText(args, field ? "site" : "reference");
+            if (reference != null)
+            {
+                if (!TryResolveSite(reference, actor, out var witness) || witness.Spec.Purpose != "fish") return false;
+                scope = witness.Spec;
+                return !field || TryChatSite(reference, actor, anchor, StepText(args, "biome"), StepText(args, "liquid"),
+                    StepText(args, "purpose") ?? "fish", StepText(args, "relative_to"), StepText(args, "reference"), ChatSiteRadius(args));
+            }
+            return field && TrySiteSpec(actor, anchor, StepText(args, "biome"), StepText(args, "liquid"),
+                StepText(args, "purpose") ?? "fish", StepText(args, "relative_to"), StepText(args, "reference"), ChatSiteRadius(args), out scope);
+        }
+
+        private static int ChatSiteNumber(IReadOnlyDictionary<string, object> args, string field) =>
+            args.TryGetValue(field, out var raw) && raw is int number ? number : 0;
 
         private static bool SameNativeAttempt(IReadOnlyList<CompanionTaskStep> left, IReadOnlyList<CompanionTaskStep> right)
         {
@@ -278,8 +329,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool IsReference(object value) => IsStepReference(value as string);
 
-        private bool HasStageEffect(CompanionTaskStep step) => step.Operation != "move_to" &&
-            (!taskOperations.TryGetValue(step.Operation, out var operation) || !operation.Observation);
+        private bool HasStageEffect(TaskJob job, ChatGoal goal, int stepIndex) =>
+            !IsGoalObservation(job.Steps[stepIndex]) && !IsAuxiliaryApproach(job.Steps, stepIndex, goal.PlayerPermission);
 
         private int MatchGoalStages(ChatGoal goal, IReadOnlyList<CompanionTaskStep> steps, out IReadOnlyList<int?> outputSlots)
         {
@@ -290,7 +341,7 @@ namespace JueMingR.TerrariaHost.Companions
             int cursor = 0;
             while (stage < goal.Stages.Count && cursor < steps.Count)
             {
-                if (!TryProjectStage(goal.Stages[stage], steps, cursor, referenced, goal.Permission, slots, out int next)) break;
+                if (!TryProjectStage(goal.Stages[stage], steps, cursor, referenced, goal, slots, out int next)) break;
                 cursor = next;
                 stage++;
             }
@@ -300,11 +351,11 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private bool TryProjectStage(GoalRequirement stage, IReadOnlyList<CompanionTaskStep> steps, int start,
-            HashSet<int> referenced, ChatAuthority permission, int?[] slots, out int end) =>
-            TryProjectOutputs(stage.OutputBasis, index => stage.FirstSlot + index, steps, start, referenced, permission, slots, out end);
+            HashSet<int> referenced, ChatGoal goal, int?[] slots, out int end) =>
+            TryProjectOutputs(stage.OutputBasis, index => stage.FirstSlot + index, steps, start, referenced, goal, slots, out end);
 
         private bool TryProjectOutputs(IReadOnlyList<CompanionTaskStep> basis, Func<int, int?> basisSlot,
-            IReadOnlyList<CompanionTaskStep> steps, int start, HashSet<int> referenced, ChatAuthority permission,
+            IReadOnlyList<CompanionTaskStep> steps, int start, HashSet<int> referenced, ChatGoal goal,
             int?[] slots, out int end)
         {
             end = start;
@@ -313,14 +364,15 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var expected = basis[index];
                 int? stableSlot = basisSlot(index);
-                bool optional = IsGoalObservation(expected) && (!stableSlot.HasValue ||
-                    !observationOnly && !referenced.Contains(stableSlot.Value));
-                var effect = EffectOnly(expected, permission);
+                bool receiptNeeded = stableSlot.HasValue && referenced.Contains(stableSlot.Value);
+                bool optional = !receiptNeeded && (IsGoalObservation(expected) && !observationOnly ||
+                    IsAuxiliaryApproach(basis, index, goal.PlayerPermission));
                 if (!optional)
-                    while (end < steps.Count && IsGoalObservation(steps[end]) &&
-                        !SameTaskEffect(effect, EffectOnly(steps[end], permission))) end++;
+                    while (end < steps.Count && (IsGoalObservation(steps[end]) ||
+                        IsAuxiliaryApproach(steps, end, goal.PlayerPermission)) &&
+                        !SameStageStep(expected, steps[end], goal, receiptNeeded)) end++;
 
-                if (end < steps.Count && SameTaskEffect(effect, EffectOnly(steps[end], permission)))
+                if (end < steps.Count && SameStageStep(expected, steps[end], goal, receiptNeeded))
                 {
                     slots[end++] = stableSlot;
                     continue;
@@ -337,12 +389,18 @@ namespace JueMingR.TerrariaHost.Companions
         private static HashSet<int> ReferencedGoalSlots(ChatGoal goal)
         {
             var result = new HashSet<int>();
-            foreach (var stage in goal.Stages)
-                for (int index = 0; index < stage.OutputBasis.Count; index++)
-                    foreach (var value in TaskStepInputs(stage.OutputBasis[index]))
-                        if (value is string text && IsStepReference(text))
-                            result.Add(text == "$previous" ? stage.FirstSlot + index - 1 : Int32.Parse(text.Substring(6), System.Globalization.CultureInfo.InvariantCulture));
+            if (goal.Stages == null) ReadInputs(goal.Requirements ?? Array.Empty<CompanionTaskStep>(), 0);
+            else foreach (var stage in goal.Stages) ReadInputs(stage.OutputBasis, stage.FirstSlot);
             return result;
+
+            void ReadInputs(IReadOnlyList<CompanionTaskStep> basis, int firstSlot)
+            {
+                for (int index = 0; index < basis.Count; index++)
+                    foreach (var value in TaskStepInputs(basis[index]))
+                        if (value is string text && IsStepReference(text))
+                            result.Add(text == "$previous" ? firstSlot + index - 1 :
+                                Int32.Parse(text.Substring(6), System.Globalization.CultureInfo.InvariantCulture));
+            }
         }
     }
 }

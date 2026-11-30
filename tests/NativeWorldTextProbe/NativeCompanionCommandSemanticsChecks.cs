@@ -355,7 +355,10 @@ namespace NativeWorldTextProbe
                 const string actualRevision="改成离我近的";
                 var activeRevision=Revision(actualRevision,"改成");
                 activeRevision["relative_to"]="here";
-                Send(actualRevision,"interpret_goal",activeRevision,NativeCompanionChatChecks.SemanticGrant(actualRevision,"revise",new[] { "fish_at" }),null,StartGoal());
+                Send(actualRevision,"interpret_goal",activeRevision,PlayerMeaning(actualRevision, "revise", new[]
+                {
+                    ("fish_at", new (string Key, object Value)[] { ("relative_to", "here") })
+                }),null,StartGoal());
                 Require(toolReplies?.Count==2 && toolReplies.All(result=>!result.IsError) && View().TaskId!=beforeRevision &&
                     View().State=="accepted","an affirmative change can replace the still-active commission");
                 Guid stopped=View().TaskId;
