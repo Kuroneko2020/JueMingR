@@ -54,12 +54,15 @@ namespace JueMingR.Platform.Companions
     public sealed class CompanionTaskOutcome
     {
         public CompanionTaskOutcome(string state, string detail, int completed = 0, string value = null, string reason = null)
-        { State = state; Detail = detail; Completed = completed; Value = value; Reason = reason; }
+            : this(state, detail, completed, value, reason, null) { }
+        public CompanionTaskOutcome(string state, string detail, int completed, string value, string reason, string observationEvidence)
+        { State = state; Detail = detail; Completed = completed; Value = value; Reason = reason; ObservationEvidence = observationEvidence; }
         public string State { get; }
         public string Detail { get; }
         public int Completed { get; }
         public string Value { get; }
         public string Reason { get; }
+        public string ObservationEvidence { get; }
     }
 
     public sealed class CompanionTaskAttempt

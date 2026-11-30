@@ -64,7 +64,7 @@ namespace JueMingR.TerrariaHost.Companions
                         !ReadChatInt(args, "revision", -1, 0, int.MaxValue, out int itemRevision)) break;
                     if (ChatKnowledge == null) { RejectChatTool(command, "原版物品目录尚未接入当前运行。"); return true; }
                     string items = NativeKnowledgeQuery.Items(ChatKnowledge, filter?.Trim(), purpose, power, offset, itemRevision, DescribeItemTeleport);
-                    CompleteChatQuery(command, items, items.Split('\n').First());
+                    CompleteChatQuery(command, items, items.Split('\n').First(), evidence: ObservationEvidence("item-catalog", items));
                     return true;
                 case "get_game_item_sources":
                     if (!ChatFields(args, "item_type", "uses", "kind", "offset", "revision") ||
@@ -76,11 +76,13 @@ namespace JueMingR.TerrariaHost.Companions
                         !ReadChatInt(args, "revision", -1, 0, int.MaxValue, out int sourceRevision)) break;
                     if (ChatKnowledge == null) { RejectChatTool(command, "原版来源目录尚未接入当前运行。"); return true; }
                     string sources = NativeKnowledgeQuery.Sources(ChatKnowledge, type, uses == true, kind, sourceOffset, sourceRevision);
-                    CompleteChatQuery(command, sources, sources.Split('\n').First());
+                    CompleteChatQuery(command, sources, sources.Split('\n').First(),
+                        evidence: ObservationEvidence("item-catalog-sources", type, uses == true, sources));
                     return true;
                 case "observe_world":
                     if (!ChatFields(args)) break;
-                    CompleteChatQuery(command, ChatWorldFacts(actor, refresh: true));
+                    string world = ChatWorldFacts(actor, refresh: true, out string worldEvidence);
+                    CompleteChatQuery(command, world, evidence: worldEvidence);
                     return true;
                 case "choose_game_strategy":
                     if (!ChatFields(args, "goal", "boss", "item_type", "budget_copper", "need_window_seconds", "quantity", "destination",
@@ -102,7 +104,7 @@ namespace JueMingR.TerrariaHost.Companions
                     var intent = new ChatStrategyGoal { Goal = goal, Boss = boss, ItemType = targetItem, Seconds = seconds,
                         Budget = budget, Quantity = quantity, Destination = destination, Reference = reference, Action = action,
                         Npc = npc, ReturnTo = back, Nearby = allowNearby == true, Stay = stay == true, DeliverToOwner = deliver == true };
-                    string strategy = EvaluateChatStrategy(command.Run, actor, intent, out string publicSummary, out var steps);
+                    string strategy = EvaluateChatStrategy(command.Run, actor, intent, out string publicSummary, out var steps, out var strategyEvidence);
                     if (steps.Count > 0 && command.Run.StrategyCandidates.Count < 8)
                     {
                         Guid id = Guid.NewGuid();
@@ -111,7 +113,7 @@ namespace JueMingR.TerrariaHost.Companions
                             String.Join(" → ", steps.Select(step => step.Operation)) + "\n输入：" + DescribeRemainingPlan(steps) +
                             "。可按目标组合登记能力，执行仍由真实前置和原版回执核对。";
                     }
-                    CompleteChatQuery(command, strategy, publicSummary);
+                    CompleteChatQuery(command, strategy, publicSummary, evidence: strategyEvidence);
                     return true;
                 case "submit_strategy":
                     if (!ChatFields(args, "strategy_id") || !ChatString(args, "strategy_id", 32, out var token) ||
@@ -123,7 +125,7 @@ namespace JueMingR.TerrariaHost.Companions
                         CompleteChatQuery(command, FormatTask(GetTask(command.Run.Boundary.Owner, command.Run.Boundary.Profile, priorTask)));
                         return true;
                     }
-                    EvaluateChatStrategy(command.Run, actor, issued.Intent, out string current, out var verified);
+                    EvaluateChatStrategy(command.Run, actor, issued.Intent, out string current, out var verified, out _);
                     if (verified.Count == 0 || PlanFingerprint(verified) != PlanFingerprint(issued.Steps))
                     { RejectChatTool(command, "当前条件已变化，请重选路线。" + current); return true; }
                     SubmitChatTask(command, TaskIdentity(command.Run.Boundary), current, verified);
@@ -148,7 +150,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private string ChatWorldFacts(Actor actor, bool refresh)
+        private string ChatWorldFacts(Actor actor, bool refresh, out string evidence)
         {
             var p = actor.Body;
             bool known = refresh ? RefreshActorEnvironment(actor) : actor.Environment.Known;
@@ -168,19 +170,23 @@ namespace JueMingR.TerrariaHost.Companions
             string seeds = String.Join("、", new[] { Main.zenithWorld ? "天顶" : "", Main.remixWorld ? "颠倒" : "",
                 Main.getGoodWorld ? "FTW" : "", Main.skyblockWorld ? "空岛" : "", SpecialSeedFeatures.Mechdusa ? "机械美杜莎" : ""
             }.Where(value => value.Length != 0));
+            string wet = p.honeyWet ? "接触蜂蜜" : p.lavaWet ? "接触熔岩" :
+                p.shimmerWet ? "接触微光" : p.wet ? "接触水体" : "未接触液体";
+            string conditions = (Main.raining ? "下雨" : "无雨") + "，" + wet +
+                "；困难模式 " + Main.hardMode + "，骷髅王 " + NPC.downedBoss3 + "，机械 Boss " + NPC.downedMechBossAny +
+                "，世纪之花 " + NPC.downedPlantBoss + "，石巨人 " + NPC.downedGolemBoss + "，月总 " + NPC.downedMoonlord +
+                "；队友当前" + (quest <= 0 ? "没有已确认可接的任务鱼。" : "可接任务鱼 #" + quest + "。");
+            evidence = ObservationEvidence("world-state", feet.X, feet.Y, region, difficulty, seeds, Main.dayTime, Main.dayRate, conditions);
             return "世界与队友观测（更新 " + Main.GameUpdateCount + "）。脚部图格 " + feet.X + "," + feet.Y + "，" + region +
                 "；" + difficulty + (seeds.Length == 0 ? "" : "，特殊世界：" + seeds) +
                 "；当前" + (Main.dayTime ? "白天" : "夜晚") + " " + (clock / 60).ToString("00") + ":" + (clock % 60).ToString("00") +
                 "，时钟倍率 " + Main.dayRate + "，本时段游戏秒 " + (int)Main.time +
                 (Main.dayTime ? "" : "，剩余夜间游戏秒 " + (int)Math.Max(0, Main.nightLength - Main.time)) +
-                "；" + (Main.raining ? "下雨" : "无雨") + "，" + (p.honeyWet ? "接触蜂蜜" : p.lavaWet ? "接触熔岩" :
-                    p.shimmerWet ? "接触微光" : p.wet ? "接触水体" : "未接触液体") +
-                "；困难模式 " + Main.hardMode + "，骷髅王 " + NPC.downedBoss3 + "，机械 Boss " + NPC.downedMechBossAny +
-                "，世纪之花 " + NPC.downedPlantBoss + "，石巨人 " + NPC.downedGolemBoss + "，月总 " + NPC.downedMoonlord +
-                "；队友当前" + (quest <= 0 ? "没有已确认可接的任务鱼。" : "可接任务鱼 #" + quest + "。");
+                "；" + conditions;
         }
 
-        private string EvaluateChatStrategy(ChatRun run, Actor actor, ChatStrategyGoal intent, out string summary, out List<CompanionTaskStep> steps)
+        private string EvaluateChatStrategy(ChatRun run, Actor actor, ChatStrategyGoal intent,
+            out string summary, out List<CompanionTaskStep> steps, out string evidence)
         {
             var p = actor.Body;
             string goal = intent.Goal, boss = intent.Boss;
@@ -241,11 +247,12 @@ namespace JueMingR.TerrariaHost.Companions
                 "\n角色事实：基础生命 " + p.statLifeMax + "，装备后防御 " + p.statDefense + "，有机动 " + mobile +
                 "，主包目标数量 " + ownedCount + "，授权近源可补 " + nearby + "。" +
                 (craft.HasValue ? " 原版配方 #" + craft.Value.Id + " 可备产物 " + craft.Value.Production +
-                    (craft.Value.RequiresNearby ? "（使用已确认的附近材料）" : "（现有材料可满足）") + "。" : "") +
-                "\n" + ChatWorldFacts(actor, refresh: false);
+                    (craft.Value.RequiresNearby ? "（使用已确认的附近材料）" : "（现有材料可满足）") + "。" : "");
             summary = chosen.Card + " · " + chosen.Reason;
             steps = BuildStrategySteps(intent, chosen, facts, quest, ownedCount, craft, stock, candidateGear);
-            return result;
+            var world = ChatWorldFacts(actor, refresh: false, out string worldEvidence);
+            evidence = ObservationEvidence("strategy", result, worldEvidence, PlanFingerprint(steps));
+            return result + "\n" + world;
         }
 
         private StrategyDependency DependencyStatus(int type, IEnumerable<Item> owned, int[] bosses)

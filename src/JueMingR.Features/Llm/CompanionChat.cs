@@ -39,6 +39,7 @@ namespace JueMingR.Features.Llm
             long? actualInput = previousInputTokens;
             bool suppressedMarkup = false;
             bool correctingAction = false, correctedAction = false, correctingPendingEffect = false;
+            bool stalledProposalUsed = false;
             string notice = null;
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var seenFacts = new HashSet<string>(StringComparer.Ordinal);
@@ -62,16 +63,33 @@ namespace JueMingR.Features.Llm
             {
                 cancellation.ThrowIfCancellationRequested();
                 var availableTools = selectTools?.Invoke(tools) ?? tools;
+                bool pendingAction = recoverPendingAction?.Invoke() == true;
+                bool stalled = stalledRounds >= 2;
+                bool stalledProposal = stalled && !stalledProposalUsed && pendingAction && remaining > 0;
+                if (stalledProposal)
+                {
+                    var proposalTools = availableTools.Where(tool => IsProposalTool(tool.Name)).ToArray();
+                    stalledProposal = proposalTools.Length != 0;
+                    if (stalledProposal) availableTools = proposalTools;
+                }
+                const string stalledReason = "连续查询没有得到新资料，请根据已核实的回执回答。";
                 string limit = availableTools.Count == 0
                     ? unavailableReason ?? GameToolsUnavailable(connection) ?? "本轮没有可用的游戏工具。"
                     : remaining == 0 ? "已达到本轮工具调用次数上限。"
-                    : round + 1 == maxTurns && recoverPendingAction?.Invoke() != true ? "已达到本轮模型往返次数上限。"
-                    : stalledRounds >= 2 ? "连续查询没有得到新资料，请根据已核实的回执回答。" : null;
+                    : stalledProposalUsed || stalled && !stalledProposal ? stalledReason
+                    : round + 1 == maxTurns && !pendingAction ? "已达到本轮模型往返次数上限。" : null;
                 // Preserve the schema and completed tool pairs for private
                 // reasoning replay. Text-only intent never grants execution.
                 string requestInstructions = limit == null ? instructions : instructions + "\n请只用文字回复。当前不接受工具调用。" + limit;
-                bool correctionRound = correctingAction;
-                if (correctionRound && limit == null)
+                bool correctionRound = correctingAction || stalledProposal;
+                if (stalledProposal)
+                {
+                    // One bounded proposal with the facts already delivered.
+                    // This offer cannot turn more repeated reads into progress.
+                    stalledProposalUsed = correctedAction = true;
+                    requestInstructions += "\n连续查询没有得到新资料。请使用目前已经核实的事实提交明确委托的结构化方案，或用文字说明仍缺什么。";
+                }
+                else if (correctionRound && limit == null)
                     requestInstructions += correctingPendingEffect
                         ? "\n当前委托还有行动未受理。若已有可执行方案，请使用当前结构化工具。条件不足时说明实际缺项，已经受理的动作无需再提交。"
                         : "\n上次工具格式无效。这次请用接口的结构化工具字段。依据当前消息的明确委托或游戏已受理的目标，使用本次提供的工具；缺少必要信息时说明该条件。不要在正文写工具标记，已经受理的动作不得再提交。";
@@ -262,6 +280,10 @@ namespace JueMingR.Features.Llm
 
         private static bool Fits(LlmRequest request, long size, LlmConnectionSnapshot connection) =>
             size <= connection.InputBudget && !request.ExceedsModelWindow;
+
+        private static bool IsProposalTool(string name) => name == "start_local_task" || name == "interpret_goal" ||
+            name == "revise_goal_travel" || name == "recall_via_owner" ||
+            name == "submit_task" || name == "execute_operation" || name == "submit_strategy";
 
         private static void RememberOfficialResult(List<(int Priority, string Text)> facts, string name, LlmToolResult result)
         {

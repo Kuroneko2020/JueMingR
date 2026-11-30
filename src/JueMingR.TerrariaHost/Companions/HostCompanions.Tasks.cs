@@ -108,6 +108,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Guid AttemptId { get; } = Guid.NewGuid();
             internal int StepIndex, Iteration, ReceiptIndex = -1;
             internal bool Beginning = true;
+            internal bool CaptureObservationEvidence;
             internal bool ArrivalStandbyRevoked;
             internal long? CopperNeeded;
             internal uint StartedAt;
@@ -173,7 +174,15 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal CompanionTaskOutcome TryGetTaskObservation(CompanionTaskIdentity identity, string observation,
-            IReadOnlyDictionary<string, object> arguments, FishingAnchor anchor)
+            IReadOnlyDictionary<string, object> arguments, FishingAnchor anchor) =>
+            ReadTaskObservation(identity, observation, arguments, anchor, false);
+
+        private CompanionTaskOutcome ReadChatTaskObservation(CompanionTaskIdentity identity, string observation,
+            IReadOnlyDictionary<string, object> arguments, FishingAnchor anchor) =>
+            ReadTaskObservation(identity, observation, arguments, anchor, true);
+
+        private CompanionTaskOutcome ReadTaskObservation(CompanionTaskIdentity identity, string observation,
+            IReadOnlyDictionary<string, object> arguments, FishingAnchor anchor, bool captureEvidence)
         {
             if (!TaskActor(identity, out var actor)) return TaskOutcome("rejected", "当前队友或世界已变化。");
             EnsureTaskRegistry();
@@ -182,7 +191,11 @@ namespace JueMingR.TerrariaHost.Companions
             if (!operation.Observation) return TaskOutcome("rejected", "这项能力会执行动作，不能用作观察。");
             if (!TaskArgumentsValid(operation, arguments ?? NoTaskArguments, false, out var error))
                 return TaskOutcome("rejected", error);
-            try { return operation.Run(new TaskExecution(null) { Actor = actor, Arguments = arguments ?? NoTaskArguments, Anchor = anchor }); }
+            try
+            {
+                return operation.Run(new TaskExecution(null) { Actor = actor, Arguments = arguments ?? NoTaskArguments, Anchor = anchor,
+                    CaptureObservationEvidence = captureEvidence });
+            }
             catch (Exception) { return TaskOutcome("failed", "当前查询未完成。"); }
         }
 
@@ -399,8 +412,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static CompanionTaskSnapshot TaskRejected(string title, string reason) =>
             new CompanionTaskSnapshot(Guid.Empty, "rejected", title, 0, 0, reason, Array.Empty<CompanionTaskAttempt>());
-        private static CompanionTaskOutcome TaskOutcome(string state, string text, int completed = 0, string value = null, string reason = null) =>
-            new CompanionTaskOutcome(state, text, completed, value, reason);
+        private static CompanionTaskOutcome TaskOutcome(string state, string text, int completed = 0, string value = null, string reason = null,
+            string observationEvidence = null) => new CompanionTaskOutcome(state, text, completed, value, reason, observationEvidence);
 
         private static bool TaskArgumentsValid(TaskOperation op, IReadOnlyDictionary<string, object> args, bool allowReferences,
             out string reason)

@@ -113,7 +113,7 @@ namespace JueMingR.TerrariaHost.Companions
                     {
                         var current = CurrentGoalTask(run.Conversation, GetTask(run.Boundary.Owner, run.Boundary.Profile, taskId));
                         if (current != null) RememberStatusBasis(run, current);
-                        CompleteChatQuery(command, FormatTask(current), FormatTaskPublic(current), show: false);
+                        ReadChatTaskStatus(command, current);
                     }
                     else
                     {
@@ -138,10 +138,11 @@ namespace JueMingR.TerrariaHost.Companions
                 case "observe_game":
                     if (!ChatFields(args, "operation", "arguments") || !ChatString(args, "operation", 64, out var observedId) ||
                         String.IsNullOrWhiteSpace(observedId) || !ReadTaskArguments(args, out var observedArgs)) break;
-                    var outcome = TryGetTaskObservation(identity, observedId, observedArgs, run.Anchor);
+                    var outcome = ReadChatTaskObservation(identity, observedId, observedArgs, run.Anchor);
                     CompleteChatQuery(command, outcome.State + " · " + outcome.Detail +
                         (String.IsNullOrEmpty(outcome.Value) ? "" : " · 引用 " + outcome.Value), PlayerChatFact(outcome.Detail),
-                        error: outcome.State == "rejected" || outcome.State == "failed");
+                        error: outcome.State == "rejected" || outcome.State == "failed",
+                        evidence: NativeObservationEvidence(observedId, outcome));
                     return true;
                 case "execute_operation":
                     if (!ChatFields(args, "title", "operation", "arguments") ||
@@ -651,6 +652,13 @@ namespace JueMingR.TerrariaHost.Companions
                         " · 完成 " + attempt.Completed + " · " + attempt.Detail +
                         (attempt.Reason == null ? "" : " · 原因 " + attempt.Reason) +
                         (String.IsNullOrEmpty(attempt.Value) ? "" : " · 结果引用 " + attempt.Value)));
+        }
+
+        private void ReadChatTaskStatus(ChatCommand command, CompanionTaskSnapshot task)
+        {
+            string status = FormatTask(task);
+            CompleteChatQuery(command, status, FormatTaskPublic(task), show: false, privateFact: status,
+                evidence: ObservationEvidence("native-task-status", status));
         }
 
         private static string FormatTaskPublic(CompanionTaskSnapshot task)

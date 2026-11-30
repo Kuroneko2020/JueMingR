@@ -138,6 +138,7 @@ namespace JueMingR.TerrariaHost.Companions
             string liquidFilter = execution.Text("liquid");
             bool empty = execution.Flag("empty",liquidFilter!=null);
             var found = new List<string>();
+            var facts = execution.CaptureObservationEvidence ? new List<object>() : null;
             string only = null;
             actor.TaskTiles = actor.TaskTiles ?? new Dictionary<string, TargetTile>(StringComparer.Ordinal);
             for (int index = start; index < size * size; index++)
@@ -152,7 +153,11 @@ namespace JueMingR.TerrariaHost.Companions
                 if (rowCount == 12) { next = index; break; }
                 if (actor.TaskTiles.Count >= 128) actor.TaskTiles.Remove(actor.TaskTiles.Keys.First());
                 string reference = Guid.NewGuid().ToString("N");
-                actor.TaskTiles.Add(reference,new TargetTile(new Point(x,y),new TileFact(tile)));
+                var fact = new TileFact(tile);
+                actor.TaskTiles.Add(reference,new TargetTile(new Point(x,y),fact));
+                facts?.Add(ObservationEvidence(x, y, fact.Active, fact.Type, fact.Wall, fact.Slope, fact.Half,
+                    fact.Paint, fact.WallPaint, fact.TileCoating, fact.WallCoating, fact.Liquid, fact.LiquidKind,
+                    fact.Wires, fact.FrameX, fact.FrameY, fact.Actuator, fact.Inactive));
                 only = reference;
                 found.Add("(" + x + "," + y + ") · " + (tile.active() ? "方块 " + tile.type : "空格") +
                     (tile.wall > 0 ? " · 墙 " + tile.wall : "") + (liquid == null ? "" : " · " + LiquidLabel(liquid) + " " + tile.liquid) +
@@ -164,7 +169,8 @@ namespace JueMingR.TerrariaHost.Companions
                 "；范围中心 ("+center.X+","+center.Y+")，"+(here?"发送时主人":"当前队友")+"，横竖各 ±"+radius+
                 " 格，当前世界刻 "+Main.GameUpdateCount+"，本页 offset="+start+"。"+
                 (unknown > 0 ? " 本页 "+unknown+" 格地形尚未收到。" : "") + (next >= 0 ? " 下一页 offset=" + next : ""),
-                rowCount, rowCount == 1 && next < 0 ? only : null);
+                rowCount, rowCount == 1 && next < 0 ? only : null,
+                observationEvidence: facts == null ? null : ObservationEvidence(unknown, next >= 0, facts.ToArray()));
         }
 
         private static string LiquidLabel(string kind)

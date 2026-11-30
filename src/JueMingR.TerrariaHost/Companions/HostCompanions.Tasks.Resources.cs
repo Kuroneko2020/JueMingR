@@ -97,7 +97,9 @@ namespace JueMingR.TerrariaHost.Companions
                 details.Add(id + " " + count + (inRange ? "" : "（需走近）"));
                 if (details.Count >= 20) break;
             }
-            return TaskOutcome("succeeded", details.Count == 0 ? "当前没有可确认的来源。" : String.Join("，", details), firstQuantity, first);
+            return TaskOutcome("succeeded", details.Count == 0 ? "当前没有可确认的来源。" : String.Join("，", details), firstQuantity, first,
+                observationEvidence: execution.CaptureObservationEvidence ?
+                    ObservationEvidence(type, first, details.OrderBy(row => row, StringComparer.Ordinal).Cast<object>().ToArray()) : null);
         }
 
         private string DescribeTaskChest(Actor actor, Chest chest)

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using HarmonyLib;
@@ -127,6 +128,104 @@ namespace NativeWorldTextProbe
                     object Task(string id, params object[] steps) => Use(id, "start_local_task", Fields(("title", id), ("steps", steps)));
                     object Fish(int quantity) => Fields(("operation", "fish_at"),
                         ("arguments", Fields(("destination", "here"), ("quantity", quantity))));
+                    CheckObservationArbitration();
+
+                    void CheckObservationArbitration()
+                    {
+                        var actor = scene.Body;
+                        var priorInventory = actor.inventory.Take(37).ToArray();
+                        int priorLife = actor.statLife, priorMaximum = actor.statLifeMax;
+                        int type = ItemID.LifeCrystal;
+                        const string request = "用一颗生命水晶。";
+                        string typeFilter = "#" + type;
+                        string localized = Lang.GetItemNameValue(type);
+                        string stableName = ItemID.Search.GetName(type);
+                        actor.statLifeMax = 100;
+                        for (int slot = 0; slot <= 36; slot++) actor.inventory[slot] = new Item(type);
+                        try
+                        {
+                            object Inventory(string id, string filter, int offset = 0, string kind = "observe") => Use(id, "find_game",
+                                Fields(("kind", kind), ("operation", "query_inventory"),
+                                    ("arguments", Fields(("filter", filter), ("offset", offset)))));
+                            object Has(string id, int item) => Use(id, "find_game", Fields(("kind", "observe"),
+                                ("operation", "has_item"), ("arguments", Fields(("item_type", item)))));
+                            object UseSlot(string input, int slot)
+                            {
+                                var slotSource = Regex.Matches(input, "槽 " + slot + @" · [^\r\n]{0,100}?source=([0-9a-f]{32})")
+                                    .Cast<Match>().LastOrDefault();
+                                Require(slotSource != null, "use the actual available source for slot " + slot);
+                                return Use("apply", "start_local_task", Fields(("operation", "use_item_once"),
+                                    ("arguments", Fields(("source", slotSource.Groups[1].Value)))));
+                            }
+                            string Commission() => Meaning(request, Grant("use_item", ("item_type", type), ("quantity", 1)));
+                            bool TextOnly(string wire) => wire.Contains("\"tool_choice\":\"none\"");
+                            bool Advertised(string wire, string name)
+                            {
+                                int toolsAt = wire.LastIndexOf("\"tools\":[", StringComparison.Ordinal);
+                                return toolsAt >= 0 && wire.IndexOf("\"name\":\"" + name + "\"", toolsAt, StringComparison.Ordinal) >= 0;
+                            }
+
+                            Send(request,
+                                _ => Commission(),
+                                _ => Turn(Has("wood", ItemID.Wood)),
+                                _ => Turn(Has("stone", ItemID.StoneBlock)),
+                                _ => Turn(Has("dirt", ItemID.DirtBlock)),
+                                input =>
+                                {
+                                    Require(!TextOnly(input) && Advertised(input, "find_game"),
+                                        "three original observations with the same count remain distinct by actual item");
+                                    return Turn(Inventory("page-1", typeFilter));
+                                },
+                                _ => Turn(Inventory("page-2", typeFilter, 12)),
+                                _ => Turn(Inventory("page-3", typeFilter, 24)),
+                                input =>
+                                {
+                                    Require(!TextOnly(input) && Advertised(input, "find_game"),
+                                        "three equal public inventory summaries leave the ordinary tools available");
+                                    return Turn(UseSlot(input, 24));
+                                },
+                                _ => Text("已受理使用。"));
+                            for (int tick = 0; tick < 200 && TaskView()?.IsActive == true; tick++) scene.StepOwner(Vector2.Zero);
+                            Require(actor.statLifeMax == 120 && actor.inventory[24].IsAir && actor.inventory[0].stack == 1,
+                                "the third page's source selects and consumes the exact observed original slot");
+
+                            Send("看看生命水晶。", _ => Turn(Use("read-only", "interpret_player_request", Fields(("act", "read")))),
+                                _ => Turn(Inventory("first", typeFilter)),
+                                _ => Turn(Inventory("localized-alias", localized, kind: "tool")),
+                                _ => Turn(Inventory("stable-alias", stableName)),
+                                input =>
+                                {
+                                    Require(TextOnly(input), "same original slots across parameter and wrapper aliases close a read-only run");
+                                    return Text("已查看当前物品。");
+                                });
+
+                            Send(request, _ => Commission(),
+                                _ => Turn(Inventory("first", typeFilter)),
+                                _ => Turn(Inventory("localized-alias", localized, kind: "tool")),
+                                _ => Turn(Inventory("stable-alias", stableName)),
+                                input =>
+                                {
+                                    Require(!TextOnly(input) && Advertised(input, "start_local_task") && !Advertised(input, "find_game"),
+                                        "a genuinely stalled but pending commission gets one proposal-only exchange");
+                                    return Turn(UseSlot(input, 0));
+                                },
+                                input =>
+                                {
+                                    Require(TextOnly(input), "the stalled proposal is followed by bounded text close");
+                                    return Text("已受理使用。");
+                                });
+                            for (int tick = 0; tick < 200 && TaskView()?.IsActive == true; tick++) scene.StepOwner(Vector2.Zero);
+                            Require(actor.statLifeMax == 140 && actor.inventory[0].IsAir && actor.inventory[1].stack == 1,
+                                "the bounded proposal produces exactly one requested native use");
+                            Console.WriteLine("PASS real observation arbitration: equal public counts with different native results, three inventory source pages, alias stagnation, one pending proposal and precise original slot debits.");
+                        }
+                        finally
+                        {
+                            Array.Copy(priorInventory, actor.inventory, priorInventory.Length);
+                            actor.statLife = priorLife;
+                            actor.statLifeMax = priorMaximum;
+                        }
+                    }
 
                     const string oneFish = "在这里钓一条鱼";
                     int beforeFishing = ledger.Count;

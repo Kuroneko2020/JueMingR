@@ -443,10 +443,12 @@ namespace JueMingR.TerrariaHost.Companions
                     var found = QueryChatGoalSite(run, goal, actor);
                     string evidence = found.Detail + (found.Value == null ? "" : "\n地点凭据：" + found.Value);
                     bool queryError = found.State == "rejected" || found.State == "failed";
+                    string fact = NativeObservationEvidence("query_sites", found);
                     if (SiteEvidenceUnchanged(goal.SiteObservation, found))
                     {
+                        goal.SiteObservation = found;
                         command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, evidence, queryError,
-                            recoveryFact: ShortChatFact(goal.Progress), repeated: true));
+                            recoveryFact: ShortChatFact(goal.Progress), repeated: true, factIdentity: fact));
                         return;
                     }
                     goal.SiteObservation = found;
@@ -454,7 +456,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (run.Intent == GoalIntent.Locate && !queryError &&
                         (goal.Liquid != null || goal.Biome != null || goal.Ore >= 0 || found.Completed == 1 && found.Value != null))
                         RememberChatProposal(run, goal, actor);
-                    CompleteChatQuery(command, evidence, goal.Progress, error: queryError, evidenceChanged: true);
+                    CompleteChatQuery(command, evidence, goal.Progress, error: queryError, evidence: fact);
                     Volatile.Write(ref run.OfficialProgress, ExplainChatGoal(run, goal));
                     return;
                 case "capabilities" when operation == null && arguments.Count == 0:
@@ -1131,10 +1133,10 @@ namespace JueMingR.TerrariaHost.Companions
                 var exact = named.Where(site => WithinChatSiteRange(actor, goal, site)).Take(2).ToArray();
                 if (exact.Length == 1) return TaskOutcome("succeeded", "找到当前世界的地点「" + goal.Subject + "」。", 1, exact[0]);
                 if (goal.Radius > 0) return TaskOutcome("failed", exact.Length == 0 ? ChatSiteRangeMiss(goal) : "指定范围内有同名地点，需要先核对具体位置。");
-                return TryGetTaskObservation(TaskIdentity(run.Boundary), "observe_destinations",
+                return ReadChatTaskObservation(TaskIdentity(run.Boundary), "observe_destinations",
                     new Dictionary<string, object> { ["filter"] = goal.Subject }, goal.Anchor);
             }
-            return TryGetTaskObservation(TaskIdentity(run.Boundary), "query_sites", ChatSiteSelectors(goal), goal.Anchor);
+            return ReadChatTaskObservation(TaskIdentity(run.Boundary), "query_sites", ChatSiteSelectors(goal), goal.Anchor);
 
         }
 

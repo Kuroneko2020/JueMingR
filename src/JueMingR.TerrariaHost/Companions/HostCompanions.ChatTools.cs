@@ -128,16 +128,17 @@ namespace JueMingR.TerrariaHost.Companions
                         string time = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
                         string movement = actor.Fishing != null ? actor.Fishing.Status ?? "正在前往钓位" :
                             actor.TaskWork?.Independent == true ? actor.TaskWork.Detail : FishingFollowsOwner(actor) ? "跟随" : "待命";
-                        CompleteChatQuery(command, actor.Body.name + "，" + movement +
+                        string bodyFacts = actor.Body.name + "，" + movement +
                             "，跟随主人：" + (FishingFollowsOwner(actor) ? "开" : "关") +
                             "，自动攻击：" + (actor.Preferences.AttackEnabled ? "开" : "关") +
                             "，生命 " + actor.Body.statLife + "/" + actor.Body.statLifeMax2 +
                             "，魔力 " + actor.Body.statMana + "/" + actor.Body.statManaMax2 +
                             "；基础生命 " + actor.Body.statLifeMax + "，装备后防御 " + actor.Body.statDefense +
                             "，当前持物 #" + actor.Body.HeldItem.type + "，翼飞 " + (actor.Body.wingsLogic > 0) +
-                            "，冲刺 " + (actor.Body.dashType > 0) +
-                            "。可分开查询装备、背包、世界和实际任务。观察时间（UTC）" + time,
-                            actor.Body.name + "，" + movement + "。生命 " + actor.Body.statLife + "/" + actor.Body.statLifeMax2 + "。");
+                            "，冲刺 " + (actor.Body.dashType > 0);
+                        CompleteChatQuery(command, bodyFacts + "。可分开查询装备、背包、世界和实际任务。观察时间（UTC）" + time,
+                            actor.Body.name + "，" + movement + "。生命 " + actor.Body.statLife + "/" + actor.Body.statLifeMax2 + "。",
+                            evidence: ObservationEvidence("companion-state", bodyFacts));
                         return;
                     case "query_inventory":
                         if (!ChatFields(args, "area", "filter", "purpose", "minimum_power", "offset") ||
@@ -191,12 +192,14 @@ namespace JueMingR.TerrariaHost.Companions
                         if (!ChatFields(args, "id") || !ChatString(args, "id", 32, out var id) || id == null) break;
                         if (actor.Fishing?.ChatTaskId == id)
                             CompleteChatQuery(command, "running · 活动 " + id + " · " + (actor.Fishing.Status ?? "正在前往钓位"),
-                                actor.Fishing.Status ?? "正在前往钓位。", show: false);
+                                actor.Fishing.Status ?? "正在前往钓位。", show: false,
+                                evidence: ObservationEvidence("fishing-activity", actor.Fishing.ChatTaskId, actor.Fishing.Status));
                         else if (chat.Actions.TryGetValue(id, out var operation) ||
                             (operation = chat.Actions.Values.FirstOrDefault(candidate => candidate.TaskId == id)) != null)
-                            CompleteChatQuery(command, operation.Output(), operation.Label(), error: operation.IsError, show: false);
+                            CompleteChatQuery(command, operation.Output(), operation.Label(), error: operation.IsError, show: false,
+                                evidence: ObservationEvidence("chat-action", operation.Id, operation.Output()));
                         else if (Guid.TryParseExact(id, "N", out var taskId) && GetTask(chat.Owner, chat.Profile, taskId) is CompanionTaskSnapshot task)
-                            CompleteChatQuery(command, FormatTask(CurrentGoalTask(chat, task)), FormatTaskPublic(task), show: false);
+                            ReadChatTaskStatus(command, CurrentGoalTask(chat, task));
                         else RejectChatTool(command, "本会话中没有这项操作。");
                         return;
                 }
@@ -251,19 +254,33 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private void CompleteChatQuery(ChatCommand command, string text, string publicText = null, bool error = false, bool show = true,
-            string privateFact = null, bool evidenceChanged = false, bool readback = false)
+            string privateFact = null, bool evidenceChanged = false, bool readback = false, string evidence = null)
         {
             string fact = publicText ?? PlayerChatFact(text);
-            bool repeated = readback || show && !command.Run.QueryFacts.Add(command.Call.Name + "\n" + fact);
             var run = command.Run;
-            if (show && !repeated && (run.ResumeGoal == null || !error))
+            // F5 may group equivalent summaries even when the model received
+            // different usable sources. Only the latter consume fact progress.
+            bool repeatedDisplay = show && !run.QueryFacts.Add(command.Call.Name + "\n" + fact);
+            bool repeated = readback || (evidence == null ? repeatedDisplay : !run.QueryEvidence.Add(evidence));
+            if (show && !readback && !repeatedDisplay && (run.ResumeGoal == null || !error))
                 AddChatEntry(run.Conversation, "query", fact, factOwner: run, processId: run.ProcessId,
                     presentation: error ? LlmHistoryPresentation.Result :
                         run.ResumeGoal != null || run.AcceptedEffect != 0 ? LlmHistoryPresentation.Process : LlmHistoryPresentation.Direct);
             command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, text, error,
                 recoveryFact: ShortChatFact(privateFact ?? fact), repeated: repeated && !evidenceChanged,
-                evidenceChanged: evidenceChanged));
+                evidenceChanged: evidenceChanged, factIdentity: evidence));
         }
+
+        private static string ObservationEvidence(params object[] facts)
+        {
+            var key = new System.Text.StringBuilder();
+            KeyPart(key, facts);
+            return key.ToString();
+        }
+
+        private static string NativeObservationEvidence(string operation, CompanionTaskOutcome result) =>
+            ObservationEvidence(operation, result.State, result.Completed, result.Reason,
+                result.ObservationEvidence ?? ObservationEvidence(result.Detail, result.Value));
 
         private static string ShortChatFact(string text) => text.Length<=600 ? text : text.Substring(0,600);
 
@@ -503,6 +520,7 @@ namespace JueMingR.TerrariaHost.Companions
             var items = CompanionResources.Items(actor.Body, inventory);
             var rows = new List<string>();
             var observed = new List<string>();
+            var visible = new List<object>();
             int length = inventory == CompanionInventoryArea.Inventory ? Math.Min(58, items.Length) : items.Length;
             for (int slot = offset; slot < length; slot++)
             {
@@ -510,23 +528,33 @@ namespace JueMingR.TerrariaHost.Companions
                 if (item == null || item.IsAir || !NativeKnowledgeQuery.NameMatches(item, filter)) continue;
                 string destination = DescribeItemTeleport(item.type);
                 if (!NativeKnowledgeQuery.Matches(item, purpose, power, destination)) continue;
-                if (rows.Count == 12) { rows.Add("下一页 offset=" + slot); break; }
+                if (rows.Count == 12) { rows.Add("下一页 offset=" + slot); visible.Add("next:" + slot); break; }
                 string line = "槽 " + slot + " · " + item.Name + "（类型 " + item.type + "，前缀 " + item.prefix + "）×" + item.stack;
                 observed.Add(item.Name + " ×" + item.stack);
                 if (destination != null) line += " · 原版传送：" + destination;
-                if (inventory == CompanionInventoryArea.Inventory && slot < CompanionBehavior.MainInventorySlots &&
-                    command.Run.Sources.Count < 128)
+                string reference = null;
+                if (inventory == CompanionInventoryArea.Inventory && slot < CompanionBehavior.MainInventorySlots)
                 {
-                    string reference = Guid.NewGuid().ToString("N");
-                    command.Run.Sources.Add(reference, new ChatSource(slot, item));
-                    line += " · source=" + reference;
+                    var run = command.Run;
+                    if (run.InventorySourceBySlot.TryGetValue(slot, out var prior) && run.Sources[prior].Matches(item))
+                        reference = prior;
+                    else if (run.Sources.Count < 128)
+                    {
+                        reference = Guid.NewGuid().ToString("N");
+                        run.Sources.Add(reference, new ChatSource(slot, item));
+                        run.InventorySourceBySlot[slot] = reference;
+                    }
                 }
+                if (reference != null) line += " · source=" + reference;
+                visible.Add(new object[] { slot, item.type, (int)item.prefix, item.stack, destination, reference != null });
                 rows.Add(line);
             }
             bool aliasesPending = NativeItemAliases.IsPending(filter);
             CompleteChatQuery(command, rows.Count == 0 ? aliasesPending ? "partial · 还在准备原版别名，当前名称没有匹配项。" :
                 "这一页没有匹配的物品。" : String.Join("\n", rows),
-                "查看物品 · " + (observed.Count == 0 ? "这一页没有匹配的物品。" : String.Join("、", observed)));
+                "查看物品 · " + (observed.Count == 0 ? "这一页没有匹配的物品。" : String.Join("、", observed)),
+                privateFact: rows.Count == 0 ? null : String.Join("\n", rows),
+                evidence: ObservationEvidence("inventory", inventory, rows.Count == 0 && aliasesPending, visible.ToArray()));
         }
 
         private void UseChatItem(ChatCommand command, Actor actor, string source, bool stayAfterTeleport)

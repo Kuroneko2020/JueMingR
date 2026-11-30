@@ -127,7 +127,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!PrepareCraftScene(execution, out var missing)) return TaskOutcome("waiting", missing);
                 var pick = ChooseCraftRecipe(execution, execution.Number("amount", 1), out int count, out string reason);
-                return TaskOutcome("succeeded", reason, count, pick >= 0 ? "recipe:" + pick : null);
+                return TaskOutcome("succeeded", reason, count, pick >= 0 ? "recipe:" + pick : null,
+                    observationEvidence: execution.CaptureObservationEvidence ? ObservationEvidence(execution.Number("item_type"), pick, reason) : null);
             }
         }
 

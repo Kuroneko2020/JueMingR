@@ -163,7 +163,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (offer == null) return TaskOutcome("failed", "指定物品当前未在这家店的原版库存中。");
                 actor.Body.GetItemExpectedPrice(offer, out _, out long price);
                 if (offer.shopSpecialCurrency != -1) return TaskOutcome("blocked", "当前物品使用商店专用货币，不能按铜币预算报价。");
-                return TaskOutcome("succeeded", npc.FullName + "当场单价 " + price + " 铜币。", 1, price.ToString());
+                return TaskOutcome("succeeded", npc.FullName + "当场单价 " + price + " 铜币。", 1, price.ToString(),
+                    observationEvidence: execution.CaptureObservationEvidence ? ObservationEvidence(NpcTaskReference(npc), type, price) : null);
             }
             finally { actor.Body.currentShoppingSettings = previous; }
         }

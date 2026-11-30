@@ -240,7 +240,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal LlmUsageTotals Usage = new LlmUsageTotals();
             internal readonly ConcurrentQueue<LlmUsageSample> Exchanges = new ConcurrentQueue<LlmUsageSample>();
             internal readonly Dictionary<string, ChatSource> Sources = new Dictionary<string, ChatSource>(StringComparer.Ordinal);
+            internal readonly Dictionary<int, string> InventorySourceBySlot = new Dictionary<int, string>();
             internal readonly HashSet<string> QueryFacts = new HashSet<string>(StringComparer.Ordinal);
+            internal readonly HashSet<string> QueryEvidence = new HashSet<string>(StringComparer.Ordinal);
             internal readonly HashSet<string> ObservedPylons = new HashSet<string>(StringComparer.Ordinal);
             internal int ObservedPylonsAtTurn;
             internal readonly Dictionary<string, ChatResult> Consumed = new Dictionary<string, ChatResult>(StringComparer.Ordinal);

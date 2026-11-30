@@ -231,7 +231,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (command.Cancellation.IsCancellationRequested) return;
                 CompleteChatQuery(command, result.State + " · " + result.Detail +
-                    (result.Value == null ? "" : " · " + result.Value), error: result.State == "failed" || result.State == "conflict");
+                    (result.Value == null ? "" : " · " + result.Value), error: result.State == "failed" || result.State == "conflict",
+                    evidence: NativeObservationEvidence(name, result));
             }
         }
     }

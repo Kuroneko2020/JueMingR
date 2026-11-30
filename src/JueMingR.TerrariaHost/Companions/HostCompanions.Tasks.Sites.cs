@@ -177,7 +177,7 @@ namespace JueMingR.TerrariaHost.Companions
                     !ReferenceEquals(retained.Actor, execution.Actor) || retained.World != session ||
                     retained.MemoryEpoch != (SharedWorldMemory?.Epoch ?? 0))
                     return TaskOutcome("failed", "这次地点查询已经失效，请重新查询。");
-                return QuerySiteEvidence(execution.Actor, retained.Spec, limit, retained, continuation);
+                return QuerySiteEvidence(execution.Actor, retained.Spec, limit, retained, continuation, execution.CaptureObservationEvidence);
             }
             if (!TrySiteSpec(execution.Actor, execution.Anchor, execution.Text("biome"), execution.Text("liquid"), execution.Text("purpose"),
                 execution.Text("relative_to"), execution.Text("reference"), execution.Number("radius"), out var spec, execution.Number("ore_type", -1)))
@@ -188,14 +188,14 @@ namespace JueMingR.TerrariaHost.Companions
                 var matched = current.Value;
                 if (ReferenceEquals(matched.Actor, execution.Actor) && matched.World == session &&
                     matched.MemoryEpoch == memoryEpoch && matched.Spec.Equals(spec))
-                    return QuerySiteEvidence(execution.Actor, spec, limit, matched, current.Key.ToString("N"));
+                    return QuerySiteEvidence(execution.Actor, spec, limit, matched, current.Key.ToString("N"), execution.CaptureObservationEvidence);
             }
             var key = Guid.NewGuid();
             var query = new SiteQuery { Actor = execution.Actor, Spec = spec, World = session, MemoryEpoch = memoryEpoch };
             siteQueries.Add(key, query);
             siteQueryOrder.Enqueue(key);
             if (siteQueryOrder.Count > 24) siteQueries.Remove(siteQueryOrder.Dequeue());
-            return QuerySiteEvidence(execution.Actor, spec, limit, query, key.ToString("N"));
+            return QuerySiteEvidence(execution.Actor, spec, limit, query, key.ToString("N"), execution.CaptureObservationEvidence);
         }
 
         private void RetireSiteQueries(Actor actor)
@@ -210,7 +210,8 @@ namespace JueMingR.TerrariaHost.Companions
                 siteQueries.Remove(result.Key);
         }
 
-        private CompanionTaskOutcome QuerySiteEvidence(Actor actor, SiteSpec spec, int limit, SiteQuery query = null, string continuation = null)
+        private CompanionTaskOutcome QuerySiteEvidence(Actor actor, SiteSpec spec, int limit, SiteQuery query = null,
+            string continuation = null, bool captureEvidence = false)
         {
             var observed = ReadSiteCandidates(actor, spec, query?.Cursor, pageBudget: 192);
             if (query != null)
@@ -233,7 +234,8 @@ namespace JueMingR.TerrariaHost.Companions
                     candidates[0].Surface ? (spec.Ore >= 0 ? "已见到矿物，落脚和行动条件待现场复核。" : "已见到液体，落脚和行动条件待现场复核。") :
                     "有可调查的地点线索，尚未核实行动条件。");
             string details = SharedWorldMemory?.SiteCoverage ?? "只读取当前已经知道的地形。";
-            if (query != null && (query.Cursor.WaitingForIndex || SharedWorldMemory?.HasSiteSearchWork(query.Cursor) == true))
+            bool pending = query != null && (query.Cursor.WaitingForIndex || SharedWorldMemory?.HasSiteSearchWork(query.Cursor) == true);
+            if (pending)
                 details += " 还有范围待查，可用 cursor=" + continuation + " 继续按原条件查看。";
             var rows = new List<string>();
             string firstReference = null;
@@ -248,7 +250,10 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (TryResolveSite(firstReference, actor, out var primary)) primary.QueryOptions = candidates.ToArray();
             return TaskOutcome("succeeded", first + "\n" + details + (rows.Count == 0 ? "" : "\n" + String.Join("\n", rows)),
-                candidates.Count, firstReference);
+                candidates.Count, firstReference, observationEvidence: captureEvidence ? ObservationEvidence(spec.Biome, spec.Purpose, spec.Center.X, spec.Center.Y,
+                    spec.Liquid, spec.Radius, spec.Ore, pending, candidates.OrderBy(candidate => candidate.Point.X).ThenBy(candidate => candidate.Point.Y)
+                        .Select(candidate => (object)ObservationEvidence(candidate.Point.X, candidate.Point.Y, candidate.Surface,
+                            candidate.Clue, candidate.BiomeClue, candidate.Evidence)).ToArray()) : null);
         }
 
         private static string SiteChatSummary(CompanionTaskOutcome outcome, bool locations = false)
@@ -266,6 +271,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool SiteEvidenceUnchanged(CompanionTaskOutcome previous, CompanionTaskOutcome current)
         {
+            if (previous?.ObservationEvidence != null && current?.ObservationEvidence != null)
+                return previous.State == current.State && previous.ObservationEvidence == current.ObservationEvidence;
             if (previous == null || current == null || previous.State != current.State || previous.Completed != current.Completed ||
                 previous.Value != current.Value) return false;
             return previous.Detail == current.Detail || previous.Value?.StartsWith("site:", StringComparison.Ordinal) == true &&

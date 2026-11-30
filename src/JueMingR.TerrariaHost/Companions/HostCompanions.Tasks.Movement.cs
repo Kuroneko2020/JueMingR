@@ -218,11 +218,15 @@ namespace JueMingR.TerrariaHost.Companions
             }
             var rows=nearby.OrderBy(npc=>Vector2.DistanceSquared(center,npc.Center+npc.netOffset)).Skip(offset).Take(12).ToArray();
             var cell=center.ToTileCoordinates();
+            var evidence = rows.Select(npc => (Name: npc.FullName, Friendly: npc.friendly, Reference: NpcTaskReference(npc))).ToArray();
             return TaskOutcome("succeeded", (rows.Length==0 ? "本页没有匹配生物。" : "已观察到 " + nearby.Count+" 个，显示：" +
-                String.Join("；",rows.Select(npc=>npc.FullName+(npc.friendly?"（友好）":"（敌对）")+" → "+NpcTaskReference(npc))))+
+                String.Join("；",evidence.Select(npc=>npc.Name+(npc.Friendly?"（友好）":"（敌对）")+" → "+npc.Reference)))+
                 "；"+(here?"发送时主人":"当前队友")+"中心 ("+cell.X+","+cell.Y+")，半径 "+radius+" 格，当前世界刻 "+Main.GameUpdateCount+
                 "；"+(Main.netMode==1?"仅当前联机观测。":"当前本地世界生物。")+(offset+12<nearby.Count?"下一页 offset="+(offset+12):""),
-                nearby.Count, nearby.Count == 1 && rows.Length == 1 ? NpcTaskReference(rows[0]) : null);
+                nearby.Count, nearby.Count == 1 && rows.Length == 1 ? evidence[0].Reference : null,
+                observationEvidence: execution.CaptureObservationEvidence ? ObservationEvidence(offset + 12 < nearby.Count,
+                    evidence.OrderBy(npc => npc.Reference, StringComparer.Ordinal)
+                        .Select(npc => (object)ObservationEvidence(npc.Reference, npc.Name, npc.Friendly)).ToArray()) : null);
         }
 
         private string NpcTaskReference(NPC npc)
@@ -261,8 +265,9 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskOutcome HasTaskItem(TaskExecution execution)
         {
             int count = CountTaskInventory(execution.Actor, execution.Number("item_type"));
-            return TaskOutcome("succeeded", "当前主背包数量 " + count + "。", count,
-                count >= execution.Number("quantity", 1) ? "true" : "false");
+            bool enough = count >= execution.Number("quantity", 1);
+            return TaskOutcome("succeeded", "当前主背包数量 " + count + "。", count, enough ? "true" : "false",
+                observationEvidence: execution.CaptureObservationEvidence ? ObservationEvidence(execution.Number("item_type"), enough) : null);
         }
 
         private static int CountTaskInventory(Actor actor, int type)
