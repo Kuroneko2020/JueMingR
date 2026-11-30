@@ -295,22 +295,23 @@ namespace JueMingR.TerrariaHost.Companions
         private static string PlayerChatFact(string text) => ChatPrivateState.Replace(ChatPrivateReference.Replace(text ?? "", ""), "").Trim();
 
         private static bool CorrectableAdmission(string code) =>
-            code == "travel_reference" || code == "site_witness";
+            code == "travel_reference" || code == "site_witness" || code == "site_move_arguments";
 
-        private static void RejectChatTool(ChatCommand command, string text, bool repeated = false, string code = "tool_rejected")
+        private static void RejectChatTool(ChatCommand command, string text, bool repeated = false, string code = "tool_rejected",
+            string publicReason = null)
         {
             string correction = CorrectableAdmission(code) ? ObservationEvidence(command.Run.Goal?.Id, code) : null;
             if (correction != null) repeated |= !command.Run.QueryEvidence.Add(correction);
             if (!repeated && (command.Call.Name == "start_local_task" || command.Call.Name == "interpret_goal" ||
                 command.Call.Name == "revise_goal_travel" || command.Call.Name == "recall_via_owner"))
                 {
-                command.Run.ActionRejection = text;
+                    command.Run.ActionRejection = publicReason ?? text;
                 command.Run.RejectionCode = code;
             }
             if (command.Run.FieldWorkCandidate && !repeated &&
                 (command.Call.Name == "interpret_goal" || command.Call.Name == "start_local_task") &&
                 (text != ChatAuthority.Denied || command.Run.OnsiteRejection == null))
-                command.Run.OnsiteRejection = text;
+                command.Run.OnsiteRejection = publicReason ?? text;
             command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "rejected：" + text + (code == "tool_rejected" ? "" : "\n原因类别：" + code), true,
                 recoveryFact: ShortChatFact(text), repeated: repeated, evidenceChanged: false, factIdentity: null,
                 correctionIdentity: repeated ? null : correction));

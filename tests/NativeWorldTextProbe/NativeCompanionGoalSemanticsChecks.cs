@@ -697,6 +697,7 @@ namespace NativeWorldTextProbe
                     {
                         const string subject = "那片泛着紫亮光的液体";
                         const string words = "你先到" + subject + "边找块干地，就在那里等我。";
+                        const string liveWords = "我去收拾背包。你先到" + subject + "边找块干地，就在岸边等我会合。";
                         object PositionGrant(bool named = true) => named ?
                             Grant("move_to", ("subject", subject), ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay")) :
                             Grant("move_to", ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay"));
@@ -712,12 +713,13 @@ namespace NativeWorldTextProbe
                             if (explicitFinish) args["finish"] = "stay";
                             return Use("site-effect", "interpret_goal", args);
                         }
-                        string LastToolResult(string wire)
+                        string LastToolResult(string wire, string id = null)
                         {
                             var json = typeof(LlmHttpTransport).Assembly.GetType("JueMingR.Infrastructure.Llm.LlmJson");
                             var request = (Dictionary<string, object>)json.GetMethod("Parse").Invoke(null, new object[] { wire });
                             return (string)((object[])request["messages"]).Cast<Dictionary<string, object>>()
-                                .Last(message => Equals(message["role"], "tool"))["content"];
+                                .Last(message => Equals(message["role"], "tool") &&
+                                    (id == null || Equals(message["tool_call_id"], id)))["content"];
                         }
                         string SiteFromResult(string wire)
                         {
@@ -735,8 +737,11 @@ namespace NativeWorldTextProbe
                                 new[] { PositionGrant(named: false) };
                             string returnedWitness = null, returnedReason = null;
                             bool interveningLookup = name == "native-move-and-hold";
+                            bool recoverArguments = interveningLookup && !compareOldSiteStay;
+                            string requested = recoverArguments ? liveWords : words;
+                            if (recoverArguments) grants = new[] { PositionGrant(named: false), Grant("stand_by", ("destination", "site")) };
                             var exchanges = new List<Func<string, string>> {
-                                _ => Meaning(words, grants),
+                                _ => Meaning(requested, grants),
                                 _ => Turn(FindInitial("same-site-read", ("liquid", "shimmer"), ("purpose", "stand"))),
                                 wire =>
                                 {
@@ -752,6 +757,23 @@ namespace NativeWorldTextProbe
                             {
                                 Require(SiteFromResult(wire) != returnedWitness && ledger.Count == before,
                                     "a subsequent real lookup returns a different witness without invalidating the first");
+                                return !recoverArguments ? Turn(proposal(returnedWitness)) : Turn(
+                                    Use("move-details", "find_game", Fields(("kind", "details"), ("operation", "move_to"))),
+                                    Use("top-site", "start_local_task", Fields(("operation", "move_to"), ("site", returnedWitness),
+                                        ("arguments", Fields(("destination", "site"))))),
+                                    Use("nested-site", "start_local_task", Fields(("operation", "move_to"),
+                                        ("arguments", Fields(("destination", "site"), ("site", returnedWitness))))));
+                            });
+                            if (recoverArguments) exchanges.Add(wire =>
+                            {
+                                foreach (string id in new[] { "move-details", "top-site", "nested-site" })
+                                {
+                                    string reply = LastToolResult(wire, id);
+                                    Require(reply.Contains("arguments.reference") && reply.Contains("operation=stand_by") &&
+                                        (id == "move-details" || reply.Contains("site_move_arguments")),
+                                        "the actual tool response gives the accepted site-reference field and both sealed effects for " + id);
+                                }
+                                Require(ledger.Count == before, "malformed single actions leave the original task unchanged");
                                 return Turn(proposal(returnedWitness));
                             });
                             exchanges.Add(
@@ -766,7 +788,7 @@ namespace NativeWorldTextProbe
                                     return Turn(repeat);
                                 });
                             if (!compareOldSiteStay) exchanges.Add(_ => Text("按当前回执继续。"));
-                            Send(words, exchanges.ToArray());
+                            Send(requested, exchanges.ToArray());
                             if (compareOldSiteStay)
                             {
                                 Require(ledger.Count == before, "378086d9 comparison: the old candidate really fails to admit " + name);
@@ -808,6 +830,30 @@ namespace NativeWorldTextProbe
                         Scenario("native-move-and-hold", false, site => Task("site-effect", MoveAt(site), Stay()));
                         Scenario("native-investigate-and-hold", true, site => Task("site-effect", InspectAt(site)));
                         if (compareOldSiteStay) return;
+
+                        int closedWithoutWrite = ledger.Count;
+                        Send(liveWords, _ => Meaning(liveWords, PositionGrant(named: false), Grant("stand_by", ("destination", "site"))),
+                            _ => Turn(FindInitial("standby-public-read", ("liquid", "shimmer"), ("purpose", "stand"))),
+                            wire => Turn(Use("standby-public-invalid", "start_local_task", Fields(("operation", "move_to"),
+                                ("site", SiteFromResult(wire)), ("arguments", Fields(("destination", "site")))))),
+                            _ => Text("我会保留现场记录。"));
+                        var publicEntries = ((IEnumerable<LlmHistoryEntry>)Get(View(), "Entries")).Reverse().TakeWhile(entry => entry.Kind != "user").ToArray();
+                        Require(ledger.Count == closedWithoutWrite && publicEntries.Any(entry => entry.Text.Contains("队友还没有出发")) &&
+                            publicEntries.All(entry => !entry.Text.Contains("arguments.reference") && !entry.Text.Contains("operation=stand_by")),
+                            "observable player history reports the pending trip without exposing model parameter instructions");
+
+                        const string moveOnly = "去那片泛着紫亮光的液体边找块干地，别留在那里等我。";
+                        Send(moveOnly, _ => Meaning(moveOnly, Grant("move_to", ("liquid", "shimmer"), ("purpose", "stand"))),
+                            _ => Turn(FindInitial("move-only-site", ("liquid", "shimmer"), ("purpose", "stand"))),
+                            _ => Turn(Use("move-only-details", "find_game", Fields(("kind", "details"), ("operation", "move_to")))),
+                            wire =>
+                            {
+                                Require(!LastToolResult(wire, "move-only-details").Contains("operation=stand_by"),
+                                    "stronger site hints cannot add a stay to a sealed travel-only request");
+                                return Text("只前往指定地点。");
+                            });
+                        Require(ledger.Count == closedWithoutWrite, "read-only details leave travel-only request unsubmitted");
+                        Console.WriteLine("PASS native site argument correction sends exact delivery fields only to the model; the held-out real wording still lands on a dry bank.");
 
                         void Refuse(string name, object[] grants, Func<string, object> proposal)
                         {

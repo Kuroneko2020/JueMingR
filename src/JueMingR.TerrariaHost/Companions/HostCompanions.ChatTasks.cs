@@ -276,8 +276,16 @@ namespace JueMingR.TerrariaHost.Companions
                     "计划没有保留本次委托的钓鱼要求。");
                 return;
             }
-            if (run.RequiresSiteStandby && goal?.Action == null)
-            { RejectChatTool(command, SiteStandbyRegistrationRequired); return; }
+            if (goal?.Action == null)
+            {
+                string scopedHelp = SiteStandbySubmissionHint(run);
+                if (run.RequiresSiteStandby || scopedHelp != null)
+                {
+                    RejectChatTool(command, scopedHelp ?? SiteStandbyRegistrationRequired,
+                        publicReason: "前往和在当地等候尚未作为同一任务受理。");
+                    return;
+                }
+            }
 
             string key = PlanFingerprint(steps);
             if (run.SubmittedPlans.Count != 0)

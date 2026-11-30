@@ -105,7 +105,7 @@ namespace JueMingR.TerrariaHost.Companions
                 "\"kind\":{\"type\":\"string\",\"enum\":[\"sites\",\"capabilities\",\"details\",\"observe\",\"tool\"]}," +
                 OperationField + ",\"arguments\":{\"type\":\"object\"}", ",\"required\":[\"kind\"]," + FindGameShape),
             ChatTool("start_local_task", "按玩家委托提交实际动作。operation 使用 details 给出的能力 ID，arguments 直接传该能力参数。" +
-                "多步委托提交有序 steps，保留数量、顺序和返回等收尾安排。已登记地点目标可用 site 凭据执行，未查实时可留空。",
+                "多步委托提交有序 steps，保留数量、顺序和收尾安排。顶层 site 用于已登记的地点目标。move_to 的地点凭据使用 arguments.reference。",
                 "\"site\":{\"type\":\"string\"}," + OperationField + ",\"arguments\":{\"type\":\"object\"}," +
                 "\"title\":{\"type\":\"string\",\"maxLength\":100}," + StepsField, "," + StartLocalTaskShape),
             PlayerSemanticsTool,
@@ -527,7 +527,9 @@ namespace JueMingR.TerrariaHost.Companions
                         bool continuing = run.ResumeGoal != null;
                         if (continuing && !detail.VisibleWhileContinuing)
                         { RejectChatTool(command, "后台只能观察或提交当前目标剩余的原版步骤。"); return; }
-                        CompleteCapabilityQuery(command, "chat-detail:" + operation, detail.Details(continuing), null);
+                        string scopedHelp = operation == "move_to" || operation == "stand_by" ? SiteStandbySubmissionHint(run) : null;
+                        CompleteCapabilityQuery(command, "chat-detail:" + operation,
+                            detail.Details(continuing) + (scopedHelp == null ? "" : "\n" + scopedHelp), null);
                     }
                     else if (!DispatchChatTaskTool(ForwardChatTool(command, "describe_capability", new Dictionary<string, object> { ["operation"] = operation })))
                         RejectChatTool(command, "没有找到相关能力。");
@@ -652,6 +654,14 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (operation != null)
             {
+                if (operation == "move_to" && (args.ContainsKey("site") || arguments.ContainsKey("site")))
+                {
+                    string scopedHelp = SiteStandbySubmissionHint(run);
+                    RejectChatTool(command, "move_to 用 arguments.destination=site 和 arguments.reference 引用已核实的地点。" +
+                        (scopedHelp == null ? "" : "\n" + scopedHelp), code: "site_move_arguments",
+                        publicReason: "这次提交没能把地点凭据交给前往动作，队友还没有出发。");
+                    return;
+                }
                 if (args.ContainsKey("site") || args.ContainsKey("title")) { RejectChatTool(command, "地点凭据请放入该能力的参数。"); return; }
                 InvokeChatCapability(command, operation, arguments, read: false);
                 return;
@@ -767,6 +777,14 @@ namespace JueMingR.TerrariaHost.Companions
                 steps = steps.Concat(new[] { new CompanionTaskStep("stand_by", NoOperationArguments) }).ToArray();
             SubmitChatTask(command, TaskIdentity(run.Boundary), title, steps, goal, taskAnchor);
         }
+
+        private static string SiteStandbySubmissionHint(ChatRun run) =>
+            run.SiteLookups.Count != 0 && run.Semantics?.Effects.FirstOrDefault()?.Effect == "move_to" &&
+            AllowsSiteExpansion(run.Semantics, "arrive", "stay", run.RequiresSiteStandby)
+                ? "这次已封存前往指定地点并在当地等候。用 start_local_task 的 steps 一次提交两步。" +
+                    "第一步 operation=move_to，arguments.destination=site，arguments.reference 填已核实的地点凭据。" +
+                    "第二步 operation=stand_by。"
+                : null;
 
         private static bool TryChatOre(string name, out int type)
         {
