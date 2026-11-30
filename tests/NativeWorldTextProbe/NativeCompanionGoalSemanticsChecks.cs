@@ -836,6 +836,7 @@ namespace NativeWorldTextProbe
                             _ => Turn(FindInitial("standby-public-read", ("liquid", "shimmer"), ("purpose", "stand"))),
                             wire => Turn(Use("standby-public-invalid", "start_local_task", Fields(("operation", "move_to"),
                                 ("site", SiteFromResult(wire)), ("arguments", Fields(("destination", "site")))))),
+                            _ => Text("我会保留现场记录。"),
                             _ => Text("我会保留现场记录。"));
                         var publicEntries = ((IEnumerable<LlmHistoryEntry>)Get(View(), "Entries")).Reverse().TakeWhile(entry => entry.Kind != "user").ToArray();
                         Require(ledger.Count == closedWithoutWrite && publicEntries.Any(entry => entry.Text.Contains("队友还没有出发")) &&
@@ -851,7 +852,7 @@ namespace NativeWorldTextProbe
                                 Require(!LastToolResult(wire, "move-only-details").Contains("operation=stand_by"),
                                     "stronger site hints cannot add a stay to a sealed travel-only request");
                                 return Text("只前往指定地点。");
-                            });
+                            }, _ => Text("只前往指定地点。"));
                         Require(ledger.Count == closedWithoutWrite, "read-only details leave travel-only request unsubmitted");
                         Console.WriteLine("PASS native site argument correction sends exact delivery fields only to the model; the held-out real wording still lands on a dry bank.");
 
@@ -1013,12 +1014,30 @@ namespace NativeWorldTextProbe
                     Main.npc[1] = NativeCompanionFacilityFollowChecks.PylonResident(NPCID.Merchant, 1, exit + 4, floor);
                     string entryPylon = Lang.GetItemNameValue(ItemID.TeleportationPylonVictory);
                     string exitPylon = Lang.GetItemNameValue(ItemID.TeleportationPylonUnderground);
-                    string change = "你在干什么？直接用晶塔啊，从" + entryPylon + "去" + exitPylon;
+                    string change = "走到哪儿了？这趟一定从" + entryPylon + "传到" + exitPylon + "，然后照原计划到岸边等我。别用虫洞药水。";
                     Send(change,
-                        body => Turn(Use("revise-meaning", "interpret_player_request",
-                            Fields(("act", "revise"), ("evidence", change), ("travel", "required_pylon"),
-                                ("source_pylon_name", entryPylon), ("destination_pylon_name", exitPylon)))),
-                        body => Detail("details-move", "move_to"),
+                        body =>
+                        {
+                            Require(body.Contains("\"enum\":[\"chat\",\"status\"]") && body.Contains("\"maxProperties\":1"),
+                                "the before-sealing schema exposes the same exact status shape the host reads");
+                            return Turn(Use("revise-meaning", "interpret_player_request",
+                                Fields(("act", "revise"), ("evidence", change), ("travel", "required_pylon"), ("wormhole", "forbid"),
+                                    ("source_pylon_name", entryPylon), ("destination_pylon_name", exitPylon))),
+                                Use("read-status-with-location", "interpret_goal", Fields(("intent", "status"), ("subject", "微光池"))));
+                        },
+                        body =>
+                        {
+                            Require(body.Contains("status_arguments") && body.Contains("进度只读查询用 interpret_goal"),
+                                "the real provider receives the corrected argument shape without enlarging the read");
+                            return Turn(Use("read-current-status", "interpret_goal", Fields(("intent", "status"))));
+                        },
+                        body =>
+                        {
+                            Require(body.Contains("已封存两座指定晶塔") && body.Contains("source_pylon") && body.Contains("destination_pylon") &&
+                                (Guid)Get(job, "Id") == admitted.TaskId,
+                                "the corrected original status reports the actual task and asks the model to verify only the sealed route");
+                            return Detail("details-move", "move_to");
+                        },
                         body => Detail("details-destination", "observe_destinations"),
                         body => Detail("details-recall", "recall_to_owner"),
                         body => Turn(Use("observe-pylons", "find_game", Fields(("kind", "observe"), ("operation", "observe_travel")))),
@@ -1032,7 +1051,8 @@ namespace NativeWorldTextProbe
                         body => Text("当前目标已改用晶塔，实际传送和抵达仍待核对。"));
                     var revised = TaskView();
                     Require(revised.GoalId == admitted.GoalId && revised.TaskId == admitted.TaskId &&
-                        Get(job, "TravelMethod").ToString() == "RequirePylon", "compound status does not consume an accepted in-place method revision");
+                        Get(job, "TravelMethod").ToString() == "RequirePylon" && (bool)Get(job, "ForbidWormhole"),
+                        "compound status retains the same-goal route revision and its explicit prohibition");
                     var progress = (LlmChatProgress)Get(View(), "Progress");
                     Require(progress.Exchanges.Any(exchange => exchange.Completion.StructuredCalls == 2 && exchange.LocalToolsEnabled &&
                         exchange.AdvertisedTools > 2 && !exchange.WireToolsDisabled && exchange.Dispatched == 2 && exchange.HostAdmitted),
@@ -1041,10 +1061,10 @@ namespace NativeWorldTextProbe
                     player.Bottom = new Vector2((source + 3) * 16 + 8, floor * 16);
                     resident.inventory[0] = new Item(ItemID.WormholePotion) { stack = 2 };
                     Vector2 oldPosition = resident.position;
-                    const string recall = "先用虫洞药水传到我身边，再继续去微光。";
+                    const string recall = "撤回之前的虫洞限制。现在先用虫洞药水传到我身边，再继续去微光。";
                     Send(recall,
                         input => Turn(Use("recall-meaning", "interpret_player_request", Fields(("act", "revise"), ("evidence", recall),
-                            ("effects", new[] { Fields(("effect", "recall_to_owner")) })))),
+                            ("wormhole", "allow"), ("effects", new[] { Fields(("effect", "recall_to_owner")) })))),
                         input => Turn(Use("recall-transport", "recall_via_owner", Fields(("goal_id", admitted.GoalId.ToString("N"))))),
                         input => Text("传送已经按游戏回执结算。"));
                     var afterRecall = TaskView();

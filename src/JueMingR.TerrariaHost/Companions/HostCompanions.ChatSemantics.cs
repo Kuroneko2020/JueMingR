@@ -149,11 +149,12 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static readonly LlmToolDefinition ReadOnlyGoalTool = ChatTool("interpret_goal",
-            "只读追问当前进度(status)、找地点(locate)或普通聊天(chat)。",
+            "只读追问当前进度用 {\"intent\":\"status\"}。找地点(locate)时填写 subject 和需要查找的地点条件。",
             "\"intent\":{\"type\":\"string\",\"enum\":[\"chat\",\"status\",\"locate\"]},\"subject\":{\"type\":\"string\"}," +
             "\"biome\":{\"type\":\"string\"},\"liquid\":{\"type\":\"string\"},\"relative_to\":{\"type\":\"string\"}," +
             "\"reference\":{\"type\":\"string\"},\"purpose\":{\"type\":\"string\"},\"radius\":{\"type\":\"integer\"}," +
-            "\"material\":{\"type\":\"string\"}", ",\"required\":[\"intent\"]");
+            "\"material\":{\"type\":\"string\"}", ",\"required\":[\"intent\"],\"oneOf\":[" +
+                ReadOnlyGoalIntentShape + ",{\"properties\":{\"intent\":{\"enum\":[\"locate\"]}},\"required\":[\"subject\"]}]");
 
         private void ReadPlayerSemantics(ChatCommand command)
         {

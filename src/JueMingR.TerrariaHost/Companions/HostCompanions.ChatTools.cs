@@ -295,7 +295,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static string PlayerChatFact(string text) => ChatPrivateState.Replace(ChatPrivateReference.Replace(text ?? "", ""), "").Trim();
 
         private static bool CorrectableAdmission(string code) =>
-            code == "travel_reference" || code == "site_witness" || code == "site_move_arguments";
+            code == "travel_reference" || code == "site_witness" || code == "site_move_arguments" || code == "status_arguments";
 
         private static void RejectChatTool(ChatCommand command, string text, bool repeated = false, string code = "tool_rejected",
             string publicReason = null)

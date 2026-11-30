@@ -88,7 +88,7 @@ namespace JueMingR.TerrariaHost.Companions
                 "本句重述了地点时，subject 填本句指向的对象；接续上一处时填 target=previous，并省略已沿用的地点条件。investigate 是接续调查的兼容形式，也可填 target=previous。" +
                 "evidence 可照引玩家原话。区分真实委托、问询、假设和引用。各地点任务可填 selection=nearest；明确选择已知第一处或第二处时，填写 first 或 second，沿用原委托。" +
                 "标明实有地点与数量。明确指定鱼种用 item_type，明确要求缺饵或背包装不下时收竿才用 finish_if_blocked；finish=stay、return、return_and_stay 表示留守、返回、返回后留守；forbid_wormhole=true 禁止使用虫洞。" +
-                "通用委托用 plan，subject 摘要，requirements 按完成顺序，每个要求含 id、steps（原生能力）和可选 alternatives（保留相同效果、数量和地点的其他步骤数组）。已能决定的连续阶段一次提交给游戏，真正需要新事实的阶段依执行回执继续。revise 给出 goal_id 和本条改令涉及的未受理要求 id，各备选都须按顺序落实玩家明确更改的全部效果。status 查进度，chat 普通对话。action_evidence 与 finish_evidence 为兼容旧调用，正常理解无需填写。地点和动作确定时，commission 可带 commit=true 直接受理。",
+                "通用委托用 plan，subject 摘要，requirements 按完成顺序，每个要求含 id、steps（原生能力）和可选 alternatives（保留相同效果、数量和地点的其他步骤数组）。已能决定的连续阶段一次提交给游戏，真正需要新事实的阶段依执行回执继续。revise 给出 goal_id 和本条改令涉及的未受理要求 id，各备选都须按顺序落实玩家明确更改的全部效果。只读进度用 {\"intent\":\"status\"}。action_evidence 与 finish_evidence 为兼容旧调用，正常理解无需填写。地点和动作确定时，commission 可带 commit=true 直接受理。",
                 "\"intent\":{\"type\":\"string\",\"enum\":[\"chat\",\"status\",\"locate\",\"commission\",\"investigate\",\"revise\",\"return\",\"plan\"]},\"subject\":{\"type\":\"string\"}," +
                 "\"target\":{\"type\":\"string\",\"enum\":[\"previous\"]},\"goal_id\":{\"type\":\"string\"},\"action\":{\"type\":\"string\",\"enum\":[\"arrive\",\"stay\",\"fish\",\"observe\",\"survey\"]},\"finish\":{\"type\":\"string\",\"enum\":[\"stay\",\"return\",\"return_and_stay\"]},\"forbid_wormhole\":{\"type\":\"boolean\"}," +
                 "\"commit\":{\"type\":\"boolean\"},\"evidence\":{\"type\":\"string\"},\"action_evidence\":{\"type\":\"string\"},\"finish_evidence\":{\"type\":\"string\"}," +
@@ -131,8 +131,9 @@ namespace JueMingR.TerrariaHost.Companions
                 "\"title\":{\"type\":\"string\",\"maxLength\":100}," + StepsField, ",\"required\":[\"steps\"]")
         };
 
-        private const string InterpretGoalShape = "\"oneOf\":[" +
-            "{\"properties\":{\"intent\":{\"enum\":[\"chat\",\"status\",\"return\"]}},\"maxProperties\":1}," +
+        private const string ReadOnlyGoalIntentShape = "{\"properties\":{\"intent\":{\"enum\":[\"chat\",\"status\"]}},\"maxProperties\":1}";
+        private const string InterpretGoalShape = "\"oneOf\":[" + ReadOnlyGoalIntentShape +
+            ",{\"properties\":{\"intent\":{\"enum\":[\"return\"]}},\"maxProperties\":1}," +
             "{\"properties\":{\"intent\":{\"enum\":[\"locate\"]}},\"required\":[\"subject\"],\"not\":{\"required\":[\"commit\"]}}," +
             "{\"properties\":{\"intent\":{\"enum\":[\"plan\"]}},\"required\":[\"subject\",\"requirements\"],\"not\":{\"required\":[\"commit\"]}}," +
             "{\"properties\":{\"intent\":{\"enum\":[\"commission\"]},\"action\":" + CommissionActions + ",\"selection\":{\"enum\":[\"nearest\"]}}," +
@@ -194,17 +195,35 @@ namespace JueMingR.TerrariaHost.Companions
             { InterpretGoalRequirements(command, intent == GoalIntent.Revise); return; }
             if (intent == GoalIntent.Chat || intent == GoalIntent.Status)
             {
-                if (!ChatFields(args, "intent")) { RejectChatTool(command, "普通聊天与追问无需登记新目标。"); return; }
                 if (intent == GoalIntent.Chat)
                 {
+                    if (!ChatFields(args, "intent")) { RejectChatTool(command, "普通聊天无需登记新目标。"); return; }
                     ReplyToGoal(command, "直接回复玩家。");
                     return;
                 }
                 var accepted = CurrentChatGoal(run);
+                bool hasActive = accepted?.TaskId != null && accepted.TaskId != Guid.Empty && HasLiveGoal(run.Conversation);
+                var semantics = run.Semantics;
+                string transportHint = hasActive && semantics?.Act == "revise" &&
+                    (semantics.Travel == CompanionTravelMethod.RequirePylon || semantics.Travel == CompanionTravelMethod.PreferPylon) &&
+                    semantics.SourcePylonName != null && semantics.DestinationPylonName != null ?
+                    "本条消息已封存两座指定晶塔。先用 find_game 的 kind=observe、operation=observe_travel 核实它们，" +
+                    "再用 revise_goal_travel 更新原目标，分别填已核实的 source_pylon 和 destination_pylon。" : null;
+                const string statusRejection = "这次进度查询没有成功，已有任务继续。";
+                if (!ChatFields(args, "intent"))
+                {
+                    RejectChatTool(command, "进度只读查询用 interpret_goal，参数只填 {\"intent\":\"status\"}。" +
+                        (transportHint == null ? "" : "\n" + transportHint), code: "status_arguments", publicReason: statusRejection);
+                    return;
+                }
+                if (run.RejectionCode == "status_arguments")
+                {
+                    run.RejectionCode = run.ActionRejection = null;
+                    if (run.OnsiteRejection == statusRejection) run.OnsiteRejection = null;
+                }
                 var pending = run.Conversation.PendingGoal;
                 if (pending != null && (!SameGoalWorld(pending.Boundary, run.Boundary) || pending.TaskId != Guid.Empty))
                     pending = null;
-                bool hasActive = accepted?.TaskId != null && accepted.TaskId != Guid.Empty && HasLiveGoal(run.Conversation);
                 var prior = hasActive ? accepted : pending ?? accepted;
                 var task = prior == null ? GetTask(run.Boundary.Owner, run.Boundary.Profile) :
                     prior.TaskId == Guid.Empty ? null : GetTask(run.Boundary.Owner, run.Boundary.Profile, prior.TaskId);
@@ -216,7 +235,7 @@ namespace JueMingR.TerrariaHost.Companions
                     state += "\n另有一项尚待提交：" + ExplainChatGoal(run, pending);
                 if (attempt != null && (prior?.Id != attempt.GoalId || !state.Contains(attempt.Reason)))
                     state += "\n最近另一次尝试尚未受理：" + attempt.Reason;
-                ReplyToGoal(command, state, official: true);
+                ReplyToGoal(command, state, official: true, modelHint: transportHint);
                 return;
             }
             if (intent == GoalIntent.Investigate) { InterpretSurvey(command, actor); return; }
@@ -1426,10 +1445,12 @@ namespace JueMingR.TerrariaHost.Companions
             proposal.ChoiceForbidWormhole = false;
         }
 
-        private static void ReplyToGoal(ChatCommand command, string text, bool official = false, bool repeated = false)
+        private static void ReplyToGoal(ChatCommand command, string text, bool official = false, bool repeated = false,
+            string modelHint = null)
         {
             if (official) Volatile.Write(ref command.Run.OfficialProgress, text);
-            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, text, recoveryFact: official ? ShortChatFact(text) : null,
+            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, modelHint == null ? text : text + "\n" + modelHint,
+                recoveryFact: official ? ShortChatFact(text) : null,
                 repeated: repeated));
         }
     }
