@@ -475,7 +475,10 @@ namespace NativeWorldTextProbe
                     Require(chat.NewTasks(before) == 0 && body.Bottom == origin && chat.Result("start").IsError && chat.AssistantContains("你是指哪一处"),
                         "two live mineral sites require a specific visible clarification before starting: " + chat.Text);
                     const string compound = "Go and take a look at the closest one, then wait there for me.";
-                    chat.Send(compound, NativeCompanionChatChecks.SemanticGrant(compound, "investigate_site", "stand_by"), (_, round) => round == 1 ? Tools(Tool("interpret_goal", "investigate", ("intent", "commission"),
+                    var surveyAndWait = Tools(Tool("interpret_player_request", "survey-and-wait-meaning", ("act", "commission"), ("evidence", compound),
+                        ("effects", new[] { new Dictionary<string, object> { ["effect"] = "investigate_site" }, new Dictionary<string, object>
+                        { ["effect"] = "stand_by", ["scope"] = new Dictionary<string, object> { ["destination"] = "site" } } })));
+                    chat.Send(compound, surveyAndWait, (_, round) => round == 1 ? Tools(Tool("interpret_goal", "investigate", ("intent", "commission"),
                         ("target", "previous"), ("action", "survey"),
                         ("evidence", compound), ("action_evidence", "Go"), ("selection", "nearest"),
                         ("finish", "stay"), ("finish_evidence", "wait there for me")), Start(), Start("repeat-admission")) : Malformed());

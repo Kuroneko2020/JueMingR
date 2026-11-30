@@ -78,12 +78,13 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool ResolvePlayerSiteConditions(ChatRun run, ref string biome, ref string liquid, out string denial,
-            bool locate = false, bool fishing = true, PlayerEffect grant = null)
+            bool locate = false, bool fishing = true, PlayerEffect grant = null, ChatGoal preservedGoal = null)
         {
             // Only stable, independently identifiable game nouns are resolved
             // here. The model supplies the meaning of the action and references.
-            var authority = run.ResumeGoal?.Permission ?? run.Authority;
-            var permission = run.ResumeGoal?.PlayerPermission ?? run.Semantics;
+            var goal = preservedGoal ?? run.ResumeGoal;
+            var authority = goal?.Permission ?? run.Authority;
+            var permission = goal?.PlayerPermission ?? run.Semantics;
             var sources = locate ? new[] { authority.LocationText } : ScopedSiteSources(authority, permission, grant, fishing);
             var areas = SiteBiomes.Where(row => row.Key != "shimmer" && sources.Any(source => NamesBiome(source, row))).Take(2).ToArray();
             var liquids = sources.SelectMany(NamedChatLiquids).Distinct().Take(2).ToArray();
@@ -154,21 +155,73 @@ namespace JueMingR.TerrariaHost.Companions
                         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
         }
 
-        private PlayerEffect MatchFishingGrant(ChatRun run, CompanionTaskStep step, out bool ambiguous)
+        private PlayerEffect MatchFishingGrant(ChatRun run, CompanionTaskStep step, out bool ambiguous, PlayerSemantics permission = null)
         {
-            var grants = (run.ResumeGoal?.PlayerPermission ?? run.Semantics)?.Effects.Where(effect => effect.Effect == "fish_at").ToArray();
+            var grants = (permission ?? run.ResumeGoal?.PlayerPermission ?? run.Semantics)?.Effects.Where(effect => effect.Effect == "fish_at").ToArray();
             ambiguous = false;
             if (grants == null || grants.Length == 0) return null;
             if (grants.Length == 1) return grants[0];
             var facts = NativeSiteFacts(run, step);
-            var scoped = grants.Where(grant => grant.Scope.All(pair => pair.Key == "quantity" || pair.Key == "subject" ||
-                !facts.TryGetValue(pair.Key, out var value) || Equals(value, pair.Value))).ToArray();
+            var scoped = grants.Where(MatchesFishingScope).ToArray();
             if (scoped.Length == 1) return scoped[0];
             ambiguous = scoped.Length == 0 || scoped.Skip(1).Any(grant =>
                 !SameArguments(scoped[0].Scope.Where(pair => pair.Key != "quantity").ToDictionary(pair => pair.Key, pair => pair.Value),
                     grant.Scope.Where(pair => pair.Key != "quantity").ToDictionary(pair => pair.Key, pair => pair.Value)) ||
                 !String.Equals(scoped[0].Source, grant.Source, StringComparison.Ordinal));
             return ambiguous ? null : scoped[0];
+
+            bool MatchesFishingScope(PlayerEffect grant)
+            {
+                if (!MatchesEffectCondition(grant.Condition, step.Condition)) return false;
+                var scopedFacts = WithSealedSiteReference(grant, step, facts);
+                return grant.Scope.All(pair => pair.Key == "quantity" || (pair.Key == "subject" ?
+                    pair.Value is string subject && MatchesNativeSiteSubject(run, step, scopedFacts, subject) :
+                    !scopedFacts.TryGetValue(pair.Key, out var value) || Equals(value, pair.Value)));
+            }
+        }
+
+        private static IReadOnlyDictionary<string, object> WithSealedSiteReference(PlayerEffect grant, CompanionTaskStep step,
+            IReadOnlyDictionary<string, object> facts)
+        {
+            string token = StepText(step.Arguments, "site");
+            if (step.Operation != "investigate_site" || token?.StartsWith("site:", StringComparison.Ordinal) != true ||
+                StepText(grant.Scope, "reference") != token) return facts;
+            // The concrete site is the effect's destination. Its search origin
+            // remains the separate frozen relative_to/reference in the step.
+            var selected = facts.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+            selected["reference"] = token;
+            if (StepText(grant.Scope, "destination") == "site") selected["destination"] = "site";
+            return selected;
+        }
+
+        private bool MatchesNativeSiteSubject(ChatRun run, CompanionTaskStep step,
+            IReadOnlyDictionary<string, object> facts, string subject)
+        {
+            var args = step.Arguments;
+            bool field = step.Operation == "investigate_site";
+            string destination = StepText(args, "destination");
+            string reference = StepText(args, "reference");
+            string token = field ? StepText(args, "site") : IsSiteDestination(destination, reference) ? reference : null;
+            if (token != null)
+            {
+                if (!actors.TryGetValue(run.Boundary.Profile, out var actor) || !TryResolveSite(token, actor, out var witness)) return false;
+                reference = witness.Spec.Around == "reference" ? witness.Spec.Reference : witness.Candidate?.Memory;
+            }
+            else if (!field && destination == "selected")
+            {
+                var anchor = run.ResumeGoal?.Anchor ?? run.Anchor;
+                reference = anchor.MarkerSession == session && anchor.SelectedMarkerId != null ? "marker:" + anchor.SelectedMarkerId : null;
+            }
+            else if (field ? StepText(args, "relative_to") != "reference" :
+                destination != "reference" && destination != "marker" && destination != "memory") reference = null;
+            if (reference != null && ExactChatDestination(reference, subject)) return true;
+            if (!field) return false;
+
+            // A descriptive biome or liquid can ground an open survey. A
+            // real named place keeps its own reference even within that biome.
+            return (NamedChatLiquid(subject) != null || SiteBiomes.Any(row => NamesBiome(subject, row))) &&
+                MatchesExplicitSite(subject, StepText(facts, "biome"), StepText(facts, "liquid"), RunsSiteFishing(step)) &&
+                !ExactChatDestinations(subject, run.ResumeGoal?.Anchor ?? run.Anchor).Any();
         }
 
         private IReadOnlyDictionary<string, object> NativeSiteFacts(ChatRun run, CompanionTaskStep step)
@@ -218,20 +271,22 @@ namespace JueMingR.TerrariaHost.Companions
                     ActualSiteResource(entry.Cell, spec, true) && SiteFootingNearWater(actor.Body, feet, entry.Cell, null, out _));
         }
 
-        private bool BindChatFishingEffects(ChatRun run, IReadOnlyList<CompanionTaskStep> steps, out IReadOnlyList<CompanionTaskStep> bound, out string denial)
+        private bool BindChatFishingEffects(ChatRun run, IReadOnlyList<CompanionTaskStep> steps, out IReadOnlyList<CompanionTaskStep> bound,
+            out string denial, ChatGoal preservedGoal = null)
         {
             bound = steps;
             CompanionTaskStep[] replacements = null;
             denial = null;
             const int nearby = CompanionFishingWater.Radius / 16;
-            var goal = run.ResumeGoal ?? run.Goal;
+            var goal = preservedGoal ?? run.ResumeGoal ?? run.Goal;
             var player = goal?.PlayerPermission ?? run.Semantics;
+            var authority = (preservedGoal ?? run.ResumeGoal)?.Permission ?? run.Authority;
             for (int i = 0; i < steps.Count; i++)
             {
                 var step = steps[i];
                 if (!RunsSiteFishing(step)) continue;
                 var options = step.Arguments.ToDictionary(field => field.Key, field => field.Value, StringComparer.Ordinal);
-                if (run.Authority.ForbidsFishing) { denial = "玩家明确要求别钓鱼。"; return false; }
+                if (authority.ForbidsFishing) { denial = "玩家明确要求别钓鱼。"; return false; }
                 int requestedType = options.TryGetValue("item_type", out var filter) && filter is int itemType ? itemType : 0;
                 bool? requestedStop = options.TryGetValue("finish_if_blocked", out var flag) && flag is bool enabled ? enabled : (bool?)null;
                 string condition;
@@ -243,8 +298,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (requestedType != 0 && requestedType != fishType || requestedStop.HasValue && requestedStop.Value != (condition != null))
                     { denial = "钓鱼步骤须保留当前委托已确定的鱼种和收竿条件。"; return false; }
                 }
-                else if (!TryResolveFishingEffect(run.Authority, requestedType, requestedStop, out fishType, out condition, out denial,
-                    player, MatchFishingGrant(run, step, out bool ambiguous)) || ambiguous)
+                else if (!TryResolveFishingEffect(authority, requestedType, requestedStop, out fishType, out condition, out denial,
+                    player, MatchFishingGrant(run, step, out bool ambiguous, player)) || ambiguous)
                 {
                     if (ambiguous) denial = "请为每个钓鱼步骤提供能区分本条委托中地点或鱼种的原版条件。";
                     return false;
@@ -266,11 +321,11 @@ namespace JueMingR.TerrariaHost.Companions
                     continue;
                 }
                 string biome = null, liquid = null;
-                var grant = MatchFishingGrant(run, step, out _);
-                if (!ResolvePlayerSiteConditions(run, ref biome, ref liquid, out denial, grant: grant)) return false;
+                var grant = MatchFishingGrant(run, step, out _, player);
+                if (!ResolvePlayerSiteConditions(run, ref biome, ref liquid, out denial, grant: grant, preservedGoal: preservedGoal)) return false;
                 biome = goal?.Biome ?? biome;
                 liquid = goal?.Liquid ?? liquid;
-                var effectAuthority = grant?.SourceAuthority ?? run.Authority;
+                var effectAuthority = grant?.SourceAuthority ?? authority;
                 int? requestedRadius = FishingGrantRadius(player, grant, effectAuthority);
                 if (biome == null && liquid == null && !requestedRadius.HasValue)
                 {
@@ -362,7 +417,7 @@ namespace JueMingR.TerrariaHost.Companions
             string liquid = field ? StepText(args, "liquid") : null;
             string declaredBiome = biome, declaredLiquid = liquid;
             SiteWitness witness = null;
-            if (field && token != null || destination == "site")
+            if (field ? token != null : IsSiteDestination(destination, token))
             {
                 if (!actors.TryGetValue(run.Boundary.Profile, out var actor) || !TryResolveSite(token, actor, out witness) ||
                     witness.Spec.Purpose != "fish" || witness.Spec.Liquid < 0 ||

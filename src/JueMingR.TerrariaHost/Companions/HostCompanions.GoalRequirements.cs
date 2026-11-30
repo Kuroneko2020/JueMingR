@@ -26,15 +26,15 @@ namespace JueMingR.TerrariaHost.Companions
             if (!revision && run.RequiresSiteStandby)
             { RejectChatTool(command, SiteStandbyRegistrationRequired); return; }
             var args = command.Call.Arguments;
+            var prior = CurrentChatGoal(run);
             if (!ChatFields(args, "intent", "subject", "evidence", "requirements", "forbid_wormhole", "goal_id") ||
                 !ChatString(args, "subject", 96, out string subject) || !revision && String.IsNullOrWhiteSpace(subject) ||
                 !ChatString(args, "evidence", MaxChatText, out string evidence) ||
                 evidence != null && !run.Authority.ContainsRaw(evidence) ||
                 !ChatBool(args, "forbid_wormhole", out bool? forbid) ||
                 !ChatString(args, "goal_id", 36, out var goalId) ||
-                !TryReadGoalRequirements(args, run, out var requirements))
+                !TryReadGoalRequirements(args, run, revision ? prior : null, out var requirements))
             { RejectChatTool(command, "请提供已明确委托的目标，以及有序、已登记的要求和能力参数。"); return; }
-            var prior = CurrentChatGoal(run);
             if (revision && (run.Semantics?.Act != "revise" || prior == null || prior.Cancelled ||
                 !Guid.TryParse(goalId, out var expected) || expected != prior.Id || run.GoalAtSend != expected ||
                 prior.Version != run.GoalVersionAtSend || run.Conversation.ControlEpoch != run.StartingControlEpoch ||
@@ -42,7 +42,10 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "原目标已变化，或已结束的资源操作尚缺原版回执。"); return; }
             if (revision)
             {
-                ReviseFutureRequirement(command, prior, requirements, forbid == true || run.Authority.ForbidsWormhole);
+                bool prohibitsWormhole = run.Authority.ForbidsWormhole || run.Semantics.WormholePermission == "forbid";
+                if (forbid == true && !prohibitsWormhole && !prior.ForbidWormhole)
+                { RejectChatTool(command, "当前改令没有新增禁止虫洞的限制。原有任务继续。"); return; }
+                ReviseFutureRequirement(command, prior, requirements, prohibitsWormhole);
                 return;
             }
             if (goalId != null)
@@ -95,53 +98,37 @@ namespace JueMingR.TerrariaHost.Companions
         private void ReviseFutureRequirement(ChatCommand command, ChatGoal goal, IReadOnlyList<GoalRequirement> change, bool prohibit)
         {
             var run = command.Run;
-            if (goal.Stages == null || change.Count != 1)
-            { RejectChatTool(command, "请按现有编号指定一项尚未受理的后续要求。"); return; }
+            if (goal.Stages == null)
+            { RejectChatTool(command, "请按现有编号指定尚未受理的后续要求。"); return; }
             var stages = goal.Stages.ToArray();
-            int index = Array.FindIndex(stages, stage => stage.Id == change[0].Id);
-            if (index < goal.NextStage + goal.AdmittedStages)
-            { RejectChatTool(command, "指定要求已经受理或不存在，原有任务继续。"); return; }
-            var originalStage = stages[index];
-            var proposedStage = change[0];
+            var pending = change.Select(stage => (Stage: stage, Index: Array.FindIndex(stages, current => current.Id == stage.Id)))
+                .OrderBy(row => row.Index).ToArray();
+            if (pending.Any(row => row.Index < goal.NextStage + goal.AdmittedStages))
+            { RejectChatTool(command, "有指定要求已经受理或不存在，原有任务继续。"); return; }
             var referencedSlots = ReferencedGoalSlots(goal);
-            bool replacesEffect = false;
-            foreach (var option in change[0].Options)
+            var changedEffects = new List<CompanionTaskStep>();
+            bool changedMethod = false;
+            foreach (var row in pending)
             {
-                var original = stages[index].Options[0];
-                bool sameEffect = PreservesStageRequirements(original, option, goal);
-                if (!sameEffect && !(SimpleFinish(original.Last()) && SimpleFinish(option.Last()) && original.Last().Operation != option.Last().Operation &&
-                      run.Semantics.Allows(option.Last().Operation, option.Last().Arguments) &&
-                      run.Authority.GroundsFutureFinish(option.Last().Operation) &&
-                      PreservesStageRequirements(original.Take(original.Count - 1).Append(option.Last()).ToArray(), option, goal)))
-                { RejectChatTool(command, "这项调整丢失了原委托的地点、动作或数量。请保留未明确改变的要求。"); return; }
-                replacesEffect |= !sameEffect;
-                // Unchanged production effects keep the original grant. The revision only
-                // adds read-only prep or explicitly changes a resource-free finish.
-                if (!goal.Permission.Plan(option, out var revisedCost, declared: true, staged: true, player: goal.PlayerPermission))
-                { RejectChatTool(command, revisedCost.Denial ?? "此修改超出原委托的地点或资源权限。"); return; }
+                var original = stages[row.Index];
+                if (!TryReviseFutureStage(goal, original, row.Stage, referencedSlots, changedEffects, out string denial))
+                { RejectChatTool(command, denial); return; }
+                changedMethod |= original.Options.Length != row.Stage.Options.Length ||
+                    !original.Options.Zip(row.Stage.Options, SameNativeAttempt).All(same => same);
+                stages[row.Index] = row.Stage;
             }
-            proposedStage.FirstSlot = originalStage.FirstSlot;
-            proposedStage.OutputBasis = originalStage.OutputBasis;
-            if (replacesEffect)
-            {
-                int lastSlot = originalStage.FirstSlot + originalStage.OutputBasis.Count - 1;
-                if (referencedSlots.Contains(lastSlot))
-                { RejectChatTool(command, "后面的要求仍依赖原先的收尾回执。"); return; }
-                proposedStage.OutputBasis = originalStage.OutputBasis.Take(originalStage.OutputBasis.Count - 1)
-                    .Append(proposedStage.Options[0].Last()).ToArray();
-            }
-            foreach (var option in proposedStage.Options)
-                if (!TryProjectStage(proposedStage, option, 0, referencedSlots, goal, new int?[option.Count], out int end) ||
-                    option.Skip(end).Any(step => !IsGoalObservation(step)))
-                { RejectChatTool(command, "后面的要求还引用这一步的结果，请保留对应的原版回执。"); return; }
-            stages[index] = proposedStage;
+            // Only the actual differences consume the new message. Every sealed
+            // effect must be applied once, in order, before changing the goal.
+            if (!PlayerAllowsPlan(run, changedEffects) || run.Semantics.Effects.Zip(changedEffects, (grant, step) =>
+                (grant.SourceAuthority ?? run.Authority).GroundsFutureFinish(step.Operation, revision: true)).Any(grounded => !grounded))
+            { RejectChatTool(command, "调整须按顺序落实本条消息明确改变的全部效果；原有任务继续。"); return; }
+            if (!changedMethod && (!prohibit || goal.ForbidWormhole))
+            { RejectChatTool(command, "方案没有改变已登记的后续要求；原有任务继续。"); return; }
             prohibit |= goal.ForbidWormhole;
             if (prohibit && stages.Skip(goal.NextStage).SelectMany(stage => stage.Options).SelectMany(option => option).Any(WormholeStep))
             { RejectChatTool(command, "后续要求中仍有虫洞操作。请明确修改相应要求。"); return; }
 
-            // Keep the admitted body work, its anchors, and the original
-            // permission's reservation ledger. The revision only replaces its
-            // named, still-unadmitted requirement.
+            // Keep the admitted body work, its anchors and reservation ledger.
             goal.Stages = stages;
             goal.Version++;
             goal.ForbidWormhole = prohibit;
@@ -151,13 +138,47 @@ namespace JueMingR.TerrariaHost.Companions
             run.RevisedGoal = true;
             run.Intent = GoalIntent.Revise;
             run.Goal = goal;
-            ReplyToGoal(command, "已更新后续要求「" + change[0].Id + "」。当前已受理任务继续。");
-
-            bool SimpleFinish(CompanionTaskStep step) => (step.Operation == "stand_by" || step.Operation == "follow_owner") &&
-                step.Arguments.Count == 0 && step.Each.Count == 0 && step.Repeat == 1 && step.Condition == null;
+            MarkChatEffectAccepted(run);
+            ReplyToGoal(command, "已更新后续要求「" + String.Join("、", pending.Select(row => row.Stage.Id)) + "」。当前已受理任务继续。", official: true);
         }
 
-        private bool TryReadGoalRequirements(IReadOnlyDictionary<string, object> args, ChatRun run,
+        private bool TryReviseFutureStage(ChatGoal goal, GoalRequirement original, GoalRequirement proposed,
+            HashSet<int> referenced, List<CompanionTaskStep> changedEffects, out string denial)
+        {
+            denial = "这项调整丢失了原委托的地点、动作、数量或被引用的回执。请保留未明确改变的要求。";
+            SortedDictionary<int, CompanionTaskStep> primary = null;
+            foreach (var option in proposed.Options)
+            {
+                var replacements = new SortedDictionary<int, CompanionTaskStep>();
+                if (!TryProjectOutputs(original.OutputBasis, index => original.FirstSlot + index, option, 0, referenced,
+                    goal, new int?[option.Count], out int end, ReplaceFinish) || option.Skip(end).Any(step => !IsGoalObservation(step)))
+                    return false;
+                if (primary == null) primary = replacements;
+                else if (primary.Count != replacements.Count || primary.Any(pair =>
+                    !replacements.TryGetValue(pair.Key, out var alternative) || !SameTaskEffect(pair.Value, alternative)))
+                { denial = "每个候选方案都须落实同一组已明确更改的效果。"; return false; }
+                if (!goal.Permission.Plan(option, out var cost, declared: true, staged: true, player: goal.PlayerPermission))
+                { denial = cost.Denial ?? "此修改超出原委托的地点或资源权限。"; return false; }
+
+                bool ReplaceFinish(int index, CompanionTaskStep offered)
+                {
+                    var expected = original.OutputBasis[index];
+                    if (!SimpleFinish(expected) || !SimpleFinish(offered) || expected.Operation == offered.Operation) return false;
+                    replacements.Add(index, offered);
+                    return true;
+                }
+            }
+            changedEffects.AddRange(primary.Values);
+            proposed.FirstSlot = original.FirstSlot;
+            proposed.OutputBasis = original.OutputBasis.Select((step, index) =>
+                primary.TryGetValue(index, out var replacement) ? replacement : step).ToArray();
+            return true;
+        }
+
+        private static bool SimpleFinish(CompanionTaskStep step) => (step.Operation == "stand_by" || step.Operation == "follow_owner") &&
+            step.Arguments.Count == 0 && step.Each.Count == 0 && step.Repeat == 1 && step.Condition == null;
+
+        private bool TryReadGoalRequirements(IReadOnlyDictionary<string, object> args, ChatRun run, ChatGoal preservedGoal,
             out IReadOnlyList<GoalRequirement> requirements)
         {
             requirements = null;
@@ -170,7 +191,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!(field is IReadOnlyDictionary<string, object> requirement) || !ChatFields(requirement, "id", "steps", "alternatives") ||
                     !ChatString(requirement, "id", 48, out var id) || String.IsNullOrWhiteSpace(id) || !ids.Add(id) ||
-                    !ReadTaskSteps(requirement, out var proposal) || !BindChatFishingEffects(run, proposal, out var primary, out _) ||
+                    !ReadTaskSteps(requirement, out var proposal) || !BindChatFishingEffects(run, proposal, out var primary, out _, preservedGoal) ||
                     !ValidateTaskSteps(primary, 0, out _))
                     return false;
                 var options = new List<IReadOnlyList<CompanionTaskStep>> { primary };
@@ -180,7 +201,7 @@ namespace JueMingR.TerrariaHost.Companions
                     foreach (var alternative in listOfPlans)
                     {
                         if (!ReadTaskSteps(new Dictionary<string, object> { ["steps"] = alternative }, out var proposalOption) ||
-                            !BindChatFishingEffects(run, proposalOption, out var option, out _) ||
+                            !BindChatFishingEffects(run, proposalOption, out var option, out _, preservedGoal) ||
                             !ValidateTaskSteps(option, 0, out _)) return false;
                         options.Add(option);
                     }
@@ -356,7 +377,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool TryProjectOutputs(IReadOnlyList<CompanionTaskStep> basis, Func<int, int?> basisSlot,
             IReadOnlyList<CompanionTaskStep> steps, int start, HashSet<int> referenced, ChatGoal goal,
-            int?[] slots, out int end)
+            int?[] slots, out int end, Func<int, CompanionTaskStep, bool> replace = null)
         {
             end = start;
             bool observationOnly = basis.All(IsGoalObservation);
@@ -372,7 +393,8 @@ namespace JueMingR.TerrariaHost.Companions
                         IsAuxiliaryApproach(steps, end, goal.PlayerPermission)) &&
                         !SameStageStep(expected, steps[end], goal, receiptNeeded)) end++;
 
-                if (end < steps.Count && SameStageStep(expected, steps[end], goal, receiptNeeded))
+                if (end < steps.Count && (SameStageStep(expected, steps[end], goal, receiptNeeded) ||
+                    !receiptNeeded && replace?.Invoke(index, steps[end]) == true))
                 {
                     slots[end++] = stableSlot;
                     continue;

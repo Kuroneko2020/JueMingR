@@ -285,17 +285,7 @@ namespace JueMingR.TerrariaHost.Companions
             subject = previous?.Subject ?? subject;
             if (intent == GoalIntent.Locate && action == "fish" && purpose == null) purpose = "fish";
             action = previous?.Action ?? (intent == GoalIntent.Locate ? "observe" : action);
-            if (intent == GoalIntent.Commission && finish == null && run.Semantics?.Effects.Count > 0)
-            {
-                var sealedEffects = run.Semantics.Effects;
-                string sealedFinish = StepText(sealedEffects[0].Scope, "finish");
-                // The model can omit the tool's optional finish field. The
-                // sealed effect order still owns the actual finishing action.
-                if (sealedFinish == "stay" || FinishesWithReturn(sealedFinish)) finish = sealedFinish;
-                else if (sealedEffects.Count >= 2 && sealedEffects[1].Effect == "move_to" &&
-                    StepText(sealedEffects[1].Scope, "destination") == "owner")
-                    finish = sealedEffects.Count == 3 && sealedEffects[2].Effect == "stand_by" ? "return_and_stay" : "return";
-            }
+            if (intent == GoalIntent.Commission && finish == null) finish = SealedSiteFinish(run.Semantics);
             quantity = previous?.Quantity ?? quantity;
             if (!revised && action == "fish" && !args.ContainsKey("quantity"))
                 quantity = run.Authority.FishingLimit(run.Semantics);
@@ -818,6 +808,20 @@ namespace JueMingR.TerrariaHost.Companions
             "查到了「" + prior.Subject + "」的线索，队友这次还没出发。" :
             "还没有查实「" + prior.Subject + "」的位置，队友这次还没出发。";
 
+        private static string SealedSiteFinish(PlayerSemantics semantics)
+        {
+            var effects = semantics?.Effects;
+            if (effects == null || effects.Count == 0) return null;
+            // The optional tool field may be omitted. The sealed order
+            // still controls the finishing action of this same site goal.
+            string finish = StepText(effects[0].Scope, "finish");
+            if (finish == "stay" || FinishesWithReturn(finish)) return finish;
+            if (effects.Count >= 2 && effects[1].Effect == "move_to" &&
+                StepText(effects[1].Scope, "destination") == "owner")
+                return effects.Count == 3 && effects[2].Effect == "stand_by" ? "return_and_stay" : "return";
+            return null;
+        }
+
         private void InterpretPreviousSite(ChatCommand command, Actor actor, GoalIntent intent)
         {
             var run = command.Run;
@@ -842,6 +846,7 @@ namespace JueMingR.TerrariaHost.Companions
             string ordinal = OrdinalSelection(selection) ? selection : null;
             bool shortChoice = run.Authority.BarePreviousOrdinal != null;
             if (shortChoice && !InheritSiteChoice(command, ordinal, evidence, cue, finishCue, ref action, ref finish, ref quantity)) return;
+            if (!shortChoice && finish == null) finish = SealedSiteFinish(run.Semantics);
             if (!ReadPreviousTravelRestriction(command, restriction, out bool forbidWormhole)) return;
             if (action != "arrive" && action != "stay" && action != "survey" && action != "fish")
             { RejectChatTool(command, "请说明本次是前往、等候、调查还是钓鱼。队友还没出发。"); return; }

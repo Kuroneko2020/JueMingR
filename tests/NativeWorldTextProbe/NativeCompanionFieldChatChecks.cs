@@ -435,7 +435,12 @@ namespace NativeWorldTextProbe
                     Require(lookup.All(row => !row.IsError), "the previously referenced desert water site was observed");
                     var previous = Tool("interpret_goal", ("intent", "commission"), ("target", "previous"), ("action", "fish"),
                         ("item_type", (int)ItemID.Bass), ("commit", true));
-                    var linkedPrevious = chat.Send("在那里钓三条" + bassName + "，饵用完就回来。", "fish_at", new[] { previous }).Single();
+                    string previousRaw = "在那里钓三条" + bassName + "，饵用完就回来。";
+                    var previousSeal = Tool("interpret_player_request", ("act", "commission"), ("evidence", previousRaw),
+                        ("effects", new object[] { new Dictionary<string, object> { ["effect"] = "fish_at",
+                            ["scope"] = new Dictionary<string, object> { ["finish"] = "return" } } }));
+                    var linkedPrevious = chat.Send(previousRaw, "fish_at", new[] { previous }, meaning:
+                        NativeCompanionContinuityChecks.ProtocolReply(null, Wire("previous-fish-return", previousSeal))).Single();
                     Require(!linkedPrevious.IsError, "previous preserves the current fishing objective: " + linkedPrevious.Output);
                     var previousWork = ((IEnumerable)Get(Get(chat.Actor, "TaskWork"), "Steps")).Cast<CompanionTaskStep>().ToArray();
                     Require(previousWork.Length == 2 && Equals(previousWork[0].Arguments["biome"], "desert") &&
@@ -518,6 +523,20 @@ namespace NativeWorldTextProbe
                     Require(partial?.TaskId == task.TaskId && partial.State == "partial" &&
                         partial.Attempts.Any(row => row.State == "partial" && row.Completed == 1) && Bass() == before + 1,
                         "the dry bank exhausts the native search with one settled fish before a new candidate appears: " + Details(partial));
+                    const string changeMethod = "余下这趟只走路，原委托继续。";
+                    var travelSeal = Tool("interpret_player_request", ("act", "revise"), ("evidence", changeMethod), ("travel", "walk"));
+                    var revise = chat.Send(changeMethod, null, new[] { Tool("revise_goal_travel", ("goal_id", task.GoalId.ToString("N")),
+                        ("mode", "walk")) }, meaning: NativeCompanionContinuityChecks.ProtocolReply(null, Wire("walk-only", travelSeal))).Single();
+                    var routed = chat.Current;
+                    var restarted = GetOptional(chat.Actor, "TaskWork");
+                    var remainder = ((IEnumerable<CompanionTaskStep>)Get(restarted, "Steps")).Single();
+                    Require(!revise.IsError && routed.TaskId != task.TaskId && routed.GoalId == task.GoalId &&
+                        Equals(remainder.Arguments["quantity"], 2) && (int)Get(restarted, "FishingCarry") == 1,
+                        "the accepted transport change starts only two outstanding catches and keeps one on the original goal: " + revise.Output);
+                    routed = chat.Finish(2400);
+                    Require(!routed.IsActive && routed.Attempts.Last().Completed == 1 && Bass() == before + 1,
+                        "the rerouted attempt still reports the actual old catch when the lake is still dry: " + Details(routed));
+                    Console.WriteLine("PASS R5 real dry-bank route change: an exhausted 1/3 commission retains its original accepted fish and reopens only two.");
                     for (int x = secondPool.Left; x < secondPool.Right; x++)
                         for (int y = secondPool.Top; y < secondPool.Bottom; y++)
                             Main.tile[x, y] = new Tile { liquid = 255 };
@@ -542,7 +561,7 @@ namespace NativeWorldTextProbe
                         NativeQuickItemChecks.Until(() =>
                         {
                             step();
-                            return chat.Current is CompanionTaskSnapshot current && current.TaskId != task.TaskId;
+                            return chat.Current is CompanionTaskSnapshot current && current.TaskId != routed.TaskId;
                         });
                     }
                     catch (Exception error)
@@ -553,7 +572,7 @@ namespace NativeWorldTextProbe
                     }
                     var reconsidered = chat.Current;
                     Require(requested == 2 && detailsMatch && tools.SequenceEqual(new[] { "find_game", "revise_goal_travel", "start_local_task" }) &&
-                        reconsidered.GoalId == task.GoalId && reconsidered.TaskId != task.TaskId && Bass() == before + 1 &&
+                        reconsidered.GoalId == task.GoalId && reconsidered.TaskId != routed.TaskId && Bass() == before + 1 &&
                         chat.TaskSnapshot(task.TaskId).Attempts.Any(row => row.State == "partial" && row.Completed == 1),
                         "backend uses only real remaining effects, keeping the original goal and first recovered item");
                     CatchOne(secondPool, before + 2);

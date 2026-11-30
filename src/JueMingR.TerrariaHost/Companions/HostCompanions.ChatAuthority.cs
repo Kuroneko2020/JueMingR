@@ -82,6 +82,10 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex RevisionEffect = new Regex(
                 @"^(?:改[成为到]|换[成到]|(?:改|换|调整)\s*(?:范围|距离|半径|参照|目标)|(?:把(?:范围|距离|半径|参照|目标)\s*)?(?:改[成为到]|调[到成]|限[在于]|锁在|缩[小短]|扩大|拉近|挪到|移到)|(?:change|switch|adjust|move|narrow|expand|use instead)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FinishRevision = new Regex(
+                @"^(?:(?:完成|结束|到达)后\s*)?(?:(?:把|将)?(?:最后(?:一步|的动作)?|收尾|后续(?:动作)?|原地待命|跟随(?:我|主人))\s*)?(?:改[成为]|换成|switch to\b|change to\b)\s*(?<action>.*)$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly string[] FollowDirectives = { "跟我", "跟着我", "跟随我", "跟随主人", "跟上", "follow", "come with me" };
             private static readonly Regex FishingVerb = new Regex(@"钓(?!竿|位|点|场|具)|\b(?:fish(?:ing)?|cast)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex FishingEquipment = new Regex(@"竿|浮漂|鱼饵|\b(?:rod|bobber|bait)\b",
@@ -684,7 +688,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Contains("改成钓鱼", "到了就钓", "到了钓", "在这里钓", "在这钓", "开始钓");
             private bool Move => Starts("去", "到", "回", "走", "跟", "带路", "go", "move", "walk", "return", "follow", "come") ||
                 Contains("停止后回来", "停下后回来", "完成后回来", "结束后回来", "回来跟我", "回来跟着我");
-            private bool Follow => Starts("跟我", "跟着我", "跟随我", "跟随主人", "跟上", "follow", "come with me") || ReturnsToOwner;
+            private bool Follow => Starts(FollowDirectives) || ReturnsToOwner;
             private bool Wait => Starts("等", "待命", "留在", "站着", "wait", "stay", "stand by") || CoastAction("等") || CoastAction("待命") ||
                 Contains("在这里等", "在那里等", "位置等我", "到达后等", "到达后待命", "回来等我");
             private bool Attack => Starts("攻击", "打", "战斗", "守", "保卫", "attack", "fight", "guard", "defend");
@@ -786,8 +790,18 @@ namespace JueMingR.TerrariaHost.Companions
                 movement == "stay" && Wait) && (!attack.HasValue ||
                 (attack.Value ? Attack : Stop || Starts("停火", "cease fire", "hold fire")));
 
-            internal bool GroundsFutureFinish(string operation) => operation == "follow_owner" ? Follow :
-                operation == "stand_by" && (Wait || clauses.Any(clause => WaitEffect.IsMatch(clause)));
+            internal bool GroundsFutureFinish(string operation, bool revision = false)
+            {
+                if (!revision) return operation == "follow_owner" ? Follow :
+                    operation == "stand_by" && (Wait || clauses.Any(WaitEffect.IsMatch));
+                return clauses.Any(clause =>
+                {
+                    var replacement = FinishRevision.Match(clause);
+                    string action = replacement.Success ? replacement.Groups["action"].Value : clause;
+                    return operation == "follow_owner" ? FollowDirectives.Any(word => StartsWith(action, word)) :
+                        operation == "stand_by" && WaitEffect.IsMatch(action);
+                });
+            }
 
             internal bool Item(int type)
             {

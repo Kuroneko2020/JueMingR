@@ -21,8 +21,10 @@ namespace NativeWorldTextProbe
                 const string subject = "刚指定的水池";
                 const string request = "请就在" + subject + "钓鱼。";
                 var unknown = "site:" + Guid.NewGuid().ToString("N");
+                var hold = chat.Send("先原地待命。", "stand_by", new[] { Execute("stand_by") }).Single();
                 var before = chat.TaskIds();
                 var prior = chat.Current;
+                Require(!hold.IsError && prior?.IsActive == true, "an independent current commission owns the actor before the invalid site proposal");
                 string rejected = Submit(unknown);
                 Require(before.SetEquals(chat.TaskIds()) && prior?.TaskId == chat.Current?.TaskId &&
                     rejected.Contains("site_witness"), "an unavailable explicit witness cannot replace the previous operation: " + rejected);

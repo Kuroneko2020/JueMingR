@@ -337,7 +337,8 @@ namespace NativeWorldTextProbe
                     return NativeCompanionChatChecks.SemanticGrant(text, "stand_by", "follow_owner");
                 case "后续先看一下地标，再跟着我。":
                 case "把后续跟随改为先查一下地标，再跟着我。":
-                    return NativeCompanionChatChecks.SemanticGrant(text, "revise", new[] { "follow_owner" });
+                    return Calls(Tool("fixture-player-meaning", "interpret_player_request",
+                        ("act", "revise"), ("evidence", text), ("effects", Array.Empty<object>())));
                 case "切换到第二组配装。":
                     return NativeCompanionChatChecks.SemanticGrant(text, "switch_loadout");
                 case "保存附近的世界物质报告。":

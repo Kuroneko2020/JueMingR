@@ -38,7 +38,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static LlmToolDefinition PlayerSemanticsTool => ChatTool("interpret_player_request",
             "只判读最新真实玩家消息及它所指的当前目标，不执行、登记或提出方案。说明、引述、否定假想行为、纯查询和不确定请求用 read。" +
             "明确让队友停止当前实际任务或活动是动作，分别使用 stop_task 或 stop_activity。" +
-            "确实委托新效果用 commission；修改现目标用 revise，effects 只列玩家明确调整的效果，未调整的效果自动保留。" +
+            "确实委托新效果用 commission；修改现目标用 revise，effects 只列玩家明确调整的效果，未调整的效果自动保留。只改后续做法并保留相同效果时，提交 effects=[]。" +
             "commission 和 revise 必须提供 evidence，逐字复制本条玩家消息中一段连续原文或整条原文。不要转述、拼接、补引号或使用前文。read 可省略 evidence。" +
             "委托用 effects 写需要实际完成的效果：站在当前点 stand_by，跟随 follow_owner，移动 move_to，钓鱼 fish_at，勘察 investigate_site。走回玩家用 move_to 和 destination=owner。明确用虫洞才用 recall_to_owner。" +
             "各效果的 scope 写玩家指定的对象、数量、地点、来源或收尾等条件，例如 biome、liquid、item_type、quantity、amount、target、finish；不要填你打算采用的步骤、工具结果、配方或站位。" +
@@ -70,7 +70,7 @@ namespace JueMingR.TerrariaHost.Companions
             ",\"required\":[\"act\"],\"oneOf\":[" +
             "{\"properties\":{\"act\":{\"enum\":[\"read\"]},\"effects\":{\"maxItems\":0}},\"not\":{\"anyOf\":[{\"required\":[\"travel\"]},{\"required\":[\"wormhole\"]},{\"required\":[\"source_pylon_name\"]},{\"required\":[\"destination_pylon_name\"]},{\"required\":[\"clear_source_pylon\"]},{\"required\":[\"clear_destination_pylon\"]}]}}," +
             "{\"properties\":{\"act\":{\"enum\":[\"commission\"]},\"effects\":{\"minItems\":1}},\"required\":[\"evidence\",\"effects\"]}," +
-            "{\"properties\":{\"act\":{\"enum\":[\"revise\"]}},\"required\":[\"evidence\"],\"anyOf\":[{\"required\":[\"effects\"],\"properties\":{\"effects\":{\"minItems\":1}}},{\"required\":[\"travel\"]},{\"required\":[\"wormhole\"]},{\"required\":[\"clear_source_pylon\"]},{\"required\":[\"clear_destination_pylon\"]}]}]");
+            "{\"properties\":{\"act\":{\"enum\":[\"revise\"]}},\"required\":[\"evidence\"],\"anyOf\":[{\"required\":[\"effects\"]},{\"required\":[\"travel\"]},{\"required\":[\"wormhole\"]},{\"required\":[\"clear_source_pylon\"]},{\"required\":[\"clear_destination_pylon\"]}]}]");
 
         private sealed class PlayerEffect
         {
@@ -170,12 +170,14 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectMeaning(command, "semantic_evidence_missing", "委托和修订须填写 evidence。可逐字复制本条玩家消息的连续原文或整条原文。"); return; }
             if (!validEvidence || evidence != null && !run.Authority.ContainsRaw(evidence))
             { RejectMeaning(command, "semantic_evidence_source", "evidence 必须与本条玩家消息中的连续原文完全一致，请直接复制。"); return; }
+            bool stagedMethod = false;
             if (act == "revise")
             {
                 var goal = CurrentChatGoal(run);
                 if (goal == null || goal.Cancelled || goal.Id != run.GoalAtSend || goal.Version != run.GoalVersionAtSend ||
                     run.Conversation.ControlEpoch != run.StartingControlEpoch)
                 { RejectMeaning(command, "semantic_revision_state", "本条消息没有仍可对应的当前目标版本。请先查询当前目标状态。"); return; }
+                stagedMethod = goal.Stages != null && args.ContainsKey("effects");
             }
 
             if (!ChatString(args, "travel", 24, out var method) || !TryGoalTravelMethod(method, out var travel) ||
@@ -236,9 +238,9 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
             if (act == "read" && (effects.Count != 0 || method != null || wormhole != null) ||
-                act == "commission" && effects.Count == 0 || act == "revise" && effects.Count == 0 && method == null && wormhole == null &&
+                act == "commission" && effects.Count == 0 || act == "revise" && effects.Count == 0 && !stagedMethod && method == null && wormhole == null &&
                     clearSource != true && clearDestination != true)
-            { RejectMeaning(command, "semantic_effect", "read 不附带委托。commission 要写实际效果，revise 要写明确变化。"); return; }
+            { RejectMeaning(command, "semantic_effect", "read 不附带委托。commission 要写实际效果；revise 写明确变化，只改做法时可提交 effects=[]。"); return; }
 
             // The source is this already-bound game-thread message. Tool
             // outputs cannot add authority or alter a sealed interpretation.
@@ -549,19 +551,11 @@ namespace JueMingR.TerrariaHost.Companions
                     totals["purpose"] = "fish";
                 }
                 if (operation == "stand_by") totals["destination"] = "here";
-                if (operation == "move_to" || effect == "fish_at")
-                {
-                    string reference = StepText(args, "reference");
-                    string subject = StepText(grant.Scope, "subject");
-                    if (reference != null && subject != null && ExactChatDestination(reference, subject))
-                        totals["subject"] = subject;
-                    if (operation == "move_to") totals["finish"] = "arrive";
-                }
-                if (operation == "investigate_site" && StepText(grant.Scope, "subject") is string named &&
-                    MatchesExplicitSite(named, StepText(totals, "biome"), StepText(totals, "liquid"), effect == "fish_at") &&
-                    (NamedChatLiquid(named) != null || SiteBiomes.Any(row => NamesBiome(named, row))))
-                    totals["subject"] = named;
-                facts = totals;
+                if (operation == "move_to") totals["finish"] = "arrive";
+                if ((operation == "move_to" || operation == "investigate_site" || effect == "fish_at") &&
+                    StepText(grant.Scope, "subject") is string subject && MatchesNativeSiteSubject(run, step, totals, subject))
+                    totals["subject"] = subject;
+                facts = WithSealedSiteReference(grant, step, totals);
             }
             if (repeat > 1 && operation == "transfer_item" &&
                 (!grant.Scope.TryGetValue("amount", out var authorized) || !(authorized is int))) return false;
