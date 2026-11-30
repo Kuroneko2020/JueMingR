@@ -110,7 +110,10 @@ namespace NativeWorldTextProbe
                 const string revise = "把半径改成四格内。";
                 LlmToolCall Radius(string id, int tiles) => Tool("interpret_goal", id, ("intent", "revise"), ("evidence", revise),
                     ("action_evidence", "改成"), ("radius", tiles));
-                chat.Send(revise, NativeCompanionChatChecks.SemanticGrant(revise, "revise", new[] { "investigate_site" }), (_, round) => round == 1 ? Tools(Radius("too-wide", 40), Radius("four-tiles", 4), Start()) : Reply());
+                var radiusMeaning = Tools(Tool("interpret_player_request", "revise-radius-meaning", ("act", "revise"), ("evidence", revise),
+                    ("effects", new[] { new Dictionary<string, object> { ["effect"] = "investigate_site",
+                        ["scope"] = new Dictionary<string, object> { ["radius"] = 4 } } })));
+                chat.Send(revise, radiusMeaning, (_, round) => round == 1 ? Tools(Radius("too-wide", 40), Radius("four-tiles", 4), Start()) : Reply());
                 var corrected = chat.Task;
                 Require(chat.Result("too-wide").IsError && !chat.Result("four-tiles").IsError && corrected?.State == "accepted" &&
                     corrected.TaskId != original.TaskId && chat.TaskById(original.TaskId)?.State == "cancelled",
@@ -264,7 +267,7 @@ namespace NativeWorldTextProbe
             // The prior observation still binds the site. The player interpretation
             // supplies the survey and wait independently of the malformed prose.
             chat.SetLimits(8, modelTurns: 5);
-            chat.Send(work, NativeCompanionChatChecks.SemanticGrant(work, "investigate_site", "stand_by"), (request, round) =>
+            chat.Send(work, SurveyAndStayMeaning(work), (request, round) =>
             {
                 if (round == 1) return Tools(Investigate(work, "去那里确认一下"));
                 if (round == 2) return Malformed();
@@ -475,10 +478,7 @@ namespace NativeWorldTextProbe
                     Require(chat.NewTasks(before) == 0 && body.Bottom == origin && chat.Result("start").IsError && chat.AssistantContains("你是指哪一处"),
                         "two live mineral sites require a specific visible clarification before starting: " + chat.Text);
                     const string compound = "Go and take a look at the closest one, then wait there for me.";
-                    var surveyAndWait = Tools(Tool("interpret_player_request", "survey-and-wait-meaning", ("act", "commission"), ("evidence", compound),
-                        ("effects", new[] { new Dictionary<string, object> { ["effect"] = "investigate_site" }, new Dictionary<string, object>
-                        { ["effect"] = "stand_by", ["scope"] = new Dictionary<string, object> { ["destination"] = "site" } } })));
-                    chat.Send(compound, surveyAndWait, (_, round) => round == 1 ? Tools(Tool("interpret_goal", "investigate", ("intent", "commission"),
+                    chat.Send(compound, SurveyAndStayMeaning(compound), (_, round) => round == 1 ? Tools(Tool("interpret_goal", "investigate", ("intent", "commission"),
                         ("target", "previous"), ("action", "survey"),
                         ("evidence", compound), ("action_evidence", "Go"), ("selection", "nearest"),
                         ("finish", "stay"), ("finish_evidence", "wait there for me")), Start(), Start("repeat-admission")) : Malformed());
@@ -621,6 +621,12 @@ namespace NativeWorldTextProbe
             ("intent", "investigate"), ("evidence", evidence), ("action_evidence", action), ("selection", selection));
         private static LlmToolCall Sites() => Tool("find_game", "sites", ("kind", "sites"));
         private static LlmToolCall Start(string id = "start") => Tool("start_local_task", id);
+        private static LlmTurn SurveyAndStayMeaning(string evidence) => Tools(Tool("interpret_player_request", "survey-and-wait-meaning",
+            ("act", "commission"), ("evidence", evidence), ("effects", new[]
+            {
+                new Dictionary<string, object> { ["effect"] = "investigate_site" },
+                new Dictionary<string, object> { ["effect"] = "stand_by", ["scope"] = new Dictionary<string, object> { ["destination"] = "site" } }
+            })));
         private static Dictionary<string, object> Node(string operation, params (string Key, object Value)[] args) =>
             new Dictionary<string, object> { ["operation"] = operation, ["arguments"] = args.ToDictionary(field => field.Key, field => field.Value) };
         private static LlmToolCall Tool(string name, string id, params (string Key, object Value)[] args) =>

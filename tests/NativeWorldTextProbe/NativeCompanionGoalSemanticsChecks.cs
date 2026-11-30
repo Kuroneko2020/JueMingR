@@ -33,6 +33,8 @@ namespace NativeWorldTextProbe
             var archive = Get(host, "profiles");
             NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(archive, "Ready"); });
             const int source = 46, exit = 65, floor = 73, pylonRow = floor - 4, pool = 82;
+            const int westWater = 56, westWidth = 20, eastWater = 108, eastWidth = 16, namedFloor = 98;
+            bool compareOldSiteStay = Environment.GetEnvironmentVariable("JUEMINGR_SITE_STAY_COMPARE_378") == "1";
             Main.maxTilesX = Main.maxTilesY = 160;
             Main.rightWorld = Main.bottomWorld = 160 * 16;
             Main.Map = new Terraria.Map.WorldMap(160, 160);
@@ -50,6 +52,20 @@ namespace NativeWorldTextProbe
                             Main.tile[x, y].liquid = 255;
                             Main.tile[x, y].liquidType(3);
                         }
+                    if (!compareOldSiteStay)
+                    {
+                        for (int x = 40; x <= 130; x++) NativeToolsChecks.Tile(x, namedFloor, TileID.Stone);
+                        foreach (int x in Enumerable.Range(westWater, westWidth).Concat(Enumerable.Range(eastWater, eastWidth)))
+                        {
+                            Main.tile[x, namedFloor].ClearEverything();
+                            for (int y = namedFloor; y < namedFloor + 6; y++)
+                            {
+                                Main.tile[x, y].liquid = 255;
+                                Main.tile[x, y].liquidType(0);
+                            }
+                            NativeToolsChecks.Tile(x, namedFloor + 6, TileID.Stone);
+                        }
+                    }
                 }))
             {
                 var profile = (CompanionProfile)Get(scene.Actor, "Profile");
@@ -324,10 +340,12 @@ namespace NativeWorldTextProbe
                         _ => Text("已跟随。"));
                     Require(ledger.Count == beforeDirect, "the direct write and alternative wrapper are never both admitted");
                     Console.WriteLine("PASS aggregate effects: one catch cannot fund two cursors or each bindings; split quantity has one receipt; two scoped item bindings settle natively; direct and planned replays do not double-admit.");
-                    CheckColloquialFishing();
-
+                    if (!compareOldSiteStay) CheckSealedFutureRevision();
                     var siteMemory = Get(host, "SharedWorldMemory");
-                    PumpUntil(() =>
+                    if (!compareOldSiteStay) WarmSiteIndex();
+                    CheckColloquialFishing();
+                    if (compareOldSiteStay) WarmSiteIndex();
+                    void WarmSiteIndex() => PumpUntil(() =>
                     {
                         Call(siteMemory, "Update", (ulong)Main.GameUpdateCount + 1);
                         scene.StepOwner(Vector2.Zero);
@@ -338,7 +356,6 @@ namespace NativeWorldTextProbe
                         selectors.Length == 0 ? Fields(("kind", "sites")) : Fields(("kind", "sites"), ("arguments", Fields(selectors))));
                     bool ActualPoolSeen(string wire) => wire.Contains("已见到液体") && Enumerable.Range(pool, 5).Any(x =>
                         Enumerable.Range(floor - 3, 3).Any(y => wire.Contains("(" + x + "," + y + ")")));
-                    bool compareOldSiteStay = Environment.GetEnvironmentVariable("JUEMINGR_SITE_STAY_COMPARE_378") == "1";
                     if (!compareOldSiteStay)
                     {
                         CheckSealedPlanScope();
@@ -347,6 +364,112 @@ namespace NativeWorldTextProbe
                     }
                     CheckSiteStayEquivalence();
                     if (compareOldSiteStay) return;
+
+                    void CheckSealedFutureRevision()
+                    {
+                        var arrive = Fields(("operation", "move_to"), ("arguments", Fields(("destination", "here"))));
+                        var idle = Fields(("operation", "stand_by"));
+                        var followOwner = Fields(("operation", "follow_owner"));
+                        var observe = Fields(("operation", "observe_settings"));
+                        object Stage(string id, params object[] steps) => Fields(("id", id), ("steps", steps));
+                        object Revise(Guid goalId, params object[] stages) => Use("revise-future-native", "interpret_goal",
+                            Fields(("intent", "revise"), ("goal_id", goalId.ToString("N")), ("requirements", stages)));
+                        string Revision(string text, params object[] grants) => Turn(Use("seal-future", "interpret_player_request",
+                            Fields(("act", "revise"), ("evidence", text), ("effects", grants))));
+
+                        player.Bottom = new Vector2((source + 8) * 16 + 8, floor * 16);
+                        resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
+                        player.velocity = resident.velocity = Vector2.Zero;
+                        const string original = "先到这里，然后原地待命，最后跟随我。";
+                        Send(original,
+                            _ => Meaning(original, Grant("move_to", ("destination", "here")), Grant("stand_by"), Grant("follow_owner")),
+                            _ => Turn(Use("stage-future", "interpret_goal", Fields(("intent", "plan"), ("subject", "到场待命然后跟随"),
+                                ("requirements", new[] { Stage("arrive", arrive), Stage("first-finish", idle), Stage("last-finish", followOwner) }))),
+                                Task("native-arrival", arrive)),
+                            wire =>
+                            {
+                                Require(wire.Contains("accepted"), "the original native arrival was admitted before the future finishes: " + wire);
+                                return Text("已受理前往发送点。");
+                            });
+                        var originalTask = TaskView();
+                        var revisionChat = ((System.Collections.IDictionary)Get(host, "chats"))[(profile.OwnerId, profileId)];
+                        var goal = Get(revisionChat, "Goal");
+                        var arrivalJob = ledger[originalTask.TaskId];
+                        int initialVersion = (int)Get(goal, "Version"), initialLedger = ledger.Count;
+                        object OriginalStages() => Get(goal, "Stages");
+                        var saved = OriginalStages();
+                        string[] CurrentOperations() => ((System.Collections.IEnumerable)OriginalStages()).Cast<object>()
+                            .SelectMany(stage => (IReadOnlyList<CompanionTaskStep>)Get(stage, "OutputBasis"))
+                            .Select(step => step.Operation).ToArray();
+                        void StillSame()
+                        {
+                            Require(ReferenceEquals(Get(revisionChat, "Goal"), goal) && ReferenceEquals(OriginalStages(), saved) &&
+                                (int)Get(goal, "Version") == initialVersion && ledger.Count == initialLedger &&
+                                ReferenceEquals(ledger[TaskView().TaskId], arrivalJob) && TaskView().IsActive,
+                                "rejected proposals preserve the goal version, admitted job and both future stages");
+                        }
+
+                        const string first = "原地待命改成跟随我";
+                        Send(first,
+                            _ => Revision(first, Grant("follow_owner")),
+                            _ => Turn(Revise(originalTask.GoalId, Stage("first-finish", idle))),
+                            wire => { Require(wire.Contains("明确改变的全部效果"), "keeping standby does not satisfy the sealed change to follow: " + wire); return Text("原要求继续。"); });
+                        StillSame();
+
+                        const string last = "最后一步改成原地待命";
+                        const string reviseBoth = first + "，" + last + "。";
+                        Send(reviseBoth,
+                            _ => Revision(reviseBoth, Fields(("effect", "follow_owner"), ("evidence", first)),
+                                Fields(("effect", "stand_by"), ("evidence", last))),
+                            _ => Turn(Revise(originalTask.GoalId, Stage("first-finish", followOwner))),
+                            wire => { Require(wire.Contains("明确改变的全部效果"), "only one of two sealed effects cannot partially alter the goal: " + wire); return Text("两个改动一起处理。"); });
+                        StillSame();
+
+                        const string methodWords = "按原要求，先核对设置再原地待命。";
+                        Send(methodWords,
+                            _ => Revision(methodWords),
+                            _ => Turn(Revise(originalTask.GoalId, Stage("first-finish", observe, idle))),
+                            wire => { Require(wire.Contains("已更新后续要求"), "equivalent stage with real preparatory observation remains legal: " + wire); return Text("原动作保留。"); });
+                        Require((int)Get(goal, "Version") == initialVersion + 1 && TaskView().TaskId == originalTask.TaskId &&
+                            CurrentOperations().SequenceEqual(new[] { "move_to", "stand_by", "follow_owner" }),
+                            "method-only change preserves effects, stable slots and original task identity");
+
+                        Send(reviseBoth,
+                            _ => Revision(reviseBoth, Fields(("effect", "follow_owner"), ("evidence", first)),
+                                Fields(("effect", "stand_by"), ("evidence", last))),
+                            _ => Turn(Revise(originalTask.GoalId, Stage("first-finish", followOwner), Stage("last-finish", idle))),
+                            wire => { Require(wire.Contains("已更新后续要求"), "both future replacements are accepted together: " + wire); return Text("两个后续动作已调整。"); });
+                        Require((int)Get(goal, "Version") == initialVersion + 2 && ledger.Count == initialLedger &&
+                            TaskView().TaskId == originalTask.TaskId && CurrentOperations().SequenceEqual(new[] { "move_to", "follow_owner", "stand_by" }),
+                            "one goal version change installs both replacements over the same admitted original job");
+
+                        lock (response)
+                        {
+                            response.Enqueue(wire =>
+                            {
+                                Require(wire.Contains("follow_owner") && wire.Contains("stand_by"), "automatic continuation receives both revised effects");
+                                return Turn(Task("execute-revised-finish", followOwner, idle));
+                            });
+                            response.Enqueue(wire => { Require(wire.Contains("accepted"), "the native engine accepts both revised effects: " + wire); return Text("按改令继续。"); });
+                        }
+                        for (int tick = 0; tick < 1200 && (TaskView().TaskId == originalTask.TaskId || TaskView().IsActive); tick++)
+                        {
+                            scene.StepOwner(Vector2.Zero);
+                            Call(host, "PumpChat");
+                            if (tick % 6 == 0) Thread.Sleep(1);
+                        }
+                        PumpUntil(() => GetOptional(revisionChat, "Planner") == null);
+                        var finished = TaskView();
+                        Require(finished.GoalId == originalTask.GoalId && finished.TaskId != originalTask.TaskId &&
+                            finished.Attempts.Where(attempt => attempt.State == "succeeded").Select(attempt => attempt.Operation)
+                                .SequenceEqual(new[] { "follow_owner", "stand_by" }),
+                            "native continuation executes the revised order; the old task is the real arrival: " + finished.Detail);
+                        lock (response)
+                            Require(response.Count == 0 && fixtureFailure == null, "the real continuation used exactly the bounded fixture exchanges");
+                        Console.WriteLine("PASS sealed future revision: unchanged and partial proposals preserve identity and version; equivalent prep remains legal; both explicit replacements execute in native continuation.");
+                        player.Bottom = resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
+                        player.velocity = resident.velocity = Vector2.Zero;
+                    }
 
                     void CheckSealedPlanScope()
                     {
@@ -943,8 +1066,8 @@ namespace NativeWorldTextProbe
 
                     void CheckColloquialFishing()
                     {
-                        const int water = 56;
-                        const int width = 20;
+                        const int water = westWater;
+                        const int width = westWidth;
                         for (int x = water; x < water + width; x++)
                             for (int y = floor - 5; y < floor; y++)
                             {
@@ -968,6 +1091,12 @@ namespace NativeWorldTextProbe
                             Call(host, "Update", (ulong)Main.GameUpdateCount);
                         }
                         for (int tick = 0; tick < 60; tick++) FishingTick();
+                        if (!compareOldSiteStay)
+                        {
+                            CheckNamedPondCatches();
+                            player.Bottom = new Vector2((water - 4) * 16 + 8, floor * 16);
+                            for (int tick = 0; tick < 60; tick++) FishingTick();
+                        }
                         string colloquial = "竿和饵都在你那儿，从这个池子给我弄一条" + Lang.GetItemNameValue(ItemID.Bass) + "。";
                         int initialBass = BassCount();
                         Send(colloquial,
@@ -999,6 +1128,96 @@ namespace NativeWorldTextProbe
                             for (int y = floor - 5; y < floor; y++) Main.tile[x, y].liquid = 0;
                         player.Bottom = resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
                         player.velocity = resident.velocity = Vector2.Zero;
+
+                        void CheckNamedPondCatches()
+                        {
+                            var west = new MarkerRecord(Guid.NewGuid().ToString("N"), water + width + 2, namedFloor, 8, "西边池");
+                            var east = new MarkerRecord(Guid.NewGuid().ToString("N"), eastWater - 3, namedFloor, 8, "东边池");
+                            var markers = Get(host, "TaskMarkers");
+                            double priorRockLayer = Main.rockLayer;
+                            Main.rockLayer = namedFloor + 20;
+                            Set(host, "TaskMarkers", (Func<IReadOnlyList<MarkerRecord>>)(() => new[] { west, east }));
+                            player.Bottom = resident.Bottom = new Vector2((water + width + 3) * 16 + 8, namedFloor * 16);
+                            player.velocity = resident.velocity = Vector2.Zero;
+                            var behavior = Get(scene.Actor, "Behavior");
+                            Call(behavior, "PositionChanged", resident);
+                            for (int tick = 0; tick < 30; tick++) FishingTick();
+                            int before = ledger.Count, fishBefore = BassCount();
+                            resident.inventory[45] = new Item(ItemID.Worm) { stack = 20 };
+                            const string first = "去地下西边池十六格内钓两条鱼";
+                            const string second = "去地下东边池十六格内钓两条鱼";
+                            const string words = first + "，然后" + second + "，最后回到我身边。";
+                            const int radius = 16;
+                            string Ref(MarkerRecord marker) => "marker:" + marker.Id;
+                            object SiteGrant(MarkerRecord marker, string evidence) => Fields(("effect", "fish_at"), ("evidence", evidence),
+                                ("scope", Fields(("subject", marker.Name), ("biome", "underground"), ("liquid", "water"),
+                                    ("relative_to", "reference"), ("radius", radius), ("quantity", 2))));
+                            object FishFrom(MarkerRecord marker, int pondRadius = radius) => Fields(("operation", "investigate_site"),
+                                ("arguments", Fields(("biome", "underground"), ("liquid", "water"), ("finish", "fish"), ("purpose", "fish"),
+                                    ("relative_to", "reference"), ("reference", Ref(marker)), ("radius", pondRadius), ("quantity", 2))));
+                            var returnToOwner = Fields(("operation", "move_to"), ("arguments", Fields(("destination", "owner"))));
+                            try
+                            {
+                                Send(words,
+                                    _ => Meaning(words, SiteGrant(west, first), SiteGrant(east, second), Grant("move_to", ("destination", "owner"))),
+                                    _ => Turn(Use("named-ponds", "find_game", Fields(("kind", "observe"), ("operation", "observe_destinations")))),
+                                    wire =>
+                                    {
+                                        Require(wire.Contains(Ref(west)) && wire.Contains(Ref(east)), "both same-biome markers are real native observations");
+                                        return Turn(Task("pond-reversed", FishFrom(east), FishFrom(west), returnToOwner),
+                                            Task("pond-outside-lease", FishFrom(west), FishFrom(east, radius + 1), returnToOwner));
+                                    },
+                                    wire =>
+                                    {
+                                        Require(wire.Contains("全部请求的效果及对象") && wire.Contains("site_constraint") && ledger.Count == before &&
+                                            GetOptional(scene.Actor, "Fishing") == null, "swapped markers and expanded radius are rejected with no native work: " + wire);
+                                        return Turn(Task("ponds-then-return", FishFrom(west), FishFrom(east), returnToOwner));
+                                    },
+                                    wire => { Require(wire.Contains("accepted"), "both distinct named ponds and final return are admitted: " + wire); return Text("先后去两个池子，每处钓两条再回来。"); });
+                                var pondJob = TaskView();
+                                Require(ledger.Count == before + 1 && pondJob.StepCount == 3, "two separately bound fishing actions and a return form one native job");
+                                for (int n = 0; n < 4; n++)
+                                {
+                                    Projectile bobber = null;
+                                    int left = n < 2 ? water : eastWater, right = left + (n < 2 ? width : eastWidth);
+                                    for (int tick = 0; tick < 4800 && bobber == null && TaskView().IsActive; tick++)
+                                    {
+                                        FishingTick();
+                                        var activity = GetOptional(scene.Actor, "Fishing");
+                                        if (activity != null && (bool)Get(activity, "CastConfirmed"))
+                                            bobber = NativeCompanionFishingLineChecks.WetBobber(resident);
+                                    }
+                                    Require(bobber != null && bobber.Center.X >= left * 16 && bobber.Center.X < right * 16,
+                                        "native cast " + (n + 1) + " reached its own actual water: " + TaskView().Detail +
+                                        " body=" + resident.Bottom.ToTileCoordinates() + " route=" +
+                                        (GetOptional(scene.Actor, "TaskTravel") is object travel ? Get(travel, "Feet") : null));
+                                    Require(resident.ZoneDirtLayerHeight, "each asserted native catch is in the same actual underground layer");
+                                    NativeCompanionFishingLineChecks.DefineBite(bobber, ItemID.Bass);
+                                    for (int tick = 0; tick < 320 && BassCount() <= fishBefore + n && TaskView().IsActive; tick++) FishingTick();
+                                    Require(BassCount() == fishBefore + n + 1, "native catch " + (n + 1) + " reached the companion inventory");
+                                }
+                                for (int tick = 0; tick < 4800 && TaskView().IsActive; tick++) FishingTick();
+                                var settled = TaskView();
+                                var catches = settled.Attempts.Where(attempt => attempt.Operation == "investigate_site" && attempt.State == "succeeded").ToArray();
+                                var receipts = String.Join(" | ", settled.Attempts.Select(row => row.StepIndex + ":" + row.Operation + ":" + row.State + ":" + row.Completed));
+                                Require(settled.TaskId == pondJob.TaskId && settled.GoalId == pondJob.GoalId && settled.State == "succeeded" &&
+                                    catches.Select(row => row.StepIndex).SequenceEqual(new[] { 0, 1 }) && catches.All(row => row.Completed == 2) &&
+                                    settled.Attempts.Any(row => row.StepIndex == 2 && row.Operation == "move_to" && row.State == "succeeded") &&
+                                    Vector2.Distance(resident.Bottom, player.Bottom) < 10 * 16,
+                                    "both named places produce two real catches apiece before the same task returns to the owner's actual position: " +
+                                    settled.Detail + " / " + receipts + " / body=" + resident.Bottom + " owner=" + player.Bottom);
+                                Console.WriteLine("PASS same-biome named ponds: reversed references and expanded radius rejected; distinct wet casts, 2+2 native catches and return under the same native job. " +
+                                    receipts + " / body=" + resident.Bottom + " owner=" + player.Bottom);
+                            }
+                            finally
+                            {
+                                Main.rockLayer = priorRockLayer;
+                                Set(host, "TaskMarkers", markers);
+                                resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
+                                resident.velocity = Vector2.Zero;
+                                Call(behavior, "PositionChanged", resident);
+                            }
+                        }
 
                         void CheckApproachBinding()
                         {
@@ -1053,7 +1272,11 @@ namespace NativeWorldTextProbe
                                                 ("steps", new[] { workAtBank }), ("alternatives", new[] { bankPlan })) }))),
                                             Use("bank-approach", "start_local_task", Fields(("steps", bankPlan))));
                                     },
-                                    _ => Text("已受理岸边钓鱼。"));
+                                    wire =>
+                                    {
+                                        Require(wire.Contains("accepted"), "the verified same-bank approach and catch are admitted: " + wire);
+                                        return Text("已受理岸边钓鱼。");
+                                    });
                                 Require(ledger.Count == beforeApproach + 1, "the common consumed reference admits the approach and fish task together");
                                 if (Environment.GetEnvironmentVariable("JUEMINGR_SITE_STAY_COMPARE_378") != "1")
                                     Require(GetOptional(ledger[TaskView().TaskId], "GoalOutputMap") is IReadOnlyList<int?> outputs &&
