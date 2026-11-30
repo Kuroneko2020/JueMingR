@@ -85,6 +85,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskTravel PausedTravel;
             internal TaskCombat PausedCombat;
             internal TaskExecution Current;
+            internal TaskExecution ArrivalStandby;
             internal List<CompanionTaskStep> Steps;
             internal List<FishingAnchor> StepAnchors;
             internal Vector2 Departure;
@@ -103,6 +104,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Guid AttemptId { get; } = Guid.NewGuid();
             internal int StepIndex, Iteration, ReceiptIndex = -1;
             internal bool Beginning = true;
+            internal bool ArrivalStandbyRevoked;
             internal long? CopperNeeded;
             internal uint StartedAt;
             internal IReadOnlyDictionary<string, object> Arguments;
@@ -494,6 +496,24 @@ namespace JueMingR.TerrariaHost.Companions
             job.NextTick = Main.GameUpdateCount + 1;
             if (!TaskActor(job.Identity, out _))
             { EndTask(actor, job, "cancelled", "世界、队友身体或档案已变化。"); ClearTaskControl(actor); return; }
+            if (job.ArrivalStandby is TaskExecution arrival)
+            {
+                if (!OwnsArrivalStandby(arrival))
+                {
+                    EndTask(actor, job, "cancelled", "待命指令已失效。");
+                    return;
+                }
+                if (ReferenceEquals(job.Current, arrival))
+                {
+                    // A closed fence without a 65 ends this wait even if the
+                    // last unconfirmed result was identical to its receipt.
+                    if (!ReferenceEquals(actor.Supplies.ChatTeleportPending, arrival.State))
+                        EndTask(actor, job, "unconfirmed", "原版未返回可确认的传送结果。");
+                    return;
+                }
+                if (job.Paused) return;
+                job.ArrivalStandby = null;
+            }
             if (job.Paused) return;
             var node = job.Steps[job.Cursor];
             CompanionTaskOutcome outcome;
@@ -555,6 +575,12 @@ namespace JueMingR.TerrariaHost.Companions
             if (Thread.CurrentThread.ManagedThreadId != itemThread || outcome == null) return;
             var job = execution.Job;
             bool current = job.Active && ReferenceEquals(job.Current, execution);
+            bool waitingForArrival = ReferenceEquals(job.ArrivalStandby, execution);
+            if (current && waitingForArrival && !OwnsArrivalStandby(execution))
+            {
+                EndTask(execution.Actor, job, "cancelled", "待命指令已失效。");
+                current = false;
+            }
             if (execution.ReceiptIndex < 0 && !current) return;
             var old = execution.ReceiptIndex < 0 ? null : job.Receipts[execution.ReceiptIndex];
             if (current) job.CopperNeeded = execution.CopperNeeded;
@@ -589,8 +615,22 @@ namespace JueMingR.TerrariaHost.Companions
                     job.Detail = outcome.Detail;
                 }
                 PublishTask(job, false);
-                if (job.ChatProcess.HasValue) PublishTaskChatState(job, job.Title + " · " + outcome.Detail, execution.AttemptId);
+                if (job.ChatProcess.HasValue)
+                    PublishTaskChatState(job, job.Title + " · " + outcome.Detail +
+                        (execution.ArrivalStandbyRevoked && outcome.State == "succeeded" ? "待命指令已失效。" : ""),
+                        execution.AttemptId);
                 else PublishChatTaskFact(job.Identity.OwnerId, job.Identity.ProfileId, job.Title + " · " + outcome.Detail);
+                return;
+            }
+            if (outcome.State == "unconfirmed" && execution.Issued && execution.State is ItemOnce item &&
+                item.ChatFinishWasReported && item.ChatTeleportSubmitted && !item.ChatTeleportObserved &&
+                ReferenceEquals(execution.Actor.Supplies.ChatTeleportPending, item) && OwnsArrivalStandby(execution))
+            {
+                // The hand has finished locally. Retain only the already
+                // authorized passive tail while its own native reply is pending.
+                // No task tick can reissue the item or start the tail early.
+                job.ArrivalStandby = execution;
+                ChangeTask(job, job.Paused ? "paused" : "waiting", outcome.Detail + "等待原版传送确认后再待命。", true);
                 return;
             }
             switch (outcome.State)
@@ -607,19 +647,46 @@ namespace JueMingR.TerrariaHost.Companions
                     // SiteWork and keep their private reference rows scoped.
                     string fieldReceipt = execution.Operation == "investigate_site" && execution.State is SiteWork ||
                         execution.Operation == "mine_area" || execution.Operation == "return_to_spawn" ? outcome.Detail : null;
-                    if (execution.Operation == "stand_by" && job.Receipts.LastOrDefault(row => row.Operation == "return_to_spawn" &&
-                        row.State == "succeeded") is CompanionTaskAttempt spawn)
+                    if (execution.Operation == "stand_by" && job.Receipts.LastOrDefault(row =>
+                        row.StepIndex == execution.StepIndex - 1 && ConfirmedItemTeleport(row)) is CompanionTaskAttempt spawn)
                         fieldReceipt = spawn.Detail + "队友在抵达处等候。";
                     if (job.SurveyPoint.HasValue && execution.Operation == "stand_by" &&
                         job.Receipts.LastOrDefault(row => row.Operation == "investigate_site" && row.State == "succeeded") is CompanionTaskAttempt survey)
                         fieldReceipt = survey.Detail + "队友正在该处等候。";
                     AdvanceTaskStep(execution.Actor, job, fieldReceipt);
+                    if (waitingForArrival)
+                        PublishTaskChatState(job, job.Title + " · " + outcome.Detail, execution.AttemptId);
                     break;
                 default:
                     EndTask(execution.Actor, job, outcome.State == "rejected" ? "failed" : outcome.State, outcome.Detail);
                     break;
             }
         }
+
+        private bool OwnsArrivalStandby(TaskExecution execution)
+        {
+            var job = execution.Job;
+            int itemStep = execution.StepIndex;
+            bool retained = ReferenceEquals(job.ArrivalStandby, execution);
+            // The original ItemOnce receipt already authenticates callbacks
+            // inside its borrowed native player scope. Archive ownership is
+            // rechecked by PumpTask in the human frame before any action.
+            if (!job.ChatProcess.HasValue || !ReferenceEquals(execution.Actor.TaskWork, job) ||
+                (execution.Operation != "use_item" && execution.Operation != "return_to_spawn") ||
+                job.Cursor != itemStep && (!retained || job.Cursor != itemStep + 1) ||
+                itemStep + 2 != job.Steps.Count || TaskRepeats(job.Steps[itemStep]) != 1) return false;
+            var tail = job.Steps[itemStep + 1];
+            return tail.Operation == "stand_by" && tail.Condition == null && TaskRepeats(tail) == 1 && tail.Each.Count == 0 &&
+                chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) && chat.Goal is ChatGoal goal &&
+                goal.TaskId == job.Id && !goal.Cancelled && !goal.AwaitingBody &&
+                (goal.Stages == null || goal.NextStage + goal.AdmittedStages == goal.Stages.Count) &&
+                (retained || goal.Permission?.GroundsFutureFinish("stand_by") == true);
+        }
+
+        private static bool ConfirmedItemTeleport(CompanionTaskAttempt row) => row.State == "succeeded" &&
+            (row.Operation == "return_to_spawn" || row.Operation == "use_item" &&
+                Int32.TryParse(row.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int type) &&
+                ItemTeleportKind(type) != ChatItemTeleport.None);
 
         private void AdvanceTaskStep(Actor actor, TaskJob job, string finalDetail = null)
         {
@@ -639,6 +706,9 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var step = job.Current;
             job.Current = null;
+            if (state == "cancelled" && job.ArrivalStandby is TaskExecution arrival)
+                arrival.ArrivalStandbyRevoked = true;
+            job.ArrivalStandby = null;
             if (ReferenceEquals(actor.TaskWork, job)) actor.TaskWork = null;
             job.State = state;
             job.Detail = detail;

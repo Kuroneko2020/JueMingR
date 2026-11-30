@@ -210,10 +210,16 @@ namespace JueMingR.TerrariaHost.Companions
                 @"\b(?:was|were|already|have been|cannot|do not|don't|never|if|whether)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex SpawnReturnPredicate = new Regex(
-                @"^(?:(?:用|使用|喝下?)[^，,。！？!?;；]{1,32}?(?:来|然后)?\s*)?(?:返回|回到|回去|回(?=家|出生点|重生点|世界出生点|自己的)|传送(?:回|至|到)|(?:前往|去)(?=世界(?:出生|重生)点))\s*" +
+                @"^(?:(?:用|使用|喝下?)(?<method>[^，,。！？!?;；]{1,32}?)(?:来|然后)?\s*)?(?:返回|回到|回去|回(?=家|出生点|重生点|世界出生点|自己的)|传送(?:回|至|到)|(?:前往|去)(?=世界(?:出生|重生)点))\s*" +
                 @"(?:自己的|自己(?:的)?|队友(?:的)?|你(?:的)?)?\s*(?<site>世界出生点|世界重生点|出生点|重生点|家)|" +
-                @"^(?:(?:use|drink)\s+.{1,32}?\s+to\s+)?(?:return|go back|go|head back|teleport)\s+(?:to\s+)?" +
+                @"^(?:(?:use|drink)\s+(?<method>.{1,32}?)\s+to\s+)?(?:return|go back|go|head back|teleport)\s+(?:to\s+)?" +
                 @"(?:(?:the|your|own)\s+)*(?<site>world spawn(?: point)?|spawn(?: point)?|home)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex ShellphoneFamily = new Regex(
+                @"^(?:(?:你(?:的)?|队友(?:的)?)?(?:主)?背包(?:里(?:面)?|中)?(?:的)?\s*)?(?:(?:这|那)(?:一)?部\s*)?贝壳手机$|^(?:the |your )?shellphone$",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex OwnerSpawnInventory = new Regex(
+                @"(?:我(?:的)?|主人(?:的)?|玩家(?:的)?)\s*(?:主)?背包|\bmy\s+(?:main\s+)?(?:inventory|backpack)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex MiningVerbWithObject = new Regex(@"(?:挖掉|铲掉|铲除|挖除|清除|清掉|拆掉|凿掉)",
                 RegexOptions.CultureInvariant);
@@ -775,11 +781,13 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Item(int type)
             {
                 if (!ContentSamples.ItemsByType.TryGetValue(type, out var item)) return false;
-                if (SpawnDestination != null)
-                    return (ItemTeleportKind(type) == ChatItemTeleport.Home || SpawnDestination == "world" &&
+                if (SpawnDestination is string destination)
+                {
+                    bool named = !Use || NamesSpawnItem(type, destination);
+                    return (ItemTeleportKind(type) == ChatItemTeleport.Home || destination == "world" &&
                         ItemTeleportKind(type) == ChatItemTeleport.WorldSpawn) &&
-                        (!item.consumable || type == ItemID.RecallPotion || Use && NamedItem(type)) &&
-                        (!Use || NamedItem(type));
+                        (!item.consumable || type == ItemID.RecallPotion || Use && named) && named;
+                }
                 if (!Use) return false;
                 if (EventLabel(type) != null || type == ItemID.MechdusaSummon) return false;
                 // Rare consumables and permanent upgrades need the actual
@@ -797,20 +805,49 @@ namespace JueMingR.TerrariaHost.Companions
                 get
                 {
                     string destination = null;
-                    foreach (var clause in EffectClauses())
+                    foreach (var action in SpawnReturnClauses())
                     {
-                        var action = SpawnReturnPredicate.Match(clause);
-                        if (!action.Success) continue;
-                        string follow = clause.Substring(action.Length).Trim().TrimEnd(LocalClauseStops).Trim();
-                        if (follow.Length != 0 && !WaitEffect.IsMatch(RemoveLocalCourtesy(follow.TrimStart('后')))) continue;
-                        string site = action.Groups["site"].Value;
-                        string next = site.StartsWith("世界", StringComparison.Ordinal) ||
-                            site.StartsWith("world ", StringComparison.OrdinalIgnoreCase) ? "world" : "self";
+                        string next = SpawnClauseDestination(action);
                         if (destination != null && destination != next) return null;
                         destination = next;
                     }
                     return destination;
                 }
+            }
+
+            private static string SpawnClauseDestination(Match action)
+            {
+                string site = action.Groups["site"].Value;
+                return site.StartsWith("世界", StringComparison.Ordinal) || site.StartsWith("world ", StringComparison.OrdinalIgnoreCase)
+                    ? "world" : "self";
+            }
+
+            private IEnumerable<Match> SpawnReturnClauses()
+            {
+                foreach (var clause in EffectClauses())
+                {
+                    var action = SpawnReturnPredicate.Match(clause);
+                    if (!action.Success) continue;
+                    string follow = clause.Substring(action.Length).Trim().TrimEnd(LocalClauseStops).Trim();
+                    if (follow.Length == 0 || WaitEffect.IsMatch(RemoveLocalCourtesy(follow.TrimStart('后')))) yield return action;
+                }
+            }
+
+            private bool NamesSpawnItem(int type, string destination)
+            {
+                // The family name describes which real tool to use. Its
+                // explicit destination selects the native World Spawn form.
+                if (destination == "world" && SpawnReturnClauses().Any(action => SpawnClauseDestination(action) == destination &&
+                    ShellphoneFamily.IsMatch(action.Groups["method"].Value.Trim())))
+                    return type == ItemID.ShellphoneSpawn;
+                return NamedItem(type);
+            }
+
+            private bool AuthorizeSpawnInventory(Cost cost)
+            {
+                if (!SpawnReturnClauses().Any(action => OwnerSpawnInventory.IsMatch(action.Groups["method"].Value))) return true;
+                cost.Denial = "你指定的是玩家自己的背包。请先把道具交给队友，队友才能从自己的主背包使用。";
+                return false;
             }
 
             private IEnumerable<string> EffectClauses()
@@ -951,11 +988,12 @@ namespace JueMingR.TerrariaHost.Companions
                     case "recall_to_owner": return SpawnDestination == null && !ForbidsWormhole && Recall && Reserve(cost, "recall", 0, repeats, 1);
                     case "return_to_spawn":
                         return SpawnDestination != null && StepText(args, "destination") == SpawnDestination &&
+                            AuthorizeSpawnInventory(cost) &&
                             (!args.TryGetValue("item_type", out var spawnMethod) ? !Use :
-                                spawnMethod is int requestedItem && Item(requestedItem) && NamedItem(requestedItem)) &&
+                                spawnMethod is int requestedItem && Item(requestedItem) && NamesSpawnItem(requestedItem, SpawnDestination)) &&
                             Reserve(cost, "spawn travel", 0, repeats, 1);
                     case "use_item":
-                        return args.TryGetValue("item_type", out var item) && item is int type && Item(type) &&
+                        return AuthorizeSpawnInventory(cost) && args.TryGetValue("item_type", out var item) && item is int type && Item(type) &&
                             (SpawnDestination == null || Reserve(cost, "spawn travel", 0, repeats, 1)) &&
                             (!IsRareUse(ContentSamples.ItemsByType[type]) || Reserve(cost, "consume", type, repeats, AuthorizedCount(NamedUse, type, 1)));
                     case "summon_duke": return Summon && Contains("猪鲨", "duke fishron") && Reserve(cost, "event", 0, repeats, 1);

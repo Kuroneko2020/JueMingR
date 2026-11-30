@@ -216,16 +216,16 @@ namespace NativeWorldTextProbe
                 VerifyPrimaryRoomHandoff(host, actor, human, nurse);
                 var chat = NativeCompanionChatChecks.Attach(host);
                 restoreChat = chat.Restore;
+                chat.Remote.CompatibilityAdapter = false;
                 var profile = (CompanionProfile)Get(actor, "Profile");
                 void Follow()
                 {
-                    var preference = ((CompanionProfile)Get(actor, "Profile")).Behavior;
-                    preference.Follow = true;
-                    Require((bool)Call(host, "SetBehavior", profile.Id, preference), "socket fixture sets real following behavior");
+                    Require((bool)Call(host, "SetManualFollow", profile.OwnerId, profile.Id, true),
+                        "the player's follow control releases any earlier task standby");
                 }
                 var beforePhone = body.position;
                 Follow();
-                var phoneRequest = UseShellphone(host, actor, body, actorPeer, chat.Remote, out string operation);
+                var phoneRequest = UseShellphone(host, actor, body, actorPeer, chat.Remote, out var taskId, out var attemptId);
 
                 Main.netMode = 2;
                 Main.dedServ = true;
@@ -256,7 +256,7 @@ namespace NativeWorldTextProbe
                 var linkedServerPlayers = Main.player;
                 VerifyShellphoneResponse(host, actor, primaryPlayers, body, human, serverBody, actorPeer, humanPeer, humanClient, phoneRequest);
                 object View() => Call(host, "GetChat", profile.OwnerId, profile.Id);
-                void SettleLateStay(string id, bool revoked)
+                void SettleLateStay(Guid task, Guid attempt, bool revoked)
                 {
                     Main.netMode = 1; Main.dedServ = false; Main.myPlayer = humanSlot; Main.player = primaryPlayers;
                     NativeQuickItemChecks.Until(() =>
@@ -264,27 +264,38 @@ namespace NativeWorldTextProbe
                         Call(host, "PumpConnection", actor);
                         return GetOptional(Get(actor, "Supplies"), "ChatTeleportPending") == null;
                     });
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "PumpTask", actor);
                     Call(host, "Control", actor);
-                    var records = (IReadOnlyList<LlmHistoryEntry>)Get(View(), "Entries");
-                    string card = records.Single(entry => entry.Id.ToString("N") == id).Text;
-                    Require(card.Contains("已传送到世界出生点") &&
-                        card.Contains(revoked ? "待命指令已失效" : "队友已原地待命") &&
-                        ((CompanionProfile)Get(actor, "Profile")).Behavior.Follow == revoked,
-                        "late arrival keeps its original operation and respects the latest real control authority: " + card);
+                    var settled = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, task);
+                    var arrival = settled.Attempts.Single(row => row.Operation == "return_to_spawn");
+                    Require(arrival.AttemptId == attempt && arrival.Issued && arrival.State == "succeeded" &&
+                        arrival.Detail.Contains("已传送到世界出生点"),
+                        "the late original arrival updates the same attributed attempt: " + arrival.Detail);
+                    var standby = settled.Attempts.Where(row => row.Operation == "stand_by").ToArray();
+                    bool effectiveFollow = (bool)Get(Get(actor, "Behavior"), "EffectiveFollow");
+                    bool savedFollow = ((CompanionProfile)Get(actor, "Profile")).Behavior.Follow;
+                    Require((revoked ? settled.State == "cancelled" && standby.Length == 0 :
+                            settled.State == "succeeded" && standby.Length == 1 && standby[0].State == "succeeded") &&
+                        effectiveFollow == revoked && savedFollow,
+                        "the late arrival honors existing standby authority or preserves the latest manual control: " + settled.Detail);
+                    Console.WriteLine("PHONE settled task=" + task.ToString("N") + " attempt=" + attempt.ToString("N") +
+                        " state=" + settled.State + " standby=" + standby.Length + " manualOverride=" + revoked +
+                        " effectiveFollow=" + effectiveFollow + " savedFollow=" + savedFollow);
                 }
-                SettleLateStay(operation, revoked: false);
+                SettleLateStay(taskId, attemptId, revoked: false);
 
                 body.position = beforePhone;
                 Follow();
                 var supersededRequest = UseShellphone(host, actor, body, actorPeer, chat.Remote,
-                    out string supersededOperation, expectedRecovery: "队友已原地待命");
+                    out var supersededTask, out var supersededAttempt, expectedRecovery: "队友在抵达处等候");
                 var manual = ((CompanionProfile)Get(actor, "Profile")).Behavior;
                 manual.AttackEnabled = !manual.AttackEnabled;
                 Require((bool)Call(host, "SetBehavior", profile.Id, manual), "manual behavior supersedes the settled model order");
                 Main.netMode = 2; Main.dedServ = true; Main.myPlayer = 255; Main.player = linkedServerPlayers;
                 VerifyShellphoneResponse(host, actor, primaryPlayers, body, human, serverBody, actorPeer, humanPeer, humanClient,
                     supersededRequest, activateClients: false);
-                SettleLateStay(supersededOperation, revoked: true);
+                SettleLateStay(supersededTask, supersededAttempt, revoked: true);
 
                 LlmRequest recovered = null;
                 chat.Remote.Reply = request =>
@@ -339,18 +350,64 @@ namespace NativeWorldTextProbe
         }
 
         private static byte[][] UseShellphone(object host, object actor, Player body, TcpClient peer,
-            NativeCompanionChatChecks.Transport transport, out string operation, string expectedRecovery = null)
+            NativeCompanionChatChecks.Transport transport, out Guid taskId, out Guid attemptId, string expectedRecovery = null)
         {
-            const int slot = 35;
+            const int slot = 35, otherModeSlot = 36;
+            const string message = "用背包里的贝壳手机传送到世界出生点，到达后等我。";
             var originalItem = body.inventory[slot];
+            var originalOtherMode = body.inventory[otherModeSlot];
             try
             {
                 body.inventory[slot] = new Item(ItemID.ShellphoneSpawn);
+                body.inventory[otherModeSlot] = new Item(ItemID.ShellphoneOcean);
                 var profile = (CompanionProfile)Get(actor, "Profile");
                 Require((bool)Call(host, "CanUseItemOnce", new object[] { profile.Id, CompanionInventoryArea.Inventory, slot, null }),
                     "actual Shellphone accepts world-spawn mode in multiplayer: " + Get(host, "Feedback"));
                 object View() => Call(host, "GetChat", profile.OwnerId, profile.Id);
+                CompanionTaskSnapshot TaskView(Guid? id = null) =>
+                    (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, id);
                 NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return (bool)Get(View(), "CanSend"); });
+                Require((bool)Get(View(), "CanAct"), "the socket fixture actor accepts game actions: " + Get(View(), "ActionReason"));
+                Guid prior = TaskView()?.TaskId ?? Guid.Empty;
+                LlmToolCall PhoneCall(int form) => new LlmToolCall("native-use-phone", "start_local_task", "{}",
+                    new Dictionary<string, object>
+                    {
+                        ["steps"] = new object[]
+                        {
+                            new Dictionary<string, object>
+                            {
+                                ["operation"] = "return_to_spawn", ["arguments"] = new Dictionary<string, object>
+                                { ["destination"] = "world", ["item_type"] = form }
+                            },
+                            new Dictionary<string, object> { ["operation"] = "stand_by" }
+                        }
+                    });
+                LlmTurn Acknowledge() => new LlmTurn("等待原版传送结果。", Array.Empty<LlmToolCall>(), "{}");
+                void RejectPhone(string words, int proposedForm, string reason, string receiptText = null)
+                {
+                    LlmToolResult denied = null;
+                    transport.Reply = exchange =>
+                    {
+                        if (exchange.Messages.Last().Kind != LlmMessageKind.ToolResults)
+                            return Task.FromResult(new LlmTurn("", new[] { PhoneCall(proposedForm) }, "{}"));
+                        denied = exchange.Messages.Last().Results.Single();
+                        return Task.FromResult(Acknowledge());
+                    };
+                    SendChat(host, profile, words);
+                    NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return !(bool)Get(View(), "IsRunning"); });
+                    Require(denied?.IsError == true && (receiptText == null || denied.Output.Contains(receiptText)) &&
+                        (TaskView()?.TaskId ?? Guid.Empty) == prior &&
+                        GetOptional(Get(actor, "Supplies"), "Once") == null &&
+                        body.inventory[slot].type == ItemID.ShellphoneSpawn &&
+                        body.inventory[otherModeSlot].type == ItemID.ShellphoneOcean, reason);
+                    Console.WriteLine("PHONE " + reason);
+                }
+                if (expectedRecovery == null)
+                {
+                    RejectPhone(message, ItemID.ShellphoneOcean, "competing ocean form is refused before admission");
+                    RejectPhone("用我的背包里的贝壳手机传送到世界出生点，到达后等我。",
+                        ItemID.ShellphoneSpawn, "explicit player inventory is refused before admission", "你指定的是玩家自己的背包");
+                }
                 LlmToolResult receipt = null;
                 int replies = 0;
                 transport.Reply = exchange =>
@@ -361,32 +418,44 @@ namespace NativeWorldTextProbe
                         case 1:
                             Require(expectedRecovery == null || exchange.Messages.Last().Text.Contains(expectedRecovery),
                                 "next explicit player turn receives the first late arrival and confirmed stay");
-                            call = new LlmToolCall("native-find-phone", "query_inventory", "{}",
-                                new Dictionary<string, object> { ["offset"] = slot });
+                            Require(exchange.Tools.Any(tool => tool.Name == "find_game") &&
+                                exchange.Tools.Any(tool => tool.Name == "start_local_task"), "the real client advertises both tools");
+                            call = new LlmToolCall("native-find-phone", "find_game", "{}", new Dictionary<string, object>
+                            {
+                                ["kind"] = "tool", ["operation"] = "query_inventory",
+                                ["arguments"] = new Dictionary<string, object> { ["offset"] = slot }
+                            });
                             break;
                         case 2:
                             string row = exchange.Messages.Last().Results.Single().Output.Split('\n')[0];
-                            int token = row.IndexOf("source=", StringComparison.Ordinal);
-                            Require(row.Contains("世界出生点") && token >= 0, "original shellphone form was observed");
-                            call = new LlmToolCall("native-use-phone", "use_item_once", "{}",
-                                new Dictionary<string, object>
-                                { ["source"] = row.Substring(token + 7), ["stay_after_teleport"] = true });
+                            Require(row.Contains("世界出生点") && row.Contains("source="), "original shellphone form was observed");
+                            call = PhoneCall(ItemID.ShellphoneSpawn);
                             break;
                         default:
                             receipt = exchange.Messages.Last().Results.Single();
-                            return Task.FromResult(new LlmTurn("等待原版传送结果。", Array.Empty<LlmToolCall>(), "{}"));
+                            return Task.FromResult(Acknowledge());
                     }
                     return Task.FromResult(new LlmTurn("", new[] { call }, "{}"));
                 };
-                SendChat(host, profile, "用背包里的贝壳手机传送到世界出生点，到达后等我。");
+                SendChat(host, profile, message);
+                CompanionTaskSnapshot accepted = null;
                 NativeQuickItemChecks.Until(() =>
                 {
                     Call(host, "PumpChat");
-                    return GetOptional(Get(actor, "Supplies"), "Once") != null;
+                    accepted = TaskView();
+                    return !(bool)Get(View(), "IsRunning");
                 });
+                Require(accepted != null && accepted.TaskId != prior && accepted.State == "accepted",
+                    "the public tools admit this new commission: exchanges=" + replies + " receipt=" + receipt?.Output +
+                    " status=" + Get(View(), "Status"));
+                taskId = accepted.TaskId;
+                Require(accepted.StepCount == 2 && accepted.Attempts.Count == 0 &&
+                    GetOptional(Get(actor, "Supplies"), "Once") == null, "chat admission precedes native hand scheduling");
+                Console.WriteLine("PHONE accepted task=" + taskId.ToString("N") + " steps=2 handQueued=False");
                 for (int i = 0; i < 115; i++)
                 {
                     NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "PumpTask", actor);
                     Call(host, "Control", actor);
                     body.ItemCheck();
                 }
@@ -400,15 +469,24 @@ namespace NativeWorldTextProbe
                 // has timed out locally. The real server then processes it.
                 for (int i = 0; i < 370; i++) NativeQuickItemChecks.BeginWorldStep();
                 Call(host, "Control", actor);
-                NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return !(bool)Get(View(), "IsRunning"); });
-                var pending = (IReadOnlyList<LlmHistoryEntry>)Get(View(), "Entries");
-                operation = pending.Last(entry => entry.Kind == "action" && entry.Text.Contains("结果未确认")).Id.ToString("N");
-                Require(receipt?.IsError == true && receipt.Output.Contains(operation) && replies == 3 &&
+                var pending = TaskView(taskId);
+                var nativeAttempt = pending.Attempts.Single(row => row.Operation == "return_to_spawn");
+                attemptId = nativeAttempt.AttemptId;
+                Require(receipt != null && !receipt.IsError && receipt.Output.Contains(taskId.ToString("N")) && replies == 3 &&
+                    nativeAttempt.Issued && nativeAttempt.State == "unconfirmed" &&
+                    pending.Attempts.All(row => row.Operation != "stand_by") &&
+                    (Guid)Get(actor, "TaskControlId") != taskId &&
                     ((CompanionProfile)Get(actor, "Profile")).Behavior.Follow,
-                    "the originally accepted phone reports unconfirmed with its actual operation identity");
+                    "model admission finishes independently of the submitted native attempt awaiting its server: " + pending.Detail);
+                Console.WriteLine("PHONE late task=" + taskId.ToString("N") + " attempt=" + attemptId.ToString("N") +
+                    " state=" + nativeAttempt.State + " issued=True standby=False");
                 return new[] { before, request, after };
             }
-            finally { body.inventory[slot] = originalItem; }
+            finally
+            {
+                body.inventory[slot] = originalItem;
+                body.inventory[otherModeSlot] = originalOtherMode;
+            }
         }
 
         private static void VerifyShellphoneResponse(object host, object actor, Player[] primaryPlayers, Player body, Player human,
