@@ -195,6 +195,7 @@ namespace JueMingR.TerrariaHost.Companions
             state.Action = frame.Activation;
             state.ShapeHandExit = shapeExit;
             state.Target = shapeExit ? p.position : new Vector2(frame.WorldX, frame.WorldY);
+            state.PylonSource = frame.PylonSource;
             if (state.Action == CompanionMovementActivation.Door)
             {
                 state.DoorFamily = frame.DoorFamily;
@@ -378,7 +379,7 @@ namespace JueMingR.TerrariaHost.Companions
                     OpenRouteDoor(actor, tile);
                     break;
                 case CompanionMovementActivation.Pylon:
-                    if (!CompanionMobilityGeometry.PylonAt(body, state.Target, out var info)) { RejectMobility(state); break; }
+                    if (!CompanionMobilityGeometry.PylonAt(body, state.Target, out var info, state.PylonSource)) { RejectMobility(state); break; }
                     if (Main.netMode == 0)
                     {
                         using (CompanionHooks.Enter(actor, state.Target)) Main.PylonSystem.RequestTeleportation(info, body);

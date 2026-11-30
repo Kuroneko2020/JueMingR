@@ -60,9 +60,11 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal sealed class TaskTravel
         {
-            internal Vector2 Feet, Departure;
+            internal Vector2 Feet;
             internal bool FollowOwner, Temporary, Arrived;
             internal string Name;
+            internal CompanionTravelMethod Method;
+            internal Point? SourcePylon, DestinationPylon;
         }
 
         internal sealed class TaskCombat
@@ -83,13 +85,16 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool PreferredChecked;
             internal readonly Dictionary<Point, Queue<Point>> Deferred = new Dictionary<Point, Queue<Point>>();
             internal readonly HashSet<Vector2> Offered = new HashSet<Vector2>();
+            internal Queue<Point> Reopened;
             internal HashSet<Point> RejectedBiomeOrigins;
-            internal bool RejectedRoute, UnprovenRoute;
+            internal HashSet<Point> RejectedBiomeStands;
+            internal int BiomeRevision;
+            internal bool RejectedRoute, UnprovenRoute, TerrainStalled;
             internal string Name, Reference;
             internal NPC Npc;
             internal int NpcGeneration;
             internal TeleportPylonInfo? Pylon;
-            internal bool NearWater, OwnerTarget, CastWater;
+            internal bool NearWater, OwnerTarget;
             internal Point? SiteWater;
         }
 
@@ -140,7 +145,8 @@ namespace JueMingR.TerrariaHost.Companions
                 foreach (var pylon in Main.PylonSystem.Pylons)
                 {
                     string name = PylonTaskName(pylon);
-                    if (references.Count < 12 && name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (references.Count < 12 && (name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        PylonChineseName(pylon.TypeOfPylon).IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0))
                         references.Add((name, PylonTaskReference(pylon)));
                 }
             if (references.Count < 12)
@@ -155,7 +161,40 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static string PylonTaskReference(TeleportPylonInfo pylon) => "pylon:" +
             pylon.PositionInTiles.X + ":" + pylon.PositionInTiles.Y + ":" + (int)pylon.TypeOfPylon;
-        private static string PylonTaskName(TeleportPylonInfo pylon) => pylon.TypeOfPylon.ToString() + " 晶塔";
+        private static string PylonTaskName(TeleportPylonInfo pylon)
+        {
+            int item;
+            switch (pylon.TypeOfPylon)
+            {
+                case TeleportPylonType.SurfacePurity: item = ItemID.TeleportationPylonPurity; break;
+                case TeleportPylonType.Jungle: item = ItemID.TeleportationPylonJungle; break;
+                case TeleportPylonType.Hallow: item = ItemID.TeleportationPylonHallow; break;
+                case TeleportPylonType.Underground: item = ItemID.TeleportationPylonUnderground; break;
+                case TeleportPylonType.Beach: item = ItemID.TeleportationPylonOcean; break;
+                case TeleportPylonType.Desert: item = ItemID.TeleportationPylonDesert; break;
+                case TeleportPylonType.Snow: item = ItemID.TeleportationPylonSnow; break;
+                case TeleportPylonType.GlowingMushroom: item = ItemID.TeleportationPylonMushroom; break;
+                case TeleportPylonType.Victory: item = ItemID.TeleportationPylonVictory; break;
+                case TeleportPylonType.Underworld: item = ItemID.TeleportationPylonUnderworld; break;
+                case TeleportPylonType.Shimmer: item = ItemID.TeleportationPylonShimmer; break;
+                default: return pylon.TypeOfPylon + " 晶塔";
+            }
+            return Lang.GetItemNameValue(item);
+        }
+
+        private static string PylonChineseName(TeleportPylonType type)
+        {
+            switch (type)
+            {
+                case TeleportPylonType.SurfacePurity: return "森林晶塔";
+                case TeleportPylonType.Beach: return "海洋晶塔 海岸晶塔";
+                case TeleportPylonType.Snow: return "雪原晶塔 雪地晶塔";
+                case TeleportPylonType.GlowingMushroom: return "蘑菇晶塔";
+                case TeleportPylonType.Victory: return "万能晶塔";
+                case TeleportPylonType.Underworld: return "地狱晶塔";
+                default: return SiteBiomeName(type.ToString().ToLowerInvariant()) + "晶塔";
+            }
+        }
 
         private CompanionTaskOutcome NpcTaskObservation(TaskExecution execution)
         {
@@ -417,6 +456,9 @@ namespace JueMingR.TerrariaHost.Companions
             area.Awaiting = null;
             area.Deferred.Clear();
             area.Offered.Clear();
+            area.Reopened?.Clear();
+            area.RejectedBiomeOrigins?.Clear();
+            area.RejectedBiomeStands?.Clear();
             area.RejectedRoute = false;
             area.UnprovenRoute = false;
         }
@@ -434,11 +476,13 @@ namespace JueMingR.TerrariaHost.Companions
             SetTaskTravel(actor, null);
         }
 
-        private static CompanionTaskOutcome TaskFootingWait(ArrivalSearch area) => area.Awaiting.HasValue ?
+        private static CompanionTaskOutcome TaskFootingWait(ArrivalSearch area) => area.TerrainStalled ?
+            TaskOutcome("blocked", "目标附近有原版地形经重试仍未收到，落脚点尚无法确认。", reason: "site_coverage_incomplete") :
+            area.Awaiting.HasValue ?
             TaskOutcome("waiting", "正在等待目标附近的原版地形。", reason: "waiting_for_world") :
             TaskOutcome("running", "正在核对目标附近可用的站位。", reason: "search_budget");
 
-        private static CompanionTaskOutcome TaskTravelProgress(Actor actor, string travelling, int completed = 0)
+        private CompanionTaskOutcome TaskTravelProgress(Actor actor, string travelling, int completed = 0)
         {
             var travel = actor.TaskTravel;
             if (travel.Temporary) return TaskOutcome("waiting", "正在避险或处理近处威胁，原目标保留。", completed, reason: "temporary_control");
@@ -447,7 +491,10 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskOutcome("blocked", "当前路段受阻，正在核对其它通路。", completed, reason: "route_recovery");
             switch (progress.Waiting)
             {
-                case CompanionNavigationWait.WorldData: return TaskOutcome("waiting", "正在等待沿途原版地形。", completed, reason: "waiting_for_world");
+                case CompanionNavigationWait.WorldData:
+                    if (actor.Behavior.Navigator.AwaitingCell is Point missing && TerrainDependencyExhausted(missing))
+                        return TaskOutcome("blocked", "沿途所需的原版地形经重试仍未收到。", completed, reason: "site_coverage_incomplete");
+                    return TaskOutcome("waiting", "正在等待沿途原版地形。", completed, reason: "waiting_for_world");
                 case CompanionNavigationWait.NativeAction: return TaskOutcome("waiting", "正在核对已发起的原版移动。", completed, reason: "native_action");
                 case CompanionNavigationWait.Planning: return TaskOutcome("running", "正在核算通往目标的下一段路线。", completed, reason: "search_budget");
                 case CompanionNavigationWait.TemporaryControl: return TaskOutcome("waiting", "临时走位后继续原目标。", completed, reason: "temporary_control");
@@ -455,33 +502,64 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private bool FindTaskFooting(Actor actor, ArrivalSearch area, out Vector2 feet, out bool exhausted)
+        private bool TaskSearchTurn(Actor actor) => planningStep != Main.GameUpdateCount ||
+            planningActor == null || ReferenceEquals(planningActor, actor);
+
+        private bool FindTaskFooting(Actor actor, ArrivalSearch area, out Vector2 feet, out bool exhausted,
+            Func<Vector2, bool> accept = null)
         {
             feet = Vector2.Zero;
+            if (!TaskSearchTurn(actor))
+            {
+                exhausted = false;
+                return false;
+            }
             Rectangle bounds = area.ResourceBounds ?? new Rectangle(area.X, area.Y, 1, 1);
             bounds.Inflate(area.HorizontalRadius, area.VerticalRadius);
             int total = bounds.Width * bounds.Height;
             int budget = area.NearWater ? 16 : 72;
+            area.TerrainStalled = false;
+            while (area.Reopened?.Count > 0 && budget-- > 0)
+            {
+                var reopened = area.Reopened.Dequeue();
+                var support = new Point(reopened.X, reopened.Y - (actor.Body.gravDir < 0 ? 1 : 0));
+                if (Test(support, out feet)) { exhausted = false; return true; }
+            }
             if (!area.PreferredChecked && area.PreferredFooting is Point preferred)
             {
                 area.PreferredChecked = true;
                 var support = new Point(preferred.X, preferred.Y - (actor.Body.gravDir < 0 ? 1 : 0));
-                if (TryFooting(actor.Body, area, support, out feet)) { exhausted = false; return true; }
-                if (WorldGen.InWorld(support.X, support.Y, 5) && !WorldTileKnowledge.CellKnown(support.X, support.Y)) Defer(support);
+                if (Test(support, out feet)) { exhausted = false; return true; }
             }
-            if (area.Awaiting is Point awaited && WorldTileKnowledge.CellKnown(awaited.X, awaited.Y))
+            // Any received section may become actionable first. A stalled
+            // request for a different section cannot hold this cursor.
+            Point? ready = null;
+            area.Awaiting = null;
+            foreach (var entry in area.Deferred)
             {
-                var section = TaskFootingSection(awaited);
-                if (area.Deferred.TryGetValue(section, out var deferred))
+                var missing = new Point(entry.Key.X * Main.sectionWidth, entry.Key.Y * Main.sectionHeight);
+                if (WorldTileKnowledge.CellKnown(missing.X, missing.Y)) ready = ready ?? entry.Key;
+                else
                 {
-                    while (budget > 0 && deferred.Count != 0)
-                    {
-                        budget--;
-                        if (TryFooting(actor.Body, area, deferred.Dequeue(), out feet)) { exhausted = false; return true; }
-                    }
-                    if (deferred.Count == 0) area.Deferred.Remove(section);
+                    area.Awaiting = area.Awaiting ?? missing;
+                    RegisterSharedTerrainDependency(actor, missing);
                 }
-                area.Awaiting = area.Deferred.Count == 0 ? (Point?)null : area.Deferred.Values.First().Peek();
+            }
+            if (ready is Point section)
+            {
+                var deferred = area.Deferred[section];
+                while (budget > 0 && deferred.Count != 0)
+                {
+                    budget--;
+                    var point = deferred.Dequeue();
+                    if (Test(point, out feet))
+                    {
+                        if (deferred.Count == 0) area.Deferred.Remove(section);
+                        exhausted = false;
+                        return true;
+                    }
+                }
+                if (deferred.Count == 0) area.Deferred.Remove(section);
             }
             int xCenter = Math.Max(bounds.Left, Math.Min(bounds.Right - 1, area.X));
             int yCenter = Math.Max(bounds.Top, Math.Min(bounds.Bottom - 1, area.Y));
@@ -491,27 +569,28 @@ namespace JueMingR.TerrariaHost.Companions
                 int x = OrderedCoordinate(index % bounds.Width, xCenter, bounds.Left, bounds.Right);
                 int y = OrderedCoordinate(index / bounds.Width, yCenter, bounds.Top, bounds.Bottom);
                 var point = new Point(x, y);
-                if (!WorldGen.InWorld(x, y, 5)) continue;
-                if (!CompanionNativeContact.Loaded(x, y))
-                {
-                    // One request per unloaded section, while other known
-                    // stands stay eligible. The collision margin may reject
-                    // a known tile outright; it can never wait for a packet.
-                    if (!WorldTileKnowledge.CellKnown(x, y)) Defer(point);
-                    continue;
-                }
-                if (TryFooting(actor.Body, area, point, out feet)) { exhausted = false; return true; }
+                if (Test(point, out feet)) { exhausted = false; return true; }
             }
-            exhausted = area.Next >= total && !area.Awaiting.HasValue;
+            exhausted = area.Next >= total && area.Deferred.Count == 0 && (area.Reopened == null || area.Reopened.Count == 0);
+            area.TerrainStalled = area.Next >= total && area.Deferred.Count != 0 && area.Deferred.Keys.All(key =>
+                TerrainDependencyExhausted(new Point(key.X * Main.sectionWidth, key.Y * Main.sectionHeight)));
             return false;
 
-            void Defer(Point point)
+            bool Test(Point point, out Vector2 candidate)
             {
-                var section = TaskFootingSection(point);
-                if (!area.Deferred.TryGetValue(section, out var deferred))
-                    area.Deferred.Add(section, deferred = new Queue<Point>());
-                deferred.Enqueue(point);
-                area.Awaiting = area.Awaiting ?? point;
+                candidate = Vector2.Zero;
+                if (!WorldGen.InWorld(point.X, point.Y, 5)) return false;
+                if (TryFooting(actor.Body, area, point, out candidate, out var unknown)) return accept?.Invoke(candidate) ?? true;
+                if (unknown is Point missing)
+                {
+                    var key = TaskFootingSection(missing);
+                    if (!area.Deferred.TryGetValue(key, out var deferred))
+                        area.Deferred.Add(key, deferred = new Queue<Point>());
+                    deferred.Enqueue(point);
+                    area.Awaiting = area.Awaiting ?? missing;
+                    RegisterSharedTerrainDependency(actor, missing);
+                }
+                return false;
             }
         }
 
@@ -524,9 +603,15 @@ namespace JueMingR.TerrariaHost.Companions
             return center - start > paired ? center - (index - paired) : center + (index - paired);
         }
 
-        private static bool TryFooting(Player body, ArrivalSearch area, Point point, out Vector2 feet)
+        private static bool TryFooting(Player body, ArrivalSearch area, Point point, out Vector2 feet, out Point? unknown)
         {
             feet = Vector2.Zero;
+            unknown = null;
+            if (!WorldTileKnowledge.CellKnown(point.X, point.Y))
+            {
+                unknown = point;
+                return false;
+            }
             if (!CompanionNativeContact.Loaded(point.X, point.Y) || area.Side != 0 &&
                 (!WorldGen.oceanDepths(point.X, point.Y) || (point.X < Main.maxTilesX / 2 ? -1 : 1) != area.Side)) return false;
             var tile = Main.tile[point.X, point.Y];
@@ -539,32 +624,44 @@ namespace JueMingR.TerrariaHost.Companions
             var start = CompanionNativeContact.TopLeft(body, baseFeet);
             const float border = 640f; // Player.BordersMovement
             if (start.X < Main.leftWorld + border || start.X + body.width > Main.rightWorld - border ||
-                start.Y < Main.topWorld + border || start.Y + body.height > Main.bottomWorld - border ||
-                !CompanionNativeContact.TryMove(body, start, new Vector2(0, reversed ? -18 : 18),
-                    CompanionNativeContact.PlatformContact.Geometry(!reversed), false, out var contact) || !contact.Ground) return false;
+                start.Y < Main.topWorld + border || start.Y + body.height > Main.bottomWorld - border) return false;
+            var sweep = new Vector2(0, reversed ? -18 : 18);
+            unknown = CompanionNativeContact.FirstUnknownFootprint(body, start, sweep);
+            if (unknown.HasValue || !CompanionNativeContact.TryMove(body, start, sweep,
+                CompanionNativeContact.PlatformContact.Geometry(!reversed), false, out var contact) || !contact.Ground) return false;
             feet = contact.Position + new Vector2(body.width / 2f, reversed ? 0 : body.height);
             if (area.RejectedBiomeOrigins?.Contains(SiteBiomeScanOrigin(body, feet)) == true) return false;
-            if (area.NearWater && !CoastalWaterNear(point.X, point.Y, area.Side)) return false;
+            if (area.NearWater && !CoastalWaterNear(point.X, point.Y, area.Side, out unknown)) return false;
             if (area.SiteWater.HasValue && !SiteFootingNearWater(body, feet, area.SiteWater.Value, area.ResourceBounds,
-                area.CastWater)) return false;
+                out unknown)) return false;
             return area.Offered.Add(feet);
         }
 
         private static Point SiteBiomeScanOrigin(Player body, Vector2 feet) =>
             (CompanionNativeContact.TopLeft(body, feet) + new Vector2(body.width / 2f, body.height / 2f)).ToTileCoordinates();
 
-        private static bool CoastalWaterNear(int x, int y, int side)
+        private static bool CoastalWaterNear(int x, int y, int side, out Point? unknown)
         {
+            unknown = null;
             for (int distance = 1; distance <= 20; distance++)
             {
                 int column = x + side * distance;
                 for (int depth = -3; depth <= 8; depth++)
                 {
                     int row = y + depth;
-                    if (!CompanionNativeContact.Loaded(column,row)) continue;
+                    if (!CompanionNativeContact.Loaded(column,row))
+                    {
+                        if (WorldGen.InWorld(column, row, 1) && !WorldTileKnowledge.CellKnown(column, row))
+                            unknown = unknown ?? new Point(column, row);
+                        continue;
+                    }
                     var tile = Main.tile[column,row];
                     if (tile.liquid > 0 && !tile.lava() && !tile.honey() && !tile.shimmer() &&
-                        WorldGen.oceanDepths(column,row)) return true;
+                        WorldGen.oceanDepths(column,row))
+                    {
+                        unknown = null;
+                        return true;
+                    }
                 }
             }
             return false;
@@ -573,8 +670,9 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool IsSiteDestination(TaskExecution execution) => execution.Text("destination") == "site" ||
             execution.Text("destination") == "reference" && execution.Text("reference")?.StartsWith("site:", StringComparison.Ordinal) == true;
 
-        private static bool SiteFootingNearWater(Player body, Vector2 feet, Point water, Rectangle? resource, bool cast)
+        private static bool SiteFootingNearWater(Player body, Vector2 feet, Point water, Rectangle? resource, out Point? unknown)
         {
+            unknown = null;
             if (resource is Rectangle span) water.X = Math.Max(span.Left, Math.Min(span.Right - 1, (int)(feet.X / 16)));
             var surface = water.ToWorldCoordinates();
             if (!CompanionFishingWater.WithinCircle(feet, surface)) return false;
@@ -586,10 +684,17 @@ namespace JueMingR.TerrariaHost.Companions
             var last = (topLeft + new Vector2(body.width - .01f, body.height - .01f)).ToTileCoordinates();
             for (int x = first.X; x <= last.X; x++)
                 for (int y = first.Y; y <= last.Y; y++)
-                    if (!WorldTileKnowledge.CellKnown(x, y) || Main.tile[x, y].liquid != 0) return false;
-            // A dry waiting place and an actual cast have different geometry.
-            // The route still has to reach a stand hidden behind a partition.
-            return !cast || Collision.CanHitLine(topLeft + new Vector2(body.width / 2f, body.height / 2f), 1, 1, surface, 1, 1);
+                {
+                    if (!WorldTileKnowledge.CellKnown(x, y))
+                    {
+                        unknown = new Point(x, y);
+                        return false;
+                    }
+                    if (Main.tile[x, y].liquid != 0) return false;
+                }
+            // A dry stand is an opportunity. The actual bobber sweep from
+            // this body is the authority for reaching a patch of water.
+            return true;
         }
 
         private void CancelTravelTask(TaskExecution execution)
@@ -601,10 +706,30 @@ namespace JueMingR.TerrariaHost.Companions
         private void SetTaskTravel(Actor actor, TaskTravel target)
         {
             if (ReferenceEquals(actor.TaskTravel,target)) return;
+            bool followChanged = (actor.TaskTravel?.FollowOwner == true) != (target?.FollowOwner == true);
+            if (actor.TaskWork?.Paused != true && target != null && actor.TaskTravel is TaskTravel previous && previous.Feet == target.Feet &&
+                previous.FollowOwner == target.FollowOwner)
+            {
+                if (target.Arrived) previous.Arrived = true;
+                previous.Name = target.Name;
+                ApplyTaskTravelMethod(actor, actor.TaskWork);
+                return;
+            }
             actor.TaskTravel = target;
-            if (target != null && !target.Arrived) target.Departure = CompanionNativeContact.Feet(actor.Body);
-            actor.Behavior.Navigator.IntentChanged(actor.Mobility);
-            actor.AutoTeleport?.ResetObservation();
+            ApplyTaskTravelMethod(actor, actor.TaskWork);
+            // Navigator owns coordinate and method changes. Clearing a
+            // rejected stand while looking for another is not a new intent.
+            if (followChanged) actor.AutoTeleport?.ResetObservation();
+        }
+
+        private void ApplyTaskTravelMethod(Actor actor, TaskJob job)
+        {
+            if (actor.TaskTravel is TaskTravel travel && job != null && !job.Paused && actor.TaskControlId == job.Id)
+            {
+                travel.Method = job.TravelMethod;
+                travel.SourcePylon = job.SourcePylon;
+                travel.DestinationPylon = job.DestinationPylon;
+            }
         }
 
         private CompanionTaskOutcome StandByTask(TaskExecution execution)
@@ -642,22 +767,5 @@ namespace JueMingR.TerrariaHost.Companions
             if (actor.Fishing?.OwnerTaskId != null) EndFishingActivity(actor);
         }
 
-        private bool RequestTaskTerrain()
-        {
-            foreach (var actor in actors.Values)
-            {
-                if (actor.TaskWork?.Paused == true) continue;
-                var state = actor.TaskWork?.Current?.State;
-                var projection = state as BlueprintWork;
-                var scout = state as SiteWork;
-                var site = scout?.Arrival ?? state as ArrivalSearch ?? (state as TaskFish)?.Site ?? (state as WorldUse)?.Arrival ??
-                    (state as TaskCritter)?.Site ?? (state as TaskMineArea)?.Work?.Arrival ??
-                    (state as TaskMineArea)?.Travel?.State as ArrivalSearch ?? (state as TaskClearArea)?.Travel?.State as ArrivalSearch ?? projection?.Work?.Arrival;
-                Point? deferred = scout != null && scout.Deferred.Count != 0 ? (Point?)scout.Deferred[0].Missing : null;
-                if ((site?.Awaiting ?? scout?.Awaiting ?? projection?.Awaiting ?? deferred) is Point point &&
-                    TryRequestTerrain(point.X, point.Y, actor.Body.team)) return true;
-            }
-            return false;
-        }
     }
 }

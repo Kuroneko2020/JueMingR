@@ -32,6 +32,8 @@ namespace JueMingR.ArchitectureTests
             Run(failures, "official model window, legacy settings and reserved output", AutomaticModelWindow);
             Run(failures, "progress-aware automatic model turns and manual limits", ProgressAwareTurns);
             Run(failures, "DSML stream, closing reply, public archive and structured call isolation", ToolMarkupInText);
+            Run(failures, "provider completion independent of public markup", ToolCompletionMetadata);
+            Run(failures, "evicted capability details can be recovered to executable length", DetailReacquisition);
             Run(failures, "atomic persistent usage and latest connection identity", UsageArchive);
             Run(failures, "DPAPI, prepared replacement, references and public history", PersistentConfiguration);
             Run(failures, "save and use commits exactly the requested scope", SaveAndUse);
@@ -525,6 +527,7 @@ namespace JueMingR.ArchitectureTests
             string root = Path.Combine(Path.GetTempPath(), "JueMingR-Llm-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Guid ownerId = Guid.NewGuid(), profileId = Guid.NewGuid(), connectionId;
+            Guid retiredOne = Guid.NewGuid(), retiredTwo = Guid.NewGuid();
             string data = Path.Combine(root, "JueMingRData", "Llm");
             try
             {
@@ -541,6 +544,8 @@ namespace JueMingR.ArchitectureTests
                     await owner.SetEnabledAsync(true).ConfigureAwait(false);
                     await owner.SetDefaultAsync(connectionId).ConfigureAwait(false);
                     await owner.SetBindingAsync(ownerId, profileId, connectionId).ConfigureAwait(false);
+                    await owner.SetBindingAsync(ownerId, retiredOne, connectionId).ConfigureAwait(false);
+                    await owner.SetBindingAsync(ownerId, retiredTwo, connectionId).ConfigureAwait(false);
                     Require(owner.TryResolve(ownerId, profileId, out var actual, out _) &&
                         actual.Endpoint.AbsoluteUri == "https://api.openai.com/v1/responses", "resolved committed connection");
                     await store.LoadHistoryAsync(ownerId, profileId).ConfigureAwait(false);
@@ -550,6 +555,16 @@ namespace JueMingR.ArchitectureTests
                         .All(path => !File.ReadAllText(path).Contains(TestKey) && !File.ReadAllText(path).Contains("secret-header-fixture")), "no plaintext credentials");
                 }
 
+                string credentials = Path.Combine(data, "credentials.json");
+                var originalCredentials = File.ReadAllBytes(credentials);
+                using (var storageOnly = new LlmFileStore(root))
+                {
+                    await storageOnly.ForgetBindingWithoutCredentialsAsync(ownerId, retiredOne).ConfigureAwait(false);
+                    await storageOnly.ForgetBindingWithoutCredentialsAsync(ownerId, retiredTwo).ConfigureAwait(false);
+                    await storageOnly.ForgetBindingWithoutCredentialsAsync(ownerId, retiredOne).ConfigureAwait(false);
+                }
+                Require(File.ReadAllBytes(credentials).SequenceEqual(originalCredentials),
+                    "offline character deletion keeps the exact encrypted credentials");
                 using (var transport = new LlmHttpTransport())
                 using (var store = new LlmFileStore(root))
                 {
@@ -557,6 +572,8 @@ namespace JueMingR.ArchitectureTests
                     await owner.InitializeAsync().ConfigureAwait(false);
                     Require(owner.TryResolve(ownerId, profileId, out var actual, out _) && actual.Id == connectionId &&
                         owner.RevealApiKey(owner.Edit(connectionId)) == TestKey, "DPAPI recovery and persisted binding");
+                    Require(owner.GetBinding(ownerId, retiredOne) == null && owner.GetBinding(ownerId, retiredTwo) == null,
+                        "Full reads the second offline deletion and preserves the unrelated active binding");
                     Require(owner.HasValidChatTest(owner.Edit(connectionId)), "test record persisted with its credential version");
                     Require((await store.LoadHistoryAsync(ownerId, profileId).ConfigureAwait(false)).Single().Text == "visible chat", "reviewable public history");
                     // A different writer that read the old history must not copy it back after an explicit clear.

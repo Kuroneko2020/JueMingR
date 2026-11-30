@@ -93,6 +93,7 @@ namespace JueMingR.TerrariaHost.Companions
             world = terrain;
             var status = route.Status;
             bool settled = status == NavigationQueryStatus.NoRouteInKnownGraph && !route.RetryingActions;
+            bool capacityLimited = status == NavigationQueryStatus.NeedsMoreRegion;
             if (alternate.HasValue)
             {
                 if (!reached && !settled) return false;
@@ -125,9 +126,9 @@ namespace JueMingR.TerrariaHost.Companions
                 status == NavigationQueryStatus.PendingBudget;
             bool ascent = pendingApproach && trail != null && (from.Y - destination.Y) * gravity >= 48f;
             bool needsConnection = route.CorridorLength == 0 &&
-                (noUsefulControl && (settled || recentDescent) || ascent && pendingApproach);
+                (noUsefulControl && (settled || capacityLimited || recentDescent) || ascent && pendingApproach);
             if (!removed && !needsConnection) return false;
-            if (settled && route.TryTakeAlternative(from, budget, out var replacement))
+            if ((settled || capacityLimited) && route.TryTakeAlternative(from, budget, out var replacement))
             {
                 alternate = replacement;
                 return true;

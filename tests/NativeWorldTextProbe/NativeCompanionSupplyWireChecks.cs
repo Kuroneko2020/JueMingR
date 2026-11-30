@@ -44,6 +44,7 @@ namespace NativeWorldTextProbe
             var originalNursePosition = nurse.position;
             int originalTilesX = Main.maxTilesX, originalTilesY = Main.maxTilesY;
             int originalSectionsX = Main.maxSectionsX, originalSectionsY = Main.maxSectionsY;
+            float originalRightWorld = Main.rightWorld;
             var activeTimes = AccessTools.Field(typeof(ActiveSections), "LastActiveTime");
             object previousTimes = activeTimes.GetValue(null);
             int originalHomeX = nurse.homeTileX, originalHomeY = nurse.homeTileY;
@@ -95,12 +96,13 @@ namespace NativeWorldTextProbe
                 for (int i = 0; i < 257; i++) NetMessage.buffer[i] = new MessageBuffer { whoAmI = i };
                 Netplay.Connection.Socket = new TcpSocket(humanClient);
                 Netplay.Connection.State = 10;
-                Main.maxTilesX = 400; Main.maxTilesY = 160;
-                Main.maxSectionsX = Main.maxSectionsY = 2;
-                Main.tile = new Tile[400, 160];
-                for (int x = 0; x < 400; x++)
+                Main.maxTilesX = 600; Main.maxTilesY = 160;
+                Main.rightWorld = Main.maxTilesX * 16;
+                Main.maxSectionsX = 3; Main.maxSectionsY = 2;
+                Main.tile = new Tile[600, 160];
+                for (int x = 0; x < 600; x++)
                     for (int y = 0; y < 160; y++) Main.tile[x, y] = new Tile();
-                Main.sectionManager = new WorldSections(2, 2);
+                Main.sectionManager = new WorldSections(3, 2);
                 Main.sectionManager.SetSectionLoaded(0, 0);
                 body.position = new Vector2(185 * 16, 58 * 16);
                 nurse.position = body.position + new Vector2(24, 0);
@@ -153,14 +155,36 @@ namespace NativeWorldTextProbe
                         NativeRecoveryServiceChecks.Total(body) + NativeRecoveryServiceChecks.Total(human) == oldBalance,
                         "unknown terrain produces no bill and never materializes an empty tile");
                     Main.tile[center.X, center.Y] = loadedTile;
+                    var nearSupport = new Point(198, 62);
+                    var floor = Main.tile[nearSupport.X, nearSupport.Y];
+                    floor.active(true); floor.type = TileID.Stone;
+                    var nearFooting = CreateTerrainFooting(host, nearSupport);
+                    Require(!ReadTerrainFooting(host, actor, nearFooting, out _, out bool exhausted) && !exhausted &&
+                        Main.sectionManager.TileLoaded(nearSupport.X, nearSupport.Y) &&
+                        GetOptional(nearFooting, "Awaiting") is Point firstGap && Netplay.GetSectionX(firstGap.X) == 1,
+                        "a known support whose native body footprint crosses the missing section stays resumable");
                     Call(host, "RequestSharedTerrain");
                     using (var reader = new BinaryReader(humanPeer.GetStream(), System.Text.Encoding.UTF8, leaveOpen: true))
                     {
                         var terrain = reader.ReadBytes(reader.ReadUInt16() - 2);
                         Require(terrain.Length >= 9 && terrain[0] == 8 && Netplay.GetSectionX(BitConverter.ToInt32(terrain, 1)) == 1,
                             "actual shared primary request loads the neighbouring missing biome section even though the actor section is loaded");
+                        var fartherFooting = CreateTerrainFooting(host, new Point(415, 62));
+                        Require(!ReadTerrainFooting(host, actor, fartherFooting, out _, out exhausted) && !exhausted,
+                            "other missing section also holds its original foot cursor");
+                        NativeQuickItemChecks.BeginWorldStep();
+                        Call(host, "RequestSharedTerrain");
+                        terrain = reader.ReadBytes(reader.ReadUInt16() - 2);
+                        Require(terrain.Length >= 9 && terrain[0] == 8 && Netplay.GetSectionX(BitConverter.ToInt32(terrain, 1)) == 2 &&
+                            !Main.sectionManager.SectionLoaded(1, 0),
+                            "the second real wire request proceeds while the first section still has no ACK");
                     }
-                    Main.sectionManager.SetSectionLoaded(1, 0);
+                    VerifyFurnitureAcrossTerrain(host, actor, human, body);
+                    Require(ReadTerrainFooting(host, actor, nearFooting, out Vector2 restoredFooting, out _) &&
+                        restoredFooting.ToTileCoordinates() == nearSupport,
+                        "the original common footing cursor offers the native support once its occupancy section arrives");
+                    Main.sectionManager.SetSectionLoaded(2, 0);
+                    Console.WriteLine("PASS original shared terrain wire: known support with missing body footprint, second section requested before the first reply, same foot cursor resumes.");
                     NativeQuickItemChecks.Until(() =>
                     {
                         NativeQuickItemChecks.BeginWorldStep();
@@ -321,6 +345,7 @@ namespace NativeWorldTextProbe
                 Main.tile = originalTiles; Main.sectionManager = originalSections;
                 Main.maxTilesX = originalTilesX; Main.maxTilesY = originalTilesY;
                 Main.maxSectionsX = originalSectionsX; Main.maxSectionsY = originalSectionsY;
+                Main.rightWorld = originalRightWorld;
                 activeTimes.SetValue(null, previousTimes);
                 body.position = originalBodyPosition; nurse.position = originalNursePosition;
                 human.position = originalHumanPosition;
@@ -340,6 +365,102 @@ namespace NativeWorldTextProbe
                 listener.Stop();
                 if (Harmony.GetPatchInfo(send)?.Prefixes.Any(patch => patch.owner == outlets.Id) != true)
                     outlets.Patch(send, prefix: new HarmonyMethod(typeof(NativeQuickItemChecks), "NoNetwork"));
+            }
+        }
+
+        private static object CreateTerrainFooting(object host, Point support)
+        {
+            var type = host.GetType().GetNestedType("ArrivalSearch", Flags);
+            var cursor = Activator.CreateInstance(type, nonPublic: true);
+            Set(cursor, "X", support.X);
+            Set(cursor, "Y", support.Y);
+            Set(cursor, "PreferredFooting", support);
+            return cursor;
+        }
+
+        private static bool ReadTerrainFooting(object host, object actor, object cursor, out Vector2 feet, out bool exhausted)
+        {
+            var inputs = new[] { actor, cursor, (object)Vector2.Zero, false, null };
+            bool found = (bool)host.GetType().GetMethod("FindTaskFooting", Flags).Invoke(host, inputs);
+            feet = (Vector2)inputs[2];
+            exhausted = (bool)inputs[3];
+            return found;
+        }
+
+        private static void VerifyFurnitureAcrossTerrain(object host, object actor, Player human, Player body)
+        {
+            const int floor = 62;
+            var chosen = new Point(199, floor - 1);
+            for (int x = 198; x <= 200; x++)
+                for (int y = floor - 2; y < floor; y++)
+                {
+                    var tile = Main.tile[x, y];
+                    tile.active(true);
+                    tile.type = TileID.Benches;
+                    tile.frameX = (short)((x - 198) * 18);
+                    tile.frameY = (short)((y - floor + 2) * 18);
+                }
+            Require(PlayerSittingHelper.GetSittingTargetInfo(body, chosen.X, chosen.Y, out _, out Vector2 pose, out _, out _),
+                "native sofa has an actual seat and crosses the unreceived section");
+            var profile = (CompanionProfile)Get(actor, "Profile");
+            var identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
+                (long)Get(actor, "Generation"), profile.DataEpoch);
+            var before = body.Bottom;
+            var oldSeats = Main.sittingManager;
+            var oldHand = (Selection: body.selectedItemState, Animation: body.itemAnimation, UseTime: body.itemTime,
+                ReuseDelay: body.reuseDelay, Reuse: body.pendingItemReuse, Channel: body.channel, Released: body.releaseUseItem);
+            Guid taskId = Guid.Empty;
+            try
+            {
+                Main.sittingManager = new AnchoredEntitiesCollection();
+                body.Bottom = pose;
+                // The previous nurse/hand stages share this body but do not
+                // run their full Player.Update tail in this loopback fixture.
+                // Start the separate service from an ordinarily idle hand.
+                body.selectedItemState = new Player.SelectedItemState(body);
+                body.itemAnimation = body.itemTime = body.reuseDelay = 0;
+                body.pendingItemReuse = body.channel = false;
+                body.releaseUseItem = true;
+                var anchor = Call(host, "CaptureTaskSendAnchor", human);
+                var observation = (CompanionTaskOutcome)Call(host, "TryGetTaskObservation", identity, "observe_tiles",
+                    new Dictionary<string, object> { ["around"] = "companion", ["radius"] = 3, ["tile_type"] = (int)TileID.Benches }, anchor);
+                Require(observation.State == "succeeded", "ordinary tile observation accepts the original known side of the sofa");
+                var targets = (IDictionary)Get(actor, "TaskTiles");
+                string selected = targets.Keys.Cast<string>().Single(key => (Point)Get(targets[key], "Point") == chosen);
+                var step = new CompanionTaskStep("use_furniture", new Dictionary<string, object>
+                    { ["action"] = "sit", ["target"] = selected });
+                var task = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "在跨节区沙发上坐下", new[] { step }, anchor, Guid.NewGuid());
+                taskId = task.TaskId;
+                Require(task.State == "accepted", "actual nested world service is admitted");
+                Call(host, "PumpTask", actor);
+                task = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, taskId);
+                Require(task.State == "waiting" && task.Detail.Contains("多格结构") && !body.sitting.isSitting && !Main.sectionManager.SectionLoaded(1, 0),
+                    "the service keeps its already admitted task and waits for the rest of the original sofa: " + task.State + "/" + task.Detail);
+                Main.sectionManager.SetSectionLoaded(1, 0);
+                for (int tick = 0; tick < 8 && task.IsActive; tick++)
+                {
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "PumpTask", actor);
+                    task = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, taskId);
+                }
+                Require(task.TaskId == taskId && task.State == "succeeded" && body.sitting.isSitting && body.Bottom == pose,
+                    $"the same admitted service physically sits in the sofa after receipt of its original structure: " +
+                    $"{task.State}/{task.Detail} sitting={body.sitting.isSitting} pose={body.Bottom}/{pose}");
+                Console.WriteLine("PASS original nested world service retains its observed sofa and task through missing section, then sits at its native pose.");
+            }
+            finally
+            {
+                if (taskId != Guid.Empty) Call(host, "StopTask", profile.OwnerId, profile.Id, taskId);
+                body.sitting.SitUp(body, multiplayerBroadcast: false);
+                Main.sittingManager = oldSeats;
+                body.Bottom = before;
+                body.selectedItemState = oldHand.Selection;
+                body.itemAnimation = oldHand.Animation;
+                body.itemTime = oldHand.UseTime;
+                body.reuseDelay = oldHand.ReuseDelay;
+                body.pendingItemReuse = oldHand.Reuse;
+                body.channel = oldHand.Channel;
+                body.releaseUseItem = oldHand.Released;
             }
         }
 
@@ -388,7 +509,9 @@ namespace NativeWorldTextProbe
                     LlmToolResult denied = null;
                     transport.Reply = exchange =>
                     {
-                        if (exchange.Messages.Last().Kind != LlmMessageKind.ToolResults)
+                        if (exchange.Tools.Any(tool => tool.Name == "interpret_player_request"))
+                            return Task.FromResult(NativeCompanionChatChecks.SemanticGrant(words, "return_to_spawn", "stand_by"));
+                        if (exchange.Messages.Last().Results?.Any(result => result.Id == "fixture-player-meaning") == true)
                             return Task.FromResult(new LlmTurn("", new[] { PhoneCall(proposedForm) }, "{}"));
                         denied = exchange.Messages.Last().Results.Single();
                         return Task.FromResult(Acknowledge());
@@ -419,15 +542,18 @@ namespace NativeWorldTextProbe
                             Require(expectedRecovery == null || exchange.Messages.Last().Text.Contains(expectedRecovery),
                                 "next explicit player turn receives the first late arrival and confirmed stay");
                             Require(exchange.Tools.Any(tool => tool.Name == "find_game") &&
-                                exchange.Tools.Any(tool => tool.Name == "start_local_task"), "the real client advertises both tools");
+                                exchange.Tools.Any(tool => tool.Name == "interpret_player_request") &&
+                                !exchange.Tools.Any(tool => tool.Name == "start_local_task"), "initial exchange exposes only read and meaning tools");
                             call = new LlmToolCall("native-find-phone", "find_game", "{}", new Dictionary<string, object>
                             {
                                 ["kind"] = "tool", ["operation"] = "query_inventory",
                                 ["arguments"] = new Dictionary<string, object> { ["offset"] = slot }
                             });
-                            break;
+                            return Task.FromResult(new LlmTurn("", NativeCompanionChatChecks.SemanticGrant(message, "return_to_spawn", "stand_by")
+                                .ToolCalls.Concat(new[] { call }).ToArray(), "{}"));
                         case 2:
-                            string row = exchange.Messages.Last().Results.Single().Output.Split('\n')[0];
+                            Require(exchange.Tools.Any(tool => tool.Name == "start_local_task"), "the later exchange offers native submission");
+                            string row = exchange.Messages.Last().Results.Single(result => result.Id == "native-find-phone").Output.Split('\n')[0];
                             Require(row.Contains("世界出生点") && row.Contains("source="), "original shellphone form was observed");
                             call = PhoneCall(ItemID.ShellphoneSpawn);
                             break;

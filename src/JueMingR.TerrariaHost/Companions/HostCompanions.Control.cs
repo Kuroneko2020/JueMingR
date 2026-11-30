@@ -90,10 +90,13 @@ namespace JueMingR.TerrariaHost.Companions
             a.Behavior.Navigator.BindWorld(navigationWorld);
             a.Behavior.OwnerTrail=FishingFollowsOwner(a)?ObserveFollowOwner():null;
             a.Behavior.TaskTravel = a.TaskTravel;
+            a.Behavior.TaskControlId = a.TaskControlId;
             a.Behavior.TaskCombat = a.TaskCombat;
             a.Behavior.EffectiveFollow = FishingFollowsOwner(a);
             var frame=a.Behavior.DecideMobility(p,owner,behavior,planning,movementTarget,pursuit.CloseCombat,clearOpening,pursuit.Weapon,
                 a.Mobility, maintainMeleeApproach, taskPaused ? null : a.Fishing);
+            if (a.Behavior.Navigator.AwaitingCell is Point movementDependency)
+                RegisterSharedTerrainDependency(a, movementDependency);
             if (a.TaskTravel != null)
             {
                 a.TaskTravel.Temporary = frame.TemporaryGoal;

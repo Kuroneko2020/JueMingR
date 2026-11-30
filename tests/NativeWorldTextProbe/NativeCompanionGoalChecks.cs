@@ -33,6 +33,8 @@ namespace NativeWorldTextProbe
                 });
                 void Send(string text)
                 {
+                    fixture.Remote.FixturePlayerText = text;
+                    fixture.Remote.FixtureMeaning = GoalFixtureMeaning(text);
                     var args = new object[] { profile.OwnerId, profile.Id, text, null };
                     Require((bool)Call(host, "SendChat", args), "public goal chat admitted: " + args[3]);
                 }
@@ -47,10 +49,9 @@ namespace NativeWorldTextProbe
                 var actions = new[] { Tool("move-details", "find_game", ("kind", "details"), ("operation", "move_to")),
                     Tool("craft-details", "find_game", ("kind", "details"), ("operation", "craft_item")),
                     Tool("task-details", "find_game", ("kind", "details"), ("operation", "get_task")),
-                    Tool("wrong-kind", "start_local_task", ("operation", "get_task")) };
+                    Tool("wrong-kind", "find_game", ("kind", "tool"), ("operation", "set_behavior")) };
                 fixture.Remote.Reply = request =>
                 {
-                    if (request.Messages.Last().Kind == LlmMessageKind.User) CheckPublicProtocolShape(request);
                     return Task.FromResult(Reply(request, actions, result => replies = result));
                 };
                 Send("队友能做哪些事？");
@@ -58,13 +59,18 @@ namespace NativeWorldTextProbe
                 Require(replies?.Length == 4 && replies[0].Output.Contains("start_local_task {\"operation\":\"move_to\"") &&
                     replies[1].Output.Contains("start_local_task {\"operation\":\"craft_item\"") &&
                     replies[2].Output.Contains("find_game {\"kind\":\"tool\",\"operation\":\"get_task\"") &&
-                    replies[3].IsError && replies[3].Output.Contains("只读"),
+                    replies[3].IsError && replies[3].Output.Contains("写入"),
                     "discovery and routing use the public operation names and distinguish a wrong category");
 
                 var previous = Card()?.TaskId;
                 var coast = Tool("wrong-coast", "start_local_task", ("operation", "move_to"),
                     ("arguments", Args(("destination", "right_ocean"))));
-                fixture.Remote.Reply = request => Task.FromResult(Reply(request, new[] { coast }, result => replies = result));
+                fixture.Remote.Reply = request =>
+                {
+                    if (request.Tools.Any(tool => tool.Name == "start_local_task") && request.Messages.Last().Kind == LlmMessageKind.User)
+                        CheckPublicProtocolShape(request);
+                    return Task.FromResult(Reply(request, new[] { coast }, result => replies = result));
+                };
                 Send("去左海岸。");
                 Poll(Idle);
                 Require(replies[0].IsError && Card()?.TaskId == previous, "a direct native operation cannot substitute the opposite coast");
@@ -308,6 +314,47 @@ namespace NativeWorldTextProbe
             }
         }
 
+        private static LlmTurn GoalFixtureMeaning(string text)
+        {
+            switch (text)
+            {
+                case "去左海岸。":
+                case "去跨阶段落脚点。":
+                case "先查跨阶段落脚点，再去这个点。":
+                    return NativeCompanionChatChecks.SemanticGrant(text, "move_to");
+                case "去左海岸钓三条鱼，然后回来，别用虫洞药水。":
+                    return NativeCompanionChatChecks.SemanticGrant(text, "fish_at", "move_to");
+                case "去左海岸等我。":
+                    return NativeCompanionChatChecks.SemanticGrant(text, "move_to", "stand_by");
+                case "制作三支火把，然后原地等我。":
+                case "制作三支火把，等你的背包有泥土块后原地待命。":
+                    return NativeCompanionChatChecks.SemanticGrant(text, "craft_item", "stand_by");
+                case "你先在原地等一下，再跟着我。":
+                    return NativeCompanionChatChecks.SemanticGrant(text, "stand_by", "follow_owner");
+                case "后续先看一下地标，再跟着我。":
+                case "把后续跟随改为先查一下地标，再跟着我。":
+                    return NativeCompanionChatChecks.SemanticGrant(text, "revise", new[] { "follow_owner" });
+                case "切换到第二组配装。":
+                    return NativeCompanionChatChecks.SemanticGrant(text, "switch_loadout");
+                case "保存附近的世界物质报告。":
+                    return NativeCompanionChatChecks.SemanticGrant(text, "query_world_materials");
+                case "把背包里的虫洞药水移到保险箱，别用掉。":
+                    return NativeCompanionChatChecks.SemanticGrant(text, "transfer_item");
+                case "处理一下背包里的虫洞药水，但别用掉。":
+                    // Deliberately overbroad interpretation tests the
+                    // native reservation's independent prohibition check.
+                    return NativeCompanionChatChecks.SemanticGrant(text, "use_item");
+                case "不要装备这件盔甲。":
+                case "怎么装备这件盔甲？":
+                case "请解释原话：『去右海岸』。":
+                    return NativeCompanionChatChecks.SemanticGrant(text);
+            }
+            if (text.StartsWith("制作", StringComparison.Ordinal)) return NativeCompanionChatChecks.SemanticGrant(text, "craft_item");
+            if (text.StartsWith("装上", StringComparison.Ordinal)) return NativeCompanionChatChecks.SemanticGrant(text, "equip_item");
+            if (text.StartsWith("卸下", StringComparison.Ordinal)) return NativeCompanionChatChecks.SemanticGrant(text, "unequip_item");
+            return null;
+        }
+
         internal static void CheckMaterialDiscovery(object host, Player body, NativeCompanionChatChecks.Transport transport, Action tick,
             Action<Func<bool>> poll, Func<bool> idle, Action<string> send)
         {
@@ -339,7 +386,10 @@ namespace NativeWorldTextProbe
                 SavedReports() == originalReports,
                 "the copied read invocation returns current material coverage and leaves the saved report count unchanged: " + replies?.FirstOrDefault()?.Output);
             transport.Reply = request => Task.FromResult(Reply(request, new[] { write }, results => replies = results));
-            send("保存附近的世界物质报告。");
+            const string saveReport = "保存附近的世界物质报告。";
+            transport.FixturePlayerText = saveReport;
+            transport.FixtureMeaning = GoalFixtureMeaning(saveReport);
+            send(saveReport);
             poll(() => { tick(); return idle(); });
             Require(replies?.Length == 1 && !replies[0].IsError && replies[0].Output.StartsWith("succeeded", StringComparison.Ordinal) &&
                 replies[0].Output.Contains("世界物质报告") && replies[0].Output.Contains("memory:") &&
@@ -374,7 +424,8 @@ namespace NativeWorldTextProbe
             var previousVelocity = body.velocity;
             var actor = Call(host, "Owned", body);
             var marker = new MarkerRecord(Guid.NewGuid().ToString("N"), 71.5, 55, 8, "跨阶段落脚点");
-            Set(host, "TaskMarkers", (Func<IReadOnlyList<MarkerRecord>>)(() => new[] { marker }));
+            var distractor = new MarkerRecord(Guid.NewGuid().ToString("N"), 78.5, 55, 8, "附加查询地标");
+            Set(host, "TaskMarkers", (Func<IReadOnlyList<MarkerRecord>>)(() => new[] { marker, distractor }));
             try
             {
                 // Use the ordinary task fixture's supported dry corridor. The original
@@ -390,6 +441,7 @@ namespace NativeWorldTextProbe
                 body.velocity = Vector2.Zero;
                 Call(Get(actor, "Behavior"), "PositionChanged", body);
                 var observation = Args(("operation", "observe_destinations"), ("arguments", Args(("filter", marker.Name))));
+                var addedObservation = Args(("operation", "observe_destinations"), ("arguments", Args(("filter", distractor.Name))));
                 object Move(string reference) => Args(("operation", "move_to"), ("arguments", Args(("destination", "reference"), ("reference", reference))));
                 LlmToolCall Submit(string id, object step) => Tool(id, "start_local_task", ("steps", new[] { step }));
                 LlmToolCall Declare(params object[] stages) => Tool("declare-references", "interpret_goal", ("intent", "plan"),
@@ -418,7 +470,7 @@ namespace NativeWorldTextProbe
                     System.Threading.Interlocked.Increment(ref modelEvents);
                     sawMarker = request.Instructions.Contains("marker:" + marker.Id);
                     return Task.FromResult(Calls(Submit("future-reference", future), Submit("rewritten-reference", Move("marker:" + Guid.NewGuid().ToString("N"))),
-                        Submit("go-to-first-result", move)));
+                        Tool("go-to-first-result", "start_local_task", ("steps", new[] { addedObservation, move }))));
                 };
                 send("先查跨阶段落脚点，再去这个点。");
                 poll(idle);
@@ -442,11 +494,11 @@ namespace NativeWorldTextProbe
                 var arrived = card();
                 Require(sawMarker && followup?.Length == 3 && followup[0].IsError && followup[1].IsError && !followup[2].IsError &&
                     arrived.TaskId == walking.TaskId && arrived.State == "succeeded" && arrived.Attempts.LastOrDefault()?.Operation == "move_to" &&
-                    arrived.Attempts.Last().Detail.Contains(marker.Name),
-                    "a separately admitted second phase consumes the first goal step's real marker and reaches it: " +
+                    arrived.Attempts.Last().Detail.Contains(marker.Name) && arrived.Attempts.First().Value == "marker:" + distractor.Id,
+                    "a new observation returns a different real marker but the second phase consumes the same original goal slot: " +
                     arrived.State + " " + arrived.Detail + " / feet " + body.Bottom +
                     " / " + String.Join(" | ", followup?.Select(result => result.Output) ?? Array.Empty<string>()));
-                Console.WriteLine("PASS companion numeric goal references and local route receipt retain the same native movement task.");
+                Console.WriteLine("PASS actual next native phase adds a separate observation and still moves to the first declared goal output.");
             }
             finally
             {

@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using Microsoft.Xna.Framework;
@@ -17,12 +16,10 @@ namespace NativeWorldTextProbe
         private const string Prefix = "JueMingR.TerrariaHost.Companions.";
         private static Assembly hostAssembly;
 
-        internal static void Run()
+        internal static void Run(Assembly composition)
         {
             Program.RequireOriginalGame(typeof(Player).Assembly);
-            string configuration = Program.ProductionConfiguration;
-            hostAssembly = Assembly.LoadFrom(Path.Combine(Program.Repository, "artifacts", "build", configuration, "work", "bin",
-                "JueMingR.TerrariaHost", "x86", configuration, "net472", "JueMingR.TerrariaHost.dll"));
+            hostAssembly = composition;
             NativeFishingChecks.InitializeNativeEnvironment();
             var tiles = Main.tile;
             int width = Main.maxTilesX, height = Main.maxTilesY, mode = Main.netMode;
@@ -113,7 +110,7 @@ namespace NativeWorldTextProbe
                 "native count includes high narrow water continuing outside the starting circle");
             var validate = pond.GetMethod("ValidateMinimum", Flags);
             object healthy = Make(pond, near);
-            object[] healthyBudget = { 160, read };
+            object[] healthyBudget = { 160, read, 75 };
             Require(validate.Invoke(healthy, healthyBudget).ToString() == "Ready" && (bool)Get(healthy, "Eligible") &&
                 FieldInt(healthy, "Count") == 75, "steady recheck stops at a real sufficient amount");
 
@@ -121,10 +118,10 @@ namespace NativeWorldTextProbe
             var unknown = Main.tile[86, 113];
             Main.tile[86, 113] = null;
             object draining = Make(pond, near);
-            object[] beforeSection = { 160, read };
+            object[] beforeSection = { 160, read, 75 };
             Require(validate.Invoke(draining, beforeSection).ToString() == "Unknown", "deep recheck waits for an unknown tile instead of changing pools");
             Main.tile[86, 113] = unknown;
-            object[] afterSection = { 160, read };
+            object[] afterSection = { 160, read, 75 };
             Require(validate.Invoke(draining, afterSection).ToString() == "Ready" && !(bool)Get(draining, "Eligible"),
                 "known deep drainage invalidates the old amount while the casting row stays wet");
             object[] reduced = { near.X, near.Y, false, false, 0, 0 };

@@ -77,6 +77,9 @@ namespace JueMingR.Infrastructure.Llm
             {
                 Dictionary<string, object> body = LlmProtocol.For(settings.Protocol).Encode(connection, settings, request);
                 foreach (var parameter in options.Parameters) body.Add(parameter.Key, parameter.Value);
+                var choice = Get(body, "tool_choice");
+                int count = Array(Get(body, "tools")).Length;
+                request.ReportWireToolCapability(count, count == 0 || Equals(choice, "none") || Text(choice, "type") == "none");
                 json = Write(body);
             }
             catch (Exception exception) when (LlmHttpOptions.IsJsonError(exception))
@@ -121,6 +124,7 @@ namespace JueMingR.Infrastructure.Llm
             {
                 request.ReportUsage(protocol.ObservedUsage);
                 request.ReportSuppressedToolMarkup(protocol.SuppressedToolMarkup);
+                request.ReportCompletion(protocol.Completion);
             }
             cancellation.ThrowIfCancellationRequested();
             if (settings.Stream && onText != null)

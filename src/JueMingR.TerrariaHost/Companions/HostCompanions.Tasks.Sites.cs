@@ -48,6 +48,17 @@ namespace JueMingR.TerrariaHost.Companions
 
         private readonly Dictionary<Guid, SiteWitness> siteWitnesses = new Dictionary<Guid, SiteWitness>();
         private readonly Queue<Guid> siteWitnessOrder = new Queue<Guid>();
+        private readonly Dictionary<Guid, SiteQuery> siteQueries = new Dictionary<Guid, SiteQuery>();
+        private readonly Queue<Guid> siteQueryOrder = new Queue<Guid>();
+
+        private sealed class SiteQuery
+        {
+            internal Actor Actor;
+            internal long World, MemoryEpoch;
+            internal SiteSpec Spec;
+            internal readonly WorldMemory.SiteSearchCursor Cursor = new WorldMemory.SiteSearchCursor();
+            internal SiteCandidate[] Results = Array.Empty<SiteCandidate>();
+        }
 
         private void RegisterSiteTaskOperations()
         {
@@ -58,8 +69,10 @@ namespace JueMingR.TerrariaHost.Companions
                 new TaskField("radius", "integer", min: 0, max: 8400), new TaskField("ore_type", "integer", min: 0, max: AnySiteOre)
             };
             RegisterTaskObservation("query_sites", "Find actual liquid and site evidence in known terrain, with coverage and distances. " +
-                "relative_to is companion, here, selected or reference. A pylon is an area clue.",
-                QueryTaskSites, fields.Concat(new[] { new TaskField("limit", "integer", min: 1, max: 8) }).ToArray());
+                "relative_to is companion, here, selected or reference. A pylon is an area clue. " +
+                "Pass the returned cursor to continue reading the same reference and criteria without moving the companion.",
+                QueryTaskSites, fields.Concat(new[] { new TaskField("limit", "integer", min: 1, max: 8),
+                    new TaskField("cursor", max: 40) }).ToArray());
             RegisterTaskOperation("investigate_site", "Investigate a described site using game-side scouting and optional arrival, waiting or fishing. " +
                 "With finish=observe, read evidence without travelling.",
                 TaskInvestigateSite, CancelSiteTask, fields.Concat(new[] { new TaskField("site", max: 64),
@@ -156,21 +169,72 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionTaskOutcome QueryTaskSites(TaskExecution execution)
         {
+            string continuation = execution.Text("cursor");
+            int limit = execution.Number("limit", 4);
+            if (continuation != null)
+            {
+                if (!Guid.TryParseExact(continuation, "N", out var id) || !siteQueries.TryGetValue(id, out var retained) ||
+                    !ReferenceEquals(retained.Actor, execution.Actor) || retained.World != session ||
+                    retained.MemoryEpoch != (SharedWorldMemory?.Epoch ?? 0))
+                    return TaskOutcome("failed", "这次地点查询已经失效，请重新查询。");
+                return QuerySiteEvidence(execution.Actor, retained.Spec, limit, retained, continuation);
+            }
             if (!TrySiteSpec(execution.Actor, execution.Anchor, execution.Text("biome"), execution.Text("liquid"), execution.Text("purpose"),
                 execution.Text("relative_to"), execution.Text("reference"), execution.Number("radius"), out var spec, execution.Number("ore_type", -1)))
                 return TaskOutcome("failed", "地点条件或参照点当前不可核实。");
-            return QuerySiteEvidence(execution.Actor, spec, execution.Number("limit", 4));
+            long memoryEpoch = SharedWorldMemory?.Epoch ?? 0;
+            foreach (var current in siteQueries)
+            {
+                var matched = current.Value;
+                if (ReferenceEquals(matched.Actor, execution.Actor) && matched.World == session &&
+                    matched.MemoryEpoch == memoryEpoch && matched.Spec.Equals(spec))
+                    return QuerySiteEvidence(execution.Actor, spec, limit, matched, current.Key.ToString("N"));
+            }
+            var key = Guid.NewGuid();
+            var query = new SiteQuery { Actor = execution.Actor, Spec = spec, World = session, MemoryEpoch = memoryEpoch };
+            siteQueries.Add(key, query);
+            siteQueryOrder.Enqueue(key);
+            if (siteQueryOrder.Count > 24) siteQueries.Remove(siteQueryOrder.Dequeue());
+            return QuerySiteEvidence(execution.Actor, spec, limit, query, key.ToString("N"));
         }
 
-        private CompanionTaskOutcome QuerySiteEvidence(Actor actor, SiteSpec spec, int limit)
+        private void RetireSiteQueries(Actor actor)
         {
-            var candidates = ReadSiteCandidates(actor, spec).Take(limit).ToArray();
+            if (actor == null)
+            {
+                siteQueries.Clear();
+                siteQueryOrder.Clear();
+                return;
+            }
+            foreach (var result in siteQueries.Where(entry => ReferenceEquals(entry.Value.Actor, actor)).ToArray())
+                siteQueries.Remove(result.Key);
+        }
+
+        private CompanionTaskOutcome QuerySiteEvidence(Actor actor, SiteSpec spec, int limit, SiteQuery query = null, string continuation = null)
+        {
+            var observed = ReadSiteCandidates(actor, spec, query?.Cursor, pageBudget: 192);
+            if (query != null)
+            {
+                query.Results = RankSiteCandidates(observed.Concat(query.Results.Where(site => site.Clue || !spec.NeedsResource ||
+                    ActualSiteResource(site.Point, spec, spec.Purpose == "fish"))).GroupBy(site => site.Point)
+                    .Select(group => group.First()), spec).Take(24).ToArray();
+                observed = query.Results;
+            }
+            var candidates = new List<SiteCandidate>(limit);
+            foreach (var candidate in observed)
+            {
+                if (candidates.Any(prior => SiteDistance(prior.Point, candidate.Point) < 5 * 5 && prior.Clue == candidate.Clue)) continue;
+                candidates.Add(candidate);
+                if (candidates.Count == limit) break;
+            }
             string origin = spec.Around == "companion" ? "队友" : spec.Around == "here" ? "发话时玩家位置" : "指定参照点";
             string first = "以" + origin + "为参照（图格 " + spec.Center.X + "，" + spec.Center.Y + "），当前已知范围内" +
-                (candidates.Length == 0 ? "还没有核实到符合条件的地点。" :
+                (candidates.Count == 0 ? "还没有核实到符合条件的地点。" :
                     candidates[0].Surface ? (spec.Ore >= 0 ? "已见到矿物，落脚和行动条件待现场复核。" : "已见到液体，落脚和行动条件待现场复核。") :
                     "有可调查的地点线索，尚未核实行动条件。");
             string details = SharedWorldMemory?.SiteCoverage ?? "只读取当前已经知道的地形。";
+            if (query != null && (query.Cursor.WaitingForIndex || SharedWorldMemory?.HasSiteSearchWork(query.Cursor) == true))
+                details += " 还有范围待查，可用 cursor=" + continuation + " 继续按原条件查看。";
             var rows = new List<string>();
             string firstReference = null;
             foreach (var candidate in candidates)
@@ -182,9 +246,9 @@ namespace JueMingR.TerrariaHost.Companions
                     (candidate.ObservedAt == 0 ? "" : SiteIndexTimeLabel + new DateTime(candidate.ObservedAt, DateTimeKind.Utc).ToString("u")) +
                     SiteReferenceSeparator + reference);
             }
-            if (TryResolveSite(firstReference, actor, out var primary)) primary.QueryOptions = candidates;
+            if (TryResolveSite(firstReference, actor, out var primary)) primary.QueryOptions = candidates.ToArray();
             return TaskOutcome("succeeded", first + "\n" + details + (rows.Count == 0 ? "" : "\n" + String.Join("\n", rows)),
-                candidates.Length, firstReference);
+                candidates.Count, firstReference);
         }
 
         private static string SiteChatSummary(CompanionTaskOutcome outcome, bool locations = false)
@@ -218,7 +282,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private IReadOnlyList<SiteCandidate> ReadSiteCandidates(Actor actor, SiteSpec spec,
-            WorldMemory.SiteSearchCursor cursor = null, bool local = true)
+            WorldMemory.SiteSearchCursor cursor = null, bool local = true, int pageBudget = 64)
         {
             var results = new Dictionary<Point, SiteCandidate>();
             Point actual = CompanionNativeContact.Feet(actor.Body).ToTileCoordinates();
@@ -240,6 +304,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             if (SharedWorldMemory != null)
             {
+                if (cursor != null && local) SharedWorldMemory.DemandSitePages(spec.Center);
                 if (spec.NeedsResource)
                 {
                     var saved = cursor == null ? SharedWorldMemory.FindPlaces(null, spec.Liquid == 3 ? "shimmer" :
@@ -256,7 +321,7 @@ namespace JueMingR.TerrariaHost.Companions
                         }
                 }
                 var seeds = cursor == null ? SharedWorldMemory.SiteSeeds(spec.Center, spec.Radius, spec.Liquid, spec.Biome, spec.Ore) :
-                    SharedWorldMemory.ReadSiteSeeds(cursor, spec.Center, spec.Radius, spec.Liquid, spec.Biome, spec.Ore);
+                    SharedWorldMemory.ReadSiteSeeds(cursor, spec.Center, spec.Radius, spec.Liquid, spec.Biome, spec.Ore, pageBudget);
                 foreach (var seed in seeds)
                 {
                     bool wet = seed.Current && seed.HasSample && spec.NeedsResource &&
@@ -271,8 +336,13 @@ namespace JueMingR.TerrariaHost.Companions
             if (local && pylonBiome != null && Main.PylonSystem?.Pylons != null)
                 foreach (var pylon in Main.PylonSystem.Pylons)
                     if (NormalizeSiteBiome(pylon.TypeOfPylon.ToString()) == pylonBiome)
-                        Add(new Point(pylon.PositionInTiles.X, pylon.PositionInTiles.Y), false, true, true,
+                    {
+                        var point = new Point(pylon.PositionInTiles.X, pylon.PositionInTiles.Y);
+                        if (cursor != null && (spec.Radius == 0 || SiteDistance(spec.Center, point) <= (long)spec.Radius * spec.Radius))
+                            SharedWorldMemory?.DemandSitePages(point);
+                        Add(point, false, true, true,
                             SiteBiomeName(pylonBiome) + "晶塔只能提示调查区域，未确认液体、落脚或可传送");
+                    }
 
             var unique = new List<SiteCandidate>();
             foreach (var next in RankSiteCandidates(results.Values, spec))
@@ -311,19 +381,32 @@ namespace JueMingR.TerrariaHost.Companions
         private static long SiteDistance(Point a, Point b)
         { long dx = a.X - b.X, dy = a.Y - b.Y; return dx * dx + dy * dy; }
 
-        private static bool ActualSiteLiquid(Point point, int liquid, bool surface)
+        private static bool ActualSiteLiquid(Point point, int liquid, bool surface, out Point? unknown)
         {
-            if (!WorldTileKnowledge.CellKnown(point.X, point.Y)) return false;
+            unknown = null;
+            if (!WorldTileKnowledge.CellKnown(point.X, point.Y))
+            {
+                unknown = point;
+                return false;
+            }
             var tile = Main.tile[point.X, point.Y];
             if (!CompanionFishingWater.MeasureTile(tile) || tile.liquidType() != liquid) return false;
             if (!surface) return true;
-            return WorldTileKnowledge.CellKnown(point.X, point.Y - 1) &&
-                !CompanionFishingWater.MeasureTile(Main.tile[point.X, point.Y - 1]);
+            if (!WorldTileKnowledge.CellKnown(point.X, point.Y - 1))
+            {
+                unknown = new Point(point.X, point.Y - 1);
+                return false;
+            }
+            return !CompanionFishingWater.MeasureTile(Main.tile[point.X, point.Y - 1]);
         }
 
-        private static bool ActualSiteResource(Point point, SiteSpec spec, bool surface)
+        private static bool ActualSiteResource(Point point, SiteSpec spec, bool surface) =>
+            ActualSiteResource(point, spec, surface, out _);
+
+        private static bool ActualSiteResource(Point point, SiteSpec spec, bool surface, out Point? unknown)
         {
-            if (spec.Ore < 0) return ActualSiteLiquid(point, spec.Liquid, surface);
+            if (spec.Ore < 0) return ActualSiteLiquid(point, spec.Liquid, surface, out unknown);
+            unknown = WorldTileKnowledge.CellKnown(point.X, point.Y) ? (Point?)null : point;
             int ore = SiteOreAt(point);
             return ore >= 0 && (spec.Ore == AnySiteOre || ore == spec.Ore);
         }

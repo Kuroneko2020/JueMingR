@@ -322,6 +322,68 @@ namespace JueMingR.ArchitectureTests
             finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
         }
 
+        private static async Task ToolCompletionMetadata()
+        {
+            const string markup = "可见文字<｜DSML｜invoke name=\"sample\"></｜DSML｜invoke>";
+            foreach (bool streaming in new[] { false, true })
+            foreach (string ending in new[] { "stop", "length", "aborted" })
+            {
+                var tools = new[] { new LlmToolDefinition("sample", "Inspect", "{\"type\":\"object\"}") };
+                using (var transport = new LlmHttpTransport(_ => new Fixture(http => streaming
+                    ? Events(ChatTextEvents(markup, false).Replace("\"stop\"", "\"" + ending + "\"") + E("[DONE]"), fragmented: true)
+                    : Json(ChatTextReply(markup).Replace("\"stop\"", "\"" + ending + "\"")))))
+                {
+                    var request = new LlmRequest("test", new[] { LlmMessage.User("查看") }, tools, textOnly: true);
+                    var connection = Connection("deepseek_official_chat", streaming);
+                    if (ending == "stop")
+                    {
+                        var turn = await transport.CompleteAsync(connection, request, null, CancellationToken.None).ConfigureAwait(false);
+                        Require(turn.ToolCalls.Count == 0 && turn.Text == "可见文字", "filtered text has no structured effect");
+                    }
+                    else await Failure(() => transport.CompleteAsync(connection, request, null, CancellationToken.None),
+                        LlmFailure.Incomplete).ConfigureAwait(false);
+                    LlmCompletionState expected = ending == "stop" ? LlmCompletionState.Complete :
+                        ending == "length" ? LlmCompletionState.Truncated : LlmCompletionState.Interrupted;
+                    Require(request.Completion?.Code == ending && request.Completion.State == expected && request.Completion.EndSignal &&
+                        request.Completion.StructuredCalls == 0 && request.SuppressedToolMarkup && request.WireToolsDisabled &&
+                        request.AdvertisedToolCount == 1, "the actual wire stop, suppression and local permission are independent: " + ending);
+                }
+            }
+        }
+
+        private static async Task DetailReacquisition()
+        {
+            var original = Connection("deepseek_official_chat", false, modelTurns: 8, toolCalls: 12);
+            var settings = original.CopySettings();
+            settings.InputBudget = 5300;
+            var connection = new LlmConnectionSnapshot(original.Id, original.WireIdentity, settings, original.Preset,
+                original.Secrets, original.Endpoint, original.DiscoveryEndpoint);
+            const string privateParameter = "complete_executable_parameter_name";
+            string firstDetail = new string('a', 3070) + privateParameter;
+            string secondDetail = new string('b', 3100);
+            var tools = new[] { new LlmToolDefinition("observe", "Read one capability", "{\"type\":\"object\"}") };
+            int sent = 0;
+            LlmChatProgress progress = null;
+            using (var transport = new LlmHttpTransport(_ => new Fixture(http =>
+            {
+                string input = http.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                sent++;
+                if (sent == 3) Require(!input.Contains(privateParameter),
+                    "first complete capability was actually evicted from the provider segment");
+                if (sent == 4) Require(input.Contains(privateParameter) && !input.Contains("\"tool_choice\":\"none\""),
+                    "complete re-acquired parameters still reach an actionable provider segment");
+                return sent < 4 ? Json(StructuredChatCall("detail-" + sent, "observe")) : Json(ChatTextReply("已核对。"));
+            })))
+            {
+                var outcome = await CompanionChat.RunAsync(transport, connection, "test", new List<LlmMessage> { LlmMessage.User("核对参数") },
+                    tools, (call, _) => Task.FromResult(new LlmToolResult(call.Id, sent == 2 ? secondDetail : firstDetail,
+                        recoveryFact: "已读取游戏能力。", repeated: sent == 3, factIdentity: sent == 2 ? "other capability" : "first capability")),
+                    null, CancellationToken.None, originalText: "核对参数", progress: observed => progress = observed).ConfigureAwait(false);
+                Require(outcome.Text == "已核对。" && progress.Compactions >= 1 && sent == 4,
+                    "closed provider turn keeps the original user message and the re-acquired capability detail");
+            }
+        }
+
         private static async Task ActionFormatCorrection(string player, string markup)
         {
             const string corrected = "上次工具格式无效。这次请用接口的结构化工具字段。";

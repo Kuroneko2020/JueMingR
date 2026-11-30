@@ -22,11 +22,14 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal static void Collect(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 target,
-            NavigationWorld world, NavigationBudget budget, List<NavigationTransition> links)
+            NavigationWorld world, NavigationBudget budget, List<NavigationTransition> links, CompanionTravelMethod method,
+            Point? source, Point? destination)
         {
             float distance = Vector2.DistanceSquared(feet, target);
-            if (state.Controlled) return;
-            CompanionMobilityGeometry.ReadPylonLinks(body, budget, links);
+            if (state.Controlled || method == CompanionTravelMethod.Walk) return;
+            if (method != CompanionTravelMethod.ForbidPylon)
+                CompanionMobilityGeometry.ReadPylonLinks(body, budget, links, source, destination);
+            if (method == CompanionTravelMethod.RequirePylon) return;
             CompanionMobilityGeometry.ReadPortalLinks(body, budget, links);
             CompanionMobilityWiring.ReadLinks(body, target, world, budget, links);
 
@@ -40,8 +43,6 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        internal static float ConnectionDistance(Vector2 feet, Vector2 target, NavigationTransition edge) =>
-            Vector2.Distance(feet, edge.From) + Vector2.Distance(edge.To, target);
     }
 
     // A node only needs facility inlets that its ordinary local edges can

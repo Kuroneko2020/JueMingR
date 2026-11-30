@@ -77,7 +77,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void FinishDeletionBindings(CompanionDeletion deletion)
         {
             var key = (deletion.OwnerId, deletion.ProfileId);
-            if (chatStore == null || ChatConnections == null)
+            if (chatStore == null || forgetChatBinding == null)
             {
                 profiles.FinishDeletion(key.OwnerId, key.ProfileId);
                 return;
@@ -88,7 +88,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var writer = chat?.Writer.Work;
                 var previousClear = chat?.Clearing;
                 var store = chatStore;
-                var connections = ChatConnections;
+                var forget = forgetChatBinding;
                 // This phase is reached again from the existing archive
                 // deletion intent after interruption or restart. Never
                 // finalize that intent while any accepted older save can
@@ -102,7 +102,7 @@ namespace JueMingR.TerrariaHost.Companions
                         catch (Exception) { /* The cleanup below retries the clear. */ }
                     }
                     await store.ClearHistoryAsync(key.OwnerId, key.ProfileId).ConfigureAwait(false);
-                    await connections.ForgetBindingAsync(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                    await forget(key.OwnerId, key.ProfileId).ConfigureAwait(false);
                 }));
                 return;
             }

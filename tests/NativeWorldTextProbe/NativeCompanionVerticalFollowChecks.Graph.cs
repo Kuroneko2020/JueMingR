@@ -19,6 +19,33 @@ namespace NativeWorldTextProbe
         private static Type NavigationType(Assembly assembly, string name) =>
             assembly.GetType("JueMingR.TerrariaHost.Companions." + name, true);
 
+        private static void AcceptanceFollowsGoalKind(object host, object profiles, Player human)
+        {
+            Main.tile = new Tile[Width, Height];
+            for (int y = 0; y < Height; y++)
+                for (int x = 0; x < Width; x++) Main.tile[x, y] = new Tile();
+            PlaceFixtureStrip(48, 90, 80, TileID.Stone);
+            var assembly = host.GetType().Assembly;
+            var world = Make(NavigationType(assembly, "NavigationWorld"));
+            var traversal = Make(NavigationType(assembly, "NavigationTraversal"), world);
+            var caps = Make(NavigationType(assembly, "NavigationCapabilities"), 20, 42, 1, 80f, 112f,
+                0, 0, 0f, 0f, Enum.ToObject(NavigationType(assembly, "NavigationModes"), 0), true, false);
+            Call(traversal, "Begin", caps, Make(NavigationType(assembly, "NavigationBudget"), 1800, 72, 72), null);
+            var target = new Vector2(RoomX(72), 80 * 16);
+            var feet = target - new Vector2(25f, 0f);
+            var stance = Call(traversal, "Anchor", feet, true, true);
+            var goal = Call(traversal, "Anchor", target, true, false);
+            var goalKind = NavigationType(assembly, "NavigationGoalKind");
+            var acceptanceType = NavigationType(assembly, "NavigationAcceptance");
+            var follow = Make(acceptanceType, Enum.Parse(goalKind, "Follow"), 34f, 10f);
+            var fixedStand = Make(acceptanceType, Enum.Parse(goalKind, "FixedStand"), 20f, 10f);
+            Require((bool)Call(traversal, "GoalEndpoint", stance, goal, target, follow) &&
+                !(bool)Call(traversal, "GoalEndpoint", stance, goal, target, fixedStand) &&
+                !(bool)Call(fixedStand, "ObservesArrival", feet, target, Vector2.Zero, true) &&
+                (bool)Call(fixedStand, "ObservesArrival", target, target, Vector2.Zero, true),
+                "the 20px original body has an explicit fixed reception, even where the same contact can satisfy Follow");
+        }
+
         private static void RetainRealOpenAcrossPages(object host, object profiles, Player human)
         {
             Main.tile = new Tile[Width, Height];
@@ -274,7 +301,7 @@ namespace NativeWorldTextProbe
             var goal = (Vector2)Get(low, "To");
             // Bind the same body capabilities the ordinary rejection key records.
             Call(route, "Advance", start, goal, caps, Make(budget, 1, 0, 0));
-            Call(route, "Defer", high, false);
+            Call(route, "Defer", high, false, null);
             Require(!(bool)Call(route, "HasRejectedLaunchNearby", start), "temporary unavailability is not a geometric launch failure");
             var highFeet = (Vector2)Get(high, "To");
             var contact = new Player { width = 20, height = 42, gravDir = 1, Bottom = highFeet };

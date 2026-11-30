@@ -1,4 +1,5 @@
 using System;
+using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
 
@@ -94,7 +95,19 @@ namespace JueMingR.TerrariaHost.Companions
         }
         private static bool Footprint(Player body,Vector2 from,Vector2 velocity)
         { return Footprint(body.width, body.height, from, velocity); }
+
+        internal static Point? FirstUnknownFootprint(Player body, Vector2 from, Vector2 velocity) =>
+            WorldTileKnowledge.FirstUnknownSection(FootprintBounds(body.width, body.height, from, velocity));
+
         private static bool Footprint(int width,int height,Vector2 from,Vector2 velocity)
+        {
+            var bounds = FootprintBounds(width, height, from, velocity);
+            for(int x=bounds.Left;x<bounds.Right;x++) for(int y=bounds.Top;y<bounds.Bottom;y++)
+                if (!Loaded(x, y)) return false;
+            return true;
+        }
+
+        private static Rectangle FootprintBounds(int width, int height, Vector2 from, Vector2 velocity)
         {
             // Two tiles cover Tile/SlopeCollision neighbors plus StepUp headroom
             // and StepDown's two foot rows, including the swept body.
@@ -102,11 +115,7 @@ namespace JueMingR.TerrariaHost.Companions
             int x1=(int)Math.Floor((Math.Max(from.X,from.X+velocity.X)+width)/16)+2;
             int y0=(int)Math.Floor(Math.Min(from.Y,from.Y+velocity.Y)/16)-2;
             int y1=(int)Math.Floor((Math.Max(from.Y,from.Y+velocity.Y)+height)/16)+2;
-            for(int x=x0;x<=x1;x++) for(int y=y0;y<=y1;y++)
-            {
-                if (!Loaded(x, y)) return false;
-            }
-            return true;
+            return new Rectangle(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
         }
         internal static bool TryMove(Player body, Vector2 position, Vector2 velocity, PlatformContact contact,
             bool steps, out Step result, bool throughDoor = false)

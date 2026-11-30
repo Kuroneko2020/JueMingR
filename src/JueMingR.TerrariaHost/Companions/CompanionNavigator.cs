@@ -45,6 +45,16 @@ namespace JueMingR.TerrariaHost.Companions
         private Vector2? offeredFlightTouchdown, activeFlightTouchdown;
         private long actionGeneration, nextAction, bodyGeneration, retiringAction;
         private float spacing, offeredFallOutletX;
+        private NavigationAcceptance acceptance;
+        private CompanionTravelMethod travelMethod;
+        private Guid travelJob;
+        private Point? sourcePylon, destinationPylon;
+        private Point? receiptSource, receiptDestination;
+        private bool confirmedPylon, hasTaskTravel;
+        internal bool PylonConfirmed => confirmedPylon;
+        internal int PylonCandidates { get; private set; }
+        private bool RequiresPylon => hasTaskTravel && !TemporaryControl &&
+            travelMethod == CompanionTravelMethod.RequirePylon && !confirmedPylon;
         private int previousGravity, trailSegment, previousPositionRevision, pylonCount;
         private NavigationTransition rescue;
         private NavigationTransition suspendedEdge;
@@ -101,10 +111,13 @@ namespace JueMingR.TerrariaHost.Companions
                     status == NavigationQueryStatus.Idle ? CompanionNavigationWait.Planning : CompanionNavigationWait.None;
             var scope = status == NavigationQueryStatus.NoRouteInKnownGraph && persistentRoute.RetryingActions ?
                 CompanionNavigationFailureScope.Action :
+                status == NavigationQueryStatus.NeedsMoreRegion && waiting == CompanionNavigationWait.Planning &&
+                    action.Id == 0 && !journey.HasStage && !persistentRoute.HasAlternative ?
+                    CompanionNavigationFailureScope.Standpoint :
                 waiting != CompanionNavigationWait.None ? CompanionNavigationFailureScope.None :
                 status != NavigationQueryStatus.NoRouteInKnownGraph || action.Id != 0 && !Terminal(action.Outcome) ?
                     CompanionNavigationFailureScope.None :
-                journey.HasStage || persistentRoute.HasAlternative ?
+                RequiresPylon || journey.HasStage || persistentRoute.HasAlternative ?
                     CompanionNavigationFailureScope.Route : CompanionNavigationFailureScope.Standpoint;
             Vector2 stage = persistentRoute.StageTarget ??
                 (journey.TryGetStage(out var waypoint) ? waypoint.Feet : persistentGoal);
@@ -112,10 +125,11 @@ namespace JueMingR.TerrariaHost.Companions
                 persistentRoute.EvidenceRevision, passageSequence);
         }
 
-        internal bool TaskArrived(Player body, Vector2 goal) => hasTarget && hasPersistentGoal && !temporaryControl &&
-            !journey.HasStage && action.Id == 0 && supported &&
-            Vector2.DistanceSquared(persistentGoal, goal) <= .01f && Math.Abs(body.velocity.X) <= 1.25f &&
-            Math.Abs(body.velocity.Y) <= 1.25f && CloseTarget(body,CompanionNativeContact.Feet(body));
+        internal bool TaskArrived(Player body, Vector2 goal) => hasTarget && hasPersistentGoal && !TemporaryControl &&
+            !journey.HasStage && action.Id == 0 && !RequiresPylon &&
+            Vector2.DistanceSquared(persistentGoal, goal) <= .01f &&
+            acceptance.ObservesArrival(CompanionNativeContact.Feet(body), goal, body.velocity, supported) &&
+            CloseTarget(body, CompanionNativeContact.Feet(body));
 
         internal Vector2 DeliveredTravelAxis(CompanionMovementDelivery delivery, Vector2 feet)
         {
@@ -185,6 +199,13 @@ namespace JueMingR.TerrariaHost.Companions
             journey.Reset();
             hasPersistentGoal = temporaryControl = controlWithheld = resumeDeparturePending = false;
             passageSequence = 0;
+            confirmedPylon = false;
+            PylonCandidates = 0;
+            hasTaskTravel = false;
+            travelJob = Guid.Empty;
+            travelMethod = CompanionTravelMethod.Automatic;
+            sourcePylon = destinationPylon = null;
+            receiptSource = receiptDestination = null;
             action.Reset();
             refine.Reset();
             hasOffer = hasTarget = supported = targetChanged = rescuing = rescuePending = false;
@@ -256,14 +277,16 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal CompanionMobilityFrame Decide(Player body, CompanionMobilityState native, Vector2 feetGoal, Vector2 targetVelocity,
-            float desiredSpacing, bool emergency, int threatDirection, bool ownerInAir, bool contactKnown)
+            NavigationAcceptance desired, bool emergency, int threatDirection, bool ownerInAir, bool contactKnown,
+            CompanionTravelMethod method, Point? source, Point? destination, Guid job, bool hasTravel)
         {
             Vector2? temporaryFeet = offeredTemporaryFeet;
             float temporarySpacing = offeredTemporarySpacing;
             offeredTemporaryFeet = null;
 #if DEBUG
             int reads = CompanionNativeContact.Reads, steps = CompanionNativeContact.Predictions, braking = CompanionNativeContact.BrakingTicks;
-            try { return DecideIntent(body, native, feetGoal, targetVelocity, desiredSpacing, emergency, threatDirection, ownerInAir, contactKnown, temporaryFeet, temporarySpacing); }
+            try { return DecideIntent(body, native, feetGoal, targetVelocity, desired, emergency, threatDirection, ownerInAir, contactKnown,
+                temporaryFeet, temporarySpacing, method, source, destination, job, hasTravel); }
             finally
             {
                 ImmediateContactReads += CompanionNativeContact.Reads - reads;
@@ -271,13 +294,15 @@ namespace JueMingR.TerrariaHost.Companions
                 ImmediateBrakingTicks += CompanionNativeContact.BrakingTicks - braking;
             }
 #else
-            return DecideIntent(body, native, feetGoal, targetVelocity, desiredSpacing, emergency, threatDirection, ownerInAir, contactKnown, temporaryFeet, temporarySpacing);
+            return DecideIntent(body, native, feetGoal, targetVelocity, desired, emergency, threatDirection, ownerInAir, contactKnown,
+                temporaryFeet, temporarySpacing, method, source, destination, job, hasTravel);
 #endif
         }
 
         private CompanionMobilityFrame DecideIntent(Player body, CompanionMobilityState native, Vector2 feetGoal, Vector2 goalVelocity,
-            float desiredSpacing, bool emergency, int threatDirection, bool ownerInAir, bool contactKnown,
-            Vector2? temporaryFeet, float temporarySpacing)
+            NavigationAcceptance desired, bool emergency, int threatDirection, bool ownerInAir, bool contactKnown,
+            Vector2? temporaryFeet, float temporarySpacing, CompanionTravelMethod method, Point? source, Point? destination,
+            Guid job, bool hasTravel)
         {
             if (native.Generation != bodyGeneration)
             {
@@ -295,6 +320,7 @@ namespace JueMingR.TerrariaHost.Companions
                     FacilityUses++;
 #endif
                     route?.Complete(action.Edge, CompanionNativeContact.Feet(body));
+                    ObservePylonReceipt(action.Edge);
                     ReattachAfterFacility();
                 }
                 else RetireBinding();
@@ -302,6 +328,33 @@ namespace JueMingR.TerrariaHost.Companions
             }
             previousPositionRevision = native.PositionRevision;
             knowsPositionRevision = true;
+            if (job != travelJob || hasTravel && (method != travelMethod || source != sourcePylon || destination != destinationPylon))
+            {
+                // An already delivered tool or irreversible move owns its
+                // native receipt. Only the uncommitted route adopts a revision.
+                if (!TemporaryControl && action.Id != 0 && !Terminal(action.Outcome) &&
+                    (action.Committed || action.AwaitingNativeTool(native)))
+                    return DecideCurrent(body, native, target, targetVelocity, acceptance, actionEmergency, 0,
+                        targetAirborne, targetContactKnown);
+                if (job != travelJob) receiptSource = receiptDestination = null;
+                travelMethod = method;
+                travelJob = job;
+                sourcePylon = source;
+                destinationPylon = destination;
+                confirmedPylon = MatchingPylonReceipt();
+                PylonCandidates = 0;
+                nextFacilities = 0;
+                journey.Reset();
+                persistentRoute?.ChangeStage();
+                persistentRoute?.SetFacilities(Array.Empty<NavigationTransition>());
+                if (!TemporaryControl)
+                {
+                    action.Reset();
+                    ClearPrefix();
+                }
+                targetChanged = true;
+            }
+            hasTaskTravel = hasTravel;
             if (hasPersistentGoal && Vector2.DistanceSquared(persistentGoal, feetGoal) > 512f * 512f)
             {
                 journey.Reset();
@@ -341,16 +394,17 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 // A jump or native transaction in progress sees its original
                 // endpoint while the newer control request awaits handoff.
-                return DecideCurrent(body, native, target, targetVelocity, spacing, actionEmergency, 0,
+                return DecideCurrent(body, native, target, targetVelocity, acceptance, actionEmergency, 0,
                     targetAirborne, targetContactKnown);
             }
             if (temporaryFeet.HasValue)
-                return DecideCurrent(body, native, temporaryFeet.Value, Vector2.Zero, temporarySpacing,
+                return DecideCurrent(body, native, temporaryFeet.Value, Vector2.Zero,
+                    new NavigationAcceptance(emergency ? NavigationGoalKind.Escape : NavigationGoalKind.Tactical, temporarySpacing),
                     emergency, threatDirection, false, true);
             // After a genuine interruption the old departure can reconnect
             // before a local input is published. A moving owner otherwise
             // keeps the stable live path and ordinary low-latency steering.
-            if (persistentRoute != null && resumeDeparturePending && !controlWithheld && supported &&
+            if (!RequiresPylon && persistentRoute != null && resumeDeparturePending && !controlWithheld && supported &&
                 contactKnown && !ownerInAir &&
                 (action.Id == 0 || Terminal(action.Outcome) || !action.Committed && !action.AwaitingNativeTool(native)))
             {
@@ -361,20 +415,22 @@ namespace JueMingR.TerrariaHost.Companions
                     AdoptJourneyStage();
             }
             if (journey.TryGetStage(out var stage))
-                return DecideCurrent(body, native, stage.Feet, Vector2.Zero, 10f, emergency, threatDirection,
+                return DecideCurrent(body, native, stage.Feet, Vector2.Zero, new NavigationAcceptance(NavigationGoalKind.Waypoint, 10f), emergency, threatDirection,
                     !stage.Grounded && !stage.SurfaceTransport, true);
-            return DecideCurrent(body, native, feetGoal, goalVelocity, desiredSpacing, emergency, threatDirection,
+            return DecideCurrent(body, native, feetGoal, goalVelocity, desired, emergency, threatDirection,
                 ownerInAir, contactKnown);
         }
 
         private CompanionMobilityFrame DecideCurrent(Player body, CompanionMobilityState native, Vector2 feetGoal, Vector2 targetVelocity,
-            float desiredSpacing, bool emergency, int threatDirection, bool ownerInAir, bool contactKnown)
+            NavigationAcceptance desired, bool emergency, int threatDirection, bool ownerInAir, bool contactKnown)
         {
             Vector2 feet = CompanionNativeContact.Feet(body);
             targetChanged |= !hasTarget || !SameLocalTarget(target, feetGoal);
+            bool acceptanceChanged = acceptance.Kind != desired.Kind;
             target = feetGoal;
             this.targetVelocity = targetVelocity;
-            spacing = desiredSpacing;
+            acceptance = desired;
+            spacing = desired.Horizontal;
             hasTarget = true;
             targetAirborne = ownerInAir;
             targetContactKnown = contactKnown;
@@ -417,6 +473,13 @@ namespace JueMingR.TerrariaHost.Companions
                 action.Reset();
                 rescuing = false;
             }
+            // A fixed stand can take control while a reversible flight is
+            // still steered at the old owner's position. Check the new
+            // receiving lane before spending more reserve on that flight.
+            if (!emergency && action.Id != 0 && action.Direct && !action.Committed &&
+                action.Edge.Kind == NavigationAction.Flight && desired.RequiresStableSupport && acceptanceChanged &&
+                !DirectGroundedFlightLane(body, feet, feetGoal))
+                action.Reset();
             if (action.Id != 0 && !actionEmergency && emergency && !action.Committed)
             {
                 // Oxygen or danger can evict a request that has not released
@@ -438,6 +501,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (hasOffer && offeredLandingRisk &&
                 (body.statLife <= offeredLifeCost || CompanionFallRisk.ProtectionKey(body) != offeredProtection)) ClearPrefix();
             bool offerReady = ReadyOffer(body, native, feet);
+            bool waitingForTransport = !emergency && route?.MayImproveDirect == true && supported && !ownerInAir &&
+                (Math.Abs(feetGoal.Y - feet.Y) > 5f || !CompanionGroundRun.TryFlatLane(body,
+                    MathHelper.Clamp(feetGoal.X - feet.X, -192f, 192f), proveBrakingSurface: true));
             bool selectedApproach = hasOffer && route.IsTraversalApproach(offered);
             Vector2 approach = default;
             bool approaching = !emergency && route?.TryTraversalApproach(feet, out approach) == true;
@@ -452,7 +518,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (action.Id != 0 && action.Direct && action.Edge.Kind == NavigationAction.Walk &&
                 supported && !ownerInAir && !emergency && !approaching && !offerReady &&
-                (feetGoal.Y - feet.Y) * body.gravDir > 24f && !ReversibleFollowRun(body, feet))
+                (waitingForTransport || (feetGoal.Y - feet.Y) * body.gravDir > 24f && !ReversibleFollowRun(body, feet)))
             {
                 // The local runway is a renewable proof. A live walk can
                 // reach its end while a different-floor query still runs.
@@ -509,6 +575,9 @@ namespace JueMingR.TerrariaHost.Companions
             bool ordinaryOffer = hasOffer && offered.Kind == NavigationAction.Walk && !selectedApproach &&
                 Math.Abs(offered.To.Y - feet.Y) <= 10f && Math.Abs(feetGoal.Y - feet.Y) <= 10f &&
                 (offered.To.X - offered.From.X) * (feetGoal.X - feet.X) >= 0f;
+            bool wetLocalWalk = hasOffer && offered.Kind == NavigationAction.Walk && !selectedApproach &&
+                route.CorridorLength == 1 && native.Observed.Wet && !native.Observed.Shimmer &&
+                Math.Abs(offered.To.Y - feet.Y) <= 10f && Math.Abs(feetGoal.Y - feet.Y) <= 10f;
             bool preparedDash = CanTakeDash(body, native.Observed);
             bool forwardFloorPlan = replaceablePlan && preparedDash && supported && !approaching &&
                 action.Edge.Kind == NavigationAction.Walk && !route.IsTraversalApproach(action.Edge) &&
@@ -516,7 +585,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Math.Abs(feetGoal.Y - feet.Y) <= 3f &&
                 (action.Edge.To.X - action.Edge.From.X) * (feetGoal.X - feet.X) > 0f &&
                 (!hasOffer || ordinaryOffer);
-            if (forwardFloorPlan && TryDirect(body, native, feet, emergency, out var pulse) &&
+            if (!RequiresPylon && forwardFloorPlan && TryDirect(body, native, feet, emergency, out var pulse) &&
                 pulse.Kind == NavigationAction.Dash)
             {
                 // The graph only owns an ordinary forward floor prefix.
@@ -548,7 +617,7 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                 }
             }
-            bool atGoal = action.Id == 0 && CloseTarget(body, feet);
+            bool atGoal = action.Id == 0 && !RequiresPylon && CloseTarget(body, feet);
             var state = native.Observed;
             if (atGoal && !TemporaryControl && !journey.HasStage && supported && !ownerInAir && !emergency &&
                 (state.MountHover || state.MountFly) && !state.Wet &&
@@ -576,14 +645,15 @@ namespace JueMingR.TerrariaHost.Companions
                     ClearPrefix();
                     Begin(airbornePulse, true, emergency);
                 }
-                else if (offerReady && (selectedApproach || offered.Kind != NavigationAction.Walk))
+                else if (offerReady && !wetLocalWalk)
                 {
                     Begin(offered, false, emergency);
                     hasOffer = false;
                 }
                 else if (approaching && DirectWalk(body, feet, native.Observed, approach.X, 1f, 0f, emergency))
                     Begin(new NavigationTransition(NavigationAction.Walk, feet, approach), true, emergency);
-                else if ((!approaching || !supported) && TryDirect(body, native, feet, emergency, out var edge))
+                else if (!RequiresPylon && !waitingForTransport && (!approaching || !supported) &&
+                    TryDirect(body, native, feet, emergency, out var edge))
                     Begin(edge, true, emergency);
                 else if (offerReady)
                 {
@@ -621,7 +691,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return frame;
             }
             var status = TemporaryControl ? route?.Status : QueryStatus;
-            return new CompanionMobilityFrame { Status = atGoal || desiredSpacing == 0f ? "停留" :
+            return new CompanionMobilityFrame { Status = atGoal || spacing == 0f ? "停留" :
                 status == NavigationQueryStatus.AwaitingWorldData ? "等待地形" : "正在找路" };
         }
 
@@ -760,7 +830,6 @@ namespace JueMingR.TerrariaHost.Companions
                     (target.Y - feet.Y) * body.gravDir <= 18f && Math.Abs(target.X - feet.X) <= 36f;
                 if (horizontallyCloser || verticallyCloser && (supported || action.Edge.Kind == NavigationAction.Flight))
                 {
-                    if (route == persistentRoute && !temporaryControl && !rescuing) passageSequence++;
                     progressBoundary = feet;
                     noUsefulProgress = 0;
                     nextStallCheck = StallUpdates;
@@ -771,7 +840,10 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (result == CompanionActionOutcome.Complete)
             {
-                if (route == persistentRoute && !temporaryControl && !rescuing) passageSequence++;
+                if (route == persistentRoute && !temporaryControl && !rescuing &&
+                    action.Edge.Kind != NavigationAction.Mount && action.Edge.Kind != NavigationAction.Dismount &&
+                    action.Edge.Kind != NavigationAction.Gravity && action.Edge.Kind != NavigationAction.Facility)
+                    passageSequence++;
                 if (action.Edge.Kind == NavigationAction.Door || action.Edge.Kind == NavigationAction.Facility ||
                     action.Edge.Kind == NavigationAction.Mount || action.Edge.Kind == NavigationAction.Dismount ||
                     supported && (action.Edge.Kind == NavigationAction.Drop || action.Edge.Kind == NavigationAction.PlatformDrop) &&
@@ -789,6 +861,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     // Use the actual exit to attach the next phase of the
                     // accepted route. This receipt never restages the switch.
+                    ObservePylonReceipt(action.Edge);
                     ReattachAfterFacility();
                 }
                 else if (gravityChanged || repositioned)
@@ -848,6 +921,18 @@ namespace JueMingR.TerrariaHost.Companions
             noUsefulProgress = 0;
             nextStallCheck = StallUpdates;
         }
+
+        private void ObservePylonReceipt(NavigationTransition edge)
+        {
+            if (route != persistentRoute || temporaryControl || edge.Detail != NavigationTraversalDetail.Pylon) return;
+            receiptSource = edge.EntryTile;
+            receiptDestination = edge.ExitTile;
+            confirmedPylon = MatchingPylonReceipt();
+        }
+
+        private bool MatchingPylonReceipt() => receiptSource.HasValue &&
+            (!sourcePylon.HasValue || sourcePylon == receiptSource) &&
+            (!destinationPylon.HasValue || destinationPylon == receiptDestination);
 
         private void ReattachAfterFacility()
         {
@@ -931,7 +1016,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (active && action.Committed) return;
             bool directPrefix = active && action.Direct && !action.LosingProgress && !targetChanged;
             var availableTrail = supported || state.Pulley || state.Track ? trail : null;
-            if (route == persistentRoute && !temporaryControl &&
+            if (!RequiresPylon && route == persistentRoute && !temporaryControl &&
                 journey.Advance(availableTrail, world, route, feet, persistentGoal, body.gravDir, Main.GameUpdateCount,
                     action.Id == 0 && CloseTarget(body, feet), !directPrefix, budget,
                     Math.Abs(targetVelocity.X) < 1.25f && pendingSince != 0 && Main.GameUpdateCount - pendingSince > 150))
@@ -944,7 +1029,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool needsDifferentFloor = Math.Abs(target.Y - feet.Y) > 17f &&
                 (action.Edge.Kind == NavigationAction.Walk || action.LosingVerticalProgress);
             var groundMount = GroundMountFixture(body, state, feet, budget);
-            if (action.Id == 0 && CloseTarget(body, feet) && !targetChanged) return;
+            if (!RequiresPylon && action.Id == 0 && CloseTarget(body, feet) && !targetChanged) return;
 
             // Facilities are optional edges with their own legal native gates.
             // An ordinary blockage does not authorize a new teleport target.
@@ -959,22 +1044,33 @@ namespace JueMingR.TerrariaHost.Companions
                 pylonCount = registeredPylons;
                 nextFacilities = Main.GameUpdateCount + 45;
                 facilities.Clear();
-                CompanionNavigationFacilities.Collect(body, state, feet, target, world, budget, facilities);
-                route.SetFacilities(facilities, feet, target);
+                var method = hasTaskTravel ? travelMethod : CompanionTravelMethod.Automatic;
+                bool explicitPylonComplete = confirmedPylon &&
+                    (method == CompanionTravelMethod.RequirePylon || method == CompanionTravelMethod.PreferPylon);
+                CompanionNavigationFacilities.Collect(body, state, feet, target, world, budget, facilities,
+                    explicitPylonComplete ? CompanionTravelMethod.ForbidPylon : method,
+                    hasTaskTravel ? sourcePylon : null, hasTaskTravel ? destinationPylon : null);
+                PylonCandidates = 0;
+                foreach (var facility in facilities)
+                    if (facility.Detail == NavigationTraversalDetail.Pylon) PylonCandidates++;
+                route.SetFacilities(facilities);
             }
             // Keep ordinary walking cheap. A known utility or an actual
             // nearby rail may justify comparing a second legal route while
             // the local walking prefix still moves the body.
-            if (directPrefix && !groundMount.HasValue && !selectedApproach && !needFlightMount && !needsDifferentFloor &&
+            if (!RequiresPylon && directPrefix && !groundMount.HasValue && !selectedApproach && !needFlightMount && !needsDifferentFloor &&
                 !route.MayImproveDirect && (action.Edge.Kind != NavigationAction.Walk ||
-                    Vector2.DistanceSquared(feet, target) <= 100f * 100f ||
-                    !state.CanUseCart || !CompanionNavigationFacilities.HasNearbyTrack(feet, budget))) return;
+                    Math.Abs(feet.Y - target.Y) <= 5f && CompanionGroundRun.ConnectGroundTarget(body, target) &&
+                    (Vector2.DistanceSquared(feet, target) <= 100f * 100f ||
+                    !state.CanUseCart || !CompanionNavigationFacilities.HasNearbyTrack(feet, budget)))) return;
             targetChanged = false;
             var capabilities = CompanionMotionProfile.Read(body, state, supported);
-            route.SetLocalFixture(LocalFixture(body, feet, budget) ?? groundMount ?? LocalRiseFixture(body, native, feet, budget));
+            route.SetLocalFixture(LocalFixture(body, feet, budget) ?? groundMount ??
+                ObstructedMountDismount(body, state, feet, budget) ?? LocalRiseFixture(body, native, feet, budget));
             route.SetTargetMotion(targetVelocity);
             route.SetTargetAirborne(targetAirborne);
-            route.SetFollowBand(spacing >= 20f && !journey.HasStage && !temporaryControl);
+            route.SetAcceptance(new NavigationAcceptance(acceptance.Kind, LocalSpacing(body), acceptance.Vertical));
+            route.SetPylonRequirement(RequiresPylon, !TemporaryControl && travelMethod == CompanionTravelMethod.PreferPylon && !confirmedPylon);
             route.SetHookContact(state.GrappleAttached && !state.GrappleInFlight);
             route.SetNeedFlightMount(needFlightMount);
             route.Advance(feet, target, capabilities, budget);
@@ -1009,7 +1105,7 @@ namespace JueMingR.TerrariaHost.Companions
                     return;
                 }
                 if (result == CompanionRefinementResult.Unknown || result == CompanionRefinementResult.Unavailable)
-                    route.Defer(edge, result == CompanionRefinementResult.Unknown);
+                    route.Defer(edge, result == CompanionRefinementResult.Unknown, refine.UnknownCell);
                 else route.Reject(edge, feet);
                 ClearPrefix();
                 return;
@@ -1087,7 +1183,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var state = native.Observed;
             float rise = (feet.Y - target.Y) * body.gravDir;
-            if (rise < -6f || route.CorridorLength != 0 || hasOffer || native.AwaitingEquipmentObservation ||
+            if (acceptance.RequiresStableSupport || !targetAirborne && targetVelocity.LengthSquared() < .4f ||
+                rise < -6f || route.CorridorLength != 0 || hasOffer || native.AwaitingEquipmentObservation ||
                 state.Pulley || state.GrappleAttached || state.GrappleInFlight || state.Track || state.Wet || body.stoned ||
                 !(CompanionMotionProfile.Wings(state) || state.RocketAvailable || CompanionMotionProfile.MountFlight(state)) ||
                 Math.Abs(target.X - feet.X) <= 8f || StillBlockedByRoof(body, feet) || !budget.TryPredict() ||
@@ -1100,6 +1197,40 @@ namespace JueMingR.TerrariaHost.Companions
             if (!NearLine(body, feet, outlet, wholeLane: true)) return null;
             return new NavigationTransition(NavigationAction.Flight, feet, outlet,
                 NavigationTraversal.CellAt(feet), NavigationTraversal.CellAt(outlet));
+        }
+
+        private NavigationTransition? ObstructedMountDismount(Player body, CompanionMobilitySnapshot state, Vector2 feet,
+            NavigationBudget budget)
+        {
+            if (!acceptance.RequiresStableSupport || state.Wet || !(state.MountFly || state.MountHover) ||
+                route.CorridorLength != 0 || pendingSince == 0 || Main.GameUpdateCount - pendingSince < 24 ||
+                Math.Abs(target.Y - feet.Y) < 64f) return null;
+            if (!supported)
+            {
+                // Bring the existing flying shape to a receiving floor
+                // before asking the native mount to change the body.
+                var contact = CompanionNativeContact.PlatformContact.Native(body, false, false);
+                if (Math.Abs(body.velocity.Y) > 1f || !budget.TryTiles(96) || !budget.TryPredict(6)) return null;
+                Vector2 position = body.position;
+                var move = new Vector2(0f, 6f * body.gravDir);
+                for (int probe = 0; probe < 6; probe++)
+                {
+                    if (!CompanionNativeContact.TryMove(body, position, move, contact, false, out var landing) ||
+                        !CompanionMobilityGeometry.ClearBody(landing.Position, body.width, body.height)) return null;
+                    position = landing.Position;
+                    if (!landing.Ground) continue;
+                    var exit = position + new Vector2(body.width * .5f, body.gravDir > 0 ? body.height : 0);
+                    return new NavigationTransition(NavigationAction.Flight, feet, exit,
+                        NavigationTraversal.CellAt(feet), NavigationTraversal.CellAt(exit));
+                }
+                return null;
+            }
+            if (!state.CanDismount || DirectGroundedFlightLane(body, feet, target)) return null;
+            // The next search uses the actual native dismount and support.
+            var dismount = new NavigationTransition(NavigationAction.Dismount, feet, feet);
+            if (route.IsRejected(dismount)) return null;
+            route.ParkMountForStand(state.MountType, target);
+            return dismount;
         }
 
         private bool TryPrepareRescue(Player body, CompanionMobilityState native, Vector2 feet, NavigationBudget budget)
@@ -1162,7 +1293,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // A projected X advance across a support boundary can
                 // enter a pocket with no route toward the owner. Keep only
                 // the proved flat approach while the route locates its inlet.
-                walk = ReversibleFollowRun(body, feet);
+                walk = !acceptance.RequiresStableSupport && ReversibleFollowRun(body, feet);
             }
             // A short native-clear downward prefix needs no lift to start.
             // Rank it alongside a prepared dash, as with other air input.
@@ -1172,7 +1303,7 @@ namespace JueMingR.TerrariaHost.Companions
                 !native.AwaitingEquipmentObservation && (CompanionFallRisk.ImmuneToDrop(body) || state.MountHover) &&
                 DirectReady(body, state, feet, target, DirectKind.Flight, emergency) && NearLine(body, feet, target);
             bool runway = false;
-            if (walk && horizontal > 104f && CompanionMotionProfile.CanFly(state))
+            if (walk && Math.Abs(rise) <= 8f && horizontal > 104f && CompanionMotionProfile.CanFly(state))
             {
                 // A horizontal speed advantage can justify lift on an open
                 // run. A nearby upcoming ledge belongs to the plan instead
@@ -1184,6 +1315,9 @@ namespace JueMingR.TerrariaHost.Companions
             bool flight = descending || !native.AwaitingEquipmentObservation && (!walk || rise > 24f || runway) && rise > -18f &&
                 DirectReady(body, state, feet, target, DirectKind.Flight, emergency) &&
                 CanLiftDirectly(body, state, feet);
+            if (flight && !emergency && !runway && !targetAirborne && targetContactKnown &&
+                (acceptance.RequiresStableSupport || targetVelocity.LengthSquared() < .4f))
+                flight = DirectGroundedFlightLane(body, feet, target);
             bool dash = !native.AwaitingEquipmentObservation && CanTakeDash(body, state) &&
                 DirectReady(body, state, feet, supported ? groundTarget : target, supported ? DirectKind.Dash : DirectKind.FlightDash, emergency);
             if (separatedSupport && !emergency) dash = false;
@@ -1295,8 +1429,13 @@ namespace JueMingR.TerrariaHost.Companions
                 !DirectReady(body, state, feet, new Vector2(x, feet.Y), DirectKind.Walk, emergency)) return false;
             int direction = CompanionMotionProfile.Steer(body, state, x, speed, band, false);
             if (direction == 0) return false;
-            return WalkStride(body, direction, Math.Max(7f, Math.Abs(body.velocity.X) + 2f));
+            return WalkStride(body, direction, Math.Max(7f, Math.Abs(body.velocity.X) + 2f)) &&
+                (emergency || !WalkWouldLeaveSupport(body, direction));
         }
+
+        private static bool WalkWouldLeaveSupport(Player body, int direction) =>
+            direction != 0 && CompanionGroundRun.BrakingRoom(body, direction, Math.Max(.5f, Math.Abs(body.velocity.X)), 0,
+                includeForwardStride: true) == CompanionBrakingRoom.Ledge;
 
         private static bool WalkStride(Player body, int direction, float stride) =>
             CompanionMotionAction.ClearAhead(body, direction, stride, true) ||
@@ -1354,7 +1493,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             // A nearby airborne owner still needs the original hover input
             // on the next update. Idle would spend that frame falling.
-            if (keepAirContact || !CompanionMotionAction.Near(feet, target, LocalSpacing(body), 10f) ||
+            if (keepAirContact || Math.Abs(feet.X - target.X) > LocalSpacing(body) || Math.Abs(feet.Y - target.Y) > acceptance.Vertical ||
+                acceptance.RequiresStableSupport && !supported ||
                 !targetAirborne && !supported && body.mount.CanHover() && (target.Y - feet.Y) * body.gravDir > .2f) return false;
             // A short same-floor distance can still cross a divider. A flat
             // lane or native stair sweep must connect the two contact points.
@@ -1411,6 +1551,9 @@ namespace JueMingR.TerrariaHost.Companions
             }
             return true;
         }
+
+        private static bool DirectGroundedFlightLane(Player body, Vector2 feet, Vector2 destination) =>
+            Vector2.DistanceSquared(feet, destination) <= 320f * 320f && NearLine(body, feet, destination, wholeLane: true);
 
         private static bool SameLocalTarget(Vector2 previous, Vector2 current) =>
             (int)(previous.X / 64f) == (int)(current.X / 64f) && (int)(previous.Y / 32f) == (int)(current.Y / 32f);

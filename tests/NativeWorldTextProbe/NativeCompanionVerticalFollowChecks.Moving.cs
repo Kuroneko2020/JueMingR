@@ -664,7 +664,12 @@ namespace NativeWorldTextProbe
                 Require(RetiringIntent(navigation), "the prior committed action owns the handoff");
                 Set(action, "Committed", false);
                 Set(navigation, "supported", false);
-                Call(navigation, "Decide", run.Body, mobility, right, Vector2.Zero, 34f, true, 0, false, true);
+                var hostAssembly = navigation.GetType().Assembly;
+                var goalKind = Enum.Parse(NavigationType(hostAssembly, "NavigationGoalKind"), "Follow");
+                var acceptance = Make(NavigationType(hostAssembly, "NavigationAcceptance"), goalKind, 34f, 10f);
+                var method = Enum.Parse(NavigationType(hostAssembly, "CompanionTravelMethod"), "Automatic");
+                Call(navigation, "Decide", run.Body, mobility, right, Vector2.Zero, acceptance, true, 0, false, true,
+                    method, null, null, Guid.Empty, false);
                 long cancelledId = (long)Get(navigation, "ActionId");
                 bool inheritedAfterCancel = RetiringIntent(navigation);
                 Require(OnFloor(run.Body, RoomLower), "the fixture retains the original floor for the next planner opportunity");

@@ -54,9 +54,11 @@ namespace NativeWorldTextProbe
             var query = NavigationType(host.GetType().Assembly, "NavigationQuery");
             var cap = query.GetField("LabelLimitOverride", ReflectionMembers);
             if (cap == null) return;
+            var hard = query.GetField("HardLabelLimitOverride", ReflectionMembers);
             cap.SetValue(null, 42);
+            hard.SetValue(null, 70);
             try { LongAutonomousDetour(context, host, profiles, human, hardCapped: true); }
-            finally { cap.SetValue(null, 0); }
+            finally { cap.SetValue(null, 0); hard.SetValue(null, 0); }
         }
 
         private static void LongAutonomousDetour(object context, object host, object profiles, Player human, bool hardCapped = false)
@@ -72,6 +74,14 @@ namespace NativeWorldTextProbe
                     Fill(60, closeWall, 77, TileID.Stone);
                     Fill(57, closeWall, lower, TileID.Stone);
                     for (int y = 78; y < lower; y++) Fill(closeWall, closeWall, y, TileID.Stone);
+                    if (hardCapped)
+                    {
+                        // An appealing eastbound drop ends above the goal
+                        // floor with no legal return jump. The real exit is west.
+                        for (int x = 108; x <= 111; x++) Main.tile[x, upper].active(false);
+                        Fill(107, 111, lower - 4, TileID.Stone);
+                        for (int y = upper + 1; y < lower - 4; y++) Fill(107, 107, y, TileID.Stone);
+                    }
                 }))
             {
                 run.JoinPeer(hardCapped ? "capped-detour-peer" : "long-detour-peer", run.Body.Bottom - new Vector2(16, 0));
@@ -82,6 +92,7 @@ namespace NativeWorldTextProbe
                 bool debugWork = GetOptional(first.Navigation, "ExpansionWork") != null;
                 int previousWork = debugWork ? (int)Get(first.Navigation, "ExpansionWork") + (int)Get(second.Navigation, "ExpansionWork") : 0;
                 int teamWork = 0, ownerMoved = 0, steps = 0;
+                int firstFalseBranch = -1;
                 int nextLipTrace = 0, nextPeerTrace = 0;
                 long elapsed = 0, peak = 0, pairedElapsed = 0, pairedPeak = 0;
                 for (; steps < updateLimit; steps++)
@@ -93,6 +104,8 @@ namespace NativeWorldTextProbe
                     Vector2 beforeOwner = human.position, beforeFirst = run.Body.position, beforePeer = peer.position;
                     int firstSlice = (int)(GetOptional(first.Navigation, "PlannerSlices") ?? 0), secondSlice = (int)(GetOptional(second.Navigation, "PlannerSlices") ?? 0);
                     long sample = run.Step(NativeAxisTo(human, target));
+                    if (hardCapped && firstFalseBranch < 0 &&
+                        (EnteredDeadEnd(run.Body) || EnteredDeadEnd(peer))) firstFalseBranch = steps;
                     if (Vector2.DistanceSquared(beforeOwner, human.position) > .25f) ownerMoved++;
                     Measure(sample, ref elapsed, ref peak);
                     if (steps < 400) Measure(sample, ref pairedElapsed, ref pairedPeak);
@@ -132,13 +145,21 @@ namespace NativeWorldTextProbe
                     "both bodies execute real movement while the other actor owns the shared planning slice");
                 if (hardCapped)
                 {
-                    int firstCap = (int)Get(Get(first.Navigation, "route"), "SearchCapacityHandoffs");
-                    int secondCap = (int)Get(Get(second.Navigation, "route"), "SearchCapacityHandoffs");
-                    Console.WriteLine($"R2 N-F labelLimit=42 actualHandoffs={firstCap}/{secondCap} crossed={first.Exit}/{second.Exit} received={first.Landing}/{second.Landing}");
-                    Require(firstCap + secondCap > 0,
-                        "the same two original bodies continue through a real hard label-capacity handoff and traverse the exit");
+                    int firstCap = (int)Get(Get(first.Navigation, "route"), "SearchLabelPages");
+                    int secondCap = (int)Get(Get(second.Navigation, "route"), "SearchLabelPages");
+                    int reclaimed = (int)Get(Get(first.Navigation, "route"), "ReclaimedLabels") +
+                        (int)Get(Get(second.Navigation, "route"), "ReclaimedLabels");
+                    int handoffs = (int)Get(Get(first.Navigation, "route"), "SearchCapacityHandoffs") +
+                        (int)Get(Get(second.Navigation, "route"), "SearchCapacityHandoffs");
+                    Console.WriteLine($"R4 labelPage=42 hardLimit=70 actualPages={firstCap}/{secondCap} reclaimed={reclaimed} handoffs={handoffs} badBranch={firstFalseBranch} crossed={first.Exit}/{second.Exit} received={first.Landing}/{second.Landing}");
+                    Require(firstCap + secondCap > 0 && (reclaimed > 0 || handoffs > 0) && firstFalseBranch < 0,
+                        "hard capacity leaves the dead branch unentered and keeps the west path available");
                 }
             }
+
+            bool EnteredDeadEnd(Player player) => player.Bottom.X > 108 * 16f &&
+                player.Bottom.X < closeWall * 16f && player.Bottom.Y > (upper + 1) * 16f &&
+                player.Bottom.Y < (lower - 1) * 16f;
         }
 
         private sealed class DetourObservation

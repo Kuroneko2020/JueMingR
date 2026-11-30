@@ -39,12 +39,15 @@ namespace JueMingR.TerrariaHost.Companions
             (Main.netMode != 1 || Main.sectionManager != null && Main.sectionManager.TileLoaded(x, y)) && Main.tile[x, y] != null;
 
         internal static bool KnownBox(Vector2 start, Vector2 end)
+            => !FirstUnknownTile(start, end).HasValue;
+
+        internal static Point? FirstUnknownTile(Vector2 start, Vector2 end)
         {
             Point first = start.ToTileCoordinates(), last = end.ToTileCoordinates();
             for (int y = first.Y; y <= last.Y; y++)
                 for (int x = first.X; x <= last.X; x++)
-                    if (!Known(x, y)) return false;
-            return true;
+                    if (!Known(x, y)) return new Point(x, y);
+            return null;
         }
 
         internal static bool ClearBody(Vector2 position, int width, int height, int margin = 0)
@@ -126,11 +129,11 @@ namespace JueMingR.TerrariaHost.Companions
                 Collision.CanHitLine(body.Center, 0, 0, target, 0, 0);
         }
 
-        internal static bool PylonAt(Player body, Vector2 target, out TeleportPylonInfo destination)
+        internal static bool PylonAt(Player body, Vector2 target, out TeleportPylonInfo destination, Point? source)
         {
             destination = default(TeleportPylonInfo);
             var pylons = Main.PylonSystem?.Pylons;
-            if (pylons == null || !NearPylon(body)) return false;
+            if (pylons == null || !NearPylon(body, source)) return false;
             Point tile = target.ToTileCoordinates();
             foreach (var info in pylons)
                 if (info.PositionInTiles.X == tile.X && info.PositionInTiles.Y == tile.Y && PylonExit(body, info))
@@ -138,10 +141,11 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private static bool NearPylon(Player body)
+        private static bool NearPylon(Player body, Point? source)
         {
             foreach (var info in Main.PylonSystem.Pylons)
-                if (PylonPresent(info) &&
+                if ((!source.HasValue || source.Value.X == info.PositionInTiles.X && source.Value.Y == info.PositionInTiles.Y) &&
+                    PylonPresent(info) &&
                     body.InTileEntityInteractionRange(info.PositionInTiles.X, info.PositionInTiles.Y, 3, 4, TileReachCheckSettings.Pylons)) return true;
             return false;
         }
@@ -155,7 +159,8 @@ namespace JueMingR.TerrariaHost.Companions
             return Known(x, y) && Main.tile[x, y].nactive() && Main.tile[x, y].type == TileID.TeleportationPylon;
         }
 
-        internal static void ReadPylonLinks(Player body, NavigationBudget budget, List<NavigationTransition> links)
+        internal static void ReadPylonLinks(Player body, NavigationBudget budget, List<NavigationTransition> links,
+            Point? source, Point? destination)
         {
             var pylons = Main.PylonSystem?.Pylons;
             if (pylons == null || pylons.Count < 2 || !budget.TryExpand(pylons.Count)) return;
@@ -165,17 +170,23 @@ namespace JueMingR.TerrariaHost.Companions
             // repeatedly stop part-way through its Cartesian pairs.
             foreach (var exit in pylons)
             {
+                var exitTile = new Point(exit.PositionInTiles.X, exit.PositionInTiles.Y);
+                if (destination.HasValue && destination.Value != exitTile) continue;
                 Vector2 end = PylonTopLeft(body, exit) + new Vector2(body.width * .5f, body.gravDir > 0 ? body.height : 0);
-                bool exitKnown = Known(exit.PositionInTiles.X, exit.PositionInTiles.Y);
-                if (exitKnown && !PylonExit(body, exit)) continue;
+                bool exitKnown = Known(exitTile.X, exitTile.Y);
+                if (exitKnown && !PylonPresent(exit)) continue;
+                if (exitKnown && KnownBox(PylonTopLeft(body, exit), PylonTopLeft(body, exit) + body.Size) &&
+                    !PylonExit(body, exit)) continue;
                 foreach (var entry in pylons)
                 {
                     if (entry.PositionInTiles == exit.PositionInTiles) continue;
+                    var entryTile = new Point(entry.PositionInTiles.X, entry.PositionInTiles.Y);
+                    if (source.HasValue && source.Value != entryTile) continue;
                     var from = entry.PositionInTiles.ToWorldCoordinates(24f, 64f);
                     bool entryKnown = Known(entry.PositionInTiles.X, entry.PositionInTiles.Y);
                     if (entryKnown && !PylonPresent(entry)) continue;
                     links.Add(new NavigationTransition(NavigationAction.Facility, from, end,
-                        new Point(entry.PositionInTiles.X, entry.PositionInTiles.Y), new Point(exit.PositionInTiles.X, exit.PositionInTiles.Y),
+                        entryTile, exitTile,
                         irreversible: true, detail: NavigationTraversalDetail.Pylon));
                 }
             }

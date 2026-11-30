@@ -13,6 +13,7 @@ namespace JueMingR.Infrastructure.Llm
         private readonly LlmDsmlText streamedText;
         private readonly bool explainDsml;
         private string finishReason;
+        private bool completeSuppressed;
 
         public ChatCompletionsProtocol(bool explainDsml)
         {
@@ -20,7 +21,7 @@ namespace JueMingR.Infrastructure.Llm
             streamedText = new LlmDsmlText(explainDsml);
         }
 
-        public override bool SuppressedToolMarkup => streamedText.SuppressedOrPending;
+        public override bool SuppressedToolMarkup => completeSuppressed || streamedText.SuppressedOrPending;
 
         public override Dictionary<string, object> Encode(LlmConnectionSnapshot connection, LlmConnectionSettings settings, LlmRequest request)
         {
@@ -72,7 +73,7 @@ namespace JueMingR.Infrastructure.Llm
             ReadResponseUsage(response);
             ThrowEmbeddedError(response);
             object choice = Array(Get(response, "choices")).FirstOrDefault(row => Number(row, "index", 0) == 0);
-            return Finish(RequireMap(Get(choice, "message")), Text(choice, "finish_reason"));
+            return Finish(Map(Get(choice, "message")) ?? Obj(), Text(choice, "finish_reason"));
         }
 
         public override void ReadResponseUsage(object response) => ObserveUsage(ReadOpenAiUsage(Get(response, "usage"), chat: true));
@@ -95,7 +96,11 @@ namespace JueMingR.Infrastructure.Llm
             {
                 if (Number(choice, "index", 0) != 0) continue;
                 string stop = Text(choice, "finish_reason");
-                if (stop != null) finishReason = stop;
+                if (stop != null)
+                {
+                    finishReason = stop;
+                    ObserveCompletion(stop, LlmCompletionState.Open, false, calls.Count);
+                }
                 Dictionary<string, object> update = Map(Get(choice, "delta"));
                 if (update == null) continue;
                 if (Text(update, "content") is string visible)
@@ -118,28 +123,37 @@ namespace JueMingR.Infrastructure.Llm
                 }
                 update.Remove("tool_calls");
                 Merge(assistant, update);
+                ObserveCompletion(finishReason, LlmCompletionState.Open, false, calls.Count);
             }
             return false;
         }
 
         private LlmTurn Finish(Dictionary<string, object> message, string reason)
         {
+            var rawCalls = Array(Get(message, "tool_calls"));
+            var state = reason == "length" ? LlmCompletionState.Truncated :
+                reason == "aborted" || reason == "insufficient_system_resource" ? LlmCompletionState.Interrupted : LlmCompletionState.Invalid;
+            ObserveCompletion(reason, state, true, rawCalls.Length);
             if (Text(message, "role") != "assistant") throw Protocol();
+            string text = Text(message, "content") ?? Texts(Get(message, "content"), "text", "text");
+            if (string.IsNullOrWhiteSpace(text) && rawCalls.Length == 0) text = Text(message, "refusal");
+            var filter = new LlmDsmlText(explainDsml);
+            string safe = filter.Next(text) + filter.Flush();
+            completeSuppressed = filter.Suppressed;
+            if (!(reason == "tool_calls" && rawCalls.Length != 0 || reason == "stop" && rawCalls.Length == 0))
+                throw state == LlmCompletionState.Truncated
+                    ? new LlmException(LlmFailure.Incomplete, "模型输出达到长度上限，本次未提交新动作。")
+                    : state == LlmCompletionState.Interrupted
+                        ? new LlmException(LlmFailure.Incomplete, "模型服务中止了回复，本次未提交新动作。")
+                        : InvalidFinish();
+            if (string.IsNullOrWhiteSpace(text) && rawCalls.Length == 0) throw Incomplete();
             var tools = new List<LlmToolCall>();
-            foreach (object raw in Array(Get(message, "tool_calls")))
+            foreach (object raw in rawCalls)
             {
                 object function = Get(raw, "function");
                 if (Text(raw, "type") != "function") throw Protocol();
                 tools.Add(Call(Text(raw, "id"), Text(function, "name"), Text(function, "arguments")));
             }
-            string text = Text(message, "content") ?? Texts(Get(message, "content"), "text", "text");
-            if (string.IsNullOrWhiteSpace(text) && tools.Count == 0 && !LlmJson.Has(message, "refusal"))
-                throw Incomplete();
-            if (string.IsNullOrWhiteSpace(text) && tools.Count == 0) text = Text(message, "refusal");
-            var filter = new LlmDsmlText(explainDsml);
-            string safe = filter.Next(text) + filter.Flush();
-            bool complete = (reason == "tool_calls" && tools.Count != 0) || (reason == "stop" && tools.Count == 0);
-            if (!complete && !(filter.Suppressed && tools.Count == 0)) throw InvalidFinish();
             if (filter.Suppressed)
             {
                 // Drop the leaked content from model replay too, while keeping

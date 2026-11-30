@@ -14,6 +14,15 @@ namespace NativeWorldTextProbe
     {
         internal static int Run(string content, string output, string scope)
         {
+            if (scope == "CompanionGoalSemantics")
+            {
+                Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                NativeQuickItemChecks.Run(NativeCompanionGoalSemanticsChecks.Run, processing: true, shortFeedback: true,
+                    candidateAssembly: Environment.GetEnvironmentVariable("JUEMINGR_GOALS_HOST"));
+                return 0;
+            }
             if (scope == "CompanionSpecialCold")
             {
                 Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
@@ -63,17 +72,23 @@ namespace NativeWorldTextProbe
                 }
                 else if (scope == "CompanionFishingWorldCpu")
                 {
-                    NativeQuickItemChecks.Run(_ => NativeCompanionFishingWorldChecks.Run(), processing: true, shortFeedback: true);
+                    string comparison = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_SITE_COMPARISON");
+                    if (comparison != null && Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") != null)
+                        throw new InvalidOperationException("An isolated fishing comparison cannot qualify the formal scope.");
+                    NativeQuickItemChecks.Run(context => NativeCompanionFishingWorldChecks.Run(context.GetType().Assembly),
+                        processing: true, shortFeedback: true, candidateAssembly: comparison);
                     NativeScopeDispatch.Enter("companions-fishing-world");
                 }
                 else
                 {
                     bool release = scope == "CompanionFishingLineRelease";
                     bool siteOnly = scope == "CompanionSiteDiagnostic";
-                    if ((release || siteOnly) && Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") != null)
+                    string comparison = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_SITE_COMPARISON");
+                    if ((release || siteOnly || comparison != null) && Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") != null)
                         throw new InvalidOperationException("An explicit companion fishing specialist cannot qualify the formal scope.");
                     string candidate = release ? Path.Combine(Program.Repository,
-                        "artifacts/build/Release/work/bin/JueMingR.TerrariaHost/x86/Release/net472/JueMingR.TerrariaHost.dll") : null;
+                        "artifacts/build/Release/work/bin/JueMingR.TerrariaHost/x86/Release/net472/JueMingR.TerrariaHost.dll") :
+                        comparison;
                     NativeQuickItemChecks.Run(context => NativeCompanionFishingLineChecks.Run(context, siteOnly),
                         processing: true, shortFeedback: true, candidateAssembly: candidate);
                     if (!release && !siteOnly) NativeScopeDispatch.Enter("companions-fishing-line");
@@ -138,9 +153,10 @@ namespace NativeWorldTextProbe
             }
             if(scope=="CompanionPasswordCpu" || scope=="CompanionSuppliesCpu" || scope=="CompanionObservationCombatCpu")
             {
-                string comparison=scope=="CompanionObservationCombatCpu" ? Environment.GetEnvironmentVariable("JUEMINGR_COMBAT_GEOMETRY_CANDIDATE") : null;
+                string comparison=scope=="CompanionObservationCombatCpu" ? Environment.GetEnvironmentVariable("JUEMINGR_COMBAT_GEOMETRY_CANDIDATE") :
+                    scope=="CompanionSuppliesCpu" ? Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_SITE_COMPARISON") : null;
                 if(comparison!=null && Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT")!=null)
-                    throw new InvalidOperationException("Explicit companion combat comparisons have no formal scope qualification.");
+                    throw new InvalidOperationException("Explicit companion comparisons have no formal scope qualification.");
                 Directory.CreateDirectory(output);
                 Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user-"+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);

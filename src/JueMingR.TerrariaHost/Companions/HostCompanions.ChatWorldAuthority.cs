@@ -139,7 +139,7 @@ namespace JueMingR.TerrariaHost.Companions
             int budget = 2 * (2 * naturalReach + 2) * (2 * naturalReach + 2);
             return water.Advance(ref budget, ReadFishingTile) == CompanionFishingWater.Result.Ready &&
                 water.Entries.Any(entry => SiteDistance(spec.Center, entry.Cell) <= (long)radius * radius &&
-                    ActualSiteResource(entry.Cell, spec, true) && SiteFootingNearWater(actor.Body, feet, entry.Cell, null, true));
+                    ActualSiteResource(entry.Cell, spec, true) && SiteFootingNearWater(actor.Body, feet, entry.Cell, null, out _));
         }
 
         private bool BindChatFishingEffects(ChatRun run, IReadOnlyList<CompanionTaskStep> steps, out IReadOnlyList<CompanionTaskStep> bound, out string denial)

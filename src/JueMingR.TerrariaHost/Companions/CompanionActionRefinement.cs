@@ -35,6 +35,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool FlightLanding { get; private set; }
         internal CompanionFallRisk.ReleaseCorridor FallRelease => releaseCorridor;
         internal float FallOutletX { get; private set; }
+        internal Point? UnknownCell { get; private set; }
 
         internal void Begin(Player body, NavigationTransition edge, bool supported)
         {
@@ -52,6 +53,7 @@ namespace JueMingR.TerrariaHost.Companions
             releaseCorridor = default;
             FallOutletX = edge.To.X;
             Witness = default;
+            UnknownCell = null;
             Vector2 actual = CompanionNativeContact.Feet(body);
             bool runningJump = edge.Detail == NavigationTraversalDetail.RunningJump;
             bool near = CompanionMotionAction.Near(actual, edge.From, runningJump ? 26f : 10f, 14f);
@@ -63,6 +65,13 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal void Reset() => Active = false;
+
+        private CompanionRefinementResult BlockedSweep(Player body, Vector2 velocity, bool known)
+        {
+            if (known) return CompanionRefinementResult.Failed;
+            UnknownCell = CompanionNativeContact.FirstUnknownFootprint(body, position, velocity);
+            return CompanionRefinementResult.Unknown;
+        }
 
         internal CompanionRefinementResult Advance(Player body, CompanionMobilitySnapshot state, NavigationBudget budget)
         {
@@ -120,7 +129,8 @@ namespace JueMingR.TerrariaHost.Companions
                 body.mount.Active && body.mount.Type != choice.Type) return CompanionRefinementResult.Unavailable;
             if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
             Vector2 resized = position + new Vector2((body.width - choice.Width) * .5f, body.height - choice.Height);
-            if (!CompanionMobilityGeometry.KnownBox(resized, resized + new Vector2(choice.Width, choice.Height)))
+            UnknownCell = CompanionMobilityGeometry.FirstUnknownTile(resized, resized + new Vector2(choice.Width, choice.Height));
+            if (UnknownCell.HasValue)
                 return CompanionRefinementResult.Unknown;
             if (!CompanionMobilityGeometry.BodyFits(resized, choice.Width, choice.Height) ||
                 CompanionFallRisk.OutsideModeledLiquid(body, resized, choice.Width, choice.Height))
@@ -137,6 +147,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!facilityPrepared)
             {
                 if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
+                UnknownCell = CompanionMobilityGeometry.FirstUnknownTile(arrival, arrival + body.Size);
+                if (UnknownCell.HasValue) return CompanionRefinementResult.Unknown;
                 if (!CompanionMobilityGeometry.ClearBody(arrival, body.width, body.height) || Hazard(body, arrival))
                     return CompanionRefinementResult.Failed;
                 position = arrival;
@@ -154,8 +166,9 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
                 var move = new Vector2(0, velocity.Y + gravity * Math.Max(.05f, body.gravity));
-                if (!CompanionNativeContact.TryMove(body, position, move, contact, false, out var step) || Hazard(body, step.Position))
-                    return CompanionRefinementResult.Failed;
+                if (!CompanionNativeContact.TryMove(body, position, move, contact, false, out var step))
+                    return BlockedSweep(body, move, step.Known);
+                if (Hazard(body, step.Position)) return CompanionRefinementResult.Failed;
                 position = step.Position;
                 velocity = step.Velocity;
                 ticks++;
@@ -257,7 +270,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var move = new Vector2(vx, vy * gravity);
                 bool clear = CompanionNativeContact.TryMove(body, position, move,
                     CompanionNativeContact.PlatformContact.Native(body, false, false), false, out var result, throughDoor);
-                if (!clear) return result.Known ? CompanionRefinementResult.Failed : CompanionRefinementResult.Unknown;
+                if (!clear) return BlockedSweep(body, move, result.Known);
                 if (!Hazard(body, result.Position))
                 {
                     position = result.Position;
@@ -420,8 +433,9 @@ namespace JueMingR.TerrariaHost.Companions
                     velocity.Y * gravity, crossesIntermediate);
                 float vy = CompanionNativeContact.DropSpeed(body, velocity.Y * gravity, pressDown) * gravity;
                 var contact = CompanionNativeContact.PlatformContact.Native(body, pressDown, dropStairFall);
-                if (!CompanionNativeContact.TryMove(body, position, new Vector2(vx, vy), contact, false, out var step, throughDoor))
-                    return step.Known ? CompanionRefinementResult.Failed : CompanionRefinementResult.Unknown;
+                var move = new Vector2(vx, vy);
+                if (!CompanionNativeContact.TryMove(body, position, move, contact, false, out var step, throughDoor))
+                    return BlockedSweep(body, move, step.Known);
                 if (Hazard(body, step.Position)) return CompanionRefinementResult.Failed;
 
                 ticks++;

@@ -23,6 +23,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private sealed class TaskShimmerDrop
         {
+            internal Point? PoolDependency;
             internal TaskExecution Execution;
             internal TargetTile Pool;
             internal string MemoryReference;
@@ -90,7 +91,12 @@ namespace JueMingR.TerrariaHost.Companions
                 if (outcome != null) return outcome;
             }
             else if (!KnownShimmerPool(work.Pool.Point))
+            {
+                var point = work.Pool.Point;
+                if (!WorldTileKnowledge.CellKnown(point.X, point.Y))
+                    return WaitForShimmerTerrain(actor, work, point);
                 return TaskShimmerResult(work, work.Confirmed > 0 ? "partial" : "failed", "原目标已无可确认的微光。");
+            }
             if (!TryTaskShimmerPosition(execution, work, out var travel)) return travel;
             if (work.MemoryReference != null && CompanionNativeContact.ObservedSupport(actor.Body))
                 SharedWorldMemory.RecordShimmerFooting(work.MemoryReference, CompanionNativeContact.Feet(actor.Body).ToTileCoordinates());
@@ -206,16 +212,22 @@ namespace JueMingR.TerrariaHost.Companions
                 var extent = work.RememberedExtent ?? work.DropExtent ?? WorldMemory.ObserveTaskShimmerExtent(point);
                 work.DropExtent = extent;
                 int toward = destination.X >= center.X ? 1 : -1;
-                if (extent != null && ShimmerDropReachesPool(extent, center, body.velocity.X, toward, work.Type))
+                Point? missing = null, reverseMissing = null;
+                if (extent != null && ShimmerDropReachesPool(extent, center, body.velocity.X, toward, work.Type, out missing))
                 {
                     work.DropDirection = toward;
                     return true;
                 }
                 if (extent != null && extent.Bounds.Contains(center.ToTileCoordinates()) &&
-                    ShimmerDropReachesPool(extent, center, body.velocity.X, -toward, work.Type))
+                    ShimmerDropReachesPool(extent, center, body.velocity.X, -toward, work.Type, out reverseMissing))
                 {
                     work.DropDirection = -toward;
                     return true;
+                }
+                if ((missing ?? reverseMissing) is Point cell)
+                {
+                    outcome = WaitForShimmerTerrain(actor, work, cell);
+                    return false;
                 }
             }
             if (work.Arrival == null)
@@ -244,13 +256,14 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool ShimmerDropReachesPool(WorldMemory.ShimmerExtent extent, Vector2 center, float walkingSpeed,
-            int direction, int itemType)
+            int direction, int itemType, out Point? missing)
         {
             // DropSelectedItem starts a 16px world item at the body's center with (4*direction+vx,-2).
             // A line of sight can cross a bank that this drag-limited throw cannot. Project only
             // admission to the named liquid with native collisions. Actual debit and conversion
             // still come from the original drop and the observed world item.
             const int size = 16;
+            missing = null;
             var position = center - new Vector2(size / 2f);
             var velocity = new Vector2(direction * 4 + walkingSpeed, -2);
             bool wet = false;
@@ -259,7 +272,8 @@ namespace JueMingR.TerrariaHost.Companions
                 for (int frame = 0; frame < 60; frame++)
                 {
                     var cell = (position + new Vector2(size / 2f)).ToTileCoordinates();
-                    if (!WorldTileKnowledge.RegionKnown(cell.X - 1, cell.Y - 2, cell.X + 2, cell.Y + 2)) return false;
+                    missing = WorldTileKnowledge.FirstUnknownSection(new Rectangle(cell.X - 1, cell.Y - 2, 3, 4));
+                    if (missing.HasValue || !WorldTileKnowledge.RegionKnown(cell.X - 1, cell.Y - 2, cell.X + 2, cell.Y + 2)) return false;
                     var uptake = new Point(cell.X, (int)(position.Y / 16f - 1f));
                     float gravity = wet ? 0.065f : 0.1f;
                     var wetVelocity = velocity * 0.375f;
@@ -289,6 +303,9 @@ namespace JueMingR.TerrariaHost.Companions
                 !ReferenceEquals(work.RememberedExtent, place.ShimmerPool) && !work.RememberedExtent.SameCells(place.ShimmerPool))
                 return TaskShimmerResult(work, failure, "任务中的原微光地标已变化，未改用别处投放。");
             var actor = execution.Actor;
+            if (work.PoolDependency is Point pending && !WorldTileKnowledge.CellKnown(pending.X, pending.Y))
+                return WaitForShimmerTerrain(actor, work, pending);
+            work.PoolDependency = null;
             bool reachedBank = work.Arrival != null && actor.TaskTravel?.Arrived == true && !actor.TaskTravel.Temporary;
             // The saved point represents the whole pool, often at the top of
             // a tall water column. Arriving at the real bank admits rechecking
@@ -299,10 +316,18 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!TryTaskShimmerPosition(execution, work, out var travel)) return travel;
             }
             bool invalid = place.Invalid;
-            if (place.Invalid || !SharedWorldMemory.RecheckShimmer(place, actor.Body.Center, out Point wet, out invalid))
+            Point? missing = null;
+            if (place.Invalid || !SharedWorldMemory.TryRecheckShimmer(place, actor.Body.Center, out Point wet, out invalid, out missing))
+            {
+                if (missing is Point cell)
+                {
+                    work.PoolDependency = cell;
+                    return WaitForShimmerTerrain(actor, work, cell);
+                }
                 return TaskShimmerResult(work, failure, place.Invalid || invalid ?
                     "到场复核：原微光池已干涸，已更新共享地点，未投放这批物品。" :
                     "队友尚无法在原地标核实同一微光池，未投放这批物品。");
+            }
             // Persistence carries a destination and evidence only. This
             // actor witnesses an actual tile in this session before DropItem.
             work.Pool = new TargetTile(wet, new TileFact(Main.tile[wet.X, wet.Y]));
@@ -313,6 +338,14 @@ namespace JueMingR.TerrariaHost.Companions
             }
             work.PoolReady = true;
             return null;
+        }
+
+        private CompanionTaskOutcome WaitForShimmerTerrain(Actor actor, TaskShimmerDrop work, Point cell)
+        {
+            RegisterSharedTerrainDependency(actor, cell);
+            return TerrainDependencyExhausted(cell) ?
+                TaskOutcome("blocked", "微光池附近的原版地形经重试仍未收到。", work.Confirmed, reason: "site_coverage_incomplete") :
+                TaskOutcome("waiting", "正在等待微光池附近的原版地形。", work.Confirmed, reason: "waiting_for_world");
         }
 
         private static bool KnownShimmerPool(Point point)

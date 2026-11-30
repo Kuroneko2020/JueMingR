@@ -26,6 +26,16 @@ namespace JueMingR.Infrastructure.Llm
         public abstract bool Accept(string eventName, string data, Action<string> delta, out LlmTurn turn);
         public LlmUsageSample ObservedUsage { get; protected set; }
         public virtual bool SuppressedToolMarkup => false;
+        public LlmCompletion Completion { get; private set; }
+        protected void ObserveCompletion(string code, LlmCompletionState state, bool endSignal, int count)
+        {
+            if (code != null && (code.Length > 64 || code.Any(c =>
+                !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'))))
+                code = "unknown";
+            Completion = new LlmCompletion(code, state, endSignal, count);
+        }
+
+        internal void Interrupted() => ObserveCompletion(Completion?.Code, LlmCompletionState.Interrupted, false, Completion?.StructuredCalls ?? 0);
         public abstract void ReadResponseUsage(object response);
 
         protected static string FilterTextBlocks(IReadOnlyList<(Dictionary<string, object> Row, string Field)> blocks,
@@ -121,6 +131,7 @@ namespace JueMingR.Infrastructure.Llm
         {
             if (calls.Count > 32 || calls.Select(call => call.Id).Distinct(StringComparer.Ordinal).Count() != calls.Count)
                 throw Protocol();
+            ObserveCompletion(Completion?.Code, LlmCompletionState.Complete, true, calls.Count);
             return new LlmTurn(text ?? "", calls, Write(wire), usage: ObservedUsage, suppressedToolMarkup: suppressedToolMarkup);
         }
 

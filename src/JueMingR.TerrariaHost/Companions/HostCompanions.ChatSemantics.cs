@@ -1,0 +1,229 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using JueMingR.Platform.Companions;
+using JueMingR.Platform.Llm;
+
+namespace JueMingR.TerrariaHost.Companions
+{
+    internal sealed partial class HostCompanions
+    {
+        private static LlmToolDefinition PlayerSemanticsTool => ChatTool("interpret_player_request",
+            "只判读最新真实玩家消息及它所指的当前目标，不执行、登记或提出方案。说明、引述、否定假想行为、纯查询和不确定请求用 read。" +
+            "明确让队友停止当前实际任务或活动是动作，分别使用 stop_task 或 stop_activity。" +
+            "确实委托新效果用 commission；确实要求更改现目标用 revise，并保留不变的效果。" +
+            "委托用 effects 写需要实际完成的效果：站在当前点 stand_by，跟随 follow_owner，移动 move_to，钓鱼 fish_at，勘察 investigate_site，回玩家 recall_to_owner；其他用相应能力 ID。" +
+            "各效果的 scope 写玩家指定的对象、数量、地点、来源或收尾等条件，例如 destination、biome、liquid、item_type、quantity、amount、target、finish；不要填你打算采用的步骤、工具结果、配方或站位。" +
+            "若指示交通，travel 表示明确指定的 required_pylon、建议的 preferred_pylon、禁止的 forbidden_pylon、只走陆路 walk，或明确恢复自动 auto。" +
+            "原话指定了哪座晶塔时，用 source_pylon_name 或 destination_pylon_name 照录其实际名称。" +
+            "玩家明确说禁止虫洞时用 wormhole=forbid，明确撤销原有禁用才用 wormhole=allow。一般执行一次虫洞用 recall_to_owner 效果。" +
+            "对已受理目标，含追问的同目标明确交通建议也可判 revise。地点名加引号仍可作为真实委托的一部分。一次只根据玩家原话判读，下一轮才可提交执行。",
+            "\"act\":{\"type\":\"string\",\"enum\":[\"read\",\"commission\",\"revise\"]}," +
+            "\"evidence\":{\"type\":\"string\"},\"travel\":" + GoalTravelModes + "," +
+            "\"source_pylon_name\":{\"type\":\"string\"},\"destination_pylon_name\":{\"type\":\"string\"}," +
+            "\"wormhole\":{\"type\":\"string\",\"enum\":[\"forbid\",\"allow\"]}," +
+            "\"effects\":{\"type\":\"array\",\"maxItems\":12,\"items\":{\"type\":\"object\",\"properties\":{" +
+            "\"effect\":{\"type\":\"string\"},\"scope\":{\"type\":\"object\"}},\"required\":[\"effect\"],\"additionalProperties\":false}}",
+            ",\"required\":[\"act\"]");
+
+        private sealed class PlayerSemantics
+        {
+            internal string Act { get; }
+            internal IReadOnlyList<(string Effect, IReadOnlyDictionary<string, object> Scope)> Effects { get; }
+            internal CompanionTravelMethod? Travel { get; }
+            internal string SourcePylonName { get; }
+            internal string DestinationPylonName { get; }
+            internal string WormholePermission { get; }
+
+            internal PlayerSemantics(string act, IReadOnlyList<(string, IReadOnlyDictionary<string, object>)> effects,
+                CompanionTravelMethod? travel, string source, string destination, string wormhole)
+            { Act = act; Effects = effects; Travel = travel; SourcePylonName = source; DestinationPylonName = destination; WormholePermission = wormhole; }
+
+            internal bool Allows(string effect, IReadOnlyDictionary<string, object> facts)
+            {
+                return Act != "read" && Effects.Any(grant => grant.Effect == effect &&
+                    ScopeMatches(grant.Scope, facts));
+            }
+
+            internal object UniqueScopeValue(string effect, string field)
+            {
+                var values = Effects.Where(grant => grant.Effect == effect && grant.Scope.ContainsKey(field))
+                    .Select(grant => grant.Scope[field]).Distinct().Take(2).ToArray();
+                return values.Length == 1 ? values[0] : null;
+            }
+
+            internal static bool ScopeMatches(IReadOnlyDictionary<string, object> scope, IReadOnlyDictionary<string, object> facts) =>
+                scope.All(pair => facts.TryGetValue(pair.Key, out var value) && Equals(value, pair.Value));
+        }
+
+        private static IReadOnlyList<LlmToolDefinition> SelectPlayerChatTools(ChatRun run, IReadOnlyList<LlmToolDefinition> all)
+        {
+            // Freeze the offered tool set before sending each provider request.
+            // A call in the same assistant group as the semantic read cannot
+            // start executing simply because that read just returned.
+            var semantics = run == null ? null : Volatile.Read(ref run.Semantics);
+            if (semantics != null && semantics.Act != "read") return all.Where(tool => tool.Name != "interpret_player_request").ToArray();
+            var sources = all.Where(tool => tool.Name == "find_game" || semantics == null && tool.Name == "interpret_player_request").ToList();
+            if (all.Any(tool => tool.Name == "interpret_goal")) sources.Add(ReadOnlyGoalTool);
+            return sources;
+        }
+
+        private static readonly LlmToolDefinition ReadOnlyGoalTool = ChatTool("interpret_goal",
+            "只读追问当前进度(status)、找地点(locate)或普通聊天(chat)。",
+            "\"intent\":{\"type\":\"string\",\"enum\":[\"chat\",\"status\",\"locate\"]},\"subject\":{\"type\":\"string\"}," +
+            "\"biome\":{\"type\":\"string\"},\"liquid\":{\"type\":\"string\"},\"relative_to\":{\"type\":\"string\"}," +
+            "\"reference\":{\"type\":\"string\"},\"purpose\":{\"type\":\"string\"},\"radius\":{\"type\":\"integer\"}," +
+            "\"material\":{\"type\":\"string\"}", ",\"required\":[\"intent\"]");
+
+        private void ReadPlayerSemantics(ChatCommand command)
+        {
+            var args = command.Call.Arguments;
+            var run = command.Run;
+            if (run.ResumeGoal != null || run.Semantics != null ||
+                !ChatFields(args, "act", "evidence", "effects", "travel", "source_pylon_name", "destination_pylon_name", "wormhole") ||
+                !ChatString(args, "act", 10, out var act) || act != "read" && act != "commission" && act != "revise" ||
+                !ChatString(args, "evidence", MaxChatText, out var evidence) ||
+                !ChatString(args, "travel", 24, out var method) || !TryGoalTravelMethod(method, out var travel) ||
+                !ChatString(args, "source_pylon_name", 64, out var source) ||
+                !ChatString(args, "destination_pylon_name", 64, out var destination) ||
+                !ChatString(args, "wormhole", 6, out var wormhole) || wormhole != null && wormhole != "forbid" && wormhole != "allow" ||
+                (source != null || destination != null) && travel != CompanionTravelMethod.RequirePylon &&
+                    travel != CompanionTravelMethod.PreferPylon ||
+                source != null && !run.Authority.ContainsRaw(source) || destination != null && !run.Authority.ContainsRaw(destination) ||
+                act != "read" && !run.Authority.ContainsRaw(evidence) ||
+                act == "revise" && run.GoalAtSend == Guid.Empty)
+            { RejectChatTool(command, "请只判读并引用本条玩家消息。"); return; }
+            var effects = new List<(string, IReadOnlyDictionary<string, object>)>();
+            if (args.TryGetValue("effects", out var raw))
+            {
+                if (!(raw is IReadOnlyList<object> rows) || rows.Count > 12)
+                { RejectChatTool(command, "玩家委托效果参数无效。"); return; }
+                foreach (var row in rows)
+                {
+                    if (!(row is IReadOnlyDictionary<string, object> record) || !ChatFields(record, "effect", "scope") ||
+                        !ChatString(record, "effect", 64, out var effect) || effect == null ||
+                        !ChatCapabilities().TryGetValue(effect, out var operation) || operation.Kind == ChatCapabilityKind.Observation)
+                    { RejectChatTool(command, "委托效果必须使用游戏中已登记的操作。"); return; }
+                    var scope = NoOperationArguments;
+                    if (record.TryGetValue("scope", out var declared))
+                    {
+                        if (!(declared is IReadOnlyDictionary<string, object> map) || map.Count > 16 ||
+                            map.Any(pair => !(pair.Value is bool || pair.Value is int ||
+                                pair.Value is string value && value.Length <= 160)))
+                        { RejectChatTool(command, "委托效果范围无效。"); return; }
+                        scope = map;
+                    }
+                    effects.Add((effect == "use_item_once" ? "use_item" : effect == "manual_recall" ? "recall_to_owner" : effect, scope));
+                }
+            }
+            if (act == "read" && (effects.Count != 0 || method != null || wormhole != null) ||
+                act == "commission" && effects.Count == 0 || act == "revise" && effects.Count == 0 && method == null && wormhole == null)
+            { RejectChatTool(command, "判读与所列效果不一致。"); return; }
+
+            // The source is this already-bound game-thread message. Tool
+            // outputs cannot add authority or alter a sealed interpretation.
+            Volatile.Write(ref run.Semantics, new PlayerSemantics(act, effects,
+                method == null ? (CompanionTravelMethod?)null : travel, source, destination, wormhole));
+            CompleteChatQuery(command, act == "read" ? "当前玩家消息只读，请查询或回复。" :
+                "已独立判读玩家本句的效果范围。接下来可以提出执行方案，由游戏核对目标、条件和资源。", show: false);
+        }
+
+        private bool PlayerAllowsPlan(ChatRun run, IReadOnlyList<CompanionTaskStep> steps)
+        {
+            var permission = run.Semantics;
+            if (permission == null || permission.Act == "read") return false;
+            for (int index = 0; index < steps.Count; index++)
+            {
+                var step = steps[index];
+                if (IsGoalObservation(step)) continue;
+                if (step.Operation == "move_to" && step.Repeat == 1 && step.Each.Count == 0 && step.Condition == null &&
+                    index + 1 < steps.Count && IsApproachForPhysicalWork(step, steps[index + 1]) &&
+                    AllowsPlayerEffect(permission, steps[index + 1].Operation, steps[index + 1].Arguments)) continue;
+                if (!AllowsPlayerEffect(permission, step.Operation, step.Arguments) ||
+                    step.Each.Any(binding => !AllowsPlayerEffect(permission, step.Operation, MergeTaskArguments(step.Arguments, binding))))
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool IsApproachForPhysicalWork(CompanionTaskStep move, CompanionTaskStep work)
+        {
+            // Separate approach and operation are interchangeable only when
+            // they use the exact same observed place. The real capability
+            // still owns candidate validity and native interaction reach.
+            if (work.Operation != "fish_at" && work.Operation != "investigate_site") return false;
+            string site = StepText(move.Arguments, "reference");
+            return StepText(move.Arguments, "destination") == "reference" && site != null &&
+                site == StepText(work.Arguments, work.Operation == "fish_at" ? "reference" : "site");
+        }
+
+        private static bool CoversPlayerEffects(ChatRun run, IReadOnlyList<CompanionTaskStep> steps) =>
+            run.Semantics?.Effects.All(grant => steps.Any(step =>
+                ProposedEffect(step) == grant.Effect && (PlayerSemantics.ScopeMatches(grant.Scope, step.Arguments) ||
+                    step.Each.Count != 0 && step.Each.All(binding =>
+                        PlayerSemantics.ScopeMatches(grant.Scope, MergeTaskArguments(step.Arguments, binding)))))) == true;
+
+        private static string ProposedEffect(CompanionTaskStep step)
+        {
+            if (step.Operation != "investigate_site") return step.Operation;
+            switch (StepText(step.Arguments, "finish"))
+            {
+                case "fish": return "fish_at";
+                case "stay": return "stand_by";
+                case "arrive": return "move_to";
+                default: return "investigate_site";
+            }
+        }
+
+        private bool IsReadPlayerChatCall(LlmToolCall call) => call.Name == "find_game" ||
+            call.Name == "interpret_goal" && (StepText(call.Arguments, "intent") == "chat" ||
+                StepText(call.Arguments, "intent") == "status" || StepText(call.Arguments, "intent") == "locate") ||
+            ChatCapabilities().TryGetValue(call.Name, out var entry) &&
+                entry.Effect(call.Arguments) == ChatCapabilityKind.Observation;
+
+        private static bool AllowsDirectPlayerEffect(ChatRun run, string operation, IReadOnlyDictionary<string, object> args)
+        {
+            var semantic = run.Semantics;
+            if (semantic == null) return false;
+            if (semantic.Allows(operation == "manual_recall" ? "recall_to_owner" : operation, args)) return true;
+            if (operation == "set_behavior" && !args.ContainsKey("attack"))
+            {
+                string mode = StepText(args, "mode");
+                return mode == "follow" && semantic.Allows("follow_owner", NoOperationArguments) ||
+                    mode == "stay" && semantic.Allows("stand_by", NoOperationArguments);
+            }
+            if (operation != "start_fishing") return false;
+            var here = args.ToDictionary(field => field.Key, field => field.Value);
+            here["destination"] = "here";
+            return semantic.Allows("fish_at", here);
+        }
+
+        private static bool AllowsSiteEffect(ChatRun run, string action, string subject, string biome, string liquid,
+            string finish, int quantity, int radius, string relative, int itemType)
+        {
+            var facts = new Dictionary<string, object>
+            {
+                ["subject"] = subject, ["biome"] = biome, ["liquid"] = liquid,
+                ["finish"] = finish, ["quantity"] = quantity, ["radius"] = radius,
+                ["relative_to"] = relative, ["item_type"] = itemType, ["destination"] = "site"
+            };
+            var semantic = run.Semantics;
+            string effect = SiteSemanticEffect(action);
+            return semantic?.Allows(effect, facts) == true &&
+                (finish != "stay" || action == "stay" ||
+                    Equals(semantic.UniqueScopeValue(effect, "finish"), "stay") || semantic.Allows("stand_by", facts));
+        }
+
+        private static string SiteSemanticEffect(string action) => action == "fish" ? "fish_at" : action == "stay" ? "stand_by" :
+            action == "survey" ? "investigate_site" : "move_to";
+
+        private static bool AllowsPlayerEffect(PlayerSemantics permission, string operation, IReadOnlyDictionary<string, object> args)
+        {
+            if (permission?.Allows(operation, args) == true) return true;
+            if (operation == "investigate_site")
+                return permission?.Allows(ProposedEffect(new CompanionTaskStep(operation, args)), args) == true;
+            return false;
+        }
+    }
+}

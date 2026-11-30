@@ -152,6 +152,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!CompanionNativeContact.Loaded(point.X,point.Y))
             {
                 state.Awaiting = point;
+                RegisterSharedTerrainDependency(actor, point);
                 return TaskOutcome("waiting","正在等待蓝图目标地形。",state.Moves);
             }
             state.Awaiting = null;
@@ -306,7 +307,12 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 for (int y=top-2;y<top+obj.Height+2;y++)
                     for (int x=left-2;x<left+obj.Width+2;x++)
-                        if (!CompanionNativeContact.Loaded(x,y)) { state.Awaiting = new Point(x,y); return false; }
+                        if (!CompanionNativeContact.Loaded(x,y))
+                        {
+                            state.Awaiting = new Point(x,y);
+                            RegisterSharedTerrainDependency(execution.Actor, state.Awaiting.Value);
+                            return false;
+                        }
                 return true;
             }
             bool Matches()

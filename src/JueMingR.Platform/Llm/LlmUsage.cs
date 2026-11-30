@@ -82,17 +82,48 @@ namespace JueMingR.Platform.Llm
         public IReadOnlyList<LlmConnectionUsage> Connections { get; }
     }
 
+    // Bounded in-memory exchange facts. Public history keeps its own
+    // native receipts and never serializes diagnostic protocol metadata.
+    public sealed class LlmExchangeDiagnostic
+    {
+        public LlmExchangeDiagnostic(Guid processId, Guid connectionId, int exchange, string protocol, bool streaming,
+            bool sent, bool localToolsEnabled, string toolLimitReason, int? advertisedTools, bool wireToolsDisabled,
+            LlmCompletion completion, bool markupFiltered, int dispatched, int refused, bool hostAdmitted)
+        {
+            ProcessId = processId; ConnectionId = connectionId; Exchange = exchange; Protocol = protocol; Streaming = streaming;
+            Sent = sent; LocalToolsEnabled = localToolsEnabled; ToolLimitReason = toolLimitReason; AdvertisedTools = advertisedTools;
+            WireToolsDisabled = wireToolsDisabled; Completion = completion; MarkupFiltered = markupFiltered;
+            Dispatched = dispatched; Refused = refused; HostAdmitted = hostAdmitted;
+        }
+        public Guid ProcessId { get; }
+        public Guid ConnectionId { get; }
+        public int Exchange { get; }
+        public string Protocol { get; }
+        public bool Streaming { get; }
+        public bool Sent { get; }
+        public bool LocalToolsEnabled { get; }
+        public string ToolLimitReason { get; }
+        public int? AdvertisedTools { get; }
+        public bool WireToolsDisabled { get; }
+        public LlmCompletion Completion { get; }
+        public bool MarkupFiltered { get; }
+        public int Dispatched { get; }
+        public int Refused { get; }
+        public bool HostAdmitted { get; }
+    }
+
     public sealed class LlmChatProgress
     {
         public LlmChatProgress(long estimatedInput, int inputLimit, int modelTurns, int modelTurnLimit,
             int toolCalls, int toolCallLimit, int compactions, long? lastInputTokens = null, int? contextWindowTokens = null,
-            bool suppressedToolMarkup = false)
+            bool suppressedToolMarkup = false, IReadOnlyList<LlmExchangeDiagnostic> exchanges = null)
         {
             EstimatedInput = estimatedInput; InputLimit = inputLimit;
             ModelTurns = modelTurns; ModelTurnLimit = modelTurnLimit;
             ToolCalls = toolCalls; ToolCallLimit = toolCallLimit; Compactions = compactions;
             LastInputTokens = lastInputTokens; ContextWindowTokens = contextWindowTokens;
             SuppressedToolMarkup = suppressedToolMarkup;
+            Exchanges = exchanges ?? Array.Empty<LlmExchangeDiagnostic>();
         }
         public long EstimatedInput { get; }
         public int InputLimit { get; }
@@ -104,6 +135,7 @@ namespace JueMingR.Platform.Llm
         public long? LastInputTokens { get; }
         public int? ContextWindowTokens { get; }
         public bool SuppressedToolMarkup { get; }
+        public IReadOnlyList<LlmExchangeDiagnostic> Exchanges { get; }
     }
 
     public sealed class LlmChatArchive

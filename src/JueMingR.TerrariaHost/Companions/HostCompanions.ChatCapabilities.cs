@@ -89,6 +89,11 @@ namespace JueMingR.TerrariaHost.Companions
                 { ["operation"] = operation, ["arguments"] = arguments }));
                 return;
             }
+            if (operation == "recall_to_owner" && command.Run.ResumeGoal == null)
+            {
+                DispatchChatTool(ForwardChatTool(command, "recall_via_owner", arguments));
+                return;
+            }
             string description = entry.Tool.Description;
             string title = operation == "return_to_spawn" ? "返回出生点" :
                 operation == "mine_area" ? "挖掘指定区域" : operation == "fish_at" ? "前往钓鱼" : description.Substring(0, Math.Min(100, description.Length));

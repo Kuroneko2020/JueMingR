@@ -33,7 +33,8 @@ namespace JueMingR.TerrariaHost.Companions
                 "\"source\":{\"type\":\"string\"},\"stay_after_teleport\":{\"type\":\"boolean\"}", ",\"required\":[\"source\"]"),
             Capability(ChatCapabilityKind.Action, "manual_recall", "Use the existing manual wormhole recall to the owner, not to the companion's spawn. May consume one wormhole potion."),
             Capability(ChatCapabilityKind.Observation, "get_action_status", "Read a recent game operation or fishing activity by its returned identifier.",
-                "\"id\":{\"type\":\"string\"}", ",\"required\":[\"id\"]")
+                "\"id\":{\"type\":\"string\"}", ",\"required\":[\"id\"]"),
+            Capability(ChatCapabilityKind.Observation, "observe_travel", "读取当前目标、实际任务进展和当下登记的晶塔引用、位置及地形加载状态。晶塔实际资格、接驳与到达由原版路线和提交确认。")
         };
 
         private static LlmToolDefinition ChatTool(string name, string description, string fields = "", string required = "") =>
@@ -99,9 +100,18 @@ namespace JueMingR.TerrariaHost.Companions
                 call.Name == "find_game" || IsReadChatTool(call.Name) ? "正在查看游戏信息。" : "正在等待游戏操作结果。";
             try
             {
+                if (run.ResumeGoal == null && call.Name != "interpret_player_request" && !IsReadPlayerChatCall(call) &&
+                    (run.Semantics == null || run.Semantics.Act == "read"))
+                { RejectChatTool(command, ChatAuthority.Denied, code: "player_semantics"); return; }
+                if (run.ResumeGoal == null && ChatCapabilities().TryGetValue(call.Name, out var direct) &&
+                    direct.Effect(args) != ChatCapabilityKind.Observation &&
+                    call.Name != "use_item_once" && call.Name != "submit_strategy" && call.Name != "submit_task" &&
+                    call.Name != "execute_operation" && !AllowsDirectPlayerEffect(run, call.Name, args))
+                { RejectChatTool(command, ChatAuthority.Denied, code: "player_semantics"); return; }
                 if (run.ResumeGoal != null && call.Name == "interpret_goal")
                 { RejectChatTool(command, "后台规划只能继续已受理目标。"); return; }
-                if ((call.Name == "find_game" || call.Name == "start_local_task") && DispatchGoalChatTool(command, actor)) return;
+                if ((call.Name == "find_game" || call.Name == "start_local_task" || call.Name == "revise_goal_travel") &&
+                    DispatchGoalChatTool(command, actor)) return;
                 if (run.ResumeGoal != null && !IsReadChatTool(call.Name) &&
                     call.Name != "start_local_task" && call.Name != "submit_task" && call.Name != "execute_operation" &&
                     call.Name != "submit_strategy")
@@ -109,6 +119,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (DispatchGoalChatTool(command, actor)) return;
                 switch (call.Name)
                 {
+                    case "observe_travel": ObserveChatTravel(command, actor); return;
                     case "get_companion_state":
                         if (!ChatFields(args)) break;
                         string time = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
@@ -168,8 +179,7 @@ namespace JueMingR.TerrariaHost.Companions
                         return;
                     case "manual_recall":
                         if (!ChatFields(args)) break;
-                        SubmitChatTask(command, TaskIdentity(run.Boundary), "召回队友",
-                            new[] { new CompanionTaskStep("recall_to_owner", NoOperationArguments) });
+                        RecallGoalThroughOwner(command, actor);
                         return;
                     case "get_action_status":
                         if (!ChatFields(args, "id") || !ChatString(args, "id", 32, out var id) || id == null) break;
@@ -262,7 +272,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static void RejectChatTool(ChatCommand command, string text, bool repeated = false, string code = "tool_rejected")
         {
-            if (!repeated && (command.Call.Name == "start_local_task" || command.Call.Name == "interpret_goal"))
+            if (!repeated && (command.Call.Name == "start_local_task" || command.Call.Name == "interpret_goal" ||
+                command.Call.Name == "revise_goal_travel" || command.Call.Name == "recall_via_owner"))
                 {
                 command.Run.ActionRejection = text;
                 command.Run.RejectionCode = code;

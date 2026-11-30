@@ -23,9 +23,29 @@ namespace NativeWorldTextProbe
         {
             internal Func<LlmRequest, Task<LlmTurn>> Reply;
             internal bool CompatibilityAdapter = true;
+            internal string FixturePlayerText;
+            internal LlmTurn FixtureMeaning;
+            private LlmTurn emittedFixtureMeaning;
             public async Task<LlmTurn> CompleteAsync(LlmConnectionSnapshot connection, LlmRequest request,
                 Action<string> onText, CancellationToken cancellation)
             {
+                if (FixtureMeaning != null && request.PlayerText == FixturePlayerText)
+                {
+                    if (!ReferenceEquals(FixtureMeaning, emittedFixtureMeaning) &&
+                        !request.TextOnly && request.Tools.Any(tool => tool.Name == "interpret_player_request"))
+                    {
+                        emittedFixtureMeaning = FixtureMeaning;
+                        return FixtureMeaning;
+                    }
+                    if (request.Messages.Last().Results?.All(result => result.Id == "fixture-player-meaning") == true)
+                    {
+                        // A legacy action fixture starts after the semantic
+                        // exchange. Its authored proposal is kept independent
+                        // of the separate fixture meaning of the raw message.
+                        request = new LlmRequest(request.Instructions, request.Messages.Take(request.Messages.Count - 2).ToArray(),
+                            request.Tools, request.TextOnly, request.PlayerText);
+                    }
+                }
                 var scripted = await Reply(request).ConfigureAwait(false);
                 if (!CompatibilityAdapter || scripted.ToolCalls.Count == 0 ||
                     !request.Tools.Any(tool => tool.Name == "find_game")) return scripted;
@@ -43,7 +63,8 @@ namespace NativeWorldTextProbe
         {
             switch (name)
             {
-                case "interpret_goal": case "find_game": case "start_local_task": return name;
+                case "interpret_goal": case "find_game": case "start_local_task": case "interpret_player_request":
+                case "revise_goal_travel": case "recall_via_owner": return name;
                 case "list_capabilities": case "describe_capability": case "get_task": case "observe_game":
                 case "get_companion_state": case "query_inventory": case "get_action_status": case "observe_world":
                 case "find_game_items": case "get_game_item_sources": case "choose_game_strategy":
@@ -57,6 +78,8 @@ namespace NativeWorldTextProbe
         {
             if (call.Name == "find_game" || call.Name == "start_local_task" || call.Name == "interpret_goal") return call;
             string route = RegisteredToolRoute(call.Name);
+            if (route == call.Name && (route == "interpret_player_request" || route == "revise_goal_travel" || route == "recall_via_owner"))
+                return call;
             var fields = new Dictionary<string, object>
             {
                 ["operation"] = call.Name, ["arguments"] = call.Arguments ?? new Dictionary<string, object>()
@@ -64,6 +87,19 @@ namespace NativeWorldTextProbe
             if (route == "find_game") fields["kind"] = "tool";
             var serializer = typeof(LlmHttpTransport).Assembly.GetType("JueMingR.Infrastructure.Llm.LlmJson").GetMethod("Write");
             return new LlmToolCall(call.Id, route, (string)serializer.Invoke(null, new object[] { fields }), fields);
+        }
+
+        internal static LlmTurn SemanticGrant(string evidence, params string[] effects)
+            => SemanticGrant(evidence, effects.Length == 0 ? "read" : "commission", effects);
+
+        internal static LlmTurn SemanticGrant(string evidence, string act, IReadOnlyList<string> effects)
+        {
+            var arguments = new Dictionary<string, object>
+            {
+                ["act"] = act, ["evidence"] = evidence,
+                ["effects"] = effects.Select(effect => (object)new Dictionary<string, object> { ["effect"] = effect }).ToArray()
+            };
+            return new LlmTurn("", new[] { new LlmToolCall("fixture-player-meaning", "interpret_player_request", "{}", arguments) }, "{}");
         }
 
         internal sealed class Store : ILlmStore
@@ -89,6 +125,7 @@ namespace NativeWorldTextProbe
             var previousConnections = Get(host, "ChatConnections");
             var previousTransport = Get(host, "chatTransport");
             var previousStore = Get(host, "chatStore");
+            var previousForget = GetOptional(host, "forgetChatBinding");
             var previousStoreLifetime = GetOptional(host, "chatStoreLifetime");
             var previousTransportLifetime = GetOptional(host, "chatTransportLifetime");
             var presets = LlmPresetCatalog.Load();
@@ -114,6 +151,7 @@ namespace NativeWorldTextProbe
             {
                 Set(host, "chatTransport", previousTransport);
                 Set(host, "chatStore", previousStore);
+                Set(host, "forgetChatBinding", previousForget);
                 Set(host, "chatStoreLifetime", previousStoreLifetime);
                 Set(host, "chatTransportLifetime", previousTransportLifetime);
                 host.GetType().GetProperty("ChatConnections", System.Reflection.BindingFlags.Instance |
@@ -134,6 +172,8 @@ namespace NativeWorldTextProbe
                 object View() => Call(host, "GetChat", profile.OwnerId, profile.Id);
                 void Sent(string text)
                 {
+                    remote.FixturePlayerText = text;
+                    remote.FixtureMeaning = ChatFixtureMeaning(text);
                     var args = new object[] { profile.OwnerId, profile.Id, text, null };
                     bool sent = (bool)Call(host, "SendChat", args);
                     Require(sent, "chat request admitted: " + args[3]);
@@ -342,13 +382,15 @@ namespace NativeWorldTextProbe
                     float previousCameraX = Main.cameraX, previousCameraY = Main.cameraY;
                     int spawnExchanges = 0;
                     bool schema = false, linked = false;
+                    const string recallAndStay = "回到出生点，在那里等我。";
                     using (var http = new LlmHttpTransport(_ => new SpawnHttpFixture(request =>
                     {
                         int exchange = Interlocked.Increment(ref spawnExchanges);
+                        if (exchange == 1) return SemanticChatEvent(recallAndStay, "return_to_spawn", "stand_by");
                         schema |= request.Contains("\"name\":\"start_local_task\"") &&
                             request.Contains("\"oneOf\"");
                         linked |= request.Contains("\"tool_call_id\":\"spawn-once\"");
-                        return exchange == 1 ?
+                        return exchange == 2 ?
                             "data: {\"choices\":[{\"finish_reason\":\"tool_calls\",\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"spawn-once\",\"type\":\"function\",\"function\":{\"name\":\"start_local_task\",\"arguments\":\"{\\\"steps\\\":[{\\\"operation\\\":\\\"return_to_spawn\\\",\\\"arguments\\\":{\\\"destination\\\":\\\"self\\\"}},{\\\"operation\\\":\\\"stand_by\\\"}]}\"}}]}}]}\n\ndata: [DONE]\n\n" :
                             "data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{\"role\":\"assistant\",\"content\":\"<｜DSML｜function_calls>not a real call</｜DSML｜function_calls>\"}}]}\n\ndata: [DONE]\n\n";
                     })))
@@ -356,14 +398,14 @@ namespace NativeWorldTextProbe
                         Set(host, "chatTransport", http);
                         try
                         {
-                            Sent("回到出生点，在那里等我。");
+                            Sent(recallAndStay);
                             NativeUseUntilReply();
                         }
                         finally { Set(host, "chatTransport", remote); }
                     }
                     var mirrorTask = (CompanionTaskSnapshot)Get(View(), "Task");
                     var returnHistory = Entries().Reverse().TakeWhile(row => row.Kind != "user").ToArray();
-                    Require(schema && linked && spawnExchanges == 2 &&
+                    Require(schema && linked && spawnExchanges == 3 &&
                         returnHistory.Count(row => row.Presentation == LlmHistoryPresentation.Process && row.Text.Contains("已接单")) == 1 &&
                         returnHistory.Count(row => row.Presentation == LlmHistoryPresentation.Result && row.Text.Contains("在抵达处等候")) == 1 &&
                         !returnHistory.Any(row => row.Text.Contains("没有给出可以核实的新进展")) &&
@@ -520,7 +562,7 @@ namespace NativeWorldTextProbe
                 var connections = (LlmConnections)Get(host, "ChatConnections");
                 var draft = connections.Edit(connections.DefaultId);
                 draft.HistoryLimit = 1;
-                draft.MaxModelTurns = 2;
+                draft.MaxModelTurns = 3; // one semantic exchange, one action exchange, one forced closing exchange
                 connections.SaveAsync(draft).GetAwaiter().GetResult();
                 var initialFollow = ((CompanionProfile)Get(actor, "Profile")).Behavior;
                 initialFollow.Follow = true;
@@ -565,6 +607,52 @@ namespace NativeWorldTextProbe
                 // Restore composition for the surrounding native fishing checks.
                 fixture.Restore();
             }
+        }
+
+        private static LlmTurn ChatFixtureMeaning(string text)
+        {
+            switch (text)
+            {
+                case "在这里钓鱼，缺饵告诉我。":
+                case "再次钓鱼。": return SemanticGrant(text, "start_fishing");
+                case "停止，跟我走。": return SemanticGrant(text, "stop_activity");
+                case "先看看状态，然后在这里等。": return SemanticGrant(text, "set_behavior");
+                case "出生点有怪，你在这里待命。": return SemanticGrant(text, "stand_by");
+                case "去右海岸等我。":
+                case "现在有物资了，去我发送的位置等我。": return SemanticGrant(text, "move_to", "stand_by");
+                case "去右海岸钓任务鱼，完成后回来等我。": return SemanticGrant(text, "fish_at", "move_to", "stand_by");
+                case "从我的背包拿一块石块，放在刚看到的空格。": return SemanticGrant(text, "transfer_item", "world_use");
+                case "买一支火把，最多1银币。": return SemanticGrant(text, "buy_item");
+                case "卖掉 1 个火把。": return SemanticGrant(text, "sell_item");
+                case "帮我准备打骷髅王。": return SemanticGrant(text, "equip_item");
+                case "可以从附近箱子用材料制作三支火把，把成品给我。":
+                    return SemanticGrant(text, "craft_item", "transfer_item");
+                case "用一次背包里的治疗药水。":
+                case "挥一次背包里的木剑。":
+                case "用一次治疗药水。":
+                case "再用一次治疗药水。":
+                case "连续用两颗生命水晶。":
+                case "用一颗生命水晶。": return SemanticGrant(text, "use_item");
+                case "回到出生点，在那里等我。":
+                case "回到你的重生点，原地等我。":
+                case "返回世界出生点，原地等我。": return SemanticGrant(text, "return_to_spawn", "stand_by");
+                case "返回世界出生点。": return SemanticGrant(text, "return_to_spawn");
+            }
+            if (text.StartsWith("如果", StringComparison.Ordinal) || text.StartsWith("不要", StringComparison.Ordinal) ||
+                text.Contains("可以吗？")) return SemanticGrant(text);
+            return null;
+        }
+
+        private static string SemanticChatEvent(string evidence, params string[] effects)
+        {
+            var meaning = SemanticGrant(evidence, effects).ToolCalls.Single();
+            var write = typeof(LlmHttpTransport).Assembly.GetType("JueMingR.Infrastructure.Llm.LlmJson").GetMethod("Write");
+            var function = new Dictionary<string, object> { ["name"] = meaning.Name, ["arguments"] = write.Invoke(null, new object[] { meaning.Arguments }) };
+            var tool = new Dictionary<string, object> { ["index"] = 0, ["id"] = meaning.Id, ["type"] = "function", ["function"] = function };
+            var delta = new Dictionary<string, object> { ["role"] = "assistant", ["tool_calls"] = new[] { tool } };
+            var choice = new Dictionary<string, object> { ["finish_reason"] = "tool_calls", ["delta"] = delta };
+            return "data: " + write.Invoke(null, new object[] { new Dictionary<string, object> { ["choices"] = new[] { choice } } }) +
+                "\n\ndata: [DONE]\n\n";
         }
 
         private static void CheckColdKnowledgeAndStrategy(object host, Transport remote, Player human, Player body,
@@ -894,7 +982,8 @@ namespace NativeWorldTextProbe
                     ("steps", new object[] { transfer })));
                 string noExecution = query("放置石块会花多少石头？", Tool("execute_operation", ("title", "放石块"),
                     ("operation", "world_use"), ("arguments", place["arguments"])));
-                Require(new[] { denied, noStop, noAppend, noExecution }.All(result => result?.Contains(readOnly) == true) &&
+                Require(new[] { denied, noStop, noAppend, noExecution }.All(result =>
+                    result?.Contains(readOnly) == true || result?.Contains("本轮未提供") == true) &&
                     View().TaskId == prior.TaskId && View().StepCount == 1 && human.inventory[46].stack == 3 &&
                     !Main.tile[x, y].active(), "ordinary queries cannot modify current tasks, owner inventory or the real tile");
                 string badBudget = query("买一支火把，最多1银币。", Tool("execute_operation", ("title", "购买"),
@@ -931,15 +1020,15 @@ namespace NativeWorldTextProbe
                 Require(Submit("去右海岸等我。", coast, wait)?.Contains("accepted") == true && View().StepCount == 2,
                     "the actual coast instruction authorizes movement followed by standing by");
                 Guid coastTask = View().TaskId;
-                Require(Submit("去右海岸等我，可以吗？", coast, wait)?.Contains(readOnly) == true &&
-                    Submit("如果去右海岸等我。", wait)?.Contains(readOnly) == true &&
-                    Submit("不要去右海岸等我。", coast, wait)?.Contains(readOnly) == true && View().TaskId == coastTask,
+                Require(Submit("去右海岸等我，可以吗？", coast, wait)?.Contains("本轮未提供") == true &&
+                    Submit("如果去右海岸等我。", wait)?.Contains("本轮未提供") == true &&
+                    Submit("不要去右海岸等我。", coast, wait)?.Contains("本轮未提供") == true && View().TaskId == coastTask,
                     "questions, hypothetical fragments and negation do not start a coast standby task");
                 Require(Submit("去右海岸钓任务鱼，完成后回来等我。", fish, back, wait)?.Contains("accepted") == true &&
                     View().StepCount == 3, "the requested quest fishing and return compose into the existing typed task");
-                Require(Submit("如果去右海岸钓任务鱼，完成后回来等我，会怎样？", fish, back, wait)?.Contains(readOnly) == true &&
-                    Submit("如果去右海岸钓任务鱼，完成后回来等我。", wait)?.Contains(readOnly) == true &&
-                    Submit("不要去右海岸钓任务鱼。", fish, back, wait)?.Contains(readOnly) == true,
+                Require(Submit("如果去右海岸钓任务鱼，完成后回来等我，会怎样？", fish, back, wait)?.Contains("本轮未提供") == true &&
+                    Submit("如果去右海岸钓任务鱼，完成后回来等我。", wait)?.Contains("本轮未提供") == true &&
+                    Submit("不要去右海岸钓任务鱼。", fish, back, wait)?.Contains("本轮未提供") == true,
                     "conditional advice and negated fishing do not retire the existing itinerary");
 
                 body.statLife = 1;

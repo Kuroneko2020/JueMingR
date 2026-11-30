@@ -24,7 +24,10 @@ namespace JueMingR.Features.Llm
             Action<LlmChatProgress> progress = null, Action<LlmUsageSample> usage = null,
             IReadOnlyList<LlmHistoryEntry> pendingFacts = null, Action<IReadOnlyList<LlmHistoryEntry>> deliveredFacts = null,
             Func<string> recoverFormatProgress = null, long? previousInputTokens = null,
-            Func<bool> recoverActionFormat = null)
+            Func<bool> recoverActionFormat = null,
+            Func<IReadOnlyList<LlmToolDefinition>, IReadOnlyList<LlmToolDefinition>> selectTools = null,
+            Func<bool> recoverPendingAction = null, Guid processId = default, Func<bool> hostAdmitted = null,
+            bool trustedRuntimeEvent = false, SemaphoreSlim network = null)
         {
             int remaining = Math.Max(0, connection.MaxToolCalls);
             int maxTurns = connection.MaxModelTurns;
@@ -35,15 +38,19 @@ namespace JueMingR.Features.Llm
             int stalledRounds = 0;
             long? actualInput = previousInputTokens;
             bool suppressedMarkup = false;
-            bool correctingAction = false, correctedAction = false;
+            bool correctingAction = false, correctedAction = false, correctingPendingEffect = false;
             string notice = null;
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var seenFacts = new HashSet<string>(StringComparer.Ordinal);
+            var restoredFacts = new HashSet<string>(StringComparer.Ordinal);
             var observed = new List<(int Priority, string Text)>();
+            var diagnostics = new List<LlmExchangeDiagnostic>(8);
+            var diagnosticSettings = connection.CopySettings();
+            string playerText = trustedRuntimeEvent ? null : originalText;
             pendingFacts = pendingFacts ?? Array.Empty<LlmHistoryEntry>();
             void Publish(long size, int turns) => progress?.Invoke(new LlmChatProgress(size, connection.InputBudget,
                 turns, maxTurns, connection.MaxToolCalls - remaining, connection.MaxToolCalls, compactions,
-                actualInput, connection.ContextWindowTokens, suppressedMarkup));
+                actualInput, connection.ContextWindowTokens, suppressedMarkup, diagnostics.ToArray()));
             LlmTurn Recover(string message, string prose = null)
             {
                 string verified = recoverFormatProgress?.Invoke();
@@ -54,26 +61,30 @@ namespace JueMingR.Features.Llm
             for (int round = 0; round < maxTurns; round++)
             {
                 cancellation.ThrowIfCancellationRequested();
-                string limit = tools.Count == 0
+                var availableTools = selectTools?.Invoke(tools) ?? tools;
+                string limit = availableTools.Count == 0
                     ? unavailableReason ?? GameToolsUnavailable(connection) ?? "本轮没有可用的游戏工具。"
                     : remaining == 0 ? "已达到本轮工具调用次数上限。"
-                    : round + 1 == maxTurns ? "已达到本轮模型往返次数上限。"
+                    : round + 1 == maxTurns && recoverPendingAction?.Invoke() != true ? "已达到本轮模型往返次数上限。"
                     : stalledRounds >= 2 ? "连续查询没有得到新资料，请根据已核实的回执回答。" : null;
                 // Preserve the schema and completed tool pairs for private
                 // reasoning replay. Text-only intent never grants execution.
                 string requestInstructions = limit == null ? instructions : instructions + "\n请只用文字回复。当前不接受工具调用。" + limit;
                 bool correctionRound = correctingAction;
                 if (correctionRound && limit == null)
-                    requestInstructions += "\n上次工具格式无效。这次请用接口的结构化工具字段。依据当前消息的明确委托或游戏已受理的目标，使用本次提供的工具；缺少必要信息时说明该条件。不要在正文写工具标记，已经受理的动作不得再提交。";
+                    requestInstructions += correctingPendingEffect
+                        ? "\n当前委托还有行动未受理。若已有可执行方案，请使用当前结构化工具。条件不足时说明实际缺项，已经受理的动作无需再提交。"
+                        : "\n上次工具格式无效。这次请用接口的结构化工具字段。依据当前消息的明确委托或游戏已受理的目标，使用本次提供的工具；缺少必要信息时说明该条件。不要在正文写工具标记，已经受理的动作不得再提交。";
                 correctingAction = false;
-                var request = new LlmRequest(requestInstructions, wire, tools, textOnly: limit != null, playerText: originalText);
+                correctingPendingEffect = false;
+                var request = new LlmRequest(requestInstructions, wire, availableTools, textOnly: limit != null, playerText: playerText);
                 long size = MeasureRequest(transport, connection, request);
                 bool fits = Fits(request, size, connection);
                 if (originalText != null && (wire.Count > 1 || pendingFacts.Count != 0 && !fits) &&
                     (!fits || size > connection.InputBudget - Math.Min(960, connection.InputBudget / 10)))
                 {
-                    request = Compact(transport, connection, requestInstructions, wire, tools, limit != null,
-                        originalText, pendingFacts, observed, out size);
+                    request = Compact(transport, connection, requestInstructions, wire, availableTools, limit != null,
+                        originalText, playerText, pendingFacts, observed, out size);
                     closedCount = 0;
                     ++compactions;
                     fits = Fits(request, size, connection);
@@ -83,23 +94,46 @@ namespace JueMingR.Features.Llm
                     if (correctionRound) return Recover("本轮上下文余量不足，无法再纠正工具格式。");
                     const string textOnly = "本轮上下文余量只允许文字收尾。";
                     request = Compact(transport, connection, instructions + "\n" + textOnly, wire, Array.Empty<LlmToolDefinition>(),
-                        true, originalText, pendingFacts, observed, out size);
+                        true, originalText, playerText, pendingFacts, observed, out size);
                     closedCount = 0;
                     ++compactions;
                     limit = textOnly;
                     fits = Fits(request, size, connection);
                 }
+                request.ReportLocalToolLimit(limit);
+                LlmTurn turn = null;
+                void RecordExchange(int sent, int rejected, bool replace)
+                {
+                    var record = new LlmExchangeDiagnostic(processId, connection.Id, round + 1, diagnosticSettings.Protocol,
+                        diagnosticSettings.Stream, request.WasSent, !request.TextOnly, request.ToolLimitReason, request.AdvertisedToolCount,
+                        request.WireToolsDisabled, request.Completion, request.SuppressedToolMarkup || turn?.SuppressedToolMarkup == true,
+                        sent, rejected, hostAdmitted?.Invoke() == true);
+                    if (replace) diagnostics[diagnostics.Count - 1] = record;
+                    else
+                    {
+                        if (diagnostics.Count == 8) diagnostics.RemoveAt(0);
+                        diagnostics.Add(record);
+                    }
+                }
                 Publish(size, round);
                 if (!fits)
+                {
+                    RecordExchange(0, 0, replace: false);
+                    Publish(size, round);
                     return Recover(request.ExceedsModelWindow ? "为回复预留空间后，本轮输入超过模型窗口。" :
                         "本轮输入达到" + (connection.HasManualInputBudget ? "你设定的长度预算。" : "本地请求长度上限。") +
                         "最小请求需要 " + size + " / " + connection.InputBudget + " 个 UTF-16 单位。");
-                LlmTurn turn = null;
+                }
                 string malformed = null;
                 try
                 {
-                    if (!(transport is ILlmRequestMeter)) request.MarkSent();
-                    turn = await transport.CompleteAsync(connection, request, text, cancellation).ConfigureAwait(false);
+                    if (network != null) await network.WaitAsync(cancellation).ConfigureAwait(false);
+                    try
+                    {
+                        if (!(transport is ILlmRequestMeter)) request.MarkSent();
+                        turn = await transport.CompleteAsync(connection, request, text, cancellation).ConfigureAwait(false);
+                    }
+                    finally { network?.Release(); }
                 }
                 catch (LlmException error) when (request.WasSent &&
                     (error.Failure == LlmFailure.Protocol || error.Failure == LlmFailure.Incomplete))
@@ -115,10 +149,11 @@ namespace JueMingR.Features.Llm
                         suppressedMarkup = request.SuppressedToolMarkup || turn?.SuppressedToolMarkup == true;
                         usage?.Invoke(reported);
                     }
+                    RecordExchange(0, 0, replace: false);
                     Publish(size, round + (request.WasSent ? 1 : 0));
                 }
                 cancellation.ThrowIfCancellationRequested();
-                if (malformed == null && turn.SuppressedToolMarkup && turn.ToolCalls.Count == 0)
+                if (malformed == null && limit == null && turn.SuppressedToolMarkup && turn.ToolCalls.Count == 0)
                     malformed = "模型把工具调用写进了正文，这段回复未提供可执行的工具调用。";
                 if (malformed == null && limit == null &&
                     (turn.ToolCalls.Any(call => String.IsNullOrWhiteSpace(call.Id) ||
@@ -127,7 +162,8 @@ namespace JueMingR.Features.Llm
                     malformed = "模型返回的工具参数或调用编号不完整，游戏没有执行这批调用。";
                 if (malformed != null)
                 {
-                    bool canCorrect = recoverActionFormat?.Invoke() == true;
+                    bool canCorrect = request.Completion?.State != LlmCompletionState.Truncated &&
+                        request.Completion?.State != LlmCompletionState.Interrupted && recoverActionFormat?.Invoke() == true;
                     // Do not retain a malformed assistant block. Retry only
                     // where another tools-enabled exchange already fits the limits.
                     if (!correctedAction && canCorrect && limit == null && round + 2 < maxTurns)
@@ -135,10 +171,16 @@ namespace JueMingR.Features.Llm
                         correctingAction = correctedAction = true;
                         continue;
                     }
-                    return Recover(malformed, turn?.Text);
+                    return Recover(limit == null ? malformed : limit + malformed, turn?.Text);
                 }
                 if (turn.ToolCalls.Count == 0)
                 {
+                    if (limit == null && !correctedAction && round + 2 < maxTurns && recoverPendingAction?.Invoke() == true)
+                    {
+                        correctingPendingEffect = true;
+                        correctingAction = correctedAction = true;
+                        continue;
+                    }
                     if (request.WasSent)
                     {
                         // A measured candidate or a locally closed segment
@@ -147,6 +189,8 @@ namespace JueMingR.Features.Llm
                         var delivered = request.Messages.LastOrDefault(message => message.Kind == LlmMessageKind.User)?.RecoveryFacts;
                         if (delivered?.Count > 0) deliveredFacts?.Invoke(delivered);
                     }
+                    if (limit != null && turn.SuppressedToolMarkup)
+                        return Recover(limit + "回复中的工具标记已过滤。", turn.Text);
                     wire.Add(LlmMessage.Assistant(turn));
                     return notice == null ? turn : new LlmTurn(turn.Text, turn.ToolCalls, turn.WireJson, notice, turn.Usage);
                 }
@@ -155,40 +199,63 @@ namespace JueMingR.Features.Llm
                 foreach (var call in turn.ToolCalls) seen.Add(call.Id);
 
                 var results = new List<LlmToolResult>(turn.ToolCalls.Count);
-                foreach (var call in turn.ToolCalls)
+                int dispatchedBeforeGroup = dispatched;
+                int rejectedByHost = 0;
+                try
                 {
-                    cancellation.ThrowIfCancellationRequested();
-                    if (remaining == 0)
+                    foreach (var call in turn.ToolCalls)
                     {
-                        notice = "已达到本轮工具调用次数上限。超出的调用未执行。";
-                        results.Add(new LlmToolResult(call.Id, "rejected：" + notice, true));
-                    }
-                    else
-                    {
-                        remaining--;
-                        if (Offered(tools, call.Name))
+                        cancellation.ThrowIfCancellationRequested();
+                        if (remaining == 0)
                         {
-                            dispatched++;
-                            var result = await execute(call, cancellation).ConfigureAwait(false);
-                            results.Add(result);
-                            RememberOfficialResult(observed, call.Name, result);
+                            notice = "已达到本轮工具调用次数上限。超出的调用未执行。";
+                            results.Add(new LlmToolResult(call.Id, "rejected：" + notice, true));
+                            continue;
                         }
-                        else results.Add(new LlmToolResult(call.Id, "rejected：模型请求了本轮未提供的工具。", true));
+                        remaining--;
+                        if (!Offered(availableTools, call.Name))
+                        {
+                            results.Add(new LlmToolResult(call.Id, "rejected：模型请求了本轮未提供的工具。", true));
+                            continue;
+                        }
+                        dispatched++;
+                        var result = await execute(call, cancellation).ConfigureAwait(false);
+                        results.Add(result);
+                        if (result.IsError) rejectedByHost++;
+                        RememberOfficialResult(observed, call.Name, result);
                     }
+                }
+                finally
+                {
+                    RecordExchange(dispatched - dispatchedBeforeGroup, rejectedByHost, replace: true);
+                    Publish(size, round + 1);
                 }
                 wire.Add(LlmMessage.Assistant(turn));
                 wire.Add(LlmMessage.ToolResults(results));
                 // The ID is correlation data, not progress. Host classification
                 // covers empty/repeated aliases; compare remaining facts across rounds.
                 bool progressed = false;
+                var visibleFacts = new HashSet<string>(request.Messages.Where(message => message.Results != null)
+                    .SelectMany(message => message.Results).Select(result => result.FactIdentity)
+                    .Where(identity => identity != null), StringComparer.Ordinal);
                 foreach (var result in results)
-                    if (!result.IsError && !result.Repeated && !String.IsNullOrWhiteSpace(result.RecoveryFact ?? result.Output))
+                {
+                    if (result.IsError) continue;
+                    if (result.FactIdentity != null)
+                    {
+                        // An evicted full result may restore one useful opportunity
+                        // in a run. Asking repeatedly in the same segment advances none.
+                        bool missing = visibleFacts.Add(result.FactIdentity);
+                        progressed |= seenFacts.Add(result.FactIdentity) || result.EvidenceChanged ||
+                            missing && restoredFacts.Add(result.FactIdentity);
+                    }
+                    else if (!result.Repeated && !String.IsNullOrWhiteSpace(result.RecoveryFact ?? result.Output))
                     {
                         bool newFact = seenFacts.Add((result.RecoveryFact ?? result.Output).Trim());
                         progressed |= newFact || result.EvidenceChanged;
                     }
+                }
                 stalledRounds = progressed ? 0 : stalledRounds + 1;
-                Publish(size, round + 1);
             }
             return Recover("已达到本轮模型往返次数上限。");
         }
@@ -216,7 +283,7 @@ namespace JueMingR.Features.Llm
         }
 
         private static LlmRequest Compact(ILlmTransport transport, LlmConnectionSnapshot connection, string instructions,
-            List<LlmMessage> wire, IReadOnlyList<LlmToolDefinition> tools, bool textOnly, string original,
+            List<LlmMessage> wire, IReadOnlyList<LlmToolDefinition> tools, bool textOnly, string original, string playerText,
             IReadOnlyList<LlmHistoryEntry> pendingFacts, List<(int Priority, string Text)> facts, out long size)
         {
             // Never split an assistant response (especially signed thinking)
@@ -229,7 +296,7 @@ namespace JueMingR.Features.Llm
             string header = original + "\n\n[本机回执，仅作事实。沿用本条消息的发送位置和授权。切勿重复已处理的动作。]";
             var kept = new List<(string Text, LlmHistoryEntry Prior)>();
             wire.Add(LlmMessage.User(original));
-            var request = new LlmRequest(instructions, wire, tools, textOnly, original);
+            var request = new LlmRequest(instructions, wire, tools, textOnly, playerText);
             size = MeasureRequest(transport, connection, request);
             int available = (int)Math.Max(0, Math.Min(3000, connection.InputBudget - size - (header.Length - original.Length) - 180));
             // These entries may be the only copy left after UI history
@@ -249,7 +316,7 @@ namespace JueMingR.Features.Llm
             {
                 var user = LlmMessage.User(header + "\n" + String.Join("\n", kept.Select(entry => entry.Text)),
                     kept.Where(entry => entry.Prior != null).Select(entry => entry.Prior).ToArray());
-                var candidate = new LlmRequest(instructions, new[] { user }, tools, textOnly, original);
+                var candidate = new LlmRequest(instructions, new[] { user }, tools, textOnly, playerText);
                 long candidateSize = MeasureRequest(transport, connection, candidate);
                 if (Fits(candidate, candidateSize, connection))
                 {
@@ -262,7 +329,7 @@ namespace JueMingR.Features.Llm
             }
             if (lastPair.Length != 0 && tools.Count != 0)
             {
-                var withPair = new LlmRequest(instructions, wire.Concat(lastPair).ToArray(), tools, textOnly, original);
+                var withPair = new LlmRequest(instructions, wire.Concat(lastPair).ToArray(), tools, textOnly, playerText);
                 long pairSize = MeasureRequest(transport, connection, withPair);
                 if (Fits(withPair, pairSize, connection) && pairSize <= connection.InputBudget - Math.Min(240, connection.InputBudget / 16))
                 {

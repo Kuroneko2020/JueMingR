@@ -231,7 +231,9 @@ namespace NativeWorldTextProbe
                 var oldStyleSamples = (IDictionary)Get(pages[pageId], "Samples");
                 Require(oldStyleSamples.Contains(0x20000), "current world scan has a new surface sample for water");
                 oldStyleSamples.Remove(0x20000); // real page in the older 74eaf7ef shape retains its verified amount
-                Require(Read(desert).Detail.Contains("当前区域索引线索"), "existing index without a water sample still offers an actual area to investigate");
+                Set(pages[pageId], "SiteParts", null);
+                var legacyDesert = new Dictionary<string, object>(desert) { ["radius"] = 249 };
+                Require(Read(legacyDesert).Detail.Contains("当前区域索引线索"), "existing index without a water sample still offers an actual area to investigate");
                 body.inventory[5] = new Item(ItemID.Worm) { stack = 20 };
                 PutBody(body, actor, 151);
                 var activity = new List<string>();
@@ -278,6 +280,7 @@ namespace NativeWorldTextProbe
                 var edgeSamples = (IDictionary)Get(pages[edgePageId], "Samples");
                 Require(edgeSamples.Contains(0x20000), "a current native scan witnessed the page-edge liquid");
                 edgeSamples.Remove(0x20000);
+                Set(pages[edgePageId], "SiteParts", null);
                 var snow = Criteria("雪原", "水", "stand", "companion");
                 snow["radius"] = 19;
                 var edge = Read(snow);
@@ -333,6 +336,160 @@ namespace NativeWorldTextProbe
                     "the measured commission casts in the nearer originally qualified pool rather than the supplied far hint: " +
                     nearestResult.Detail + " body=" + body.Center);
                 Console.WriteLine("PASS field sites: two original desert wet casts, nearest from the player's frozen x207 despite the farther sandier page and supplied far hint.");
+
+                RebuildField(550, 230);
+                var shallow = new Rectangle(418, floor - 1, 2, 1);
+                var ample = new Rectangle(438, floor, 10, 9);
+                for (int x = 385; x <= 515; x++)
+                    for (int y = 90; y < 130; y++) Main.tile[x, y] = Solid(TileID.Sand);
+                Fill(shallow, 0); Fill(ample, 0);
+                Main.PylonSystem.Pylons.Add(new TeleportPylonInfo
+                {
+                    PositionInTiles = new Point16(435, floor - 1), TypeOfPylon = TeleportPylonType.Desert
+                });
+                PutBody(human, null, 370); PutBody(body, actor, 371); PutBody(sibling, other, 65);
+                Call(memory, "Update", (ulong)++memoryTick);
+                var cold = Start("从基地出发，换同页的合格沙漠水池", desert, "fish");
+                int targetPage = (floor / 50) * ((Main.maxTilesX + 49) / 50) + ample.Left / 50;
+                int firstPageAt = -1, firstMovementAt = -1, firstRejectedAt = -1, cellsAtPage = -1;
+                bool choseShallow = false;
+                var initialFeet = body.Bottom;
+                for (int frame = 0; frame < 4200 && cold.IsActive; frame++)
+                {
+                    Call(memory, "Update", (ulong)++memoryTick);
+                    step();
+                    var active = GetOptional(actor, "TaskWork");
+                    var current = active == null ? null : GetOptional(active, "Current");
+                    var siteWork = current == null ? null : GetOptional(current, "State");
+                    var chosen = siteWork == null ? null : GetOptional(siteWork, "Chosen");
+                    if (chosen != null && !(bool)Get(chosen, "Clue"))
+                        choseShallow |= shallow.Contains((Point)Get(chosen, "Point"));
+                    if (siteWork != null && Get(siteWork, "Tried") is IEnumerable<Point> tried)
+                        choseShallow |= tried.Any(shallow.Contains);
+                    var liveIndex = Get(memory, "live");
+                    var currentPages = (IDictionary)Get(liveIndex, "Pages");
+                    if (firstPageAt < 0 && currentPages.Contains(targetPage))
+                    {
+                        firstPageAt = frame;
+                        cellsAtPage = (int)Get(liveIndex, "KnownCells");
+                    }
+                    if (firstMovementAt < 0 && Vector2.DistanceSquared(initialFeet, body.Bottom) > 8 * 8) firstMovementAt = frame;
+                    cold = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, cold.TaskId);
+                    if (firstRejectedAt < 0 && cold.Detail.Contains("水量")) firstRejectedAt = frame;
+                }
+                Require(firstPageAt >= 0 && cellsAtPage < Main.maxTilesX * Main.maxTilesY / 3 && choseShallow &&
+                    firstRejectedAt >= 0 && firstMovementAt >= 0 && cold.State == "succeeded" && body.ZoneDesert && WetAt(ample),
+                    "priority page, actual rejection of its nearer shallow part, then real movement and wet cast at its separate ample part: " +
+                    $"{cold.State}/{cold.Detail} pageFrame={firstPageAt} cells={cellsAtPage} shallow={choseShallow} " +
+                    $"rejectFrame={firstRejectedAt} movementFrame={firstMovementAt} feet={body.Bottom}");
+                Console.WriteLine($"PASS field sites cold same page {targetPage}: index at {firstPageAt}, {cellsAtPage} covered cells; " +
+                    $"shallow rejected at {firstRejectedAt}, first body movement at {firstMovementAt}, second wet pool={ample}.");
+
+                RebuildField(250, 230);
+                var behindWall = new Rectangle(92, floor, 11, 9);
+                for (int x = 67; x <= 152; x++)
+                    for (int y = 90; y < 132; y++) Main.tile[x, y] = Solid(TileID.Sand);
+                Fill(behindWall, 0);
+                Main.tile[85, floor - 1] = Solid(TileID.Stone);
+                Main.tile[85, floor - 2] = Solid(TileID.Stone);
+                PutBody(human, null, 82); PutBody(body, actor, 82); PutBody(sibling, other, 70);
+                Call(memory, "Update", (ulong)++memoryTick);
+                var wallTarget = behindWall.Location.ToWorldCoordinates(8, 0);
+                Require(!Collision.CanHitLine(body.Center, 1, 1, wallTarget, 1, 1),
+                    "the previous point ray is blocked by a real short stone wall");
+                Vector2 wallStand = body.Bottom;
+                var wallCast = Finish(Start("已在沙漠湖边，从短墙后下竿", desert, "fish"), 1000);
+                Require(wallCast.State == "succeeded" && body.ZoneDesert && WetAt(behindWall) &&
+                    Vector2.DistanceSquared(body.Bottom, wallStand) < 8 * 8,
+                    "same production task keeps its real current feet when a native cast can arc over the wall: " +
+                    $"{wallCast.State}/{wallCast.Detail} feet={body.Bottom}/{wallStand}");
+                Console.WriteLine($"PASS field sites blocked straight ray at {wallStand}, same feet and actual wet float over short wall.");
+
+                RebuildField(250, 230);
+                for (int x = 67; x <= 152; x++)
+                    for (int y = 100; y < 142; y++) Main.tile[x, y] = Solid(TileID.Sand);
+                var coveredSurface = new Rectangle(92, floor - 2, 4, 21);
+                var lowerSurface = new Rectangle(96, floor, 8, 19);
+                Fill(coveredSurface, 0); Fill(lowerSurface, 0);
+                for (int x = 91; x <= 96; x++) Main.tile[x, floor - 4] = Solid(TileID.Stone);
+                for (int y = floor - 3; y <= floor + 2; y++) Main.tile[91, y] = Solid(TileID.Stone);
+                for (int y = floor - 3; y < floor; y++) Main.tile[96, y] = Solid(TileID.Stone);
+                PutBody(human, null, 82); PutBody(body, actor, 82); PutBody(sibling, other, 70);
+                Index();
+                var terraceRef = TokenAt(Read(desert), coveredSurface.Left, coveredSurface.Right - 1);
+                Require(terraceRef != null, "the upper connected surface is independently observed as the original site reference");
+                var terrace = Finish(Start("到同一个池较低的露天水面钓鱼", desert, "fish", terraceRef), 1500);
+                var terraceFishing = GetOptional(actor, "Fishing");
+                Require(terrace.State == "succeeded" && body.ZoneDesert && WetAt(lowerSurface) && terraceFishing != null &&
+                    (int)Get(Get(terraceFishing, "RequiredPond"), "Row") == coveredSurface.Top &&
+                    (int)Get(Get(terraceFishing, "Pond"), "Row") == lowerSurface.Top,
+                    $"native wet cast uses the lower connected surface while retaining the original measured upper pool: {terrace.State}/{terrace.Detail}");
+                Console.WriteLine("PASS field sites one connected pool with different water surface heights and native wet float at the lower opening.");
+
+                RebuildField(250, 230);
+                for (int x = 67; x <= 152; x++)
+                    for (int y = 90; y < 132; y++) Main.tile[x, y] = Solid(TileID.Sand);
+                Fill(behindWall, 0);
+                for (int x = 83; x <= 85; x++) Main.tile[x, floor - 5] = Solid(TileID.Stone);
+                for (int y = floor - 4; y <= floor - 1; y++) Main.tile[85, y] = Solid(TileID.Stone);
+                Main.tile[85, floor - 1].halfBrick(true);
+                PutBody(human, null, 82); PutBody(body, actor, 82); PutBody(sibling, other, 70);
+                Call(memory, "Update", (ulong)++memoryTick);
+                var slitProbe = new Vector2(84 * 16 + 8, (floor - 1) * 16 + 3);
+                float ThroughSlit(int size)
+                {
+                    var start = slitProbe - new Vector2(size / 2);
+                    var current = start;
+                    for (int i = 0; i < 32; i++)
+                    {
+                        var hit = Collision.TileCollision(current, Vector2.UnitX, size, size);
+                        if (hit.X < .9f) break;
+                        current += hit;
+                    }
+                    return current.X - start.X;
+                }
+                float pointSweep = ThroughSlit(1), bobberSweep = ThroughSlit(14);
+                Require(pointSweep == 32 && bobberSweep < 32,
+                    $"the original swept collision admits a point through the slit but stops the 14-pixel float: {pointSweep}/{bobberSweep}");
+                var slitCriteria = new Dictionary<string, object>(desert) { ["quantity"] = 1, ["item_type"] = (int)ItemID.Bass };
+                var slitCast = Start("从窄缝错误岸位换到同池可钓岸位", slitCriteria, "fish");
+                int bassBefore = body.inventory.Where(item => item.type == ItemID.Bass).Sum(item => item.stack);
+                Point brokenStand = body.Bottom.ToTileCoordinates();
+                var revisedStands = new List<Point>();
+                int refusedAt = -1;
+                bool wetAfterChange = false;
+                for (int frame = 0; frame < 5000 && slitCast.IsActive; frame++)
+                {
+                    step();
+                    slitCast = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, slitCast.TaskId);
+                    if (refusedAt < 0 && slitCast.Detail.Contains("该站位没有得到"))
+                    {
+                        refusedAt = frame;
+                        Require(NativeCompanionFishingLineChecks.WetBobber(body) == null,
+                            "the exhausted exact starting stance has no original wet float");
+                        // Same material page, outside all tested trajectories.
+                        // This edit must not make the old stand eligible again.
+                        Main.tile[84, 96] = Solid(TileID.Stone);
+                        Call(memory, "Mark", new Rectangle(84, 96, 1, 1), true);
+                    }
+                    var held = GetOptional(actor, "Fishing");
+                    if (refusedAt < 0 || held == null) continue;
+                    var nextStand = ((Vector2)Get(held, "FeetGoal")).ToTileCoordinates();
+                    if (!revisedStands.Contains(nextStand)) revisedStands.Add(nextStand);
+                    if (!wetAfterChange && WetAt(behindWall))
+                    {
+                        wetAfterChange = true;
+                        NativeCompanionFishingLineChecks.DefineBite(NativeCompanionFishingLineChecks.WetBobber(body), ItemID.Bass);
+                    }
+                }
+                Require(refusedAt >= 0 && revisedStands.Count > 0 && !revisedStands.Contains(brokenStand) &&
+                    slitCast.State == "succeeded" && body.ZoneDesert && wetAfterChange &&
+                    body.inventory.Where(item => item.type == ItemID.Bass).Sum(item => item.stack) == bassBefore + 1,
+                    "the missed stance survives an unrelated edit, and another real stand yields a wet float and native item in the same pond: " +
+                    $"{slitCast.State}/{slitCast.Detail} first={brokenStand} rejected={refusedAt} feet={body.Bottom} " +
+                    $"revised={String.Join(",", revisedStands)}");
+                Console.WriteLine($"PASS field sites slit rejected exact stand {brokenStand} at frame {refusedAt}; " +
+                    $"after an unrelated edit, different stances {String.Join(",", revisedStands)} led to a wet float and a native Bass in the same pond.");
 
                 // Six different indexed pages offer genuine liquid and only
                 // a far seventh page eventually publishes qualifying water.

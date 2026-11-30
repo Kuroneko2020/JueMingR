@@ -382,6 +382,9 @@ namespace NativeWorldTextProbe
                             reply = message.Messages.Last().Results.ToArray();
                             return System.Threading.Tasks.Task.FromResult(new LlmTurn("已收到当前结果。", Array.Empty<LlmToolCall>(), "{}"));
                         };
+                        const string recallRequest = "请用一瓶虫洞药水召回。";
+                        chat.Remote.FixturePlayerText = recallRequest;
+                        chat.Remote.FixtureMeaning = NativeCompanionChatChecks.SemanticGrant(recallRequest, "recall_to_owner");
                         try
                         {
                             NativeQuickItemChecks.Until(() =>
@@ -389,7 +392,7 @@ namespace NativeWorldTextProbe
                                 Call(host, "PumpChat");
                                 return (bool)Get(Call(host, "GetChat", profile.OwnerId, id), "CanSend");
                             });
-                            Require((bool)Call(host, "SendChat", new object[] { profile.OwnerId, id, "请用一瓶虫洞药水召回。", null }),
+                            Require((bool)Call(host, "SendChat", new object[] { profile.OwnerId, id, recallRequest, null }),
                                 "first timed attempt arrives from real chat dispatch");
                             NativeQuickItemChecks.Until(() =>
                             {

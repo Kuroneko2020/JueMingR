@@ -57,10 +57,15 @@ namespace JueMingR.TerrariaHost.World
         }
 
         private static bool ScanShimmer(Point start, int limit, out Point anchor, out ShimmerExtent extent,
-            Action<Point> observe = null, Rectangle? localBounds = null)
+            Action<Point> observe = null, Rectangle? localBounds = null, Action<Point> missing = null)
         {
             anchor = start; extent = null;
-            if (!WorldTileKnowledge.CellKnown(start.X, start.Y) || !WetShimmer(start)) return false;
+            if (!WorldTileKnowledge.CellKnown(start.X, start.Y))
+            {
+                missing?.Invoke(start);
+                return false;
+            }
+            if (!WetShimmer(start)) return false;
             var seen = new HashSet<Point> { start };
             var work = new Queue<Point>();
             work.Enqueue(start);
@@ -92,6 +97,7 @@ namespace JueMingR.TerrariaHost.World
                 if (localBounds.HasValue && !localBounds.Value.Contains(point)) return;
                 if (!WorldTileKnowledge.CellKnown(x, y) || Main.tile[x, y] == null)
                 {
+                    if (!WorldTileKnowledge.CellKnown(x, y)) missing?.Invoke(point);
                     if (!localBounds.HasValue) complete = false;
                     return;
                 }
@@ -143,15 +149,25 @@ namespace JueMingR.TerrariaHost.World
             return result;
         }
 
-        internal bool RecheckShimmer(Place place, Vector2 bodyCenter, out Point wetPoint, out bool invalid)
+        internal bool RecheckShimmer(Place place, Vector2 bodyCenter, out Point wetPoint, out bool invalid) =>
+            TryRecheckShimmer(place, bodyCenter, out wetPoint, out invalid, out _);
+
+        internal bool TryRecheckShimmer(Place place, Vector2 bodyCenter, out Point wetPoint, out bool invalid, out Point? missing)
         {
             wetPoint = place.Point; invalid = false;
+            missing = null;
             var point = place.Point;
-            if (!Ready || place.Category != "shimmer" || !WorldTileKnowledge.CellKnown(point.X, point.Y)) return false;
+            if (!Ready || place.Category != "shimmer") return false;
+            if (!WorldTileKnowledge.CellKnown(point.X, point.Y))
+            {
+                missing = point;
+                return false;
+            }
             var prior = place.ShimmerPool;
             if (WetShimmer(point))
             {
                 Point target = point;
+                Point? frontier = null;
                 float best = Single.PositiveInfinity;
                 bool complete = ScanShimmer(point, RequestedPoolCells, out _, out var observed, cell =>
                 {
@@ -160,8 +176,8 @@ namespace JueMingR.TerrariaHost.World
                     float distance = Vector2.DistanceSquared(world, bodyCenter);
                     if (distance >= best || bodyCenter.Y > world.Y + 8 || !Collision.CanHitLine(bodyCenter, 1, 1, world, 1, 1)) return;
                     target = cell; best = distance;
-                });
-                if (!complete) { live.Reviewed.Remove(place.Id); return false; }
+                }, missing: cell => frontier = frontier ?? cell);
+                if (!complete) { missing = frontier; live.Reviewed.Remove(place.Id); return false; }
                 wetPoint = target;
                 if (prior == null || place.Reported || place.Invalid || !PlaceWitnessCurrent(place))
                 {
@@ -183,6 +199,7 @@ namespace JueMingR.TerrariaHost.World
             var original = prior.Bounds;
             original.Inflate(1, 1);
             var area = Rectangle.Intersect(original, new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY));
+            missing = WorldTileKnowledge.FirstUnknownSection(area);
             if (!WorldTileKnowledge.RegionKnown(area.Left, area.Top, area.Right, area.Bottom)) return false;
             for (int y = area.Top; y < area.Bottom; y++)
                 for (int x = area.Left; x < area.Right; x++)

@@ -83,24 +83,37 @@ namespace JueMingR.TerrariaHost.Companions
             internal Action ChatNeedsBait, ChatEnded, ChatCastConfirmed;
             internal DukeFishing Duke;
             internal bool ChatBaitAnnounced;
-            internal uint NextSeat, NextTerrain, NextPondCheck, NextTerrainRequest, NextFreshSearch, BlockedAt, RetryOriginalAt;
+            internal uint NextSeat, NextTerrain, NextPondCheck, NextFreshSearch, BlockedAt, RetryOriginalAt;
             internal Vector2 BlockedFeet;
             internal Point? AwaitingTile;
+            internal Point? SurveyDependency;
             internal CompanionFishingWater Water;
             internal bool Scanned;
             internal CompanionFishingWater.Pond Measuring, Pond, RecheckingPond;
             internal readonly List<CompanionFishingWater.Pond> Measured = new List<CompanionFishingWater.Pond>();
+            internal readonly Dictionary<Rectangle, bool> PondLinks = new Dictionary<Rectangle, bool>();
+            internal readonly HashSet<(Rectangle Row, int Side)> FailedArcs = new HashSet<(Rectangle, int)>();
+            internal CompanionFishingWater.PondLink Linking, RecheckLink;
+            internal int FailedArcRod, FailedArcBobber;
+            internal float FailedArcSpeed, FailedArcGravity;
+            internal Vector2 FailedArcOrigin;
             internal CompanionFishingCast Cast;
             internal bool CastConfirmed;
             internal bool SiteWaterExhausted, SiteBiomeMismatch;
+            internal bool WaterTerrainPending;
             internal int RequiredSiteLiquid = -1;
             internal string RequiredSiteBiome;
             internal Point? RequiredSiteWater;
+            internal CompanionFishingWater.Pond RequiredPond;
+            internal int RequiredPondRevision;
+            internal bool RequiredPondMeasuring;
+            internal Rectangle? CastSearchBounds;
             internal readonly FishingThreats Threats = new FishingThreats();
             internal bool Defending;
             internal uint LastDefenseThreat;
             internal string Status;
             internal readonly Func<int, int, Tile> ReadWaterTile;
+            internal Action<Point> RequestTerrain;
             internal FishingActivity(Player at) : this(new FishingAnchor(at, null, null)) { }
 
             internal FishingActivity(FishingAnchor at)
@@ -128,11 +141,17 @@ namespace JueMingR.TerrariaHost.Companions
                 Candidate = 0;
                 Measuring = Pond = RecheckingPond = null;
                 Measured.Clear();
+                PondLinks.Clear();
+                FailedArcs.Clear();
+                Linking = RecheckLink = null;
                 Cast = null;
                 CastConfirmed = false;
                 SiteWaterExhausted = false;
+                WaterTerrainPending = false;
+                CastSearchBounds = null;
                 NextFreshSearch = NextTerrain = NextPondCheck = 0;
                 AwaitingTile = null;
+                SurveyDependency = null;
             }
         }
 
@@ -257,14 +276,20 @@ namespace JueMingR.TerrariaHost.Companions
             EndFishingActivity(actor, follow: stop, movingFishingTask: !stop);
             if (!stop)
             {
-                actor.Fishing = new FishingActivity(actor.Body)
+                var replacement = new FishingActivity(actor.Body)
                 {
                     ChatTaskId = activity.ChatTaskId, ChatNeedsBait = activity.ChatNeedsBait,
                     ChatEnded = activity.ChatEnded, ChatBaitAnnounced = activity.ChatBaitAnnounced,
                     ChatCastConfirmed = activity.ChatCastConfirmed, OwnerTaskId = activity.OwnerTaskId,
                     RequiredSiteLiquid = activity.RequiredSiteLiquid, RequiredSiteBiome = activity.RequiredSiteBiome,
-                    RequiredSiteWater = activity.RequiredSiteWater
+                    RequiredSiteWater = activity.RequiredSiteWater,
+                    RequiredPond = activity.RequiredPond,
+                    RequiredPondRevision = activity.RequiredPondRevision,
+                    RequiredPondMeasuring = activity.RequiredPondMeasuring
                 };
+                var task = CurrentTaskFish(actor);
+                actor.Fishing = replacement;
+                if (task?.Duke == null && ReferenceEquals(task?.Activity, activity)) task.Activity = replacement;
                 fishingActors++;
             }
         }
@@ -293,6 +318,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (tile == null)
                 {
                     activity.AwaitingTile = seat;
+                    RegisterSharedTerrainDependency(actor, seat);
                     activity.Status = "等待钓位地形";
                 }
                 else if (!tile.active() || tile.type != activity.SeatType || tile.frameX != activity.SeatFrameX || tile.frameY != activity.SeatFrameY ||
@@ -329,7 +355,6 @@ namespace JueMingR.TerrariaHost.Companions
             if (hold != activity.Hold)
             {
                 activity.Hold = hold;
-                actor.Behavior.Navigator.IntentChanged(actor.Mobility);
             }
             if (!hold) activity.Status = "正在前往钓位";
             else if (!activity.SeatPending)
@@ -450,16 +475,39 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var activity = actor.Fishing;
             if (!activity.Hold || activity.SeatPending || activity.Water == null) return;
-            if (activity.RequiredSiteBiome != null && !OriginalSiteBiome(actor.Body, activity.RequiredSiteBiome))
+            if (activity.RequestTerrain == null)
+                activity.RequestTerrain = point =>
+                {
+                    RegisterSharedTerrainDependency(actor, point);
+                    if (!activity.SurveyDependency.HasValue || TerrainDependencyExhausted(activity.SurveyDependency.Value))
+                        activity.SurveyDependency = point;
+                };
+            activity.SurveyDependency = null;
+            activity.WaterTerrainPending = false;
+            if (activity.RequiredSiteBiome != null)
             {
-                if (!activity.SiteBiomeMismatch) { StopFishingLine(actor); activity.ResetWater(activity.Water.Center); }
-                activity.SiteBiomeMismatch = true;
-                activity.Status = "原版群系已变化，正在等待符合条件的钓位。";
-                return;
+                if (!ReadActorEnvironment(actor, exactOrigin: true)) return;
+                if (!OriginalSiteBiome(actor.Body, activity.RequiredSiteBiome))
+                {
+                    if (!activity.SiteBiomeMismatch) { StopFishingLine(actor); activity.ResetWater(activity.Water.Center); }
+                    activity.SiteBiomeMismatch = true;
+                    activity.Status = "原版群系已变化，正在等待符合条件的钓位。";
+                    return;
+                }
             }
             activity.SiteBiomeMismatch = false;
             var water = activity.Water;
             uint now = Main.GameUpdateCount;
+            if (activity.RequiredPond != null && activity.RequiredSiteWater is Point required &&
+                !activity.RequiredPondMeasuring &&
+                SharedWorldMemory?.SiteTerrainChanged(activity.RequiredPond.ProofBounds, activity.RequiredPondRevision) == true)
+            {
+                StopFishingLine(actor);
+                activity.RequiredPond = new CompanionFishingWater.Pond(required);
+                activity.RequiredPondMeasuring = true;
+                activity.ResetWater(water.Center);
+                water = activity.Water;
+            }
             if (activity.NextFreshSearch != 0)
             {
                 if (unchecked((int)(now - activity.NextFreshSearch)) < 0) return;
@@ -470,6 +518,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (ReadFishingTile(pending.X, pending.Y) == null)
                 {
+                    RegisterSharedTerrainDependency(actor, pending);
                     activity.Status = "等待水域地形";
                     return;
                 }
@@ -477,6 +526,12 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             int budget = CompanionFishingWater.ScanBudget;
+            if (activity.RequiredPondMeasuring)
+            {
+                if (activity.RequiredPond.ValidateMinimum(ref budget, activity.ReadWaterTile) != CompanionFishingWater.Result.Ready) return;
+                activity.RequiredPondMeasuring = false;
+                activity.RequiredPondRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
+            }
             if (activity.Cast?.Found == true)
             {
                 if (!RecheckFishingWater(activity, now, ref budget))
@@ -491,11 +546,33 @@ namespace JueMingR.TerrariaHost.Companions
             }
             FishingActivityBait(actor, out int baitPower, out _);
             if (baitPower <= 0) return;
+            if (!TryFishingRod(actor, activity.RequiredSiteLiquid, out var activeRod)) return;
+            var body = actor.Body;
+            var origin = body.RotatedRelativePoint(body.MountedCenter);
+            int bobber = CompanionFishingCast.Bobber(body, activeRod);
+            if (activity.FailedArcRod != activeRod.type || activity.FailedArcBobber != bobber ||
+                activity.FailedArcSpeed != activeRod.shootSpeed || activity.FailedArcGravity != body.gravDir ||
+                Vector2.DistanceSquared(activity.FailedArcOrigin, origin) > 9)
+            {
+                if (activity.FailedArcRod != 0)
+                {
+                    activity.FailedArcs.Clear();
+                    activity.Candidate = 0;
+                    activity.Measuring = activity.Pond = null;
+                    activity.Linking = null;
+                    activity.Cast = null;
+                }
+                activity.FailedArcRod = activeRod.type;
+                activity.FailedArcBobber = bobber;
+                activity.FailedArcSpeed = activeRod.shootSpeed;
+                activity.FailedArcGravity = body.gravDir;
+                activity.FailedArcOrigin = origin;
+            }
             activity.Status = "正在寻找可钓水域";
             if (!activity.Scanned)
             {
                 if (!TryFishingRod(actor, -1, out _)) return;
-                if (water.Advance(ref budget, activity.ReadWaterTile) != CompanionFishingWater.Result.Ready) return;
+                if (water.AdvanceAroundGaps(ref budget, ReadFishingTile, activity.RequestTerrain) != CompanionFishingWater.Result.Ready) return;
                 activity.Scanned = true;
             }
             while (activity.Candidate < water.Entries.Count && budget > 0)
@@ -503,25 +580,57 @@ namespace JueMingR.TerrariaHost.Companions
                 var entry = water.Entries[activity.Candidate];
                 if (activity.Pond == null)
                 {
-                    foreach (var known in activity.Measured)
-                        if (known.Contains(entry.Cell.X, entry.Cell.Y)) { activity.Pond = known; break; }
+                    if (activity.RequiredPond?.Contains(entry.Cell.X, entry.Cell.Y) == true)
+                        activity.Pond = activity.RequiredPond;
+                    if (activity.Pond == null)
+                        foreach (var known in activity.Measured)
+                            if (known.Contains(entry.Cell.X, entry.Cell.Y)) { activity.Pond = known; break; }
                     if (activity.Pond == null)
                     {
                         var measuring = activity.Measuring ?? (activity.Measuring = new CompanionFishingWater.Pond(entry.Cell));
-                        if (measuring.Advance(ref budget, activity.ReadWaterTile) != CompanionFishingWater.Result.Ready) return;
+                        if (measuring.ValidateMinimum(ref budget, activity.ReadWaterTile, activity.Duke == null ? 75 : 1001) !=
+                            CompanionFishingWater.Result.Ready) return;
                         activity.Measured.Add(measuring);
                         activity.Pond = measuring;
                         activity.Measuring = null;
                     }
                 }
-                if (activity.Pond.Eligible && (activity.RequiredSiteLiquid < 0 || activity.Pond.Liquid == activity.RequiredSiteLiquid) &&
-                    (!activity.RequiredSiteWater.HasValue || activity.Pond.Contains(activity.RequiredSiteWater.Value.X, activity.RequiredSiteWater.Value.Y)) &&
+                var target = activity.Pond.SurfaceBounds;
+                bool connected = !activity.RequiredSiteWater.HasValue || activity.Pond == activity.RequiredPond;
+                if (!connected && activity.RequiredPond?.Eligible == true && activity.Pond.Eligible &&
+                    !activity.PondLinks.TryGetValue(target, out connected))
+                {
+                    var linking = activity.Linking ?? (activity.Linking = new CompanionFishingWater.PondLink(activity.RequiredPond, activity.Pond));
+                    if (linking.Advance(ref budget, activity.ReadWaterTile) != CompanionFishingWater.Result.Ready) return;
+                    activity.PondLinks[target] = connected = linking.Connected;
+                    activity.Linking = null;
+                }
+                int side = entry.Surface.X < origin.X ? -1 : 1;
+                var sector = (target, side);
+                if (connected &&
+                    activity.Pond.Eligible && (activity.RequiredSiteLiquid < 0 || activity.Pond.Liquid == activity.RequiredSiteLiquid) &&
                     (activity.Duke == null || activity.Pond.Count > 1000 && activity.Pond.Liquid == 0 &&
                     DukeCoastalColumn(entry.Cell.X)) && TryFishingRod(actor, activity.Pond.Liquid, out var rod))
                 {
                     if (activity.Cast == null || !activity.Cast.Matches(actor.Body, rod))
-                        activity.Cast = new CompanionFishingCast(actor.Body, rod, entry);
-                    if (activity.Cast.Advance(activity.ReadWaterTile) != CompanionFishingWater.Result.Ready) return;
+                        // Uniform angles cover the whole eligible row on
+                        // this side. A different entry still contributes its
+                        // distinct direct and ballistic aim.
+                        activity.Cast = new CompanionFishingCast(actor.Body, rod, entry, target,
+                            sweepAngles: !activity.FailedArcs.Contains(sector));
+                    var castResult = activity.Cast.AdvanceAvailable(ReadFishingTile, activity.RequestTerrain);
+                    if (castResult != CompanionFishingWater.Result.Ready)
+                    {
+                        if (castResult == CompanionFishingWater.Result.Unknown)
+                        {
+                            activity.WaterTerrainPending = true;
+                            activity.Status = "等待原版抛竿路径地形";
+                        }
+                        return;
+                    }
+                    var castBounds = activity.Cast.ReadBounds;
+                    if (castBounds is Rectangle castArea)
+                        activity.CastSearchBounds = activity.CastSearchBounds is Rectangle prior ? Rectangle.Union(prior, castArea) : castArea;
                     if (activity.Cast.Found)
                     {
                         if (activity.Seated && activity.SeatType != 89 && activity.SeatType != 102 && actor.Body.direction != activity.Cast.Facing)
@@ -538,6 +647,7 @@ namespace JueMingR.TerrariaHost.Companions
                     // A trajectory slice has its own cap. Do not start a
                     // second candidate's trajectory on the same granted turn.
                     activity.Candidate++;
+                    activity.FailedArcs.Add(sector);
                     activity.Cast = null;
                     activity.Pond = null;
                     return;
@@ -548,9 +658,16 @@ namespace JueMingR.TerrariaHost.Companions
                 budget--;
             }
             if (activity.Candidate < water.Entries.Count) return;
+            if (water.HasGaps)
+            {
+                activity.Scanned = false;
+                activity.WaterTerrainPending = true;
+                activity.Status = "等待原版水面地形";
+                return;
+            }
             activity.SiteWaterExhausted = activity.RequiredSiteWater.HasValue;
             activity.Status = "附近没有可钓水域";
-            activity.NextFreshSearch = now + 300;
+            if (!activity.SiteWaterExhausted) activity.NextFreshSearch = now + 300;
             if (!activity.AnnouncedWater && SayFishing(actor, "附近20格没有可达的能钓鱼的水域")) activity.AnnouncedWater = true;
         }
 
@@ -573,30 +690,22 @@ namespace JueMingR.TerrariaHost.Companions
                 if (tile == null) return true;
                 if (!CompanionFishingWater.MeasureTile(tile) || tile.liquidType() != activity.RequiredSiteLiquid) return false;
             }
-            var measuring = activity.RecheckingPond ?? (activity.RecheckingPond = new CompanionFishingWater.Pond(activity.Cast.Entry.Cell));
+            var measuring = activity.RecheckingPond ?? (activity.RecheckingPond = new CompanionFishingWater.Pond(activity.Cast.WetCell));
             int minimum = activity.Duke == null ? 75 : 1001;
-            if (measuring.ValidateMinimum(ref budget, activity.ReadWaterTile,minimum) != CompanionFishingWater.Result.Ready) return true;
-            activity.RecheckingPond = null;
-            activity.NextPondCheck = now + 120;
-            return measuring.Count >= minimum && (activity.Duke == null || measuring.Liquid == 0) &&
-                (!activity.RequiredSiteWater.HasValue || measuring.Liquid == activity.RequiredSiteLiquid &&
-                    measuring.Contains(activity.RequiredSiteWater.Value.X, activity.RequiredSiteWater.Value.Y));
-        }
-
-        private bool RequestFishingTerrain()
-        {
-            if (fishingActors == 0) return false;
-            uint now = Main.GameUpdateCount;
-            foreach (var actor in actors.Values)
+            if (activity.RecheckLink == null &&
+                measuring.ValidateMinimum(ref budget, activity.ReadWaterTile,minimum) != CompanionFishingWater.Result.Ready) return true;
+            bool valid = measuring.Count >= minimum && (activity.Duke == null || measuring.Liquid == 0);
+            if (valid && activity.RequiredPond != null)
             {
-                var activity = actor.Fishing;
-                if (activity?.AwaitingTile is Point tile && unchecked((int)(now - activity.NextTerrainRequest)) >= 0)
-                {
-                    activity.NextTerrainRequest = now + 20;
-                    if (TryRequestTerrain(tile.X, tile.Y, actor.Body.team)) return true;
-                }
+                var link = activity.RecheckLink ?? (activity.RecheckLink =
+                    new CompanionFishingWater.PondLink(activity.RequiredPond, measuring));
+                if (link.Advance(ref budget, activity.ReadWaterTile) != CompanionFishingWater.Result.Ready) return true;
+                valid = link.Connected;
             }
-            return false;
+            activity.RecheckingPond = null;
+            activity.RecheckLink = null;
+            activity.NextPondCheck = now + 120;
+            return valid;
         }
 
         private bool TryFishingAim(Actor actor, Item rod, out Vector2 aim)

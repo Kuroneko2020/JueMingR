@@ -30,11 +30,18 @@ namespace JueMingR.TerrariaHost.World
         }
 
         private const int SitePageHistory = 2048;
+        private const int SiteTerrainHistory = 512;
         private sealed partial class Session
         {
             internal long SitePageSequence, SiteCatalogSequence;
             internal readonly int[] ChangedSitePages = new int[SitePageHistory];
             internal readonly Dictionary<int, long> SitePageVersions = new Dictionary<int, long>();
+            internal int SiteTerrainSequence;
+            internal readonly (int Revision, Rectangle Area)[] SiteTerrainChanges =
+                new (int, Rectangle)[SiteTerrainHistory];
+
+            internal void PublishSiteTerrain(Rectangle area) =>
+                SiteTerrainChanges[SiteTerrainSequence++ % SiteTerrainHistory] = (Revision, area);
 
             internal void PublishSitePage(int page)
             {
@@ -45,6 +52,20 @@ namespace JueMingR.TerrariaHost.World
         }
 
         internal long SitePageVersion => live?.SitePageSequence ?? 0;
+        internal int SiteTerrainStamp => live?.Revision ?? 0;
+
+        internal bool SiteTerrainChanged(Rectangle area, int since)
+        {
+            if (!Ready || since >= live.Revision || SiteTerrainRevision(area) <= since) return false;
+            int first = Math.Max(0, live.SiteTerrainSequence - SiteTerrainHistory);
+            for (int index = live.SiteTerrainSequence - 1; index >= first; index--)
+            {
+                var entry = live.SiteTerrainChanges[index % SiteTerrainHistory];
+                if (entry.Revision <= since) return false;
+                if (entry.Area.Intersects(area)) return true;
+            }
+            return first != 0;
+        }
 
         internal int SiteTerrainRevision(Rectangle rectangle)
         {
@@ -116,18 +137,22 @@ namespace JueMingR.TerrariaHost.World
             internal IEnumerator<Place> Catalog;
             internal readonly Dictionary<int, long> ReadVersions = new Dictionary<int, long>();
             internal readonly HashSet<int> Unverified = new HashSet<int>();
+            internal readonly Queue<(int Id, long Version, IEnumerator<Point> Parts)> PageParts =
+                new Queue<(int, long, IEnumerator<Point>)>();
             internal long ChangeSequence, CatalogSequence = -1;
             internal bool Started, Scanning, WaitingForIndex;
         }
 
         internal bool HasSiteSearchWork(SiteSearchCursor cursor) => Ready &&
-            (live.IndexLoaded && (!cursor.Started || cursor.Scanning || cursor.ChangeSequence != live.SitePageSequence) ||
+            (live.IndexLoaded && (!cursor.Started || cursor.Scanning || cursor.PageParts.Count != 0 || cursor.ChangeSequence != live.SitePageSequence) ||
             live.Saved != null && (cursor.Catalog != null || cursor.CatalogSequence != live.SiteCatalogSequence));
 
         internal bool UnreadSitePagesMayBeCloser(SiteSearchCursor cursor, Point origin, int radius, long candidateDistance)
         {
             if (!Ready || !live.IndexLoaded) return false;
             if (cursor.Catalog != null || cursor.ChangeSequence < live.SitePageSequence) return true;
+            if (cursor.PageParts.Any(entry => DistanceSquared(NearestInside(origin, Bounds(live, entry.Id)), origin) <= candidateDistance))
+                return true;
             if (cursor.Initial == null) return false;
             if (cursor.InitialRing == 0) return true;
             // Everything inside the preceding full ring has been visited.
@@ -143,6 +168,29 @@ namespace JueMingR.TerrariaHost.World
             if (top >= 0) minimum = Math.Min(minimum, origin.Y - top);
             if (bottom < live.Height) minimum = Math.Min(minimum, bottom - origin.Y);
             return minimum != Int64.MaxValue && (radius == 0 || minimum <= radius) && minimum * minimum <= candidateDistance;
+        }
+
+        internal void DemandSitePages(Point center)
+        {
+            var session = live;
+            if (!Ready || session == null) return;
+            // Local and registered landmark neighborhoods share the bounded
+            // capture queue with the ordinary cold pass.
+            foreach (var page in SitePageOrder(session, center, 50).Take(9))
+                DemandSitePage(session, page.Id);
+        }
+
+        private static void DemandSitePage(Session session, int id)
+        {
+            if (session.SiteDemand.Count >= 48 || session.SiteDemand.Contains(id) ||
+                session.VerifiedPages.Contains(id) && session.Pages.TryGetValue(id, out var existing) &&
+                (existing.SiteParts != null || !existing.Counts.Keys.Any(key => key >= LiquidBase ||
+                    key >= 0 && key < TileID.Sets.Ore.Length && TileID.Sets.Ore[key]))) return;
+            var bounds = Bounds(session, id);
+            if (!WorldTileKnowledge.RegionKnown(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom)) return;
+            session.SiteDemand.Add(id);
+            if (session.Capture?.Id != id && !session.InFlightPages.Contains(id) && !session.Batch.Any(read => read.Id == id))
+                session.SiteWork.Enqueue(id);
         }
 
         internal IReadOnlyList<SiteSeed> SiteSeeds(Point origin, int radius, int liquid, string biome, int ore = -1)
@@ -173,6 +221,22 @@ namespace JueMingR.TerrariaHost.World
                 cursor.ChangeSequence = session.SitePageSequence;
                 cursor.Started = true;
             }
+            for (int parts = 0; parts < 16 && cursor.PageParts.Count != 0; parts++)
+            {
+                var continuation = cursor.PageParts.Dequeue();
+                if (!session.VerifiedPages.Contains(continuation.Id) ||
+                    !session.SitePageVersions.TryGetValue(continuation.Id, out long currentVersion) ||
+                    currentVersion != continuation.Version || !continuation.Parts.MoveNext())
+                {
+                    continuation.Parts.Dispose();
+                    continue;
+                }
+                var sample = continuation.Parts.Current;
+                var page = session.Pages[continuation.Id];
+                var bounds = Bounds(session, continuation.Id);
+                AddPart(sample, bounds, page);
+                cursor.PageParts.Enqueue(continuation);
+            }
             while (budget-- > 0 && NextPageId(out int id))
             {
                 var bounds = Bounds(session, id);
@@ -183,6 +247,20 @@ namespace JueMingR.TerrariaHost.World
                 session.SitePageVersions.TryGetValue(id, out long version);
                 if (cursor.ReadVersions.TryGetValue(id, out long read) && read == version) continue;
                 cursor.ReadVersions[id] = version;
+                if (verified && needsMaterial && page.SiteParts != null)
+                {
+                    if (anyOre || page.SiteParts.ContainsKey(material))
+                    {
+                        var parts = Parts(page).GetEnumerator();
+                        if (parts.MoveNext())
+                        {
+                            AddPart(parts.Current, bounds, page);
+                            cursor.PageParts.Enqueue((id, version, parts));
+                        }
+                        else parts.Dispose();
+                    }
+                    continue;
+                }
                 Point sample = bounds.Center;
                 bool hasSample = false;
                 if (anyOre)
@@ -205,14 +283,31 @@ namespace JueMingR.TerrariaHost.World
                     if (!page.Counts.ContainsKey(material)) continue;
                     if (page.Samples.TryGetValue(material, out var observed)) { sample = observed; hasSample = true; }
                 }
+                if (needsMaterial && page.SiteParts == null) DemandSitePage(session, id);
                 // A chunk center is a navigation clue only. Old or unreceived
                 // terrain can't donate an active liquid or biome predicate.
                 if (DistanceSquared(sample, origin) > maxDistance) { sample = NearestInside(origin, bounds); hasSample = false; }
                 seeds.Add(new SiteSeed(sample, bounds, page.ConfirmedUtc, verified, hasSample, IndexSuggestsBiome(page, biome)));
             }
-            cursor.Scanning = cursor.Initial != null || cursor.ChangeSequence < session.SitePageSequence;
+            cursor.Scanning = cursor.Initial != null || cursor.ChangeSequence < session.SitePageSequence || cursor.PageParts.Count != 0;
             cursor.WaitingForIndex = cursor.Unverified.Count != 0;
             return seeds;
+
+            void AddPart(Point sample, Rectangle bounds, MaterialPage page)
+            {
+                bool within = DistanceSquared(sample, origin) <= maxDistance;
+                seeds.Add(new SiteSeed(within ? sample : NearestInside(origin, bounds), bounds, page.ConfirmedUtc,
+                    true, within, IndexSuggestsBiome(page, biome)));
+            }
+
+            IEnumerable<Point> Parts(MaterialPage page)
+            {
+                foreach (var entry in page.SiteParts)
+                {
+                    if (entry.Key != material && (!anyOre || entry.Key < 0 || entry.Key >= TileID.Count || !TileID.Sets.Ore[entry.Key])) continue;
+                    foreach (var part in entry.Value) yield return part;
+                }
+            }
 
             bool NextPageId(out int id)
             {

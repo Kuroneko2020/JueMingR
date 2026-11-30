@@ -66,64 +66,116 @@ namespace NativeWorldTextProbe
 
         internal static void RunSpecialCold(object context, bool seed)
         {
+            NativeCompanionGoalSemanticsChecks.PrepareWorld();
             var host = Get(context, "Companions");
             var archive = Get(host, "profiles");
-            var connections = (LlmConnections)Get(host, "ChatConnections");
-            var store = (ILlmStore)Get(host, "chatStore");
-            NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(archive, "Ready") && (bool)Get(connections, "ready"); });
-            if (seed)
+            Require(GetOptional(host, "ChatConnections") == null && GetOptional(host, "chatTransport") == null,
+                "Special composes no runtime model settings, discovery, probe, or transport entry");
+            string root = Path.Combine(Terraria.Program.SavePath, "composition");
+            using (var store = new LlmFileStore(root))
             {
-                Require((bool)Call(host, "Create", SpecialProfileName), "ordinary character creation remains available in Special");
-                var createdId = (Guid)Get(host, "LastCreatedId");
-                NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Call(archive, "IsSaved", createdId); });
+                NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(archive, "Ready"); });
+                if (seed)
+                {
+                    Require((bool)Call(host, "Create", SpecialProfileName), "ordinary character creation remains available in Special");
+                    var createdId = (Guid)Get(host, "LastCreatedId");
+                    NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Call(archive, "IsSaved", createdId); });
+                }
+                var profile = ((IEnumerable<CompanionProfile>)Get(host, "Profiles")).Single(item => item.Name == SpecialProfileName);
+                var id = profile.Id;
+                if (seed)
+                {
+                    // Seed through an isolated store without enabling any Special runtime service.
+                    var connections = new LlmConnections(LlmPresetCatalog.Load(), store, null);
+                    connections.InitializeAsync().GetAwaiter().GetResult();
+                    var draft = connections.Edit();
+                    connections.ApplyPreset(draft, "ollama_local_chat");
+                    draft.BaseUrl = "http://127.0.0.1:1";
+                    draft.Model = "fixture-local-model";
+                    connections.SaveAndUseAsync(draft, profile.OwnerId, id).GetAwaiter().GetResult();
+                    connections.SetEnabledAsync(true).GetAwaiter().GetResult();
+                    var history = new LlmHistoryEntry(SpecialHistoryId, "user", SpecialHistoryText, DateTimeOffset.UtcNow);
+                    store.SaveHistoryAsync(profile.OwnerId, id, new[] { history }).GetAwaiter().GetResult();
+                    Console.WriteLine("SPECIAL COLD seed persisted actor=" + id + " history=" + SpecialHistoryId);
+                    return;
+                }
+                void CheckStoredInputs()
+                {
+                    using (var check = new LlmFileStore(root))
+                    {
+                        var config = check.LoadAsync().GetAwaiter().GetResult();
+                        Require(config.Enabled && config.Bindings.TryGetValue(Tuple.Create(profile.OwnerId, id), out var connectionId) &&
+                            config.Connections.TryGetValue(connectionId, out var connection) && connection.Settings.Model == "fixture-local-model",
+                            "the enabled persisted connection and explicit binding survive Special startup");
+                    }
+                    var entries = store.LoadHistoryAsync(profile.OwnerId, id).GetAwaiter().GetResult();
+                    Require(entries.Count == 1 && entries[0].Id == SpecialHistoryId && entries[0].Text == SpecialHistoryText,
+                        "the original persisted transcript remains available across Special startup");
+                }
+                CheckStoredInputs();
+                Require((bool)Call(host, "Join", id), "ordinary Special companion joins the world: " + Get(host, "Feedback"));
+                NativeQuickItemChecks.Until(() =>
+                {
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(context, "UpdateRuntime");
+                    return ((IDictionary)Get(host, "actors")).Contains(id);
+                });
+                var disabledConnections = new LlmConnections(LlmPresetCatalog.Load(), store, null);
+                Call(host, "ConfigureChat", disabledConnections, null, store);
+                var view = Call(host, "GetChat", profile.OwnerId, id);
+                object[] send = { profile.OwnerId, id, SpecialHistoryText, null };
+                Require(!(bool)Get(view, "CanSend") && !((IEnumerable)Get(view, "Entries")).Cast<object>().Any() &&
+                    !(bool)Call(host, "SendChat", send) && !(bool)Call(host, "RestartChatContext", profile.OwnerId, id) &&
+                    !(bool)Call(host, "ClearChat", profile.OwnerId, id) && GetOptional(host, "ChatConnections") == null,
+                    "Special rejects direct configuration, resume, send, restart, and clear even with an active companion and saved data");
+                var shell = Get(context, "Shell");
+                var window = Get(shell, "CompanionUi");
+                var state = Get(shell, "State");
+                var layoutRenderer = Get(shell, "renderer");
+                Call(layoutRenderer, "RefreshResources");
+                Call(layoutRenderer, "Prepare", state, 900f, 640f, 1f);
+                var area = Get(Get(state, "Layout"), "Viewport");
+                Call(window, "Toggle", area);
+                Call(window, "SelectProfile", id);
+                Call(window, "SelectPage", 2);
+                Call(window, "SelectPage", 3);
+                Call(window, "PrepareLayout", Matrix.Identity, new Vector2(900, 640));
+                var keys = ((IEnumerable)Get(window, "controls")).Cast<object>().Select(control => (string)Get(control, "Key")).ToArray();
+                Require(keys.Any(key => key.StartsWith("inventory/", StringComparison.Ordinal)) && keys.Any(key => key.StartsWith("configuration/", StringComparison.Ordinal)) &&
+                    !keys.Any(key => key.StartsWith("chat/", StringComparison.Ordinal) || key.StartsWith("model/", StringComparison.Ordinal)) && (int)Get(window, "page") == 0,
+                    "Special starts with only ordinary companion entry points and rejects indirect opening of the hidden pages");
+                for (int i = 0; i < 32; i++) { NativeQuickItemChecks.BeginWorldStep(); Call(context, "UpdateRuntime"); }
+                Require(Volatile.Read(ref specialInference) == 0 && Volatile.Read(ref specialDiscovery) == 0 &&
+                    ((IList)Get(host, "chatRuns")).Count == 0 && ((IDictionary)Get(host, "chats")).Count == 0 &&
+                    ((IDictionary)Get(host, "taskLedger")).Count == 0,
+                    "cold Runtime initialization and pump dispatch no transport and restore no task from existing history");
+                CheckStoredInputs();
+                Console.WriteLine("SPECIAL COLD existing actor=" + id + " history=" + SpecialHistoryId);
+                Console.WriteLine("PASS Special pages and direct guard, active companion, saved history and binding, actual runtime pump with zero chat sessions, tasks and transport calls.");
+                // Exercise deletion through the normal runtime bindings phase
+                // after verifying the old data was not touched by startup.
+                var identity = (long)Get(host, "session");
+                Require((bool)Call(host, "DeleteCompanion", profile.OwnerId, id, identity),
+                    "explicit ordinary deletion admitted in Special");
+                var hotkeys = Get(shell, "hotkeys");
+                NativeQuickItemChecks.Until(() =>
+                {
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(context, "UpdateRuntime");
+                    Call(Get(hotkeys, "CompanionSettings"), "PollDeletions", host, Get(hotkeys, "Bindings"), Guid.Empty);
+                    return (bool)Call(archive, "IsDeletionComplete", id);
+                });
+                using (var afterDeletion = new LlmFileStore(root))
+                {
+                    var remaining = afterDeletion.LoadAsync().GetAwaiter().GetResult();
+                    Require(remaining.Enabled && remaining.Connections.Values.Single().Settings.Model == "fixture-local-model" &&
+                        !remaining.Bindings.ContainsKey(Tuple.Create(profile.OwnerId, id)) &&
+                        afterDeletion.LoadHistoryAsync(profile.OwnerId, id).GetAwaiter().GetResult().Count == 0 &&
+                        Volatile.Read(ref specialDiscovery) == 0 && Volatile.Read(ref specialInference) == 0,
+                        "Special explicit deletion clears only the original character history and binding without transport");
+                }
+                Console.WriteLine("PASS Special explicit deletion, isolated history and binding only.");
             }
-            var profile = ((IEnumerable<CompanionProfile>)Get(host, "Profiles")).Single(item => item.Name == SpecialProfileName);
-            var id = profile.Id;
-            if (seed)
-            {
-                var draft = connections.Edit();
-                connections.ApplyPreset(draft, "ollama_local_chat");
-                draft.BaseUrl = "http://127.0.0.1:1";
-                draft.Model = "fixture-local-model";
-                connections.SaveAndUseAsync(draft).GetAwaiter().GetResult();
-                connections.SetEnabledAsync(true).GetAwaiter().GetResult();
-                var history = new LlmHistoryEntry(SpecialHistoryId, "user", SpecialHistoryText, DateTimeOffset.UtcNow);
-                store.SaveHistoryAsync(profile.OwnerId, id, new[] { history }).GetAwaiter().GetResult();
-                Console.WriteLine("SPECIAL COLD seed persisted actor=" + id + " history=" + SpecialHistoryId);
-            }
-            void CheckStoredInputs()
-            {
-                Require(connections.TryResolve(profile.OwnerId, id, out var connection, out _) && connection.Model == "fixture-local-model",
-                    "the enabled persisted connection is usable across Special startup");
-                var entries = store.LoadHistoryAsync(profile.OwnerId, id).GetAwaiter().GetResult();
-                Require(entries.Count == 1 && entries[0].Id == SpecialHistoryId && entries[0].Text == SpecialHistoryText,
-                    "the original persisted transcript remains available across Special startup");
-            }
-            CheckStoredInputs();
-            if (seed) return;
-            var shell = Get(context, "Shell");
-            var window = Get(shell, "CompanionUi");
-            var state = Get(shell, "State");
-            var layoutRenderer = Get(shell, "renderer");
-            Call(layoutRenderer, "RefreshResources");
-            Call(layoutRenderer, "Prepare", state, 900f, 640f, 1f);
-            var area = Get(Get(state, "Layout"), "Viewport");
-            Call(window, "Toggle", area);
-            Call(window, "SelectProfile", id);
-            Call(window, "SelectPage", 2);
-            Call(window, "SelectPage", 3);
-            Call(window, "PrepareLayout", Matrix.Identity, new Vector2(900, 640));
-            var keys = ((IEnumerable)Get(window, "controls")).Cast<object>().Select(control => (string)Get(control, "Key")).ToArray();
-            Require(keys.Any(key => key.StartsWith("inventory/", StringComparison.Ordinal)) && keys.Any(key => key.StartsWith("configuration/", StringComparison.Ordinal)) &&
-                !keys.Any(key => key.StartsWith("chat/", StringComparison.Ordinal) || key.StartsWith("model/", StringComparison.Ordinal)) && (int)Get(window, "page") == 0,
-                "Special starts with only ordinary companion entry points and rejects indirect opening of the hidden pages");
-            for (int i = 0; i < 32; i++) { NativeQuickItemChecks.BeginWorldStep(); Call(context, "UpdateRuntime"); }
-            Require(Volatile.Read(ref specialInference) == 0 && Volatile.Read(ref specialDiscovery) == 0 &&
-                ((IList)Get(host, "chatRuns")).Count == 0 && ((IDictionary)Get(host, "taskLedger")).Count == 0,
-                "cold Runtime initialization and pump dispatch no transport and restore no task from existing history");
-            CheckStoredInputs();
-            Console.WriteLine("SPECIAL COLD existing actor=" + id + " history=" + SpecialHistoryId);
-            Console.WriteLine("PASS Special hidden pages, persisted history and enabled connection: actual startup composition and runtime pump issued zero transport calls and no chat task.");
         }
 
         internal static void Draw(object context, ProbeGraphics graphics, string output)
@@ -430,10 +482,13 @@ namespace NativeWorldTextProbe
                     });
                     var start = new LlmToolCall("start-ui", "start_local_task", "{}",
                         new Dictionary<string, object> { ["steps"] = new[] { stay } });
-                    staged.Remote.Reply = request => Task.FromResult(request.Messages.Last().Kind == LlmMessageKind.ToolResults ?
-                        new LlmTurn("已收到。", Array.Empty<LlmToolCall>(), "{}") : new LlmTurn("", new[] { plan, start }, "{}"));
+                    const string commission = "你先在原地等一下，再跟着我。";
+                    staged.Remote.Reply = request => Task.FromResult(request.Tools.Any(tool => tool.Name == "interpret_player_request")
+                        ? NativeCompanionChatChecks.SemanticGrant(commission, "stand_by", "follow_owner")
+                        : request.Messages.Last().Results?.Any(result => result.Id == "plan-ui") == true
+                            ? new LlmTurn("已收到。", Array.Empty<LlmToolCall>(), "{}") : new LlmTurn("", new[] { plan, start }, "{}"));
                     NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return (bool)Get(Chat(), "CanSend"); });
-                    Require((bool)Call(host, "SendChat", new object[] { first.OwnerId, first.Id, "你先在原地等一下，再跟着我。", null }),
+                    Require((bool)Call(host, "SendChat", new object[] { first.OwnerId, first.Id, commission, null }),
                         "the staged goal is admitted through the normal chat message");
                     NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return !(bool)Get(Chat(), "IsRunning"); });
                     var stage = Card();

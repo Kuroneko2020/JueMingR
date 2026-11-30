@@ -215,6 +215,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 work.Arrival = work.Arrival ?? new ArrivalSearch { X=x,Y=y,HorizontalRadius=7,VerticalRadius=8 };
                 work.Arrival.Awaiting = work.Point;
+                RegisterSharedTerrainDependency(actor, work.Point);
                 return TaskOutcome("waiting","目标地形尚未收到。");
             }
             if (work.Hand != null) return TaskOutcome("running","正在执行原版世界操作。");

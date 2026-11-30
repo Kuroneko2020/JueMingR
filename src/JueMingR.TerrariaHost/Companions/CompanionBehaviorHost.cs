@@ -25,6 +25,7 @@ namespace JueMingR.TerrariaHost.Companions
         private PredictionTerrain.CellLease openingTerrain;
         internal CompanionOwnerTrail OwnerTrail { private get; set; }
         internal HostCompanions.TaskTravel TaskTravel { private get; set; }
+        internal Guid TaskControlId { private get; set; }
         internal HostCompanions.TaskCombat TaskCombat { private get; set; }
         internal bool? EffectiveFollow { private get; set; }
 
@@ -147,8 +148,13 @@ namespace JueMingR.TerrariaHost.Companions
                     followInAir = CompanionOwnerTrail.FollowInAir(body, pose);
                 }
             }
+            var kind = currentOwner != null ? NavigationGoalKind.Follow :
+                fishing != null ? NavigationGoalKind.FishingStand :
+                TaskTravel != null ? NavigationGoalKind.FixedStand : NavigationGoalKind.Standby;
             Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
-            var frame = Navigator.Decide(body, mobility, goal, velocity, spacing, emergency, escape, followInAir, targetContactKnown);
+            var frame = Navigator.Decide(body, mobility, goal, velocity, new NavigationAcceptance(kind, spacing),
+                emergency, escape, followInAir, targetContactKnown, TaskTravel?.Method ?? CompanionTravelMethod.Automatic,
+                TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, TaskTravel != null);
             frame.TemporaryGoal = Navigator.TemporaryControl;
             return frame;
         }

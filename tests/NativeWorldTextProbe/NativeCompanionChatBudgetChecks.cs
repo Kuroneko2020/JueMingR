@@ -215,6 +215,9 @@ namespace NativeWorldTextProbe
                 for (int slot = 0; slot < 50; slot++)
                     if (body.inventory[slot].type == ItemID.LifeCrystal) body.inventory[slot] = new Item();
                 body.inventory[49] = new Item(ItemID.LifeCrystal) { stack = 2 };
+                remote.FixturePlayerText = original;
+                remote.FixtureMeaning = NativeCompanionCommandSemanticsChecks.PlayerMeaning(original, "use_item",
+                    ("item_type", (int)ItemID.LifeCrystal));
                 remote.Reply = request =>
                 {
                     ++rounds;

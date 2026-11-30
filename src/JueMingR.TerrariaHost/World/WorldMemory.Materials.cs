@@ -32,6 +32,9 @@ namespace JueMingR.TerrariaHost.World
             internal long ConfirmedUtc;
             internal Dictionary<int, int> Counts = new Dictionary<int, int>();
             internal Dictionary<int, Point> Samples = new Dictionary<int, Point>();
+            // Live-only evidence. Disk versions retain their established
+            // summary format and demand a recapture when a task needs detail.
+            internal Dictionary<int, List<Point>> SiteParts;
             internal Point? Temple, Biome;
         }
 
@@ -43,9 +46,14 @@ namespace JueMingR.TerrariaHost.World
 
         private readonly struct Cell
         {
-            internal readonly int Tile, Wall, Liquid;
+            internal readonly int Tile, Wall, Liquid, SiteLiquid;
             internal Cell(Tile tile)
-            { Tile = tile?.active() == true ? tile.type : -1; Wall = tile?.wall ?? 0; Liquid = tile?.liquid > 0 ? tile.liquidType() : -1; }
+            {
+                Tile = tile?.active() == true ? tile.type : -1;
+                Wall = tile?.wall ?? 0;
+                Liquid = tile?.liquid > 0 ? tile.liquidType() : -1;
+                SiteLiquid = Liquid >= 0 && !WorldGen.SolidTile(tile) ? Liquid : -1;
+            }
         }
 
         private sealed partial class Session
@@ -61,12 +69,16 @@ namespace JueMingR.TerrariaHost.World
             internal readonly Dictionary<int, int> Versions = new Dictionary<int, int>();
             internal readonly Queue<int> Work = new Queue<int>();
             internal readonly HashSet<int> QueuedPages = new HashSet<int>();
+            internal readonly Queue<int> SiteWork = new Queue<int>();
+            internal readonly HashSet<int> SiteDemand = new HashSet<int>();
+            internal readonly HashSet<int> InFlightPages = new HashSet<int>();
+            internal int SiteTurn;
             internal readonly List<CapturePage> Batch = new List<CapturePage>(BatchSize);
             internal readonly Dictionary<Guid, Place> Candidates = new Dictionary<Guid, Place>();
             internal readonly Dictionary<Guid, (long Time, int PageRevision)> Reviewed = new Dictionary<Guid, (long, int)>();
             internal readonly Dictionary<int, IReadOnlyList<Guid>> CandidatePages = new Dictionary<int, IReadOnlyList<Guid>>();
             internal readonly Dictionary<int, int> Totals = new Dictionary<int, int>();
-            internal readonly HashSet<int> LiquidPages = new HashSet<int>();
+            internal readonly Dictionary<int, Rectangle> LiquidPages = new Dictionary<int, Rectangle>();
             internal CapturePage Capture;
             internal Task<MaterialPage[]> Aggregate;
             internal Queue<MaterialPage> Restore;
@@ -145,6 +157,7 @@ namespace JueMingR.TerrariaHost.World
                 if (result.Status == TaskStatus.RanToCompletion)
                     foreach (var page in result.Result)
                     {
+                        session.InFlightPages.Remove(page.Id);
                         if (Version(session, page.Id) == page.Revision)
                         {
                             InstallPage(session, page, true);
@@ -152,16 +165,23 @@ namespace JueMingR.TerrariaHost.World
                         }
                         else QueuePage(session, page.Id);
                     }
-                else session.IndexFailure = "有一批物质统计未完成。";
+                else
+                {
+                    foreach (int id in session.InFlightPages) QueuePage(session, id);
+                    session.InFlightPages.Clear();
+                    session.IndexFailure = "有一批物质统计未完成。";
+                }
             }
-            if (session.Work.Count != 0 || session.Capture != null || session.CompleteSource &&
+            if (session.SiteWork.Count != 0 || session.Work.Count != 0 || session.Capture != null || session.CompleteSource &&
                 session.NextInitial < session.Columns * session.Rows)
                 ReadCells(session);
             if (session.Batch.Count != 0 && session.Aggregate == null && (session.Batch.Count == BatchSize ||
+                session.Batch.Any(read => session.SiteDemand.Contains(read.Id)) ||
                 session.Capture == null && session.Work.Count == 0 &&
                 (!session.CompleteSource || session.NextInitial >= session.Columns * session.Rows)))
             {
                 var pages = session.Batch.ToArray();
+                foreach (var read in pages) session.InFlightPages.Add(read.Id);
                 session.Batch.Clear();
                 session.Aggregate = Task.Run(() => pages.Select(AggregatePage).ToArray());
             }
@@ -182,7 +202,11 @@ namespace JueMingR.TerrariaHost.World
                     int id = NextPage(session);
                     if (id < 0) break;
                     var bounds = Bounds(session, id);
-                    if (!WorldTileKnowledge.RegionKnown(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom)) continue;
+                    if (!WorldTileKnowledge.RegionKnown(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom))
+                    {
+                        session.SiteDemand.Remove(id);
+                        continue;
+                    }
                     session.Capture = new CapturePage { Id = id, Revision = Version(session, id), X = bounds.X, Y = bounds.Y,
                         W = bounds.Width, H = bounds.Height, Cells = new Cell[bounds.Width * bounds.Height] };
                 }
@@ -203,17 +227,34 @@ namespace JueMingR.TerrariaHost.World
 
         private static int NextPage(Session session)
         {
-            if (session.Work.Count != 0)
+            if (++session.SiteTurn % 4 != 0 && TryTakeSitePage(session, out int priority)) return priority;
+            while (session.Work.Count != 0)
             {
-                int id = session.Work.Dequeue(); session.QueuedPages.Remove(id); return id;
+                int id = session.Work.Dequeue();
+                session.QueuedPages.Remove(id);
+                if (session.InFlightPages.Contains(id) || session.Batch.Any(read => read.Id == id)) continue;
+                if (session.VerifiedPages.Contains(id) && !session.SiteDemand.Contains(id)) continue;
+                return id;
             }
-            if (!session.CompleteSource) return -1;
-            for (int checkedPages = 0; checkedPages < 64 && session.NextInitial < session.Columns * session.Rows; checkedPages++)
+            for (int checkedPages = 0; session.CompleteSource && checkedPages < 64 && session.NextInitial < session.Columns * session.Rows; checkedPages++)
             {
                 int id = session.NextInitial++;
-                if (!session.VerifiedPages.Contains(id)) return id;
+                if (!session.VerifiedPages.Contains(id) && !session.InFlightPages.Contains(id) &&
+                    !session.Batch.Any(read => read.Id == id)) return id;
             }
-            return -1;
+            return TryTakeSitePage(session, out priority) ? priority : -1;
+        }
+
+        private static bool TryTakeSitePage(Session session, out int id)
+        {
+            while (session.SiteWork.Count != 0)
+            {
+                id = session.SiteWork.Dequeue();
+                if (!session.SiteDemand.Contains(id) || session.InFlightPages.Contains(id)) continue;
+                return true;
+            }
+            id = -1;
+            return false;
         }
 
         private static MaterialPage AggregatePage(CapturePage read)
@@ -243,7 +284,48 @@ namespace JueMingR.TerrariaHost.World
                     cell.Tile == TileID.CrimsonGrass || cell.Tile == TileID.HallowedGrass || cell.Tile == TileID.SnowBlock)
                     page.Biome = point;
             }
+            if (page.Samples.Count != 0) page.SiteParts = CollectSiteParts(read);
             return page;
+        }
+
+        private static Dictionary<int, List<Point>> CollectSiteParts(CapturePage read)
+        {
+            var candidates = new Dictionary<int, List<Point>>();
+            var observed = new byte[read.Cells.Length];
+            var open = new int[read.Cells.Length];
+            for (int i = 0; i < read.Cells.Length; i++)
+            {
+                ref readonly var cell = ref read.Cells[i];
+                if (cell.SiteLiquid >= 0 && (observed[i] & 1) == 0) Collect(i, LiquidBase + cell.SiteLiquid, 1);
+                if (cell.Tile >= 0 && cell.Tile < TileID.Sets.Ore.Length && TileID.Sets.Ore[cell.Tile] &&
+                    (observed[i] & 2) == 0) Collect(i, cell.Tile, 2);
+            }
+            return candidates;
+
+            void Collect(int start, int material, byte bit)
+            {
+                int size = 0;
+                Visit(start);
+                for (int cursor = 0; cursor < size; cursor++)
+                {
+                    int cell = open[cursor], column = cell % read.W;
+                    if (column > 0) Visit(cell - 1);
+                    if (column + 1 < read.W) Visit(cell + 1);
+                    if (cell >= read.W) Visit(cell - read.W);
+                    if (cell + read.W < read.Cells.Length) Visit(cell + read.W);
+                }
+                if (!candidates.TryGetValue(material, out var locations))
+                    candidates.Add(material, locations = new List<Point>());
+                locations.Add(new Point(read.X + start % read.W, read.Y + start / read.W));
+
+                void Visit(int index)
+                {
+                    if ((observed[index] & bit) != 0 || (bit == 1 ?
+                        read.Cells[index].SiteLiquid != material - LiquidBase : read.Cells[index].Tile != material)) return;
+                    observed[index] |= bit;
+                    open[size++] = index;
+                }
+            }
         }
 
         private static void CountCell(MaterialPage page, int key, Point point)
@@ -256,6 +338,7 @@ namespace JueMingR.TerrariaHost.World
 
         private void InstallPage(Session session, MaterialPage page, bool current, bool witness = true)
         {
+            if (witness) session.SiteDemand.Remove(page.Id);
             InvalidateVerifiedPage(session, page.Id);
             session.Pages[page.Id] = page;
             if (current)
@@ -345,6 +428,7 @@ namespace JueMingR.TerrariaHost.World
             var session = live;
             var area = Rectangle.Intersect(region, new Rectangle(0, 0, session.Width, session.Height));
             if (area.Width <= 0 || area.Height <= 0) return;
+            int previous = session.Revision;
             for (int y = area.Top / Side; y <= (area.Bottom - 1) / Side; y++)
                 for (int x = area.Left / Side; x <= (area.Right - 1) / Side; x++)
                 {
@@ -363,6 +447,7 @@ namespace JueMingR.TerrariaHost.World
                     }
                     QueuePage(session, id);
                 }
+            if (previous != session.Revision) session.PublishSiteTerrain(area);
         }
 
         internal void MarkLiquidPages(BinaryReader reader, int count)
@@ -377,11 +462,17 @@ namespace JueMingR.TerrariaHost.World
                 reader.ReadUInt16(); // original amount and liquid kind are already applied
                 int x = (address >> 16) & 0xffff, y = address & 0xffff;
                 if (x < session.Width && y < session.Height && WorldTileKnowledge.CellKnown(x, y))
-                    affected.Add(y / Side * session.Columns + x / Side);
+                {
+                    int page = y / Side * session.Columns + x / Side;
+                    var cell = new Rectangle(x, y, 1, 1);
+                    affected[page] = affected.TryGetValue(page, out var area) ? Rectangle.Union(area, cell) : cell;
+                }
             }
-            foreach (int id in affected)
+            foreach (var page in affected)
             {
+                int id = page.Key;
                 session.Versions[id] = ++session.Revision;
+                session.PublishSiteTerrain(page.Value);
                 InvalidateVerifiedPage(session, id, publishSiteChange: true);
                 QueuePage(session, id);
             }

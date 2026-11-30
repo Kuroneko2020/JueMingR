@@ -132,8 +132,9 @@ namespace JueMingR.TerrariaHost.Companions
             profiles.RetryLoad();
         }
         public bool Enabled {get{return !failed;}}
-        internal HostCompanions(string gameDirectory)
+        internal HostCompanions(string gameDirectory, bool modelChatAvailable = true)
         {
+            this.modelChatAvailable = modelChatAvailable;
             profiles=new CompanionProfiles(new FileCompanionArchive(gameDirectory));
             try{CompanionHooks.Install(this);CompanionProfiles.InstallSerializationHooks(CompanionHooks.Harmony);}
             catch(Exception e){CompanionHooks.Uninstall();failed=true;Feedback="AI队友原生接口不可用："+e.GetBaseException().Message;}

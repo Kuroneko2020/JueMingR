@@ -14,6 +14,7 @@ namespace JueMingR.Infrastructure.Llm
         private readonly bool explainDsml;
         private readonly LlmDsmlText streamFilter;
         private bool started;
+        private bool suppressedReplyMarkup;
         private string stopReason;
         private long? uncachedInput, cacheRead, cacheWrite, output;
 
@@ -23,7 +24,7 @@ namespace JueMingR.Infrastructure.Llm
             streamFilter = new LlmDsmlText(explainDsml);
         }
 
-        public override bool SuppressedToolMarkup => streamFilter.SuppressedOrPending;
+        public override bool SuppressedToolMarkup => suppressedReplyMarkup || streamFilter.SuppressedOrPending;
 
         public override Dictionary<string, object> Encode(LlmConnectionSnapshot connection, LlmConnectionSettings settings, LlmRequest request)
         {
@@ -98,6 +99,8 @@ namespace JueMingR.Infrastructure.Llm
                 if (index < 0 || index >= 256 || blocks.ContainsKey(index)) throw Protocol();
                 var block = new Block(RequireMap(Get(frame, "content_block")));
                 blocks.Add(index, block);
+                if (block.Type == "tool_use")
+                    ObserveCompletion(stopReason, LlmCompletionState.Open, false, blocks.Values.Count(row => row.Type == "tool_use"));
                 if (block.Type == "text" && Text(block.Wire, "text") is string visible) delta(streamFilter.Next(visible));
             }
             else if (type == "content_block_delta")
@@ -145,10 +148,12 @@ namespace JueMingR.Infrastructure.Llm
             else if (type == "message_delta")
             {
                 stopReason = Text(Get(frame, "delta"), "stop_reason") ?? stopReason;
+                ObserveCompletion(stopReason, LlmCompletionState.Open, false, blocks.Values.Count(block => block.Type == "tool_use"));
                 ReadUsage(Get(frame, "usage"), finalOutput: true);
             }
             else if (type == "message_stop")
             {
+                ObserveAnthropicEnd(stopReason, blocks.Values.Count(block => block.Type == "tool_use"));
                 if (blocks.Values.Any(block => !block.Closed)) throw Incomplete();
                 delta(streamFilter.Flush());
                 turn = Finish(blocks.Values.Select(block => (object)block.Wire).ToArray(), stopReason);
@@ -178,6 +183,10 @@ namespace JueMingR.Infrastructure.Llm
 
         private LlmTurn Finish(object[] content, string reason)
         {
+            ObserveAnthropicEnd(reason, content.Count(block => Text(block, "type") == "tool_use"));
+            string text = FilterTextBlocks(content.Where(block => Text(block, "type") == "text")
+                .Select(block => (RequireMap(block), "text")).ToArray(), explainDsml, out bool suppressed);
+            suppressedReplyMarkup = suppressed;
             if (reason != "end_turn" && reason != "tool_use" && reason != "stop_sequence")
                 throw InvalidFinish();
             var calls = new List<LlmToolCall>();
@@ -188,11 +197,13 @@ namespace JueMingR.Infrastructure.Llm
                 calls.Add(Call(Text(block, "id"), Text(block, "name"), Write(arguments), arguments));
             }
             if ((reason == "tool_use") != (calls.Count != 0)) throw InvalidFinish();
-            string text = FilterTextBlocks(content.Where(block => Text(block, "type") == "text")
-                .Select(block => (RequireMap(block), "text")).ToArray(), explainDsml, out bool suppressed);
             if (text.Length == 0 && calls.Count == 0 && !suppressed) throw Incomplete();
             return CompleteTurn(text, calls, content, suppressed);
         }
+
+        private void ObserveAnthropicEnd(string reason, int count) => ObserveCompletion(reason,
+            reason == "max_tokens" ? LlmCompletionState.Truncated :
+                reason == "pause_turn" ? LlmCompletionState.Interrupted : LlmCompletionState.Invalid, true, count);
 
         private sealed class Block
         {

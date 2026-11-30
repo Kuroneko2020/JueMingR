@@ -93,7 +93,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             Point point = site.Target.Point;
             var body = actor.Body;
-            if (!CompanionNativeContact.Loaded(point.X, point.Y)) return TaskOutcome("waiting", "等该家具所在区段加载。");
+            if (!CompanionNativeContact.Loaded(point.X, point.Y))
+                return WaitForServiceTerrain(actor, point, "正在等该家具所在的原版地形。");
             Tile current = Main.tile[point.X, point.Y];
             if (!current.active() || current.inActive() || current.type != site.Target.Fact.Type ||
                 current.frameX != site.Target.Fact.FrameX || current.frameY != site.Target.Fact.FrameY)
@@ -141,9 +142,12 @@ namespace JueMingR.TerrariaHost.Companions
             int x = point.X, y = point.Y;
             var reached = ReachServiceTile(actor, site, action == "sit" ? 40 : action == "sleep" ? 96 : 0);
             if (reached != null) return reached;
-            if (!TileObjectData.TryGetTileBounds(x, y, out Rectangle bounds) ||
-                !WorldTileKnowledge.RegionKnown(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom))
+            if (!TileObjectData.TryGetTileBounds(x, y, out Rectangle bounds))
                 return TaskOutcome("waiting", "等待原版家具的完整多格结构资料。");
+            if (WorldTileKnowledge.FirstUnknownSection(bounds) is Point furnitureGap)
+                return WaitForServiceTerrain(actor, furnitureGap, "正在等原版家具的完整多格结构资料。");
+            if (!WorldTileKnowledge.RegionKnown(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom))
+                return TaskOutcome("failed", "原版家具的多格结构超出可操作范围。");
             if (!FishingHandFree(body)) return TaskOutcome("waiting", "正在等待队友手部空闲。");
             var tile = Main.tile[x,y];
             bool seat = action == "sit";
@@ -154,6 +158,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 int spawnX = x - tile.frameX / 18 + (tile.frameX >= 72 ? 5 : 2);
                 int spawnY = y - tile.frameY / 18 % 2 + 2;
+                if (WorldTileKnowledge.FirstUnknownSection(HousingFootprint(spawnX, spawnY - 1)) is Point housingGap)
+                    return WaitForServiceTerrain(actor, housingGap, "正在等床位周围的原版住房地形。");
                 if (!HousingFootprintLoaded(spawnX, spawnY - 1))
                     return TaskOutcome("waiting", "床位周围的住房地形尚未完整加载。");
                 bool valid = ReadHousing(() =>
@@ -220,6 +226,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!TryServiceTile(execution, true, out var target))
                 return TaskOutcome("failed", "没有已观察或发送时锁定的室内位置。");
+            if (WorldTileKnowledge.FirstUnknownSection(HousingFootprint(target.Point.X, target.Point.Y)) is Point housingGap)
+                return WaitForServiceTerrain(execution.Actor, housingGap, "正在等室内周围的原版地形。");
             if (!HousingFootprintLoaded(target.Point.X, target.Point.Y))
                 return TaskOutcome("waiting", "室内周围地形还没有完全加载。");
             return ReadHousing(() =>
@@ -249,10 +257,24 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool HousingFootprintLoaded(int x, int y)
         {
-            int edge = WorldGen.maxRoomSize + 2;
+            var bounds = HousingFootprint(x, y);
             return x > 10 && y > 10 && x < Main.maxTilesX - 10 && y < Main.maxTilesY - 10 &&
-                WorldTileKnowledge.RegionKnown(Math.Max(0, x - edge), Math.Max(0, y - edge),
-                    Math.Min(Main.maxTilesX - 1, x + edge), Math.Min(Main.maxTilesY - 1, y + edge));
+                WorldTileKnowledge.RegionKnown(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+        }
+
+        private static Rectangle HousingFootprint(int x, int y)
+        {
+            int edge = WorldGen.maxRoomSize + 2;
+            return Rectangle.Intersect(new Rectangle(x - edge, y - edge, edge * 2, edge * 2),
+                new Rectangle(0, 0, Main.maxTilesX - 1, Main.maxTilesY - 1));
+        }
+
+        private CompanionTaskOutcome WaitForServiceTerrain(Actor actor, Point point, string detail)
+        {
+            RegisterSharedTerrainDependency(actor, point);
+            return TerrainDependencyExhausted(point) ?
+                TaskOutcome("blocked", "操作所需的原版地形经重试仍未收到。", reason: "site_coverage_incomplete") :
+                TaskOutcome("waiting", detail, reason: "waiting_for_world");
         }
 
         private static T ReadHousing<T>(Func<T> read)
@@ -442,6 +464,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (approach != null) return approach;
             Point point = work.Site.Target.Point;
             int x = point.X, y = point.Y + Math.Max(0, 3 - Main.tile[point.X,point.Y].frameY / 18);
+            if (WorldTileKnowledge.FirstUnknownSection(new Rectangle(x - 126, y - 20, 252, 40)) is Point crystalGap)
+                return WaitForServiceTerrain(actor, crystalGap, "正在等台座两侧的原版场地资料。");
             if (!WorldGen.InWorld(x, y, 8) || !WorldTileKnowledge.RegionKnown(Math.Max(0, x - 126), Math.Max(0, y - 20),
                     Math.Min(Main.maxTilesX - 1, x + 126), Math.Min(Main.maxTilesY - 1, y + 20)))
                 return TaskOutcome("waiting", "正在等台座两侧场地资料。");

@@ -49,7 +49,8 @@ namespace NativeWorldTextProbe
                 var existing = new Action<object, object, Player>[]
                     { Platform, Ledge, UnsafeLedge, StarboardFlight, Sequence, HoverTransitions, ChangedFallEquipment, ChangedShaftLiquid, ChangedLedgeWall };
                 var terrain = new Action<object, object, Player>[]
-                    { NativeCompanionDoorFollowChecks.HalfBrick, LowCeiling, DescendingDetour, RetainedPlan, LiquidEntry, NativeCompanionFacilityFollowChecks.PylonFollow };
+                    { NativeCompanionDoorFollowChecks.HalfBrick, LowCeiling, DescendingDetour, RetainedPlan, LiquidEntry,
+                        NativeCompanionFacilityFollowChecks.PylonFollow, NativeCompanionFacilityFollowChecks.RequiredPylonTask };
                 var practicalFollow = new Action<object, object, Player>[]
                     { AdjacentPlatforms, ControlledDrop, TolerableFalls, TrailFollow, DelayedTrailFollow };
                 var longerFollow = new Action<object, object, Player>[] { (h, p, owner) => LongAutonomousDetour(context, h, p, owner), RouteGraphContracts };
@@ -59,14 +60,20 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Outbound),
                     (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Inbound),
                     (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Walking),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.WalkOut),
                     (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.InTrap),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Fixed),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Fixed, BaseEquipment.Wings),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Fixed, BaseEquipment.FlyingMount),
                     (h, p, owner) => CausalActualBase(context, h, p, owner),
                     CausalEvictedPassage,
                     (h, p, owner) => CausalEvictedRoute(context, h, p, owner),
+                    (h, p, owner) => CausalAttachmentRecovery(context, h, p, owner),
                     (h, p, owner) => MountedPlatformLanding(context, h, p, owner),
                     (h, p, owner) => FollowWaterToWingFlight(context, h, p, owner),
                     (h, p, owner) => FollowCentralOutlet(context, h, p, owner),
                     (h, p, owner) => HardCappedDetour(context, h, p, owner),
+                    AcceptanceFollowsGoalKind,
                     RetainRealOpenAcrossPages
                 };
                 var repairAdjacent = new Action<object, object, Player>[]
@@ -175,7 +182,8 @@ namespace NativeWorldTextProbe
                     comparisonFocus == "detour-descent" ? longerFollow : comparisonFocus == "contact-descent" ? contact :
                     comparisonFocus == "hoik-baseline" ? hoik : comparisonFocus == "movement-structure" ? structure :
                     comparisonFocus == "graph" ? new Action<object, object, Player>[] { RouteGraphContracts } :
-                    comparisonFocus == "deep-route" ? new Action<object, object, Player>[] { NativeCompanionFacilityFollowChecks.PylonFollow, DelayedTrailFollow } :
+                    comparisonFocus == "deep-route" ? new Action<object, object, Player>[]
+                        { NativeCompanionFacilityFollowChecks.PylonFollow, NativeCompanionFacilityFollowChecks.RequiredPylonTask, DelayedTrailFollow } :
                     comparisonFocus == "timing" ? timing :
                     comparisonFocus == "warp-return" ? warpReturn :
                     comparisonFocus == "moving-room" ?

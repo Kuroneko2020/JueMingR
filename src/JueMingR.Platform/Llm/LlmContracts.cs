@@ -37,6 +37,20 @@ namespace JueMingR.Platform.Llm
         public int? HttpStatus { get; }
     }
 
+    public enum LlmCompletionState { Open, Complete, Truncated, Interrupted, Invalid }
+
+    public sealed class LlmCompletion
+    {
+        public LlmCompletion(string code, LlmCompletionState state, bool endSignal, int structuredCalls)
+        {
+            Code = code; State = state; EndSignal = endSignal; StructuredCalls = structuredCalls;
+        }
+        public string Code { get; }
+        public LlmCompletionState State { get; }
+        public bool EndSignal { get; }
+        public int StructuredCalls { get; }
+    }
+
     public sealed class LlmRequest
     {
         public LlmRequest(string instructions, IReadOnlyList<LlmMessage> messages, IReadOnlyList<LlmToolDefinition> tools,
@@ -61,10 +75,18 @@ namespace JueMingR.Platform.Llm
         // The private encoded-request guard is separate from reported usage.
         public bool ExceedsModelWindow { get; private set; }
         public bool SuppressedToolMarkup { get; private set; }
+        public LlmCompletion Completion { get; private set; }
+        public string ToolLimitReason { get; private set; }
+        public int? AdvertisedToolCount { get; private set; }
+        public bool WireToolsDisabled { get; private set; }
         public void MarkSent() => WasSent = true;
         public void ReportUsage(LlmUsageSample usage) => ReportedUsage = usage;
         public void MarkModelWindowExceeded(bool exceeded) => ExceedsModelWindow = exceeded;
         public void ReportSuppressedToolMarkup(bool suppressed) => SuppressedToolMarkup = suppressed;
+        public void ReportCompletion(LlmCompletion completion) => Completion = completion;
+        public void ReportLocalToolLimit(string reason) => ToolLimitReason = reason;
+        public void ReportWireToolCapability(int advertised, bool disabled)
+        { AdvertisedToolCount = advertised; WireToolsDisabled = disabled; }
     }
 
     public enum LlmMessageKind { User, Assistant, ToolResults }
@@ -146,12 +168,13 @@ namespace JueMingR.Platform.Llm
     public sealed class LlmToolResult
     {
         public LlmToolResult(string id, string output, bool isError = false, string recoveryFact = null, bool repeated = false,
-            bool evidenceChanged = false)
+            bool evidenceChanged = false, string factIdentity = null)
         {
             Id = id; Output = output; IsError = isError;
             RecoveryFact = recoveryFact;
             Repeated = repeated;
             EvidenceChanged = evidenceChanged;
+            FactIdentity = factIdentity;
         }
 
         public string Id { get; }
@@ -162,6 +185,8 @@ namespace JueMingR.Platform.Llm
         // A trusted observer compared underlying evidence. Public wording can
         // stay the same across two distinct game observations.
         public bool EvidenceChanged { get; }
+        // Host-owned identity of a complete operation detail or live observation.
+        public string FactIdentity { get; }
     }
 
     public enum LlmHistoryPresentation { Direct, Process, Result }

@@ -1,4 +1,5 @@
 using System;
+using JueMingR.TerrariaHost.World;
 using HarmonyLib;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -46,7 +47,7 @@ namespace JueMingR.TerrariaHost.Companions
             // The native scan treats null tiles as empty. A multiplayer scene
             // needs the entire native footprint, not just the body tile.
             bool valid = tiles != null && WorldGen.InWorld(center.X, center.Y, 1) && tiles[center.X, center.Y] != null;
-            if (!valid || Main.netMode == 1 && (Main.sectionManager == null || MissingEnvironmentSection(center, false, body.team)))
+            if (!valid || Main.netMode == 1 && (Main.sectionManager == null || MissingEnvironmentSection(center).HasValue))
             {
                 if (environment.HasProjection && (!sameWorld || now - environment.ScanAt >= 120))
                 {
@@ -104,31 +105,20 @@ namespace JueMingR.TerrariaHost.Companions
             scene.ZoneRockLayerHeight == (y <= Main.UnderworldLayer && y > Main.rockLayer) &&
             scene.ZoneUnderworldHeight == (y > Main.UnderworldLayer);
 
-        private bool MissingEnvironmentSection(Point center, bool request, int team)
+        private static Point? MissingEnvironmentSection(Point center)
         {
             var scan = WorldUtils.ClampToWorld(Utils.CenteredRectangle(center, SceneMetrics.ZoneScanSize));
             int bottom = scan.Bottom - 1;
             if (Main.dualDungeonsSeed && center.Y > Main.worldSurface && center.Y <= Main.UnderworldLayer)
                 bottom = Math.Max(bottom, Math.Min(center.Y + 299, Main.maxTilesY - 1));
-            for (int x = Netplay.GetSectionX(scan.Left); x <= Netplay.GetSectionX(scan.Right - 1); x++)
-                for (int y = Netplay.GetSectionY(scan.Top); y <= Netplay.GetSectionY(bottom); y++)
-                {
-                    if (Main.sectionManager.SectionLoaded(x, y)) continue;
-                    if (!request || TryRequestTerrain(Math.Min(x * Main.sectionWidth + Main.sectionWidth / 2, Main.maxTilesX - 11),
-                        Math.Min(y * Main.sectionHeight + Main.sectionHeight / 2, Main.maxTilesY - 11), team)) return true;
-                }
-            return false;
+            scan.Height = bottom + 1 - scan.Top;
+            return WorldTileKnowledge.FirstUnknownSection(scan);
         }
 
-        private bool RequestEnvironmentTerrain()
+        private void RegisterEnvironmentTerrain(Actor actor, Point center)
         {
-            foreach (var actor in actors.Values)
-            {
-                if (actor.Closing || actor.Connection == null || !actor.Ready && !actor.ReservedBodySpawned || actor.Body.dead) continue;
-                Point center = actor.Body.Center.ToTileCoordinates();
-                if (WorldGen.InWorld(center.X, center.Y, 1) && MissingEnvironmentSection(center, true, actor.Body.team)) return true;
-            }
-            return false;
+            if (WorldGen.InWorld(center.X, center.Y, 1) && MissingEnvironmentSection(center) is Point point)
+                RegisterSharedTerrainDependency(actor, point, false);
         }
 
         internal static void InvalidateActorEnvironment(Actor actor)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
 
@@ -34,6 +35,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal int Count => honey ? (int)(count * 1.5) : count;
             internal int Liquid => lava ? 1 : honey ? 2 : 0;
             internal Rectangle SurfaceBounds => RectangleFromRow(left + 1, right);
+            internal Rectangle ProofBounds { get; private set; }
             internal bool Contains(int tileX, int tileY) => SurfaceBounds.Contains(tileX, tileY);
             private Rectangle RectangleFromRow(int first, int end) => new Rectangle(first, Row, Math.Max(0, end - first), 1);
 
@@ -58,7 +60,7 @@ namespace JueMingR.TerrariaHost.Companions
                     {
                         int column = phase == 0 ? left : right;
                         bool inRange = phase == 0 ? column > 10 : column < Main.maxTilesX - 10;
-                        var tile = inRange ? read(column, Row) : null;
+                        var tile = inRange ? Observe(column, Row, read) : null;
                         if (inRange && tile == null) return Result.Unknown;
                         if (inRange && MeasureTile(tile))
                         {
@@ -67,7 +69,7 @@ namespace JueMingR.TerrariaHost.Companions
                         else if (++phase == 2) x = left;
                         continue;
                     }
-                    var next = y < Main.maxTilesY - 10 ? read(x, y) : null;
+                    var next = y < Main.maxTilesY - 10 ? Observe(x, y, read) : null;
                     if (next == null && y < Main.maxTilesY - 10) return Result.Unknown;
                     if (MeasureTile(next))
                     {
@@ -85,12 +87,62 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 return phase == 3 || surfaceOnly && phase >= 2 ? Result.Ready : Result.Pending;
             }
+
+            private Tile Observe(int column, int row, Func<int, int, Tile> read)
+            {
+                var tile = read(column, row);
+                if (tile != null)
+                    ProofBounds = ProofBounds.Width == 0 ? new Rectangle(column, row, 1, 1) :
+                        Rectangle.Union(ProofBounds, new Rectangle(column, row, 1, 1));
+                return tile;
+            }
+        }
+
+        // The original horizontal pond measure proves water volume for one
+        // entry row. A second row belongs to that pond only if there is
+        // actual continuous liquid between the measured surfaces.
+        internal sealed class PondLink
+        {
+            private readonly int firstRow, lastRow, end, liquid;
+            private int x, y;
+            internal bool Connected { get; private set; }
+
+            internal PondLink(Pond from, Pond to)
+            {
+                firstRow = y = Math.Min(from.Row, to.Row);
+                lastRow = Math.Max(from.Row, to.Row);
+                x = Math.Max(from.SurfaceBounds.Left, to.SurfaceBounds.Left);
+                end = Math.Min(from.SurfaceBounds.Right, to.SurfaceBounds.Right);
+                liquid = from.Liquid;
+                if (from.Liquid != to.Liquid) x = end;
+                Connected = from.Row == to.Row && x < end;
+            }
+
+            internal Result Advance(ref int budget, Func<int, int, Tile> read)
+            {
+                while (budget > 0 && x < end && !Connected)
+                {
+                    budget--;
+                    var tile = read(x, y);
+                    if (tile == null) return Result.Unknown;
+                    if (!MeasureTile(tile) || tile.liquidType() != liquid)
+                    {
+                        x++;
+                        y = firstRow;
+                    }
+                    else if (++y > lastRow) Connected = true;
+                }
+                return Connected || x >= end ? Result.Ready : Result.Pending;
+            }
         }
 
         private readonly int minX, maxX, maxY;
         private int x, y;
         private readonly List<Entry> entries = new List<Entry>();
+        private Dictionary<Point, Queue<Point>> missingSections;
+        private int sorted;
         internal IReadOnlyList<Entry> Entries => entries;
+        internal bool HasGaps => missingSections?.Count > 0;
         internal Vector2 Center { get; }
 
         internal CompanionFishingWater(Vector2 center)
@@ -102,42 +154,86 @@ namespace JueMingR.TerrariaHost.Companions
             maxY = Math.Min(Main.maxTilesY - 11, (int)((center.Y + Radius) / 16));
         }
 
-        internal Result Advance(ref int budget, Func<int, int, Tile> read)
+        internal Result Advance(ref int budget, Func<int, int, Tile> read) =>
+            AdvanceAroundGaps(ref budget, read, null);
+
+        internal Result AdvanceAroundGaps(ref int budget, Func<int, int, Tile> read, Action<Point> request)
         {
+            Point? ready = null;
+            if (missingSections != null)
+                foreach (var dependency in missingSections.Keys)
+                {
+                    if (WorldTileKnowledge.CellKnown(dependency.X, dependency.Y)) ready = ready ?? dependency;
+                    else request?.Invoke(dependency);
+                }
+            if (ready is Point section)
+            {
+                var pending = missingSections[section];
+                while (pending.Count != 0 && budget >= 2)
+                {
+                    budget -= 2;
+                    var cell = pending.Dequeue();
+                    Survey(cell);
+                }
+                if (pending.Count == 0) missingSections.Remove(section);
+            }
             while (y <= maxY && budget >= 2)
             {
                 budget -= 2;
-                float surfaceX = MathHelper.Clamp(Center.X, x * 16, x * 16 + 15.99f);
-                float nearestY = MathHelper.Clamp(Center.Y, y * 16, y * 16 + 16);
+                if (!Survey(new Point(x, y))) return Result.Unknown;
+                if (++x > maxX) { x = minX; y++; }
+            }
+            if (y <= maxY || ready.HasValue && budget < 2) return Result.Pending;
+            entries.Sort(sorted, entries.Count - sorted, Comparer<Entry>.Create(CompareEntries));
+            sorted = entries.Count;
+            return Result.Ready;
+
+            bool Survey(Point candidate)
+            {
+                float surfaceX = MathHelper.Clamp(Center.X, candidate.X * 16, candidate.X * 16 + 15.99f);
+                float nearestY = MathHelper.Clamp(Center.Y, candidate.Y * 16, candidate.Y * 16 + 16);
                 if (WithinCircle(Center, new Vector2(surfaceX, nearestY)))
                 {
-                    var tile = read(x, y);
-                    if (tile == null) return Result.Unknown;
+                    var tile = read(candidate.X, candidate.Y);
+                    if (tile == null) return Defer(candidate, candidate);
                     if (MeasureTile(tile) && !tile.shimmer())
                     {
-                        var above = read(x, y - 1);
-                        if (above == null) return Result.Unknown;
+                        var above = read(candidate.X, candidate.Y - 1);
+                        if (above == null) return Defer(candidate, new Point(candidate.X, candidate.Y - 1));
                         // A lower row with liquid above this column cannot
                         // supply a new water line reached by an ordinary cast.
                         if (!MeasureTile(above))
                         {
-                            var surface = new Vector2(surfaceX, (y + 1) * 16 - tile.liquid / 16);
+                            var surface = new Vector2(surfaceX, (candidate.Y + 1) * 16 - tile.liquid / 16);
                             if (WithinCircle(Center, surface))
-                                entries.Add(new Entry(new Point(x, y), surface, Vector2.DistanceSquared(Center, surface)));
+                                entries.Add(new Entry(candidate, surface, Vector2.DistanceSquared(Center, surface)));
                         }
                     }
                 }
-                if (++x > maxX) { x = minX; y++; }
+                return true;
             }
-            if (y <= maxY) return Result.Pending;
-            entries.Sort((a, b) =>
+
+            bool Defer(Point candidate, Point missing)
             {
-                int order = a.Distance.CompareTo(b.Distance);
-                if (order != 0) return order;
-                order = a.Cell.Y.CompareTo(b.Cell.Y);
-                return order != 0 ? order : a.Cell.X.CompareTo(b.Cell.X);
-            });
-            return Result.Ready;
+                if (request == null || WorldTileKnowledge.CellKnown(missing.X, missing.Y)) return false;
+                if (missingSections == null) missingSections = new Dictionary<Point, Queue<Point>>();
+                var key = new Point(Netplay.GetSectionX(missing.X) * Main.sectionWidth, Netplay.GetSectionY(missing.Y) * Main.sectionHeight);
+                if (!missingSections.TryGetValue(key, out var deferred))
+                {
+                    missingSections.Add(key, deferred = new Queue<Point>());
+                    request(missing);
+                }
+                deferred.Enqueue(candidate);
+                return true;
+            }
+        }
+
+        private static int CompareEntries(Entry a, Entry b)
+        {
+            int order = a.Distance.CompareTo(b.Distance);
+            if (order != 0) return order;
+            order = a.Cell.Y.CompareTo(b.Cell.Y);
+            return order != 0 ? order : a.Cell.X.CompareTo(b.Cell.X);
         }
 
         internal static bool MeasureTile(Tile tile) => tile != null && tile.liquid > 0 && !WorldGen.SolidTile(tile);

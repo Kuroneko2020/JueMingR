@@ -1,4 +1,6 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.ExceptionServices;
 using HarmonyLib;
@@ -12,7 +14,8 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeCompanionVerticalFollowChecks
     {
-        private enum BaseTrip { Outbound, Inbound, Walking, InTrap }
+        private enum BaseTrip { Outbound, Inbound, Walking, WalkOut, InTrap, Fixed }
+        private enum BaseEquipment { Ordinary, Wings, FlyingMount }
 
         private static void CausalNarrowDescent(object context, object host, object profiles, Player human)
         {
@@ -59,16 +62,19 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void CausalBase(object context, object host, object profiles, Player human, BaseTrip trip)
+        private static void CausalBase(object context, object host, object profiles, Player human, BaseTrip trip,
+            BaseEquipment equipment = BaseEquipment.Ordinary)
         {
             const int roof = 72, deck = 88, floor = 98, center = 79, trap = 101;
             Vector2 inside = new Vector2(RoomX(96), deck * 16);
             Vector2 outside = new Vector2(RoomX(113), floor * 16);
             Vector2 inSlot = new Vector2(RoomX(trap + 2), (floor - 4) * 16);
             float entrance = center * 16f;
-            using (var run = new NativeFollowWorld(context, host, profiles, human, "causal-base-" + trip,
-                trip == BaseTrip.Outbound ? inside : trip == BaseTrip.InTrap ? inSlot : outside,
-                trip == BaseTrip.InTrap ? inside : trip == BaseTrip.Outbound ? inside : outside, () =>
+            bool exitTrip = trip == BaseTrip.Outbound || trip == BaseTrip.WalkOut;
+            bool walking = trip == BaseTrip.Walking || trip == BaseTrip.WalkOut;
+            using (var run = new NativeFollowWorld(context, host, profiles, human, $"base-{(int)trip}-{(int)equipment}",
+                exitTrip ? inside : trip == BaseTrip.InTrap ? inSlot : outside,
+                trip == BaseTrip.InTrap || trip == BaseTrip.Fixed || exitTrip ? inside : outside, () =>
                 {
                     Fill(39, 118, floor, TileID.Stone);
                     Fill(42, center - 2, roof, TileID.Stone);
@@ -100,26 +106,62 @@ namespace NativeWorldTextProbe
                 int selected = human.selectedItem;
                 Item prior = human.inventory[selected];
                 int ownerWarp = -1, crossed = -1, settled = -1, ownerStage = 0, trapped = 0;
+                int firstMove = -1, firstCommitted = -1;
+                Vector2 beforeMove = run.Body.Bottom, firstDestination = default;
+                int observations = 0;
+                CompanionTaskSnapshot task = null;
+                var profile = (CompanionProfile)Get(run.Actor, "Profile");
                 try
                 {
+                    if (equipment == BaseEquipment.Wings) run.Body.armor[3] = new Item(ItemID.CreativeWings);
+                    if (equipment == BaseEquipment.FlyingMount)
+                    {
+                        run.Body.inventory[24] = new Item(ItemID.CosmicCarKey);
+                        run.Body.mount.SetMount(MountID.UFO, run.Body);
+                        run.Body.Bottom -= new Vector2(0f, 20f);
+                        Require(run.Body.mount.Active && run.Body.mount.Type == MountID.UFO,
+                            "the original flying mount starts already equipped and off the floor");
+                    }
                     if (rod)
                     {
                         human.inventory[selected] = new Item(ItemID.RodofDiscord);
                         human.itemAnimation = human.itemTime = 0;
                     }
-                    Vector2 goal = trip == BaseTrip.Outbound ? outside : inside;
+                    if (trip == BaseTrip.Fixed)
+                    {
+                        var identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
+                            (long)Get(run.Actor, "Generation"), profile.DataEpoch);
+                        var request = new CompanionTaskStep("move_to", new Dictionary<string, object> { ["destination"] = "here" });
+                        var anchor = Call(host, "CaptureTaskSendAnchor", human);
+                        task = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "前往基地内并待命",
+                            new[] { request }, anchor, Guid.NewGuid());
+                        Require(task.State == "accepted", "the ordinary fixed movement task is accepted");
+                    }
+                    Vector2 goal = exitTrip ? outside : inside;
                 for (int frame = 0; frame < 1000 && settled < 0; frame++)
                     {
                         int move = 0;
                         bool jump = false;
-                        if (trip == BaseTrip.Walking)
+                        if (walking)
                         {
                             if (ownerStage == 0 && Math.Abs(human.Bottom.X - entrance) < 6) ownerStage++;
-                            if (ownerStage == 1 && OnFloor(human, deck)) ownerStage++;
+                            if (ownerStage == 1 && OnFloor(human, exitTrip ? floor : deck)) ownerStage++;
                             move = NativeAxisTo(human, ownerStage < 2 ? entrance : goal.X);
-                            jump = ownerStage == 1 && (human.releaseJump || human.jump > 0);
+                            jump = !exitTrip && ownerStage == 1 && (human.releaseJump || human.jump > 0);
                         }
-                        run.Step(move, jump, rodTarget: rod && frame < 3 && ownerWarp < 0 ? goal : (Vector2?)null);
+                        run.Step(move, jump, down: exitTrip && walking && ownerStage == 1,
+                            rodTarget: rod && frame < 3 && ownerWarp < 0 ? goal : (Vector2?)null);
+                        observations++;
+                        if (firstMove < 0 && Vector2.DistanceSquared(beforeMove, run.Body.Bottom) > 1f)
+                            firstMove = frame;
+                        var activeNavigator = Navigator(run.Actor);
+                        if (firstCommitted < 0 && (bool)Get(activeNavigator, "ActionCommitted"))
+                        {
+                            firstCommitted = frame;
+                            firstDestination = (Vector2)Get(Get(activeNavigator, "ActionTransition"), "To");
+                        }
+                        if (task != null)
+                            task = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, task.TaskId);
                         if (rod && ownerWarp < 0 && run.NativeRelocations == 1 && Vector2.DistanceSquared(human.Bottom, goal) < 9)
                             ownerWarp = frame;
                         if (crossed < 0 && Math.Abs(run.Body.Bottom.X - entrance) <= 18 &&
@@ -127,9 +169,10 @@ namespace NativeWorldTextProbe
                             crossed = frame;
                         if (run.Body.Bottom.X > RoomX(trap) && run.Body.Bottom.X < RoomX(trap + 4) &&
                             Math.Abs(run.Body.Bottom.Y - inSlot.Y) < 2) trapped++;
-                        int row = trip == BaseTrip.Outbound ? floor : deck;
+                        int row = exitTrip ? floor : deck;
                         if (crossed >= 0 && OnFloor(human, row) && OnFloor(run.Body, row) &&
-                            Math.Abs(run.Body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing) settled = frame;
+                            Math.Abs(run.Body.Bottom.X - human.Bottom.X) <= (task != null ? 40 : OrdinaryFollowSpacing) &&
+                            (task == null || task.State == "succeeded")) settled = frame;
                         if (frame == 0 || frame == 180 || frame == crossed || frame == 540 ||
                             trip == BaseTrip.Outbound && Math.Abs(run.Body.Bottom.X - entrance) < 24f && frame % 6 == 0)
                         {
@@ -146,9 +189,10 @@ namespace NativeWorldTextProbe
                     int chaos = human.FindBuffIndex(BuffID.ChaosState);
                     if (chaos >= 0) human.DelBuff(chaos);
                 }
-                Console.WriteLine($"R2 N-base {trip} ownerRod={ownerWarp} ownerWalkStage={ownerStage} crossed={crossed} settled={settled} trapFrames={trapped} relocations={run.NativeRelocations}");
+                Console.WriteLine($"R4 N-base {trip}/{equipment} movement={firstMove} firstCommit={firstCommitted}:{firstDestination} ownerRod={ownerWarp} ownerWalkStage={ownerStage} crossed={crossed} settled={settled} trapFrames={trapped} relocations={run.NativeRelocations} nativeSteps={observations} task={task?.State}/{task?.Detail}");
                 Require(!rod || ownerWarp >= 0, "the human Rod uses original ItemCheck and teleports to the requested side");
-                Require(trip != BaseTrip.Walking || ownerStage == 2, "the real owner uses ordinary movement and jumps through the center");
+                Require(!walking || ownerStage == 2, "the real owner crosses the center using original movement");
+                Require(trip == BaseTrip.InTrap || trapped == 0, "from outside the companion never takes the side slot as an inlet");
                 Require(crossed >= 0 && settled > crossed && run.NativeRelocations == (rod ? 1 : 0) && trapped < 100,
                     "the real follower crosses the connected center, settles by the owner, and does not stay in the side slot");
             }
@@ -230,6 +274,98 @@ namespace NativeWorldTextProbe
             }
         }
 
+        private static void CausalAttachmentRecovery(object context, object host, object profiles, Player human)
+        {
+            const int first = 66, second = 85, start = 74, upper = 82, lower = 96;
+            var departure = new Vector2(RoomX(start), upper * 16);
+            var destination = new Vector2(RoomX(start), lower * 16);
+            ushort belt = TileID.Sets.ConveyorDirection[421] > 0 ? (ushort)421 : (ushort)422;
+            var budgetOverride = host.GetType().GetField("NavigationBudgetOverride", ReflectionMembers);
+            if (budgetOverride == null) return;
+            var priorBudget = budgetOverride.GetValue(host);
+            using (var run = new NativeFollowWorld(context, host, profiles, human, "attach-two-inlets",
+                departure, destination, () =>
+                {
+                    Fill(48, first - 2, upper, TileID.Stone);
+                    Fill(first + 1, second - 2, upper, TileID.Stone);
+                    Fill(second + 1, 103, upper, TileID.Stone);
+                    Fill(48, 103, lower, TileID.Stone);
+                    Fill(start - 1, start + 6, upper, belt);
+                }))
+            {
+                var nav = Navigator(run.Actor);
+                var profile = (CompanionProfile)Get(run.Actor, "Profile");
+                var identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
+                    (long)Get(run.Actor, "Generation"), profile.DataEpoch);
+                var command = new CompanionTaskStep("move_to", new Dictionary<string, object> { ["destination"] = "here" });
+                var task = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "经实际开口到下层",
+                    new[] { command }, Call(host, "CaptureTaskSendAnchor", human), Guid.NewGuid());
+                Require(task.State == "accepted", "the genuine fixed task enters the route owner");
+                object route = null;
+                object failure = null;
+                Vector2 failedContact = default, rejectedFrom = default, rejectedTo = default, crossingFeet = default;
+                int firstFailure = -1, firstFailureGeneration = -1, crossed = -1, firstAction = -1;
+                int unchangedRejectedFrames = 0;
+                bool everReoffered = false;
+                try
+                {
+                    budgetOverride.SetValue(host, Make(budgetOverride.FieldType, 480, 16, 16));
+                    for (int frame = 0; frame < 1100 && task.IsActive; frame++)
+                    {
+                        run.Step();
+                        route = route ?? Get(nav, "persistentRoute");
+                        long actionId = (long)Get(nav, "ActionId");
+                        if (firstAction < 0 && actionId != 0) firstAction = frame;
+                        if (failure == null)
+                        {
+                            foreach (var result in (IList)Get(route, "failures"))
+                            {
+                                if (!(bool)Get(result, "Attachment")) continue;
+                                failure = Get(result, "Edge");
+                                failedContact = (Vector2)Get(result, "Contact");
+                                rejectedFrom = (Vector2)Get(failure, "From");
+                                rejectedTo = (Vector2)Get(failure, "To");
+                                firstFailure = frame;
+                                firstFailureGeneration = (int)Get(route, "Generation");
+                                break;
+                            }
+                        }
+                        if (failure != null && Vector2.DistanceSquared(run.Body.Bottom, failedContact) <= 8f * 8f)
+                        {
+                            if ((bool)Call(route, "IsRejected", failure)) unchangedRejectedFrames++;
+                            if (actionId != 0)
+                            {
+                                var same = route.GetType().GetMethod("SameFailure", ReflectionMembers);
+                                everReoffered |= (bool)same.Invoke(null, new[] { Get(nav, "ActionTransition"), failure });
+                            }
+                        }
+                        if (crossed < 0 && run.Body.Bottom.Y > upper * 16 + 8f && run.Body.Bottom.Y < lower * 16)
+                        {
+                            crossingFeet = run.Body.Bottom;
+                            crossed = frame;
+                            // Keep the small slice through reattachment and
+                            // actual exit. The remaining walk uses its ordinary budget.
+                            budgetOverride.SetValue(host, priorBudget);
+                        }
+                        task = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, task.TaskId);
+                        if (frame == 0 || frame == 30 || frame == firstFailure || frame == 90 || frame == 210)
+                            Console.WriteLine($"R4 attach frame={frame} feet={run.Body.Bottom} query={Get(route, "Status")}/{Get(route, "Generation")} " +
+                                $"action={RouteStep(run.Actor)} {RouteTrace(nav)}");
+                    }
+                }
+                finally { budgetOverride.SetValue(host, priorBudget); }
+                Console.WriteLine($"R4 attachment firstFailure={firstFailure} generation={firstFailureGeneration} contact={failedContact} " +
+                    $"primary={rejectedFrom}->{rejectedTo} unchangedRejectedFrames={unchangedRejectedFrames} " +
+                    $"firstNativeAction={firstAction} repeated={everReoffered} " +
+                    $"crossed={crossed}:{crossingFeet} arrived={task.State} feet={run.Body.Bottom} relocations={run.NativeRelocations}");
+                Require(firstFailure >= 0 && firstAction > firstFailure && rejectedTo.X < rejectedFrom.X &&
+                    failedContact.X - rejectedFrom.X > 40f && unchangedRejectedFrames > 1 && !everReoffered &&
+                    crossed > firstAction && Math.Abs(crossingFeet.X - RoomX(second)) < 48f &&
+                    task.State == "succeeded" && OnFloor(run.Body, lower) && run.NativeRelocations == 0,
+                    "native conveyor drift breaks the coarse first inlet attachment and the unmodified control path consumes the second inlet");
+            }
+        }
+
         private static void CausalActualBase(object context, object host, object profiles, Player human)
         {
             string crop = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_BASE_CROP");
@@ -237,7 +373,7 @@ namespace NativeWorldTextProbe
             string[] rows = File.ReadAllLines(crop);
             ExceptionDispatchInfo first = null;
             foreach (bool diagramRoof in new[] { false, true })
-                foreach (BaseTrip trip in new[] { BaseTrip.Outbound, BaseTrip.Inbound, BaseTrip.Walking, BaseTrip.InTrap })
+                foreach (BaseTrip trip in new[] { BaseTrip.Outbound, BaseTrip.Inbound, BaseTrip.Walking, BaseTrip.WalkOut, BaseTrip.InTrap })
                     try { RunActualBase(context, host, profiles, human, rows, trip, diagramRoof); }
                     catch (JueMingR.Testing.BusinessAssertionException ex)
                     {
@@ -343,14 +479,18 @@ namespace NativeWorldTextProbe
                 }
             }
             string name = hostile ? "base-hostile" : withoutWitnesses ? "base-walk-no-witness" : $"base-{trip}-{diagramRoof}";
+            bool walking = trip == BaseTrip.Walking || trip == BaseTrip.WalkOut;
+            bool exiting = trip == BaseTrip.Outbound || trip == BaseTrip.WalkOut;
             using (var run = new NativeFollowWorld(context, host, profiles, human, name,
-                trip == BaseTrip.Outbound ? inside : trip == BaseTrip.InTrap ? slot : outside,
-                trip == BaseTrip.Outbound || trip == BaseTrip.InTrap ? inside : outside, Terrain, worldWidth: 240))
+                exiting ? inside : trip == BaseTrip.InTrap ? slot : outside,
+                exiting || trip == BaseTrip.InTrap ? inside : outside, Terrain, worldWidth: 240))
             {
                 bool rod = trip == BaseTrip.Outbound || trip == BaseTrip.Inbound;
-                var goal = trip == BaseTrip.Outbound ? outside : inside;
+                var goal = exiting ? outside : inside;
                 var prior = human.inventory[human.selectedItem];
                 int stable = 0, ownerStage = 0, crossed = -1, settled = -1, trapped = 0;
+                int firstCommit = -1, firstSlotTouch = -1;
+                Vector2 commitmentExit = default;
                 bool ownerOpenedDoor = false;
                 NPC oldEnemy = Main.npc[0];
                 int temporaryTicks = 0, attackTicks = 0, afterTemporaryFollow = 0;
@@ -380,9 +520,9 @@ namespace NativeWorldTextProbe
                         enemy.SetDefaults(NPCID.Zombie);
                         enemy.whoAmI = 0;
                         enemy.active = true;
-                        enemy.damage = 0;
+                        enemy.damage = 1;
                         enemy.life = enemy.lifeMax = 10000;
-                        enemy.Bottom = slot;
+                        enemy.Bottom = outside - new Vector2(20f, 0f);
                         Main.npc[0] = enemy;
                         run.Body.inventory[0] = new Item(ItemID.Flamethrower);
                         run.Body.inventory[54] = new Item(ItemID.Gel) { stack = 100 };
@@ -400,8 +540,15 @@ namespace NativeWorldTextProbe
                     }
                     for (int frame = 0; frame < 1000 && settled < 0; frame++)
                     {
+                        // A short real native contact risk forces temporary
+                        // control before the enemy moves to the combat site.
+                        if (hostile && frame == 8)
+                        {
+                            enemy.damage = 0;
+                            enemy.Bottom = slot;
+                        }
                         float centralX = Feet(4202.5f, 554).X;
-                        if (trip == BaseTrip.Walking)
+                        if (walking)
                         {
                             // One normal door interaction on approach. The
                             // human's timing does not observe the follower.
@@ -410,14 +557,15 @@ namespace NativeWorldTextProbe
                                 Main.tile[doorX, doorY].type == TileID.ClosedDoor)
                                 ownerOpenedDoor = WorldGen.OpenDoor(doorX, doorY, -1) || WorldGen.OpenDoor(doorX, doorY, 1);
                             if (ownerStage == 0 && Math.Abs(human.Bottom.X - centralX) < 5f) ownerStage++;
-                            if (ownerStage == 1 && OnFloor(human, Y(554))) ownerStage++;
+                            if (ownerStage == 1 && OnFloor(human, Y(exiting ? 563 : 554))) ownerStage++;
                         }
-                        int walk = trip == BaseTrip.Walking ? NativeAxisTo(human, ownerStage == 2 ? goal.X : centralX) : 0;
-                        run.Step(walk, jump: ownerStage == 1 && human.releaseJump,
+                        int walk = walking ? NativeAxisTo(human, ownerStage == 2 ? goal.X : centralX) : 0;
+                        run.Step(walk, jump: !exiting && ownerStage == 1 && human.releaseJump,
+                            down: exiting && walking && ownerStage == 1,
                             betweenFollowers: hostile ? (Action)(() => NativeCompanionNavigationChecks.UpdateOwnedShots(run.Body)) : null,
                             rodTarget: rod && frame < 3 && run.NativeRelocations == 0 ? goal : (Vector2?)null,
                             beforeFollowers: discardWitnesses);
-                        if (trip == BaseTrip.Walking)
+                        if (walking)
                         {
                             trail = trail ?? Get(host, "ownerTrail");
                             int count = (int)Get(trail, "witnessCount");
@@ -440,9 +588,19 @@ namespace NativeWorldTextProbe
                             else if (temporaryTicks > 0 && Math.Abs(run.Body.velocity.X) > .4f) afterTemporaryFollow++;
                             if (run.Body.controlUseItem) attackTicks++;
                         }
-                        if (Vector2.DistanceSquared(run.Body.Bottom, slot) < 28f * 28f) trapped++;
+                        var activeNavigator = Navigator(run.Actor);
+                        if (firstCommit < 0 && (bool)Get(activeNavigator, "ActionCommitted"))
+                        {
+                            firstCommit = frame;
+                            commitmentExit = (Vector2)Get(Get(activeNavigator, "ActionTransition"), "To");
+                        }
+                        if (Vector2.DistanceSquared(run.Body.Bottom, slot) < 28f * 28f)
+                        {
+                            if (firstSlotTouch < 0) firstSlotTouch = frame;
+                            trapped++;
+                        }
                         float deck = Y(554) * 16;
-                        if (crossed < 0 && (trip == BaseTrip.Outbound ? run.Body.Bottom.Y > deck + 12f :
+                        if (crossed < 0 && (exiting ? run.Body.Bottom.Y > deck + 12f :
                             run.Body.Bottom.Y <= deck && run.Body.Bottom.X > Feet(4179, 554).X && run.Body.Bottom.X < Feet(4226, 554).X))
                             crossed = frame;
                         bool close = crossed >= 0 && Math.Abs(human.Bottom.Y - run.Body.Bottom.Y) < 3f &&
@@ -460,13 +618,14 @@ namespace NativeWorldTextProbe
                     int chaos = human.FindBuffIndex(BuffID.ChaosState);
                     if (chaos >= 0) human.DelBuff(chaos);
                 }
-                Console.WriteLine($"R2 WORLD {trip} roof={diagramRoof} hostile={hostile} crossed={crossed} settled={settled} ownerDoor={ownerOpenedDoor} ownerWalkStage={ownerStage} trapFrames={trapped} relocations={run.NativeRelocations} temporary={temporaryTicks} followingAfterTemporary={afterTemporaryFollow} attackTicks={attackTicks} enemyLife={enemy?.life}");
+                Console.WriteLine($"R2 WORLD {trip} roof={diagramRoof} hostile={hostile} crossed={crossed} settled={settled} ownerDoor={ownerOpenedDoor} ownerWalkStage={ownerStage} trapFrames={trapped} relocations={run.NativeRelocations} temporary={temporaryTicks} followingAfterTemporary={afterTemporaryFollow} attackTicks={attackTicks} enemyLife={enemy?.life} firstCommit={firstCommit}:{commitmentExit} firstSlotTouch={firstSlotTouch}");
                 if (trip == BaseTrip.Walking)
                     Console.WriteLine($"R2 N-D owner walking withoutWitnesses={withoutWitnesses} roof={diagramRoof} hostile={hostile} entranceWitnesses={entranceWitnesses} retainedWitnesses={retainedWitnesses} observedFramesWithoutHistory={observedFramesWithoutHistory} attachedFrames={attachedFrames} settled={settled}");
                 Require(settled > crossed && crossed >= 0 && run.NativeRelocations == (rod ? 1 : 0) &&
-                    (trip != BaseTrip.Walking || ownerStage == 2) && trapped < 180,
+                    (!walking || ownerStage == 2) && trapped < 180,
                     $"the world crop {trip} reaches the owner's actual floor, including exit from the slot (roof={diagramRoof})");
-                Require(trip != BaseTrip.Walking || ownerOpenedDoor && (withoutWitnesses ? retainedWitnesses == 0 &&
+                Require(trip == BaseTrip.InTrap || firstSlotTouch < 0, "the original crop never uses the dead slot as an inlet");
+                Require(!walking || ownerOpenedDoor && (withoutWitnesses ? retainedWitnesses == 0 &&
                     attachedFrames == 0 && observedFramesWithoutHistory == settled + 1 : entranceWitnesses > 0),
                     "the native walking comparison records a real door landmark or completes with current owner observations only");
                 Require(!hostile || temporaryTicks > 0 && afterTemporaryFollow > 0 && attackTicks > 0 && enemy.life < enemy.lifeMax,

@@ -37,6 +37,9 @@ namespace JueMingR.TerrariaHost.Companions
         private const int MaxRecoveryFacts = 32;
         private static readonly LlmUsageTotals EmptyChatUsage = new LlmUsageTotals();
         private const string ModelChatContract = "你是 Terraria 队友。用玩家的语言回答，只陈述游戏回执证实的结果。" +
+            "新委托或要求修改已有目标时，先用 interpret_player_request 只判读本条玩家原话；待下一次请求提供执行工具，再提交方案。" +
+            "可以先读取现场。普通对话可直接回答。进度问询和同目标改法可以一起处理。" +
+            "已受理目标内改晶塔路线用 revise_goal_travel，可以先用 find_game 的 observe_travel；明确用虫洞到玩家身边用 recall_via_owner，继续旧目标时带原 GoalId。" +
             "问候直接聊天；概括能力用 find_game 的 capabilities；追问进度、为什么、要求解释用 interpret_goal 的 status，查同一件事，勿开启新行动。" +
             "由你解释玩家的正常话。只问位置用 interpret_goal 的 locate，再用 find_game 的 sites 核实。明确前往、调查、在那等候或钓鱼用 commission，包括已经站在岸边的现场委托。省略原话不必拆句；接续上文的地点用 target=previous，动作仍以本句为准。" +
             "最近等选址条件适用于每个地点任务。目标和动作已经确定时，可在 commission 设置 commit=true 交给游戏查找、行走并执行。条件需要先查时再使用 find_game、start_local_task。只有歧义确实影响结果时才问。调整正在执行的委托用 revise，新地点或新效果用 commission，明确返回用 return。" +
@@ -48,6 +51,8 @@ namespace JueMingR.TerrariaHost.Companions
             "回执已受理、在路上、已到达和实际做完有区别。位置答复保留观察里的距离参照和可信度，只问地点就回答地点。用自然语言，省略内部引用、工具名、状态代码和编号。";
         private ILlmTransport chatTransport;
         private ILlmStore chatStore;
+        private readonly bool modelChatAvailable;
+        private Func<Guid, Guid, Task> forgetChatBinding;
         private readonly ConcurrentQueue<ChatCommand> chatCommands = new ConcurrentQueue<ChatCommand>();
         private readonly SemaphoreSlim chatNetwork = new SemaphoreSlim(2);
         private readonly CancellationTokenSource chatLifetime = new CancellationTokenSource();
@@ -195,12 +200,17 @@ namespace JueMingR.TerrariaHost.Companions
             internal long SurveyEpochAtSend;
             internal FishingAnchor Anchor;
             internal ChatAuthority Authority;
+            internal PlayerSemantics Semantics;
+            internal Guid GoalAtSend;
+            internal int GoalVersionAtSend;
+            internal Guid GoalTaskAtSend;
+            internal int GoalCursorAtSend;
             internal ChatGoal Goal;
             internal ChatSiteProposal Proposal;
             internal bool OnsiteRequested, FieldWorkCandidate;
             internal string RequestedStandbySite;
             internal bool RequiresSiteStandby => RequestedStandbySite != null;
-            internal int OnsiteReady, OnsiteAttempted, OnsiteFormatTurn, OnsiteNeedsChoice;
+            internal int OnsiteReady, OnsiteAttempted, OnsiteNeedsChoice;
             internal int AcceptedEffect;
             internal int NetworkExchanges;
             internal string OnsiteRejection, OnsiteUnavailable;
@@ -209,7 +219,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal string OfficialProgress, PlayerText;
             internal ChatGoal ResumeGoal;
             internal Guid ResumeTask, StatusTask;
-            internal int ResumeVersion;
+            internal int ResumeVersion, ResumeCursor, ResumeStage;
             internal long StatusRevision;
             internal string StatusState, StatusDetail;
             internal string PlanningEventKey;
@@ -231,6 +241,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly ConcurrentQueue<LlmUsageSample> Exchanges = new ConcurrentQueue<LlmUsageSample>();
             internal readonly Dictionary<string, ChatSource> Sources = new Dictionary<string, ChatSource>(StringComparer.Ordinal);
             internal readonly HashSet<string> QueryFacts = new HashSet<string>(StringComparer.Ordinal);
+            internal readonly HashSet<string> ObservedPylons = new HashSet<string>(StringComparer.Ordinal);
+            internal int ObservedPylonsAtTurn;
             internal readonly Dictionary<string, ChatResult> Consumed = new Dictionary<string, ChatResult>(StringComparer.Ordinal);
             internal readonly Dictionary<string, Guid> SubmittedPlans = new Dictionary<string, Guid>(StringComparer.Ordinal);
             internal readonly Dictionary<Guid, ChatStrategyCandidate> StrategyCandidates = new Dictionary<Guid, ChatStrategyCandidate>();
@@ -298,12 +310,19 @@ namespace JueMingR.TerrariaHost.Companions
                 new TaskCompletionSource<LlmToolResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        internal void ConfigureChat(LlmConnections connections, ILlmTransport transport, ILlmStore store)
+        internal void ConfigureChatStorage(ILlmStore store, Func<Guid, Guid, Task> forgetBinding)
         {
-            ChatConnections = connections;
-            chatTransport = transport;
             chatStore = store;
             chatStoreLifetime = store as IDisposable;
+            forgetChatBinding = forgetBinding;
+        }
+
+        internal void ConfigureChat(LlmConnections connections, ILlmTransport transport, ILlmStore store)
+        {
+            if (!modelChatAvailable) return;
+            ChatConnections = connections;
+            chatTransport = transport;
+            ConfigureChatStorage(store, connections.ForgetBindingAsync);
             chatTransportLifetime = transport as IDisposable;
             _ = Task.Run(async () =>
             {
@@ -404,7 +423,7 @@ namespace JueMingR.TerrariaHost.Companions
                     "如果本句只选其中一处，使用 commission、target=previous 和相应 selection，省略动作参数以沿用已授权的委托。";
             IReadOnlyList<LlmToolDefinition> offered = boundary.CanAct && !authority.IsSocial ? GoalChatTools :
                 Array.Empty<LlmToolDefinition>();
-            long envelope = CompanionChat.MeasureEnvelope(instructions, offered);
+            long envelope = CompanionChat.MeasureEnvelope(instructions, SelectPlayerChatTools(null, offered));
             if (offered.Count != 0 && envelope + text.Length > connection.InputBudget)
             {
                 offered = Array.Empty<LlmToolDefinition>();
@@ -455,6 +474,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Conversation = chat, Boundary = boundary, ToolsEnabled = offered.Count != 0,
                 Authority = authority, PlayerText = text, Proposal = proposal, StartingControlEpoch = chat.ControlEpoch,
+                GoalAtSend = chat.Goal?.Id ?? Guid.Empty, GoalVersionAtSend = chat.Goal?.Version ?? 0,
+                GoalTaskAtSend = currentTask?.TaskId ?? Guid.Empty, GoalCursorAtSend = currentTask?.StepIndex ?? 0,
                 OnsiteRequested = onsiteRequested, FieldWorkCandidate = onsiteRequested || authority.MayPresentFieldWork,
                 RequestedStandbySite = standbySite,
                 OnsiteUnavailable = offered.Count == 0 ? actionReason : null,
@@ -481,27 +502,21 @@ namespace JueMingR.TerrariaHost.Companions
             chatRuns.Add(run);
             var token = run.Stop.Token;
             run.Stop.CancelAfter(TimeSpan.FromSeconds(connection.RunTimeoutSeconds));
-            run.Task = Task.Run(async () =>
-            {
-                await chatNetwork.WaitAsync(token).ConfigureAwait(false);
-                try
-                {
-                    return await CompanionChat.RunAsync(chatTransport, connection, instructions, wire, offered,
+            run.Task = Task.Run(() =>
+                    CompanionChat.RunAsync(chatTransport, connection, instructions, wire, offered,
                         (call, ct) => QueueChatTool(run, call, ct), delta => AppendChatStream(run, delta),
                         token, actionReason, text, update => Volatile.Write(ref run.Progress, update),
                         sample => run.Exchanges.Enqueue(sample), pendingFacts,
                         delivered => run.DeliveredFacts = delivered,
                         previousInputTokens: priorInput,
                         recoverActionFormat: run.ToolsEnabled ? (Func<bool>)(() =>
-                        {
-                            Volatile.Write(ref run.OnsiteFormatTurn, Volatile.Read(ref run.Progress)?.ModelTurns ?? 0);
-                            return Volatile.Read(ref run.AcceptedEffect) == 0 &&
-                                Volatile.Read(ref run.OnsiteReady) == 0 &&
-                                Volatile.Read(ref run.OnsiteAttempted) == 0 && Volatile.Read(ref run.OnsiteNeedsChoice) == 0;
-                        }) : null).ConfigureAwait(false);
-                }
-                finally { chatNetwork.Release(); }
-            });
+                            Volatile.Read(ref run.AcceptedEffect) == 0 && Volatile.Read(ref run.OnsiteNeedsChoice) == 0) : null,
+                        selectTools: definitions => SelectPlayerChatTools(run, definitions),
+                        recoverPendingAction: () => Volatile.Read(ref run.Semantics)?.Act is string act &&
+                            act != "read" && Volatile.Read(ref run.AcceptedEffect) == 0 &&
+                            Volatile.Read(ref run.OnsiteNeedsChoice) == 0 && run.ActionRejection == null,
+                        processId: run.ProcessId, hostAdmitted: () => Volatile.Read(ref run.AcceptedEffect) != 0,
+                        network: chatNetwork));
             reason = "";
             return true;
         }
@@ -669,6 +684,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             // A completed background reply only places intent here. Drain a
             // bounded number of commands inside the existing owner Update.
+            List<ChatCommand> deferred = null;
             for (int i = 0; i < 4 && chatCommands.TryDequeue(out var command); i++)
             {
                 if (command.Cancellation.IsCancellationRequested || !ChatRunCurrent(command.Run) ||
@@ -677,8 +693,17 @@ namespace JueMingR.TerrariaHost.Companions
                     command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "superseded：本轮指令已失效。", true));
                     continue;
                 }
+                var front = command.Run.Conversation.Current;
+                if (command.Run.ResumeGoal != null && front?.GoalAtSend == command.Run.ResumeGoal.Id &&
+                    front.Semantics?.Act != "read" && front.AcceptedEffect == 0 && !IsReadPlayerChatCall(command.Call))
+                {
+                    (deferred ?? (deferred = new List<ChatCommand>())).Add(command);
+                    continue;
+                }
                 DispatchChatTool(command);
             }
+            if (deferred != null)
+                foreach (var command in deferred) chatCommands.Enqueue(command);
 
             PumpGoalPlans();
 
@@ -778,7 +803,9 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool ChatRunCurrent(ChatRun run) => run.ResumeGoal == null ? run.Conversation.Current == run :
             run.Conversation.Planner == run &&
-            (GoalPlanCurrent(run) || run.SubmittedPlans.Values.Contains(run.ResumeGoal.TaskId));
+            (GoalPlanCurrent(run) || run.SubmittedPlans.Values.Contains(run.ResumeGoal.TaskId) ||
+                run.RevisedGoal && run.Conversation.Goal == run.ResumeGoal &&
+                run.Conversation.ControlEpoch == run.StartingControlEpoch + 1);
 
         private bool ChatConnectionCurrent(ChatRun run) =>
             ChatConnections.TryResolve(run.Conversation.Owner, run.Conversation.Profile, out var connection, out _) &&
@@ -791,12 +818,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (run.Task.Status == TaskStatus.RanToCompletion)
             {
                 var turn = run.Task.GetAwaiter().GetResult();
-                bool admittedBeforeFinish = Volatile.Read(ref run.AcceptedEffect) != 0;
-                if (turn.LocalNotice == null ? run.Intent == GoalIntent.Commission && run.Goal?.FromProposal == false && run.Goal.SiteObservation != null :
-                    Volatile.Read(ref run.OnsiteFormatTurn) > 0)
-                    FinishValidatedSiteSubmission(run);
                 bool admitted = Volatile.Read(ref run.AcceptedEffect) != 0;
-                string finalText = admitted && (turn.LocalNotice != null || !admittedBeforeFinish) ? null : turn.Text;
+                bool pendingEffect = !admitted && run.Semantics != null && run.Semantics.Act != "read" &&
+                    Volatile.Read(ref run.OnsiteNeedsChoice) == 0;
+                string finalText = pendingEffect || admitted && turn.LocalNotice != null ? null : turn.Text;
                 var latest = run.StatusTask == Guid.Empty ? null : CurrentGoalTask(chat,
                     GetTask(chat.Owner, chat.Profile, run.StatusTask));
                 if (latest != null)
@@ -808,13 +833,13 @@ namespace JueMingR.TerrariaHost.Companions
                     else if (latest.Revision != run.StatusRevision || latest.State != run.StatusState || latest.Detail != run.StatusDetail)
                         finalText = "以下说明基于回复生成时的状态。\n" + finalText + "\n\n当前状态：" + FormatTaskPublic(latest);
                 }
-                else if (!admitted && (run.Goal != null || run.FieldWorkCandidate || run.ActionRejection != null) && run.Intent != GoalIntent.Status &&
-                    run.Intent != GoalIntent.Locate && run.Intent != GoalIntent.Chat &&
+                if (!admitted && (pendingEffect || run.Goal != null || run.FieldWorkCandidate || run.ActionRejection != null) &&
                     (run.Goal == null || run.Goal.TaskId == Guid.Empty))
                 {
                     string reason = run.OnsiteRejection ?? run.ActionRejection ?? run.OnsiteUnavailable ??
                         (run.Goal == null ? Volatile.Read(ref run.OfficialProgress) : ExplainChatGoal(run, run.Goal));
-                    string publicReason = String.IsNullOrWhiteSpace(reason) ? "这次委托尚未受理。" : reason;
+                    string publicReason = String.IsNullOrWhiteSpace(reason) ?
+                        run.Semantics?.Act == "revise" ? "改法未受理，原有任务继续。" : "这次委托尚未受理。" : reason;
                     RecordChatAttempt(run, run.RejectionCode ?? (turn.LocalNotice == null ? "not_admitted" : "protocol"), publicReason);
                     AddChatEntry(chat, "status", publicReason,
                         presentation: LlmHistoryPresentation.Result, processId: run.ProcessId);

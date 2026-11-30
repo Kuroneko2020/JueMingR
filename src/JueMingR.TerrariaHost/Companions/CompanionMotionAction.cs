@@ -848,6 +848,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 case CompanionMovementActivation.Pylon:
                     SetTool(ref frame, activation, TileCenter(Edge.ExitTile));
+                    frame.PylonSource = Edge.EntryTile;
                     break;
                 case CompanionMovementActivation.Portal:
                     frame.Move = Math.Sign(Edge.InteractionPosition.X - body.Center.X);

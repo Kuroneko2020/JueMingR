@@ -1,4 +1,5 @@
 using System;
+using Microsoft.Xna.Framework;
 using Terraria;
 
 namespace JueMingR.TerrariaHost.World
@@ -24,6 +25,19 @@ namespace JueMingR.TerrariaHost.World
             int lastX=Netplay.GetSectionX(right-1),lastY=Netplay.GetSectionY(bottom-1);
             for(int x=Netplay.GetSectionX(left);x<=lastX;x++)for(int y=Netplay.GetSectionY(top);y<=lastY;y++)if(!sections.SectionLoaded(x,y))return false;
             return true;
+        }
+
+        internal static Point? FirstUnknownSection(Rectangle bounds)
+        {
+            if (Main.netMode != 1 || Main.tile == null) return null;
+            bounds = Rectangle.Intersect(bounds, new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY));
+            if (bounds.Width <= 0 || bounds.Height <= 0) return null;
+            for (int x = Netplay.GetSectionX(bounds.Left); x <= Netplay.GetSectionX(bounds.Right - 1); x++)
+                for (int y = Netplay.GetSectionY(bounds.Top); y <= Netplay.GetSectionY(bounds.Bottom - 1); y++)
+                    if (Main.sectionManager?.SectionLoaded(x, y) != true)
+                        return new Point(Math.Max(bounds.Left, x * Main.sectionWidth),
+                            Math.Max(bounds.Top, y * Main.sectionHeight));
+            return null;
         }
     }
 

@@ -66,6 +66,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal long ChatHistoryEpoch;
             internal (long Revision, int Version, int Stage, string State, string Detail)? PublishedChatState;
             internal bool ForbidWormhole;
+            internal CompanionTravelMethod TravelMethod;
+            internal Microsoft.Xna.Framework.Point? SourcePylon, DestinationPylon;
+            internal bool GoalWormholePending;
             internal bool RequireWorldSpawn;
             internal bool PreferObservedShore;
             internal long Revision;
@@ -74,6 +77,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal CompanionTaskAttempt PriorStageReceipt;
             internal int GoalStepOffset;
             internal IReadOnlyDictionary<int, CompanionTaskAttempt> PriorGoalReceipts;
+            internal IReadOnlyList<int?> GoalOutputMap;
             internal CompanionTaskIdentity Identity;
             internal string Title, State = "accepted", Detail = "任务已受理。";
             internal int Cursor, Iteration;
@@ -190,13 +194,17 @@ namespace JueMingR.TerrariaHost.Companions
             IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, Guid commandId,
             Guid goalId, bool forbidWormhole, ChatSource? exactFirstItem = null, CompanionTaskAttempt priorStageReceipt = null,
             int goalStepOffset = 0, IReadOnlyDictionary<int, CompanionTaskAttempt> priorGoalReceipts = null,
-            Guid? chatProcess = null, long chatHistoryEpoch = 0, bool requireWorldSpawn = false, bool preferObservedShore = false)
+            Guid? chatProcess = null, long chatHistoryEpoch = 0, bool requireWorldSpawn = false, bool preferObservedShore = false,
+            CompanionTravelMethod travelMethod = CompanionTravelMethod.Automatic, Microsoft.Xna.Framework.Point? sourcePylon = null,
+            Microsoft.Xna.Framework.Point? destinationPylon = null, IReadOnlyList<int?> goalOutputMap = null)
         {
             if (!TaskActor(identity, out var actor)) return TaskRejected(title, "队友未加入、世界已退出或身体已更换。");
             if (commandId == Guid.Empty) return TaskRejected(title, "缺少玩家指令身份。");
             foreach (var prior in taskLedger.Values)
                 if (prior.Command == commandId && SameTaskIdentity(prior.Identity, identity)) return prior.View;
             if (!ValidateTaskSteps(steps, 0, out var error)) return TaskRejected(title, error);
+            if (goalOutputMap != null && goalOutputMap.Count != steps.Count)
+                return TaskRejected(title, "实际步骤与目标回执槽不相符。");
             if (actor.TaskWork != null) EndTask(actor, actor.TaskWork, "cancelled", "任务已被新的行动替换。");
             ClearTaskControl(actor);
             var job = new TaskJob
@@ -204,8 +212,10 @@ namespace JueMingR.TerrariaHost.Companions
                 Command = commandId, GoalId = goalId, ForbidWormhole = forbidWormhole, Identity = identity, ExactFirstItem = exactFirstItem,
                 ChatProcess = chatProcess, ChatHistoryEpoch = chatHistoryEpoch,
                 RequireWorldSpawn = requireWorldSpawn,
+                TravelMethod = travelMethod, SourcePylon = sourcePylon, DestinationPylon = destinationPylon,
                 PreferObservedShore = preferObservedShore,
                 PriorStageReceipt = priorStageReceipt, GoalStepOffset = goalStepOffset, PriorGoalReceipts = priorGoalReceipts,
+                GoalOutputMap = goalOutputMap,
                 Title = String.IsNullOrWhiteSpace(title) ? "队友任务" : title.Trim(),
                 Steps = new List<CompanionTaskStep>(steps), StepAnchors = Enumerable.Repeat(sendAnchor, steps.Count).ToList(),
                 Departure = CompanionNativeContact.Feet(actor.Body), Independent = steps.Any(IndependentTaskStep)
@@ -461,8 +471,9 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static IReadOnlyDictionary<string, object> ResolveTaskArguments(TaskJob job, TaskOperation operation,
-            IReadOnlyDictionary<string, object> args)
+            IReadOnlyDictionary<string, object> args, out string missingReceipt)
         {
+            missingReceipt = null;
             var result = new Dictionary<string, object>(StringComparer.Ordinal);
             foreach (var pair in args)
             {
@@ -471,16 +482,29 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     string text = (string)value;
                     bool adjacent = text == "$previous";
-                    int index = adjacent ? job.Cursor - 1 :
-                        Int32.Parse(text.Substring(6), CultureInfo.InvariantCulture) - job.GoalStepOffset;
+                    int slot = adjacent ? -1 : Int32.Parse(text.Substring(6), CultureInfo.InvariantCulture);
+                    int index = adjacent ? job.Cursor - 1 : slot - job.GoalStepOffset;
+                    if (job.GoalOutputMap != null)
+                    {
+                        // Old textual positions refer to the declared effect's
+                        // slot. Optional observation inserted at runtime has
+                        // no slot and cannot steal $previous or $step.N.
+                        index = job.Cursor - 1;
+                        while (index >= 0 && (adjacent ? !job.GoalOutputMap[index].HasValue : job.GoalOutputMap[index] != slot)) index--;
+                    }
                     // Select the step and its last attempt before considering
                     // success for $previous. Explicit selection can still retrieve
                     // an earlier successful iteration of the named step.
                     var prior = index < job.Cursor ? job.Receipts.LastOrDefault(item => item.StepIndex == index &&
                         (adjacent || item.State == "succeeded" && item.Value != null)) : null;
+                    if (prior == null && index >= 0 && index < job.Cursor)
+                        prior = job.Receipts.LastOrDefault(item => item.StepIndex == index);
                     if (adjacent && index == -1) prior = job.PriorStageReceipt;
-                    if (!adjacent && index < 0) job.PriorGoalReceipts?.TryGetValue(index + job.GoalStepOffset, out prior);
+                    if (!adjacent && index < 0) job.PriorGoalReceipts?.TryGetValue(slot, out prior);
                     value = prior?.State == "succeeded" ? prior.Value : null;
+                    if (value == null && missingReceipt == null)
+                        missingReceipt = text + (prior == null ? " 没有任务回执。" : prior.State == "skipped" ?
+                            " 指向已跳过的步骤。" : prior.State != "succeeded" ? " 指向尚未成功的步骤。" : " 未返回可用结果。");
                     if (operation.Fields.Any(field => field.Name == pair.Key && field.Kind == "integer") &&
                         Int32.TryParse(value as string, NumberStyles.Integer, CultureInfo.InvariantCulture, out int count)) value = count;
                 }
@@ -488,6 +512,9 @@ namespace JueMingR.TerrariaHost.Companions
             }
             return result;
         }
+
+        private static int? NativeGoalSlot(TaskJob job, int stepIndex) => job.GoalOutputMap == null ?
+            job.GoalStepOffset + stepIndex : job.GoalOutputMap[stepIndex];
 
         private void PumpTask(Actor actor)
         {
@@ -514,7 +541,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (job.Paused) return;
                 job.ArrivalStandby = null;
             }
-            if (job.Paused) return;
+            if (job.Paused || job.GoalWormholePending) return;
             var node = job.Steps[job.Cursor];
             CompanionTaskOutcome outcome;
             try
@@ -524,7 +551,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (job.Current == null)
                 {
                     var args = ResolveTaskArguments(job, operation, node.Each.Count == 0 ? node.Arguments :
-                        MergeTaskArguments(node.Arguments, node.Each[job.Iteration]));
+                        MergeTaskArguments(node.Arguments, node.Each[job.Iteration]), out string missingReceipt);
+                    if (missingReceipt != null) { EndTask(actor, job, "failed", missingReceipt); return; }
                     if (!TaskArgumentsValid(operation, args, false, out var reason))
                     { EndTask(actor, job, "failed", reason); return; }
                     job.Current = new TaskExecution(SettleTaskStep)
@@ -546,8 +574,9 @@ namespace JueMingR.TerrariaHost.Companions
         private bool TaskConditionReady(Actor actor, TaskJob job, CompanionTaskCondition condition)
         {
             if (condition == null) return true;
-            var result = TryGetTaskObservation(job.Identity, condition.Observation,
-                ResolveTaskArguments(job, taskOperations[condition.Observation], condition.Arguments), job.StepAnchors[job.Cursor]);
+            var arguments = ResolveTaskArguments(job, taskOperations[condition.Observation], condition.Arguments, out string missingReceipt);
+            if (missingReceipt != null) { EndTask(actor, job, "failed", missingReceipt); return false; }
+            var result = TryGetTaskObservation(job.Identity, condition.Observation, arguments, job.StepAnchors[job.Cursor]);
             if (result.State == "succeeded" && Boolean.TryParse(result.Value, out bool flag) && flag == condition.Expected)
             { job.WaitingForCondition = false; return true; }
             if (result.State == "succeeded" && !condition.Wait && Boolean.TryParse(result.Value, out _))

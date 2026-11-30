@@ -55,6 +55,39 @@ namespace JueMingR.Infrastructure.Llm
 
         public Task<LlmStoredConfiguration> LoadAsync() => RunAsync(connectionWork, Load);
 
+        // Edition without model execution still honors an explicit character
+        // deletion. Edit only the binding document, leaving credentials unopened.
+        public Task ForgetBindingWithoutCredentialsAsync(Guid owner, Guid profile) => RunAsync(connectionWork, () =>
+        {
+            const string label = "模型连接配置";
+            // One short lease per deletion. AtomicFileDocument deliberately
+            // caches its initial read for a live configuration editor.
+            using (var bindingFile = new AtomicFileDocument(Path.Combine(directory, "connections.json"), SettingsBytes, true))
+            try
+            {
+                object document = Read(bindingFile, SettingsFormat, label, out string identity, maximumVersion: 2);
+                if (document == null) return false;
+                var current = new LlmStoredConfiguration();
+                DecodeSettings(document, current);
+                if (!current.Bindings.ContainsKey(Tuple.Create(owner, profile))) return false;
+                var bindings = Records(document, "bindings", 512);
+                bool IsOtherBinding(object row)
+                {
+                    var rowOwner = Id(Text(row, "owner"));
+                    var rowProfile = Id(Text(row, "profile"));
+                    return rowOwner != owner || rowProfile != profile;
+                }
+                var remaining = bindings.Where(IsOtherBinding).ToArray();
+                RequireMap(document)["bindings"] = remaining;
+                Commit(bindingFile, identity, Bytes(document, SettingsBytes), label);
+                return true;
+            }
+            catch (Exception exception) when (IsDocumentError(exception))
+            {
+                throw ForDocument(exception, label);
+            }
+        });
+
         private LlmStoredConfiguration Load()
         {
             var result = new LlmStoredConfiguration();

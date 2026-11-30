@@ -92,6 +92,9 @@ namespace NativeWorldTextProbe
                     bool nearOnBottom = ordinaryWet && OnFloor(body, bottom) && OnFloor(human, bottom) &&
                         Math.Abs(body.Center.X - human.Center.X) <= OrdinaryFollowSpacing + .01f && Math.Abs(body.velocity.X) < .5f;
                     stable = walked >= 0 && nearOnBottom ? stable + 1 : 0;
+                    if (tick == 110 || tick == 138 || tick == 168 || tick == 205 || tick == 239)
+                        Console.WriteLine($"FOLLOW wet-bottom tick={tick} owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} " +
+                            $"right={body.controlRight} route={RouteStep(run.Actor)} {RouteTrace(Navigator(run.Actor))}");
                 }
                 Console.WriteLine($"FOLLOW ordinary water down={down} wet={wet} landed={landed} walked={walked} stable={stable} distance={Math.Abs(run.Body.Center.X - human.Center.X):F2} body={run.Body.Bottom} status={Get(run.Actor, "Status")}");
                 Require(down >= 0 && wet > down && landed >= wet && walked >= 110 && stable >= 16,
