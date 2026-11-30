@@ -203,17 +203,11 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 var accepted = CurrentChatGoal(run);
                 bool hasActive = accepted?.TaskId != null && accepted.TaskId != Guid.Empty && HasLiveGoal(run.Conversation);
-                var semantics = run.Semantics;
-                string transportHint = hasActive && semantics?.Act == "revise" &&
-                    (semantics.Travel == CompanionTravelMethod.RequirePylon || semantics.Travel == CompanionTravelMethod.PreferPylon) &&
-                    semantics.SourcePylonName != null && semantics.DestinationPylonName != null ?
-                    "本条消息已封存两座指定晶塔。先用 find_game 的 kind=observe、operation=observe_travel 核实它们，" +
-                    "再用 revise_goal_travel 更新原目标，分别填已核实的 source_pylon 和 destination_pylon。" : null;
                 const string statusRejection = "这次进度查询没有成功，已有任务继续。";
                 if (!ChatFields(args, "intent"))
                 {
-                    RejectChatTool(command, "进度只读查询用 interpret_goal，参数只填 {\"intent\":\"status\"}。" +
-                        (transportHint == null ? "" : "\n" + transportHint), code: "status_arguments", publicReason: statusRejection);
+                    RejectChatTool(command, "进度只读查询用 interpret_goal，参数只填 {\"intent\":\"status\"}。",
+                        code: "status_arguments", publicReason: statusRejection);
                     return;
                 }
                 if (run.RejectionCode == "status_arguments")
@@ -235,7 +229,7 @@ namespace JueMingR.TerrariaHost.Companions
                     state += "\n另有一项尚待提交：" + ExplainChatGoal(run, pending);
                 if (attempt != null && (prior?.Id != attempt.GoalId || !state.Contains(attempt.Reason)))
                     state += "\n最近另一次尝试尚未受理：" + attempt.Reason;
-                ReplyToGoal(command, state, official: true, modelHint: transportHint);
+                ReplyToGoal(command, state, official: true);
                 return;
             }
             if (intent == GoalIntent.Investigate) { InterpretSurvey(command, actor); return; }
@@ -1445,11 +1439,10 @@ namespace JueMingR.TerrariaHost.Companions
             proposal.ChoiceForbidWormhole = false;
         }
 
-        private static void ReplyToGoal(ChatCommand command, string text, bool official = false, bool repeated = false,
-            string modelHint = null)
+        private static void ReplyToGoal(ChatCommand command, string text, bool official = false, bool repeated = false)
         {
             if (official) Volatile.Write(ref command.Run.OfficialProgress, text);
-            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, modelHint == null ? text : text + "\n" + modelHint,
+            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, text,
                 recoveryFact: official ? ShortChatFact(text) : null,
                 repeated: repeated));
         }

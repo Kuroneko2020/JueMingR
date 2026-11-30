@@ -247,8 +247,13 @@ namespace JueMingR.TerrariaHost.Companions
             // outputs cannot add authority or alter a sealed interpretation.
             Volatile.Write(ref run.Semantics, new PlayerSemantics(act, effects.AsReadOnly(),
                 method == null ? (CompanionTravelMethod?)null : travel, source, destination, wormhole, clearSource == true, clearDestination == true));
-            CompleteChatQuery(command, act == "read" ? "当前玩家消息只读，请查询或回复。" :
-                "已独立判读玩家本句的效果范围。接下来可以提出执行方案，由游戏核对目标、条件和资源。", show: false);
+            string meaning = act == "read" ? "当前玩家消息只读，请查询或回复。" :
+                "已独立判读玩家本句的效果范围。接下来可以提出执行方案，由游戏核对目标、条件和资源。";
+            // Seal owns this model-only handoff. Status may have read the
+            // same goal earlier in the group, before authorization existed.
+            string travelHint = SealedPylonTravelHint(run);
+            CompleteChatQuery(command, travelHint == null ? meaning : meaning + "\n" + travelHint,
+                show: false, privateFact: meaning);
         }
 
         private bool ReadPlayerEffectCondition(IReadOnlyDictionary<string, object> fields, out CompanionTaskCondition condition)

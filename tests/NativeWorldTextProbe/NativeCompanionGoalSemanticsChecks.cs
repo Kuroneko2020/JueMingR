@@ -410,6 +410,29 @@ namespace NativeWorldTextProbe
                         }
 
                         const string first = "原地待命改成跟随我";
+                        string mixedEntry = Lang.GetItemNameValue(ItemID.TeleportationPylonVictory);
+                        string mixedExit = Lang.GetItemNameValue(ItemID.TeleportationPylonUnderground);
+                        string mixed = first + "，当前这趟必须从" + mixedEntry + "传到" + mixedExit + "，别用虫洞药水。";
+                        Send(mixed,
+                            _ => Turn(Use("seal-both-revision-kinds", "interpret_player_request", Fields(("act", "revise"),
+                                ("evidence", mixed), ("effects", new[] { Grant("follow_owner") }), ("travel", "required_pylon"),
+                                ("source_pylon_name", mixedEntry), ("destination_pylon_name", mixedExit), ("wormhole", "forbid")))),
+                            wire =>
+                            {
+                                var seal = ToolReceipt(wire, "seal-both-revision-kinds");
+                                Require(seal.Contains("已独立判读") && !seal.Contains("已封存两座指定晶塔"),
+                                    "both kinds of revision were genuinely sealed, without a travel-only handoff");
+                                return Turn(Revise(originalTask.GoalId, Stage("first-finish", followOwner)));
+                            },
+                            wire =>
+                            {
+                                Require(ToolReceipt(wire, "revise-future-native").Contains("mixed_goal_revision") &&
+                                    Get(arrivalJob, "TravelMethod").ToString() == "Automatic" && !(bool)Get(arrivalJob, "ForbidWormhole"),
+                                    "a valid new future finish cannot consume the separate current transport revision or mutate its job");
+                                return Text("当前线路和后续安排都保持原样。");
+                            });
+                        StillSame();
+
                         Send(first,
                             _ => Revision(first, Grant("follow_owner")),
                             _ => Turn(Revise(originalTask.GoalId, Stage("first-finish", idle))),
@@ -1015,27 +1038,116 @@ namespace NativeWorldTextProbe
                     string entryPylon = Lang.GetItemNameValue(ItemID.TeleportationPylonVictory);
                     string exitPylon = Lang.GetItemNameValue(ItemID.TeleportationPylonUnderground);
                     string change = "走到哪儿了？这趟一定从" + entryPylon + "传到" + exitPylon + "，然后照原计划到岸边等我。别用虫洞药水。";
+                    const string pylonHint = "本条消息已封存两座指定晶塔";
+                    string entranceRef = "pylon:" + source + ":" + pylonRow + ":" + (int)TeleportPylonType.Victory;
+                    string exitRef = "pylon:" + exit + ":" + pylonRow + ":" + (int)TeleportPylonType.Underground;
+                    object ReadStatus(string id) => Use(id, "interpret_goal", Fields(("intent", "status")));
+                    object SealRoute(string id, string words, params object[] effects) => Use(id, "interpret_player_request",
+                        Fields(("act", "revise"), ("evidence", words), ("travel", "required_pylon"), ("wormhole", "forbid"),
+                            ("source_pylon_name", entryPylon), ("destination_pylon_name", exitPylon), ("effects", effects)));
+                    object ObserveTowers(string id) => Use(id, "find_game", Fields(("kind", "observe"), ("operation", "observe_travel")));
+                    object UseTowers(string id, Guid goalId) => Use(id, "revise_goal_travel", Fields(("goal_id", goalId.ToString("N")),
+                        ("mode", "required_pylon"), ("source_pylon", entranceRef), ("destination_pylon", exitRef)));
+                    void RequireSealHandoff(string body, string sealId, string readId)
+                    {
+                        string seal = ToolReceipt(body, sealId);
+                        string status = ToolReceipt(body, readId);
+                        Require(seal.Split(new[] { pylonHint }, StringSplitOptions.None).Length == 2 &&
+                            seal.Contains("observe_travel") && seal.Contains("revise_goal_travel") &&
+                            seal.Contains("source_pylon") && seal.Contains("destination_pylon") &&
+                            !status.Contains(pylonHint) && !status.Contains("rejected") && status.Contains(admitted.Title) &&
+                            TaskView().GoalId == admitted.GoalId && TaskView().TaskId == admitted.TaskId &&
+                            Get(job, "TravelMethod").ToString() == "Automatic" && !(bool)Get(navigation, "PylonConfirmed"),
+                            "exactly one private sealed handoff in either order leaves the genuine status and current native route untouched");
+                    }
+
+                    const string statusOnly = "队友走到哪儿了？";
+                    Send(statusOnly,
+                        _ => Turn(Use("status-only-meaning", "interpret_player_request", Fields(("act", "read"))), ReadStatus("status-only-read")),
+                        body =>
+                        {
+                            Require(!ToolReceipt(body, "status-only-meaning").Contains(pylonHint) &&
+                                !ToolReceipt(body, "status-only-read").Contains(pylonHint), "a pure status turn receives no authority or route handoff");
+                            return Text("正在前往微光岸。");
+                        });
+
+                    string mixedChange = change + "把最后的待命改成跟随我。";
+                    Send(mixedChange,
+                        _ => Turn(ReadStatus("mixed-status"), SealRoute("mixed-meaning", mixedChange, Grant("follow_owner"))),
+                        body =>
+                        {
+                            Require(ToolReceipt(body, "mixed-meaning").Contains("已独立判读") &&
+                                !ToolReceipt(body, "mixed-meaning").Contains(pylonHint), "mixed effects do not advertise the travel-only tool");
+                            return Turn(UseTowers("mixed-route-denied", admitted.GoalId));
+                        },
+                        body =>
+                        {
+                            Require(ToolReceipt(body, "mixed-route-denied").Contains("超出该目标现有的交通许可") &&
+                                Get(job, "TravelMethod").ToString() == "Automatic", "mixed effects still cannot apply the travel-only operation");
+                            return Text("原任务继续。");
+                        });
+
+                    Send(change,
+                        _ => Turn(ReadStatus("status-first"), SealRoute("status-then-seal", change)),
+                        body =>
+                        {
+                            RequireSealHandoff(body, "status-then-seal", "status-first");
+                            return Turn(ObserveTowers("first-order-observe"), UseTowers("first-order-premature", admitted.GoalId),
+                                UseTowers("first-order-wrong-goal", Guid.NewGuid()));
+                        },
+                        body =>
+                        {
+                            string observed = ToolReceipt(body, "first-order-observe");
+                            Require(observed.Contains(entranceRef) && observed.Contains(exitRef) &&
+                                ToolReceipt(body, "first-order-premature").Contains("travel_reference") &&
+                                ToolReceipt(body, "first-order-wrong-goal").Contains("goal_stale") &&
+                                Get(job, "TravelMethod").ToString() == "Automatic", "guidance never submits or borrows sites before actual delivery, or for another goal");
+                            return Turn(UseTowers("first-order-revise", admitted.GoalId));
+                        },
+                        body =>
+                        {
+                            Require(ToolReceipt(body, "first-order-revise").Contains("已受理当前目标的交通改法") &&
+                                Get(job, "TravelMethod").ToString() == "RequirePylon" && (bool)Get(job, "ForbidWormhole"),
+                                "status-before-seal changes the native route only on the later authorized call");
+                            return Text("原任务已改用晶塔。");
+                        });
+                    const string resetMethod = "把交通恢复为自动。";
+                    Send(resetMethod,
+                        _ => Turn(Use("auto-meaning", "interpret_player_request", Fields(("act", "revise"), ("evidence", resetMethod), ("travel", "auto")))),
+                        _ => Turn(Use("auto-route", "revise_goal_travel", Fields(("goal_id", admitted.GoalId.ToString("N")), ("mode", "auto")))),
+                        body =>
+                        {
+                            Require(ToolReceipt(body, "auto-route").Contains("已受理当前目标的交通改法") &&
+                                Get(job, "TravelMethod").ToString() == "Automatic" && (bool)Get(job, "ForbidWormhole"),
+                                "task keeps the unrevoked restriction while the original player resets its travel method");
+                            return Text("已按自动交通继续。");
+                        });
+
                     Send(change,
                         body =>
                         {
                             Require(body.Contains("\"enum\":[\"chat\",\"status\"]") && body.Contains("\"maxProperties\":1"),
                                 "the before-sealing schema exposes the same exact status shape the host reads");
-                            return Turn(Use("revise-meaning", "interpret_player_request",
-                                Fields(("act", "revise"), ("evidence", change), ("travel", "required_pylon"), ("wormhole", "forbid"),
-                                    ("source_pylon_name", entryPylon), ("destination_pylon_name", exitPylon))),
-                                Use("read-status-with-location", "interpret_goal", Fields(("intent", "status"), ("subject", "微光池"))));
+                            return Turn(SealRoute("revise-meaning", change), ReadStatus("seal-then-status"));
                         },
                         body =>
                         {
-                            Require(body.Contains("status_arguments") && body.Contains("进度只读查询用 interpret_goal"),
-                                "the real provider receives the corrected argument shape without enlarging the read");
-                            return Turn(Use("read-current-status", "interpret_goal", Fields(("intent", "status"))));
+                            RequireSealHandoff(body, "revise-meaning", "seal-then-status");
+                            return Turn(Use("read-status-with-location", "interpret_goal", Fields(("intent", "status"), ("subject", "微光池"))));
                         },
                         body =>
                         {
-                            Require(body.Contains("已封存两座指定晶塔") && body.Contains("source_pylon") && body.Contains("destination_pylon") &&
+                            string correction = ToolReceipt(body, "read-status-with-location");
+                            Require(correction.Contains("status_arguments") && correction.Contains("进度只读查询用 interpret_goal") &&
+                                !correction.Contains(pylonHint), "the provider gets the corrected read shape without a duplicate route hint");
+                            return Turn(ReadStatus("read-current-status"));
+                        },
+                        body =>
+                        {
+                            string correctedStatus = ToolReceipt(body, "read-current-status");
+                            Require(correctedStatus.Contains(admitted.Title) && !correctedStatus.Contains(pylonHint) &&
                                 (Guid)Get(job, "Id") == admitted.TaskId,
-                                "the corrected original status reports the actual task and asks the model to verify only the sealed route");
+                                "the corrected original status only reports the actual task");
                             return Detail("details-move", "move_to");
                         },
                         body => Detail("details-destination", "observe_destinations"),
@@ -1044,15 +1156,15 @@ namespace NativeWorldTextProbe
                         body =>
                         {
                             Require(!body.Contains("\"tool_choice\":\"none\""), "distinct registry details leave action tools available");
-                            return Turn(Use("read-status", "interpret_goal", Fields(("intent", "status"))),
-                                Use("revise-route", "revise_goal_travel",
-                                Fields(("goal_id", admitted.GoalId.ToString("N")), ("mode", "required_pylon"))));
+                            return Turn(ReadStatus("read-status"), UseTowers("revise-route", admitted.GoalId));
                         },
                         body => Text("当前目标已改用晶塔，实际传送和抵达仍待核对。"));
                     var revised = TaskView();
                     Require(revised.GoalId == admitted.GoalId && revised.TaskId == admitted.TaskId &&
-                        Get(job, "TravelMethod").ToString() == "RequirePylon" && (bool)Get(job, "ForbidWormhole"),
+                        Get(job, "TravelMethod").ToString() == "RequirePylon" && (bool)Get(job, "ForbidWormhole") &&
+                        Equals(Get(job, "SourcePylon"), new Point(source, pylonRow)) && Equals(Get(job, "DestinationPylon"), new Point(exit, pylonRow)),
                         "compound status retains the same-goal route revision and its explicit prohibition");
+                    Console.WriteLine("PASS private pylon handoff once for status then seal and seal then status; mixed effects, premature references and wrong goals remain read-only or rejected.");
                     var progress = (LlmChatProgress)Get(View(), "Progress");
                     Require(progress.Exchanges.Any(exchange => exchange.Completion.StructuredCalls == 2 && exchange.LocalToolsEnabled &&
                         exchange.AdvertisedTools > 2 && !exchange.WireToolsDisabled && exchange.Dispatched == 2 && exchange.HostAdmitted),
@@ -1405,6 +1517,15 @@ namespace NativeWorldTextProbe
 
         private static string Encode(object value) => (string)typeof(LlmHttpTransport).Assembly.GetType("JueMingR.Infrastructure.Llm.LlmJson")
             .GetMethod("Write").Invoke(null, new[] { value });
+
+        private static string ToolReceipt(string wire, string callId)
+        {
+            var json = typeof(LlmHttpTransport).Assembly.GetType("JueMingR.Infrastructure.Llm.LlmJson");
+            var request = (IReadOnlyDictionary<string, object>)json.GetMethod("Parse").Invoke(null, new object[] { wire });
+            return ((IReadOnlyList<object>)request["messages"]).OfType<IReadOnlyDictionary<string, object>>()
+                .Where(message => message.TryGetValue("tool_call_id", out var id) && Equals(id, callId))
+                .Select(message => (string)message["content"]).LastOrDefault() ?? "";
+        }
 
         private sealed class LocalResponse : HttpMessageHandler
         {

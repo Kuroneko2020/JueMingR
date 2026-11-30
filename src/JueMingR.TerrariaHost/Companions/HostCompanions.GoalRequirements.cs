@@ -42,7 +42,18 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "原目标已变化，或已结束的资源操作尚缺原版回执。"); return; }
             if (revision)
             {
-                bool prohibitsWormhole = run.Authority.ForbidsWormhole || run.Semantics.WormholePermission == "forbid";
+                var permission = run.Semantics;
+                // The native travel write owns a separate authorization and
+                // may still fail at the current route. Committing the stages
+                // here would spend the turn before that write can be made.
+                if (permission.Travel.HasValue || permission.ClearSourcePylon || permission.ClearDestinationPylon ||
+                    permission.WormholePermission == "allow" || permission.WormholePermission == "forbid" && !prior.ForbidWormhole)
+                {
+                    RejectChatTool(command, "当前线路与未受理要求需要分别提交。已有任务和后续要求继续。",
+                        code: "mixed_goal_revision");
+                    return;
+                }
+                bool prohibitsWormhole = run.Authority.ForbidsWormhole || permission.WormholePermission == "forbid";
                 if (forbid == true && !prohibitsWormhole && !prior.ForbidWormhole)
                 { RejectChatTool(command, "当前改令没有新增禁止虫洞的限制。原有任务继续。"); return; }
                 ReviseFutureRequirement(command, prior, requirements, prohibitsWormhole);

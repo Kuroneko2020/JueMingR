@@ -145,6 +145,27 @@ namespace JueMingR.TerrariaHost.Companions
             run.ObservedPylons.TryGetValue(reference, out int observedAt) &&
             observedAt < (Volatile.Read(ref run.Progress)?.ModelTurns ?? 0);
 
+        private static bool SealsTravelOnlyRevision(PlayerSemantics permission) =>
+            permission?.Act == "revise" && permission.Effects.Count == 0;
+
+        private string SealedPylonTravelHint(ChatRun run)
+        {
+            var permission = run.Semantics;
+            if (!SealsTravelOnlyRevision(permission) || permission.Travel != CompanionTravelMethod.RequirePylon &&
+                permission.Travel != CompanionTravelMethod.PreferPylon || permission.SourcePylonName == null ||
+                permission.DestinationPylonName == null) return null;
+            var chat = run.Conversation;
+            var goal = chat.Goal;
+            if (goal == null || goal.Id != run.GoalAtSend || goal.Version != run.GoalVersionAtSend ||
+                goal.TaskId != run.GoalTaskAtSend || chat.ControlEpoch != run.StartingControlEpoch || goal.PlanningPaused ||
+                !HasLiveGoal(chat) || !taskLedger.TryGetValue(goal.TaskId, out var job) || job.View.StepIndex != run.GoalCursorAtSend ||
+                !actors.TryGetValue(run.Boundary.Profile, out var actor) || actor.Generation != job.Identity.Activation ||
+                job.Paused || HasUnsettledResource(job) || TravelChangeUnavailable(actor, job) != null) return null;
+
+            return "本条消息已封存两座指定晶塔。先用 find_game 的 kind=observe、operation=observe_travel 核实它们，" +
+                "再用 revise_goal_travel 更新原目标，分别填已核实的 source_pylon 和 destination_pylon。";
+        }
+
         private void ReviseGoalTravel(ChatCommand command, Actor actor)
         {
             var run = command.Run;
@@ -172,7 +193,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool forbidWormhole = wormhole == null ? goal.ForbidWormhole : wormhole == "forbid" || run.Authority.ForbidsWormhole;
             bool fixedTravel = goal.TravelMethod == CompanionTravelMethod.RequirePylon ||
                 goal.TravelMethod == CompanionTravelMethod.ForbidPylon || goal.TravelMethod == CompanionTravelMethod.Walk;
-            bool authorized = run.ResumeGoal == null ? permission?.Act == "revise" && permission.Effects.Count == 0 &&
+            bool authorized = run.ResumeGoal == null ? SealsTravelOnlyRevision(permission) &&
                 (permission.Travel == method || restrictionOnly || clearsPylon && permission.Travel == null && method == goal.TravelMethod) : !fixedTravel ||
                 goal.TravelMethod == method && entry == null && exit == null;
             if (!authorized)
