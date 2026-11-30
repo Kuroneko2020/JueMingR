@@ -85,7 +85,8 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => R5ReverseWall(context, h, p, owner, fixedGoal: true, sealedPassage: true),
                     (h, p, owner) => R5OwnerContactSection(context, h, p, owner),
                     NativeCompanionFacilityFollowChecks.DelayedPylonDuringEscape,
-                    (h, p, owner) => R5OriginalBase(context, h, p, owner)
+                    (h, p, owner) => R5OriginalBase(context, h, p, owner),
+                    (h, p, owner) => R5TerrainReceiptScenarios(context, h, p, owner)
                 };
                 var repairAdjacent = new Action<object, object, Player>[]
                 {

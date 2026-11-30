@@ -95,8 +95,13 @@ namespace JueMingR.TerrariaHost.Companions
             a.Behavior.EffectiveFollow = FishingFollowsOwner(a);
             var frame=a.Behavior.DecideMobility(p,owner,behavior,planning,movementTarget,pursuit.CloseCombat,clearOpening,pursuit.Weapon,
                 a.Mobility, maintainMeleeApproach, taskPaused ? null : a.Fishing);
-            if (a.Behavior.Navigator.AwaitingCell is Point movementDependency)
-                RegisterSharedTerrainDependency(a, movementDependency);
+            var movementDependency = a.Behavior.Navigator.AwaitingCell;
+            if (movementDependency is Point missingContact)
+                RegisterSharedTerrainDependency(a, missingContact);
+            // The temporary route may need a different section from the
+            // owner contact. Both use the shared section request queue.
+            if (a.Behavior.Navigator.AwaitingRouteCell is Point missingRoute && missingRoute != movementDependency)
+                RegisterSharedTerrainDependency(a, missingRoute);
             if (a.TaskTravel != null)
             {
                 a.TaskTravel.Temporary = frame.TemporaryGoal;

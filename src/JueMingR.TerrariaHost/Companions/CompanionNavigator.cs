@@ -94,6 +94,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool Supported => supported;
         internal bool TemporaryControl => temporaryControl || route != persistentRoute;
         internal Point? AwaitingCell => !controlWithheld && hasPersistentGoal ? ownerContactUnknown ?? route?.AwaitingCell : null;
+        internal Point? AwaitingRouteCell => !controlWithheld && hasPersistentGoal ? route?.AwaitingCell : null;
 
         internal bool TemporaryStandpointFailed(Vector2 feet) => temporaryControl && route == temporaryRoute &&
             !controlWithheld && !RetiringIntent && route != null && (route.Status == NavigationQueryStatus.NoRouteInKnownGraph ||
@@ -167,7 +168,7 @@ namespace JueMingR.TerrariaHost.Companions
             return supported ? CompanionGroundRun.ConnectGroundTarget(body, goal) : NearLine(body, feet, goal, wholeLane: true);
         }
 
-        internal bool HasBoundedFollowWait => RetiringIntent || route?.AwaitingCell != null ||
+        internal bool HasBoundedFollowWait => RetiringIntent || ownerContactUnknown.HasValue || route?.AwaitingCell != null ||
             action.Id != 0 && (action.Committed || action.Outcome == CompanionActionOutcome.Waiting);
 
 #if DEBUG
