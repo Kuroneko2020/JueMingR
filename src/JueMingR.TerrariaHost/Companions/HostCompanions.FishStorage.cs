@@ -141,10 +141,21 @@ namespace JueMingR.TerrariaHost.Companions
             grant.ProductSource.ProductObserved = true;
             var a = grant.Actor;
             RecordTaskCatch(grant);
+            var line = a.FishingLine;
+            if (line.PullAttempt != null && ReferenceEquals(line.PullAttempt, grant.Attempt))
+            {
+                // The native bobber can remain active through the end of
+                // this update. A fully observed reel is already settled.
+                bool pending = false;
+                foreach (var tracked in line.Bobbers)
+                    if (tracked.Pullable && !tracked.ProductObserved && FishingObservation.Live(tracked.Body, a.Body) &&
+                        tracked.Body.Projectile.ai[0] >= 1)
+                    { pending = true; break; }
+                line.PullAttempt.Job.FishingPullPending = pending;
+            }
             if (a.Closing || grant.Generation != a.Generation) return;
             a.Dirty = true;
             if (grant.Mode == 0 || grant.Mode != a.Preferences.Fishing.StoreMode) return;
-            var line = a.FishingLine;
             if (line.Storage == null) line.Storage = new CompanionFishStorage();
             var state = line.Storage;
             if (state.Mode != grant.Mode) { state.CancelQueued(); state.Mode = grant.Mode; }

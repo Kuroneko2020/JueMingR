@@ -616,23 +616,87 @@ namespace NativeWorldTextProbe
                 body.velocity = human.velocity = Vector2.Zero;
                 Call(Get(actor, "Behavior"), "PositionChanged", body);
                 Index();
+                CheckSlicedBridge();
                 var bothSurfaces = Criteria(null, "水", "fish");
                 bothSurfaces.Remove("biome");
                 var evidence = Read(bothSurfaces);
                 var chosenA = TokenAt(evidence, connectedA.Left, connectedA.Right - 1);
                 Require(chosenA != null && TokenAt(evidence, connectedB.Left, connectedB.Right - 1) != null,
                     "the same indexed component has both separated surface witnesses: " + evidence.Detail);
-                var bonded = new CompanionTaskStep("fish_at",
-                    new Dictionary<string, object> { ["destination"] = "site", ["reference"] = chosenA });
-                var bondedTask = Finish((CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "同高连通水面", new[] { bonded },
-                    Anchor(), Guid.NewGuid()), 2200);
-                var bondedActivity = GetOptional(actor, "Fishing");
-                Require(bondedTask.State == "succeeded" && bondedActivity != null && WetAt(connectedB) && !WetAt(connectedA) &&
-                    connectedA.Contains((Point)Get(Get(bondedActivity, "RequiredPond"), "Start")) &&
-                    connectedB.Contains((Point)Get(Get(bondedActivity, "Pond"), "Start")),
-                    "an explicit first entry proves the connected alternate surface and wets a real bobber there: " +
-                    bondedTask.Detail + " body=" + body.Bottom);
+                NativeCompanionFieldChatChecks.CheckExplicitPool(host, body, step, chosenA, accepted =>
+                {
+                    var bondedTask = Finish(accepted, 2200);
+                    var bondedActivity = GetOptional(actor, "Fishing");
+                    Require(bondedTask.State == "succeeded" && bondedActivity != null && WetAt(connectedB) && !WetAt(connectedA) &&
+                        connectedA.Contains((Point)Get(Get(bondedActivity, "RequiredPond"), "Start")) &&
+                        connectedB.Contains((Point)Get(Get(bondedActivity, "Pond"), "Start")),
+                        "an explicit first entry proves the connected alternate surface and wets a real bobber there: " +
+                        bondedTask.Detail + " body=" + body.Bottom);
+                    var bridge = new Point(371, 121);
+                    var formerBridge = Main.tile[bridge.X, bridge.Y];
+                    Main.tile[bridge.X, bridge.Y] = new Tile();
+                    try
+                    {
+                        Call(memory, "Mark", new Rectangle(bridge.X, bridge.Y, 1, 1), true);
+                        for (int i = 0; i < 260 && WetAt(connectedB); i++) step();
+                        Require(!WetAt(connectedB), "the old alternate float withdraws when it separates from the selected pool");
+                        for (int i = 0; i < 180; i++)
+                        {
+                            step();
+                            Require(!WetAt(connectedB), "the original selected task may not re-cast into that now independent pool");
+                        }
+                        Require(((Guid)Get(actor, "TaskControlId")) == accepted.TaskId,
+                            "losing the joined opening preserves the original selected activity identity");
+                        Console.WriteLine("PASS R5 exact pool withdrawal: native bridge edit retires the B float and keeps the active goal on its original pool.");
+                    }
+                    finally
+                    {
+                        Main.tile[bridge.X, bridge.Y] = formerBridge;
+                        Call(memory, "Mark", new Rectangle(bridge.X, bridge.Y, 1, 1), true);
+                    }
+                });
                 Console.WriteLine("PASS R5 field site: one 274-cell indexed pond, two same-height entries and a real cast in the connected open entry.");
+
+                void CheckSlicedBridge()
+                {
+                    const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic |
+                        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+                    var water = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionFishingWater");
+                    var pond = water.GetNestedType("Pond", flags);
+                    var source = Activator.CreateInstance(pond, flags, null, new object[] { connectedA.Location }, null);
+                    var target = Activator.CreateInstance(pond, flags, null, new object[] { connectedB.Location }, null);
+                    bool bridgeRead = false;
+                    var bridge = new Point(371, 121);
+                    Func<int, int, Tile> read = (x, y) =>
+                    {
+                        bridgeRead |= new Point(x, y) == bridge;
+                        return Main.tile[x, y];
+                    };
+                    Require(Call(source, "Advance", 400, read).ToString() == "Ready" &&
+                        Call(target, "Advance", 400, read).ToString() == "Ready", "each measured native surface is available");
+                    bridgeRead = false;
+                    var link = Call(host, "CurrentPondLink", null, source, target);
+                    string untilBridge = null;
+                    for (int i = 0; i < 400 && !bridgeRead; i++) untilBridge = Call(link, "Advance", 1, read).ToString();
+                    Require(bridgeRead && untilBridge == "Pending", "the only bridge was actually read before the proof completed");
+                    Call(memory, "Mark", new Rectangle(430, 179, 1, 1), true);
+                    Require(ReferenceEquals(link, Call(host, "CurrentPondLink", link, source, target)),
+                        "an unrelated original edit preserves the in-flight link cursor");
+                    var priorBridge = Main.tile[bridge.X, bridge.Y];
+                    Main.tile[bridge.X, bridge.Y] = new Tile();
+                    Call(memory, "Mark", new Rectangle(bridge.X, bridge.Y, 1, 1), true);
+                    var fresh = Call(host, "CurrentPondLink", link, source, target);
+                    Require(!ReferenceEquals(link, fresh), "an edit to the already read bridge resets the in-flight proof");
+                    string outcome = "Pending";
+                    for (int i = 0; i < 40 && outcome == "Pending"; i++)
+                        outcome = Call(fresh, "Advance", 20, read).ToString();
+                    Require(outcome == "Ready" && !(bool)Get(fresh, "Connected"),
+                        "the mixed-generation link cannot falsely join the two surfaces");
+                    Main.tile[bridge.X, bridge.Y] = priorBridge;
+                    Call(memory, "Mark", new Rectangle(bridge.X, bridge.Y, 1, 1), true);
+                    Index();
+                    Console.WriteLine("PASS R5 sliced bridge: unrelated edit preserved the cursor; a read bridge edit invalidated the mixed proof.");
+                }
 
                 RebuildField(250, 230);
                 var scopedA = new Rectangle(71, floor - 1, 9, 9);

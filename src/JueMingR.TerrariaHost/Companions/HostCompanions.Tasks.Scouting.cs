@@ -133,7 +133,8 @@ namespace JueMingR.TerrariaHost.Companions
                     return SiteFishingBlocked(execution, equipment, noBait, 0);
                 work = new SiteWork(spec) { Finish = finish, MemoryEpoch = SharedWorldMemory?.Epoch ?? 0,
                     SurveyJob = finish == "survey" ? execution.Job : null,
-                    FixedOption = witness?.FixedOption == true || witness != null && execution.Operation != "investigate_site",
+                    FixedOption = witness != null && (witness.FixedOption || execution.Operation != "investigate_site" ||
+                        execution.Job.FixedSiteReferences?.Contains(reference) == true),
                     Suggested = witness?.Candidate, LocalWaterTried = !execution.Job.PreferObservedShore };
                 if (work.FixedOption) work.Add(witness.Candidate);
                 else if (finish != "fish")
@@ -820,7 +821,8 @@ namespace JueMingR.TerrariaHost.Companions
             int caught = work.Caught + work.Fish.Caught;
             int total = FishingDisplayCount(execution, caught);
             if (!ReferenceEquals(actor.Fishing, activity)) return TaskOutcome("cancelled", "原钓鱼活动已结束。", caught);
-            if (work.Fish.Quantity > 0 && work.Fish.Caught >= work.Fish.Quantity)
+            int quantity = execution.Number("quantity");
+            if (quantity > 0 && caught >= quantity)
             {
                 actor.TaskLastFeet = activity.FeetGoal;
                 EndFishingActivity(actor);

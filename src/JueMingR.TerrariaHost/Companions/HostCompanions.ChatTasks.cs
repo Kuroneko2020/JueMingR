@@ -376,21 +376,12 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
 
-            string selectedSite = goal.ChosenSite;
-            if (selectedSite != null && IsSiteStandby(goal.Action, goal.Finish) &&
-                actors.TryGetValue(run.Boundary.Profile, out var siteActor) && TryResolveSite(selectedSite, siteActor, out var witness))
+            var fixedSites = FixedGoalSiteReferences(goal, steps);
+            if (fixedSites != null && (!actors.TryGetValue(run.Boundary.Profile, out var siteActor) ||
+                fixedSites.Any(site => !HasCurrentFixedSite(siteActor, site))))
             {
-                var investigation = steps.FirstOrDefault(step => step.Operation == "investigate_site" &&
-                    StepText(step.Arguments, "site") == selectedSite);
-                if (investigation != null)
-                {
-                    // An explicitly selected reference must retain its identity
-                    // even though unselected search hints may be replaced on site.
-                    selectedSite = RememberSite(siteActor, witness.Spec, witness.Candidate, fixedOption: true);
-                    var selectors = investigation.Arguments.ToDictionary(field => field.Key, field => field.Value);
-                    selectors["site"] = selectedSite;
-                    steps = steps.Select(step => step == investigation ? new CompanionTaskStep("investigate_site", selectors) : step).ToArray();
-                }
+                RejectChatTool(command, "已指定的现场已变化或无法核实，请重新核实原地点。", code: "site_witness");
+                return;
             }
             goal.Requirements = steps.ToArray();
             if (run.Semantics?.Travel is CompanionTravelMethod requestedMethod &&
@@ -424,7 +415,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (cost != null) run.Authority.Commit(cost);
                 if (cost != null) goal.CurrentCost = cost;
-                goal.ChosenSite = selectedSite;
+                taskLedger[result.TaskId].FixedSiteReferences = fixedSites;
                 if (replacesSameGoal)
                 {
                     if (taskLedger.TryGetValue(prior.TaskId, out var source)) CarryGoalFishingProgress(source, result.TaskId);
@@ -447,6 +438,26 @@ namespace JueMingR.TerrariaHost.Companions
             string receipt = FormatTask(result);
             CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result.TaskId == Guid.Empty, show: false, privateFact: receipt);
         }
+
+        private static HashSet<string> FixedGoalSiteReferences(ChatGoal goal, IReadOnlyList<CompanionTaskStep> steps)
+        {
+            HashSet<string> references = null;
+            foreach (var step in steps)
+            {
+                if (step.Operation != "investigate_site") continue;
+                string site = StepText(step.Arguments, "site");
+                if (site == null || site != goal.ChosenSite && goal.PlayerPermission?.Effects.Any(effect =>
+                    StepText(effect.Scope, "reference") == site) != true) continue;
+                // The admitted native step keeps the original witnessed
+                // token. Ordinary queried suggestions do not fix a pool.
+                if (references == null) references = new HashSet<string>(StringComparer.Ordinal);
+                references.Add(site);
+            }
+            return references;
+        }
+
+        private bool HasCurrentFixedSite(Actor actor, string reference) =>
+            TryResolveSite(reference, actor, out var witness) && ActualSiteResource(witness.Candidate.Point, witness.Spec, false);
 
         private static bool OwnsContinuousFishing(Actor actor, Guid taskId) =>
             taskId != Guid.Empty && actor.TaskControlId == taskId &&

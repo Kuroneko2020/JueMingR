@@ -111,6 +111,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Connected { get; private set; }
             internal Point? Missing => deferred?.Count > 0 ? deferred[0] : (Point?)null;
             internal Rectangle ProofBounds { get; private set; }
+            internal int TerrainRevision;
 
             internal PondLink(Pond from, Pond to)
             {

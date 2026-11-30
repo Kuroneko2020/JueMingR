@@ -309,14 +309,20 @@ namespace NativeWorldTextProbe
 
                 var omittedEnd = Goal("commission", "沙漠", action: "fish");
                 omittedEnd.Arguments["commit"] = true;
-                var returnReply = chat.Send("去沙漠钓鱼，鱼饵用完就回来。", "fish_at", new[] { omittedEnd }).Single();
+                const string returnRaw = "去沙漠钓鱼，鱼饵用完就回来。";
+                var sealedReturn = Tool("interpret_player_request", ("act", "commission"), ("evidence", returnRaw),
+                    ("effects", new object[] { new Dictionary<string, object> { ["effect"] = "fish_at",
+                        ["scope"] = new Dictionary<string, object> { ["finish"] = "return" } } }));
+                var returnReply = chat.Send(returnRaw, "fish_at", new[] { omittedEnd }, meaning:
+                    NativeCompanionContinuityChecks.ProtocolReply(null, Wire("fish-and-return", sealedReturn))).Single();
                 var returnTask = chat.Finish(600);
                 Require(!returnReply.IsError && returnTask.State == "succeeded" &&
                     returnTask.Attempts.Any(attempt => attempt.Operation == "investigate_site" && attempt.Completed == 0 &&
                         attempt.Detail.Contains("已按委托收竿")) &&
                     returnTask.Attempts.Any(attempt => attempt.Operation == "move_to" && attempt.State == "succeeded") &&
                     GetOptional(chat.Actor, "Fishing") == null,
-                    "the omitted tool fields still let native no-bait settle and execute the requested return: " + Details(returnTask));
+                    "the omitted tool fields still let native no-bait settle and execute the requested return: " +
+                    returnReply.Output + " task=" + Details(returnTask) + " chat=" + chat.Transcript());
                 Console.WriteLine("PASS omitted fish completion fields -> native no bait -> original return step.");
 
                 var rod = body.inventory[0];
@@ -553,8 +559,9 @@ namespace NativeWorldTextProbe
                     CatchOne(secondPool, before + 2);
                     CatchOne(secondPool, before + 3);
                     var finished = chat.Finish(16);
-                    Require(finished.State == "succeeded" && finished.Attempts.Last().Completed == 2 && body.ZoneDesert && Bass() == before + 3,
-                        "only the remaining two real catches settle in the other native desert pool: " + Details(finished));
+                    Require(finished.State == "succeeded" && finished.Attempts.Last().Completed == 3 && body.ZoneDesert && Bass() == before + 3 &&
+                        chat.TaskSnapshot(task.TaskId).Attempts.Last().Completed == 1,
+                        "two remaining real catches raise the same target to three while the old receipt retains one: " + Details(finished));
                     NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return rejectsSnow && acceptsDesert; });
                     Console.WriteLine("PASS direct task -> actual item receipt -> dry first bank -> reject mismatched snow witness -> take desert witness -> two native catches.");
 
@@ -1462,15 +1469,16 @@ namespace NativeWorldTextProbe
             internal LlmToolResult[] Send(string raw, ScriptedTool[] calls, bool borrowSite = false, Action changeScene = null, int changeAfterSite = 1)
                 => Send(raw, null, calls, borrowSite, changeScene, changeAfterSite);
 
-            internal LlmToolResult[] Send(string raw, string effect, ScriptedTool[] calls, bool borrowSite = false, Action changeScene = null, int changeAfterSite = 1)
+            internal LlmToolResult[] Send(string raw, string effect, ScriptedTool[] calls, bool borrowSite = false, Action changeScene = null,
+                int changeAfterSite = 1, LlmTurn meaning = null)
             {
                 int sent = 0, waitingForScene = 0, pendingCorrections = 0;
                 var unavailable = new HashSet<string>();
                 var received = new HashSet<string>();
                 var results = new List<LlmToolResult>();
                 fixture.Remote.FixturePlayerText = raw;
-                fixture.Remote.FixtureMeaning = effect == null ? NativeCompanionChatChecks.SemanticGrant(raw) :
-                    NativeCompanionChatChecks.SemanticGrant(raw, effect);
+                fixture.Remote.FixtureMeaning = meaning ?? (effect == null ? NativeCompanionChatChecks.SemanticGrant(raw) :
+                    NativeCompanionChatChecks.SemanticGrant(raw, effect));
                 var requests = new List<LlmRequest>();
                 var sceneReady = changeScene == null ? null : new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 fixture.Remote.Reply = async request =>

@@ -32,7 +32,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool FinishesWithReturn(string finish) => finish == "return" || finish == "return_and_stay";
 
         private static bool HasUnsettledResource(TaskJob job) =>
-            job.GoalWormholePending || job.Current?.Issued == true || job.Receipts.Any(row => row.Issued &&
+            job.GoalWormholePending || job.FishingPullPending || job.Current?.Issued == true || job.Receipts.Any(row => row.Issued &&
                 (row.State == "running" || row.State == "waiting" || row.State == "blocked" || row.State == "unconfirmed"));
 
         private bool OverlapsUnsettledResource(TaskJob job, IReadOnlyList<CompanionTaskStep> proposed)
@@ -49,6 +49,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             bool SharesFunds(string operation) => operation == "buy_item" || operation == "reforge_item" || operation == "nurse_heal";
             return job.GoalWormholePending && proposed.Any(step => WormholeStep(step) || CanChangeTravel(step)) ||
+                job.FishingPullPending && proposed.Any(RunsSiteFishing) ||
                 job.Current?.Issued == true && proposed.Any(step => SameEffect(job.Steps[job.Cursor], step)) ||
                 job.Receipts.Any(row => row.Issued && (row.State == "running" || row.State == "waiting" ||
                     row.State == "blocked" || row.State == "unconfirmed") && proposed.Any(step => SameEffect(job.Steps[row.StepIndex], step)));
@@ -848,6 +849,14 @@ namespace JueMingR.TerrariaHost.Companions
                 RejectChatTool(command, "步骤只能引用同一目标中位于它之前的实际回执。");
                 return;
             }
+            var fixedSites = FixedGoalSiteReferences(goal, steps);
+            if (fixedSites != null && (!actors.TryGetValue(run.Boundary.Profile, out var siteActor) ||
+                fixedSites.Any(site => !HasCurrentFixedSite(siteActor, site))))
+            {
+                if (releasedCost) goal.Permission.Commit(previousCost);
+                RejectChatTool(command, "已指定的现场已变化或无法核实，请重新核实原地点。", code: "site_witness");
+                return;
+            }
             Guid previous = goal.TaskId;
             // The old job may be blocked but still own the body. Detach it
             // from this goal before SubmitTask retires its native controls.
@@ -865,6 +874,7 @@ namespace JueMingR.TerrariaHost.Companions
             goal.TaskId = result.TaskId != Guid.Empty ? result.TaskId : previous;
             if (result.TaskId != Guid.Empty)
             {
+                taskLedger[result.TaskId].FixedSiteReferences = fixedSites;
                 if (!advance) CarryGoalFishingProgress(job, result.TaskId);
                 if (cost != null) goal.Permission.Commit(cost);
                 goal.AwaitingBody = false;

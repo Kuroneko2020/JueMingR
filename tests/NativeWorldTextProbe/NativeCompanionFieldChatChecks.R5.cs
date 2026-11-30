@@ -13,6 +13,60 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeCompanionFieldChatChecks
     {
+        internal static void CheckExplicitPool(object host, Player body, Action step, string chosenSite,
+            Action<CompanionTaskSnapshot> confirmWet)
+        {
+            using (var chat = new FieldChat(host, body, step))
+            {
+                const string subject = "刚指定的水池";
+                const string request = "请就在" + subject + "钓鱼。";
+                var unknown = "site:" + Guid.NewGuid().ToString("N");
+                var before = chat.TaskIds();
+                var prior = chat.Current;
+                string rejected = Submit(unknown);
+                Require(before.SetEquals(chat.TaskIds()) && prior?.TaskId == chat.Current?.TaskId &&
+                    rejected.Contains("site_witness"), "an unavailable explicit witness cannot replace the previous operation: " + rejected);
+                string accepted = Submit(chosenSite);
+                var task = chat.Current;
+                var bound = (IEnumerable<string>)Get(Get(chat.Actor, "TaskWork"), "FixedSiteReferences");
+                Require(task.State == "accepted" && !before.Contains(task.TaskId) && bound.SequenceEqual(new[] { chosenSite }),
+                    "actual explicit fish admission retains the original sealed site token: " + accepted);
+                Console.WriteLine("PASS R5 explicit fishing witness: invalid token left the task untouched, current token admitted the same site.");
+                confirmWet(task);
+
+                string Submit(string reference)
+                {
+                    var scope = new Dictionary<string, object>
+                    {
+                        ["destination"] = "site", ["reference"] = reference, ["liquid"] = "water",
+                        ["purpose"] = "fish", ["relative_to"] = "here", ["radius"] = 250
+                    };
+                    var meaning = Tool("interpret_player_request", ("act", "commission"), ("evidence", request),
+                        ("effects", new object[] { new Dictionary<string, object> { ["effect"] = "fish_at", ["scope"] = scope } }));
+                    var semanticTurn = NativeCompanionContinuityChecks.ProtocolReply(null, Wire("exact-fish-effect", meaning));
+                    string decision = null;
+                    chat.Replay(request, "fish_at", (connection, turn, round) =>
+                    {
+                        if (round == 1)
+                            return NativeCompanionContinuityChecks.ProtocolReply(null, Wire("read-real-bank", Tool("find_game",
+                                ("kind", "sites"), ("arguments", new Dictionary<string, object> { ["limit"] = 8 }))));
+                        var wire = String.Join(" | ", turn.Messages.SelectMany(message => message.Results ?? Array.Empty<LlmToolResult>())
+                            .Select(result => result.Output));
+                        if (round == 2)
+                        {
+                            Require(wire.Contains(chosenSite), "the actual site lookup exposes the previously measured pool: " + wire);
+                            return NativeCompanionContinuityChecks.ProtocolReply(null, Wire("commit-exact-fish", Tool("interpret_goal",
+                                ("intent", "commission"), ("action", "fish"), ("subject", subject), ("liquid", "water"),
+                                ("purpose", "fish"), ("relative_to", "here"), ("radius", 250), ("commit", true))));
+                        }
+                        decision = wire;
+                        return new LlmTurn("以实际回执为准。", Array.Empty<LlmToolCall>(), "{}");
+                    }, meaning: semanticTurn);
+                    return decision ?? chat.Transcript();
+                }
+            }
+        }
+
         internal static void CheckFishingProgressAfterDeath(object host, Player body, Action step, Rectangle pool)
         {
             using (var chat = new FieldChat(host, body, step))
@@ -85,9 +139,19 @@ namespace NativeWorldTextProbe
                 {
                     var line = Get(chat.Actor, "FishingLine");
                     if (!(bool)Get(line, "PullReceived")) return;
+                    var old = Get(chat.Actor, "TaskWork");
+                    Require((bool)Get(old, "FishingPullPending"), "the accepted reel, rather than the task state, owns the pending product");
+                    NativeCompanionFishingLineChecks.BeforeProjectileUpdates = null;
                     stoppedAtGrant = (bool)Call(host, "StopChatTask", profile.OwnerId, profile.Id, late.TaskId);
                     Require(stoppedAtGrant && chat.TaskSnapshot(late.TaskId).Attempts.Last().Completed == 0,
                         "original native reel is already received before projectile Update admits inventory");
+                    var priorPlan = ((IEnumerable<CompanionTaskStep>)Get(old, "Steps")).ToArray();
+                    var priorAnchors = (System.Collections.IList)Get(old, "StepAnchors");
+                    var blocked = (CompanionTaskSnapshot)Call(host, "SubmitGoalTask", Get(old, "Identity"), "核对上一次收竿",
+                        priorPlan, priorAnchors[0], Guid.NewGuid(), late.GoalId, false, null, null, 0, null, null, 0L,
+                        false, true, null, null, null, null);
+                    Require(blocked.TaskId == Guid.Empty && blocked.Detail.Contains("等待原版渔获回执"),
+                        "a same-goal replacement cannot spend its old unadjusted quota in the native reel window");
                 };
                 try
                 {
@@ -97,10 +161,12 @@ namespace NativeWorldTextProbe
                 {
                     NativeCompanionFishingLineChecks.BeforeProjectileUpdates = null;
                 }
+                for (int i = 0; i < 240 && Bass() != initial + 4; i++) step();
                 var settledLate = chat.TaskSnapshot(late.TaskId);
                 Require(stoppedAtGrant && settledLate.State == "cancelled" && settledLate.Attempts.Last().Completed == 1 &&
                     Bass() == initial + 4 && GetOptional(chat.Actor, "Fishing") == null,
-                    "the late original product belongs to the retired task and cannot restart fishing");
+                    "the late original product belongs to the retired task and cannot restart fishing: " +
+                    Details(settledLate) + " catch=" + settledLate.Attempts.Last().Completed + " inventory=" + Bass());
                 Console.WriteLine("PASS R5 late native product: submitted reel, stop before original GetItem, one accepted receipt credited to the retired task.");
 
                 int Bass() => body.inventory.Where(item => item.type == ItemID.Bass).Sum(item => item.stack);

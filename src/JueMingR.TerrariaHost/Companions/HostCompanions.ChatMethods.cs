@@ -245,11 +245,16 @@ namespace JueMingR.TerrariaHost.Companions
             int offset = job.GoalStepOffset + job.Cursor;
             if ((job.GoalOutputMap != null && outputSlots == null) ||
                 !ReferencesEarlierGoalSteps(remaining, offset, outputSlots, priorReceipts, UsableGoalOutput(priorAdjacent))) return false;
+            var fixedSites = FixedGoalSiteReferences(goal, remaining);
+            if (fixedSites != null && (!actors.TryGetValue(run.Boundary.Profile, out var actor) ||
+                fixedSites.Any(site => !HasCurrentFixedSite(actor, site)))) return false;
             snapshot = SubmitGoalTask(TaskIdentity(run.Boundary), job.Title, remaining, job.StepAnchors[job.Cursor],
                 Guid.NewGuid(), goal.Id, goal.ForbidWormhole, job.Cursor == 0 ? job.ExactFirstItem : null,
                 priorAdjacent, offset, priorReceipts, run.ProcessId, run.HistoryEpoch,
                 job.RequireWorldSpawn, job.PreferObservedShore, method, source, destination, outputSlots);
             if (snapshot.TaskId == Guid.Empty) return false;
+            taskLedger[snapshot.TaskId].FixedSiteReferences = fixedSites;
+            CarryGoalFishingProgress(job, snapshot.TaskId);
             goal.PreviousTasks.Add(job.Id);
             goal.TaskId = snapshot.TaskId;
             goal.Progress = FormatTaskPublic(snapshot);

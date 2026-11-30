@@ -704,7 +704,7 @@ namespace JueMingR.TerrariaHost.Companions
                         connected = priorLink.Connected;
                     else
                     {
-                        var linking = activity.Linking ?? (activity.Linking = new CompanionFishingWater.PondLink(activity.RequiredPond, activity.Pond));
+                        var linking = activity.Linking = CurrentPondLink(activity.Linking, activity.RequiredPond, activity.Pond);
                         var linked = linking.Advance(ref budget, ReadFishingTile);
                         if (linked == CompanionFishingWater.Result.Pending) return;
                         if (linked == CompanionFishingWater.Result.Unknown)
@@ -714,7 +714,7 @@ namespace JueMingR.TerrariaHost.Companions
                             continue;
                         }
                         connected = linking.Connected;
-                        activity.PondLinks[target] = (connected, linking.ProofBounds, SharedWorldMemory?.SiteTerrainStamp ?? 0);
+                        activity.PondLinks[target] = (connected, linking.ProofBounds, linking.TerrainRevision);
                         activity.Linking = null;
                     }
                 }
@@ -776,7 +776,23 @@ namespace JueMingR.TerrariaHost.Companions
             if (!activity.AnnouncedWater && SayFishing(actor, "附近20格没有可达的能钓鱼的水域")) activity.AnnouncedWater = true;
         }
 
-        private static bool RecheckFishingWater(FishingActivity activity, uint now, ref int budget)
+        private CompanionFishingWater.PondLink CurrentPondLink(CompanionFishingWater.PondLink proof,
+            CompanionFishingWater.Pond source, CompanionFishingWater.Pond target)
+        {
+            var memory = SharedWorldMemory;
+            // A later slice may extend these bounds, but it cannot certify
+            // cells read before a relevant edit using the new terrain stamp.
+            int revision = memory?.SiteTerrainStamp ?? 0;
+            if (proof != null && (proof.ProofBounds.IsEmpty ||
+                memory?.SiteTerrainChanged(proof.ProofBounds, proof.TerrainRevision) != true))
+            {
+                proof.TerrainRevision = revision;
+                return proof;
+            }
+            return new CompanionFishingWater.PondLink(source, target) { TerrainRevision = revision };
+        }
+
+        private bool RecheckFishingWater(FishingActivity activity, uint now, ref int budget)
         {
             if (unchecked((int)(now - activity.NextTerrain)) >= 0)
             {
@@ -802,8 +818,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool valid = measuring.Count >= minimum && (activity.Duke == null || measuring.Liquid == 0);
             if (valid && activity.RequiredPond != null)
             {
-                var link = activity.RecheckLink ?? (activity.RecheckLink =
-                    new CompanionFishingWater.PondLink(activity.RequiredPond, measuring));
+                var link = activity.RecheckLink = CurrentPondLink(activity.RecheckLink, activity.RequiredPond, measuring);
                 var proof = link.Advance(ref budget, ReadFishingTile);
                 if (proof == CompanionFishingWater.Result.Unknown) activity.AwaitingTile = link.Missing;
                 if (proof != CompanionFishingWater.Result.Ready) return true;

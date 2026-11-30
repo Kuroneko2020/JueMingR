@@ -302,9 +302,15 @@ namespace JueMingR.TerrariaHost.Companions
             line.DryCutSlot = -1;
             line.Issued = FishingHand.None;
             line.CastActivity = null;
+            ReleaseFishingPull(line);
+            line.Catalog?.Clear();
+        }
+
+        private static void ReleaseFishingPull(CompanionFishingLine line)
+        {
+            if (line.PullAttempt != null) line.PullAttempt.Job.FishingPullPending = false;
             line.PullAttempt = null;
             line.PullTally = null;
-            line.Catalog?.Clear();
         }
 
         private void StopFishingLine(Actor a, bool retire = false)
@@ -325,8 +331,7 @@ namespace JueMingR.TerrariaHost.Companions
             line.Ending = line.Cutting = line.PullReceived = line.Confirmed = line.SawWet = false;
             line.Issued = FishingHand.None;
             line.CastActivity = null;
-            line.PullAttempt = null;
-            line.PullTally = null;
+            ReleaseFishingPull(line);
             line.DryCutSlot = -1;
             line.Rod = null;
             line.RodSlot = -1;
@@ -376,6 +381,10 @@ namespace JueMingR.TerrariaHost.Companions
                 if (b.Pullable && FishingObservation.Live(b.Body, a.Body) && b.Body.Projectile.ai[0] >= 1)
                 {
                     line.PullReceived = true;
+                    // The old task keeps ownership until its original
+                    // bobbers deliver or disappear. A replacement may then
+                    // compute its remainder from the settled goal receipt.
+                    if (line.PullAttempt != null) line.PullAttempt.Job.FishingPullPending = true;
                     a.Dirty = true;
                     return;
                 }

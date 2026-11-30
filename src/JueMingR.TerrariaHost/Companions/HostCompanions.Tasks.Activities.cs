@@ -248,21 +248,23 @@ namespace JueMingR.TerrariaHost.Companions
                 if (remaining <= 0) return;
                 arguments.TryGetValue("item_type", out var species);
                 int? output = NativeGoalSlot(previous, previous.Cursor);
+                bool mapped = previous.GoalOutputMap != null || replacement.GoalOutputMap != null;
                 for (int i = 0; i < replacement.Steps.Count; i++)
                 {
                     var candidate = replacement.Steps[i];
-                    if (candidate.Operation != "fish_at" && (candidate.Operation != "investigate_site" ||
-                        StepText(candidate.Arguments, "finish") != "fish")) continue;
+                    if (!RunsSiteFishing(candidate) || mapped && output != NativeGoalSlot(replacement, i)) continue;
                     candidate.Arguments.TryGetValue("item_type", out var newSpecies);
                     if (Equals(species, newSpecies) && candidate.Arguments.TryGetValue("quantity", out var outstanding) &&
-                        Equals(remaining, outstanding) && (replacement.GoalOutputMap == null || output == NativeGoalSlot(replacement, i)))
+                        Equals(remaining, outstanding))
                     {
                         // The admitted replacement already asks for the
                         // remainder. Old effects carry into its receipt.
                         replacement.FishingCarry = taken.Completed;
                         replacement.FishingCarryStep = i;
-                        return;
                     }
+                    // An unmatched first catch in an unmapped plan cannot
+                    // lend its receipts to a later independent commission.
+                    return;
                 }
             }
         }
@@ -288,7 +290,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var execution = actor.TaskWork?.Current;
             var fishing = ExecutionFish(execution);
-            if (!RunsFishingCatch(execution) || fishing == null || fishing.Quantity <= 0 || fishing.Caught < fishing.Quantity)
+            if (!RunsFishingCatch(execution) || fishing == null || execution.Number("quantity") <= 0 ||
+                NativeFishingCount(execution) < execution.Number("quantity"))
                 return false;
             EndFishingActivity(actor);
             SettleTaskStep(execution, TaskOutcome("succeeded", FishingConclusion(execution, "已完成指定渔获。"),

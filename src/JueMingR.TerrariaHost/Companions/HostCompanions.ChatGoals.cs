@@ -88,7 +88,7 @@ namespace JueMingR.TerrariaHost.Companions
                 "本句重述了地点时，subject 填本句指向的对象；接续上一处时填 target=previous，并省略已沿用的地点条件。investigate 是接续调查的兼容形式，也可填 target=previous。" +
                 "evidence 可照引玩家原话。区分真实委托、问询、假设和引用。各地点任务可填 selection=nearest；明确选择已知第一处或第二处时，填写 first 或 second，沿用原委托。" +
                 "标明实有地点与数量。明确指定鱼种用 item_type，明确要求缺饵或背包装不下时收竿才用 finish_if_blocked；finish=stay、return、return_and_stay 表示留守、返回、返回后留守；forbid_wormhole=true 禁止使用虫洞。" +
-                "通用委托用 plan，subject 摘要，requirements 按完成顺序，每个要求含 id、steps（原生能力）和可选 alternatives（保留相同效果、数量和地点的其他步骤数组）。已能决定的连续阶段一次提交给游戏，真正需要新事实的阶段依执行回执继续。revise 修改通用目标时给出 goal_id 和唯一一项仍未受理的原要求 id，其余要求保留。status 查进度，chat 普通对话。action_evidence 与 finish_evidence 为兼容旧调用，正常理解无需填写。地点和动作确定时，commission 可带 commit=true 直接受理。",
+                "通用委托用 plan，subject 摘要，requirements 按完成顺序，每个要求含 id、steps（原生能力）和可选 alternatives（保留相同效果、数量和地点的其他步骤数组）。已能决定的连续阶段一次提交给游戏，真正需要新事实的阶段依执行回执继续。revise 给出 goal_id 和本条改令涉及的未受理要求 id，各备选都须按顺序落实玩家明确更改的全部效果。status 查进度，chat 普通对话。action_evidence 与 finish_evidence 为兼容旧调用，正常理解无需填写。地点和动作确定时，commission 可带 commit=true 直接受理。",
                 "\"intent\":{\"type\":\"string\",\"enum\":[\"chat\",\"status\",\"locate\",\"commission\",\"investigate\",\"revise\",\"return\",\"plan\"]},\"subject\":{\"type\":\"string\"}," +
                 "\"target\":{\"type\":\"string\",\"enum\":[\"previous\"]},\"goal_id\":{\"type\":\"string\"},\"action\":{\"type\":\"string\",\"enum\":[\"arrive\",\"stay\",\"fish\",\"observe\",\"survey\"]},\"finish\":{\"type\":\"string\",\"enum\":[\"stay\",\"return\",\"return_and_stay\"]},\"forbid_wormhole\":{\"type\":\"boolean\"}," +
                 "\"commit\":{\"type\":\"boolean\"},\"evidence\":{\"type\":\"string\"},\"action_evidence\":{\"type\":\"string\"},\"finish_evidence\":{\"type\":\"string\"}," +
@@ -285,6 +285,17 @@ namespace JueMingR.TerrariaHost.Companions
             subject = previous?.Subject ?? subject;
             if (intent == GoalIntent.Locate && action == "fish" && purpose == null) purpose = "fish";
             action = previous?.Action ?? (intent == GoalIntent.Locate ? "observe" : action);
+            if (intent == GoalIntent.Commission && finish == null && run.Semantics?.Effects.Count > 0)
+            {
+                var sealedEffects = run.Semantics.Effects;
+                string sealedFinish = StepText(sealedEffects[0].Scope, "finish");
+                // The model can omit the tool's optional finish field. The
+                // sealed effect order still owns the actual finishing action.
+                if (sealedFinish == "stay" || FinishesWithReturn(sealedFinish)) finish = sealedFinish;
+                else if (sealedEffects.Count >= 2 && sealedEffects[1].Effect == "move_to" &&
+                    StepText(sealedEffects[1].Scope, "destination") == "owner")
+                    finish = sealedEffects.Count == 3 && sealedEffects[2].Effect == "stand_by" ? "return_and_stay" : "return";
+            }
             quantity = previous?.Quantity ?? quantity;
             if (!revised && action == "fish" && !args.ContainsKey("quantity"))
                 quantity = run.Authority.FishingLimit(run.Semantics);
@@ -349,14 +360,18 @@ namespace JueMingR.TerrariaHost.Companions
                 !ResolvePlayerSiteConditions(run, ref biome, ref liquid, out var siteDenial, intent == GoalIntent.Locate, action == "fish", siteGrant))
             { RejectChatTool(command, siteDenial, code: "site_constraint"); return; }
             relative = relative ?? previous?.RelativeTo ?? namedOrigin ?? "companion";
-            string statedSite = run.Semantics?.Effects.Select(grant => StepText(grant.Scope, "reference"))
-                .FirstOrDefault(target => target?.StartsWith("site:", StringComparison.Ordinal) == true);
+            var primaryGrant = run.Semantics?.Effects.FirstOrDefault();
+            string referenceGrant = primaryGrant == null ? null : StepText(primaryGrant.Scope, "reference");
+            string statedSite = referenceGrant?.StartsWith("site:", StringComparison.Ordinal) == true ? referenceGrant : null;
             string checkedSite = null;
             if (intent == GoalIntent.Commission)
             {
                 if (statedSite != null && run.SiteLookups.ContainsKey(statedSite)) checkedSite = statedSite;
                 else if (statedSite == null) checkedSite = run.SiteLookup?.Value;
             }
+            if (statedSite != null && statedSite == previous?.ChosenSite) checkedSite = statedSite;
+            if (statedSite != null && checkedSite == null && statedSite != previous?.ChosenSite)
+            { RejectChatTool(command, "已指定的现场凭据不可用，请重新核实原地点。", code: "site_witness"); return; }
             if (intent == GoalIntent.Commission && !AllowsSiteEffect(run, action, subject, biome, liquid, finish, quantity, radius, relative, fishType,
                 reference: reference, purpose: purpose, site: checkedSite, finishWhen: fishingFinish))
             { RejectChatTool(command, ChatAuthority.Denied, code: "player_effect"); return; }
@@ -424,6 +439,7 @@ namespace JueMingR.TerrariaHost.Companions
                 SourcePylon = previous?.SourcePylon,
                 DestinationPylon = previous?.DestinationPylon,
                 CurrentCost = previous?.CurrentCost,
+                ChosenSite = previous?.ChosenSite,
                 RevisionTaskId = revisionTask,
                 PriorPlace = previous?.PriorPlace ?? run.Authority.PriorShimmer,
                 PriorPoint = previous?.PriorPoint ?? run.Authority.PriorShimmerPoint,
@@ -433,14 +449,19 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "发话时没有可确认的上一次微光池记录。"); return; }
             // Only a separately authorized goal can consume a prior lookup.
             // The native witness still has to match the full admitted selectors.
+            if (goal.ChosenSite != null && (statedSite != null && statedSite != goal.ChosenSite ||
+                !TryChatSite(goal.ChosenSite, actor, goal.Anchor, goal.Biome, goal.Liquid, goal.Purpose,
+                    goal.RelativeTo, goal.Reference, goal.Radius, goal.Ore) || !HasCurrentFixedSite(actor, goal.ChosenSite)))
+            { RejectChatTool(command, "原委托已指定现场，请重新核实原地点。", code: "site_constraint"); return; }
             if (checkedSite != null && run.SiteLookups.TryGetValue(checkedSite, out var observation) &&
                 TryChatSite(checkedSite, actor, goal.Anchor, goal.Biome, goal.Liquid, goal.Purpose,
-                    goal.RelativeTo, goal.Reference, goal.Radius, goal.Ore))
+                    goal.RelativeTo, goal.Reference, goal.Radius, goal.Ore) &&
+                (statedSite == null || HasCurrentFixedSite(actor, checkedSite)))
             {
                 goal.SiteObservation = observation;
                 if (statedSite != null) goal.ChosenSite = checkedSite;
             }
-            else if (statedSite != null && IsSiteStandby(action, finish))
+            else if (statedSite != null && statedSite != goal.ChosenSite)
             { RejectChatTool(command, "已指定的现场凭据与本次地点条件不符，请重新核实原地点。", code: "site_constraint"); return; }
             if (previous != null)
             {
@@ -675,8 +696,7 @@ namespace JueMingR.TerrariaHost.Companions
                 (!goal.FromProposal || site != run.Proposal?.Goal.SiteObservation?.Value))
             { BlockChatGoal(command, goal, "这处地点缺少当前委托的现场凭据，队友还没出发。", "site_witness"); return; }
             site = goal.ChosenSite ?? site ?? goal.SiteObservation?.Value;
-            if (goal.ChosenSite != null && (!TryResolveSite(goal.ChosenSite, actor, out var fixedSite) ||
-                !ActualSiteResource(fixedSite.Candidate.Point, fixedSite.Spec, false)))
+            if (goal.ChosenSite != null && !HasCurrentFixedSite(actor, goal.ChosenSite))
             { BlockChatGoal(command, goal, "选定地点的资源已变化或无法核实，队友还没出发。"); return; }
             // The model supplies intent, never the native plan or an arbitrary
             // reference. The host builds only ordinary, bounded actions here.

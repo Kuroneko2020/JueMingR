@@ -79,6 +79,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal IReadOnlyDictionary<int, CompanionTaskAttempt> PriorGoalReceipts;
             internal IReadOnlyList<int?> GoalOutputMap;
             internal int FishingCarry, FishingCarryStep = -1;
+            internal bool FishingPullPending;
+            internal HashSet<string> FixedSiteReferences;
             internal Rectangle[] SiteReadBounds;
             internal int SiteEvidenceRevision;
             internal CompanionTaskIdentity Identity;
@@ -229,6 +231,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (!ValidateTaskSteps(steps, 0, out var error)) return TaskRejected(title, error);
             if (goalOutputMap != null && goalOutputMap.Count != steps.Count)
                 return TaskRejected(title, "实际步骤与目标回执槽不相符。");
+            var pendingPull = actor.FishingLine.PullAttempt?.Job;
+            if (goalId != Guid.Empty && pendingPull?.GoalId == goalId &&
+                pendingPull.FishingPullPending && steps.Any(RunsSiteFishing))
+                return TaskRejected(title, "上一竿已经收线，正在等待原版渔获回执。");
             if (actor.TaskWork != null) EndTask(actor, actor.TaskWork, "cancelled", "任务已被新的行动替换。");
             ClearTaskControl(actor);
             var job = new TaskJob
@@ -401,7 +407,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Guid id = taskOrder.Dequeue();
                 var job = taskLedger[id];
-                if (job.Active || actors.TryGetValue(job.Identity.ProfileId,out var actor) && actor.TaskControlId == id ||
+                if (job.Active || job.FishingPullPending || actors.TryGetValue(job.Identity.ProfileId,out var actor) && actor.TaskControlId == id ||
                     PreserveGoalReceipt(job)) taskOrder.Enqueue(id);
                 else
                 {
