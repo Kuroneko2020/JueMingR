@@ -9,24 +9,61 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions
     {
+        private static class PlayerSiteContract
+        {
+            internal static readonly TaskField[] Fields =
+            {
+                new TaskField("subject", min: 1, max: 96),
+                new TaskField("biome", min: 1, max: 24),
+                new TaskField("liquid", "string", false, 1, 12, "water", "shimmer", "honey", "lava"),
+                new TaskField("purpose", "string", false, 1, 12, "stand", "fish", "observe"),
+                new TaskField("relative_to", "string", false, 1, 12, "companion", "here", "selected", "reference"),
+                new TaskField("reference", min: 1, max: 100),
+                new TaskField("radius", "integer", min: 0, max: 8400),
+                new TaskField("finish", "string", false, 1, 16, "stay", "return", "return_and_stay", "arrive", "fish", "survey"),
+                new TaskField("quantity", "integer", min: 0, max: 100),
+                new TaskField("item_type", "integer", min: 1, max: Terraria.ID.ItemID.Count - 1)
+            };
+            internal static TaskField Destination(string effect) => new TaskField("destination", "string", false, 1, 24,
+                effect == "stand_by" ? new[] { "here", "site" } :
+                effect == "investigate_site" ? new[] { "site" } : TravelLocationContract.Destinations);
+        }
+
+        private static string SiteScopeSchema(string properties, bool onlyDefined, params string[] effects) =>
+            "{\"if\":{\"properties\":{\"effect\":{\"enum\":[" + String.Join(",", effects.Select(SchemaLiteral)) + "]}},\"required\":[\"effect\"]}," +
+            "\"then\":{\"properties\":{\"scope\":{\"type\":\"object\"," + (onlyDefined ? "\"additionalProperties\":false," : "") +
+            "\"properties\":{" + properties + "}}}}}";
+
         private static LlmToolDefinition PlayerSemanticsTool => ChatTool("interpret_player_request",
             "只判读最新真实玩家消息及它所指的当前目标，不执行、登记或提出方案。说明、引述、否定假想行为、纯查询和不确定请求用 read。" +
             "明确让队友停止当前实际任务或活动是动作，分别使用 stop_task 或 stop_activity。" +
             "确实委托新效果用 commission；确实要求更改现目标用 revise，并保留不变的效果。" +
+            "commission 和 revise 必须提供 evidence，逐字复制本条玩家消息中一段连续原文或整条原文。不要转述、拼接、补引号或使用前文。read 可省略 evidence。" +
             "委托用 effects 写需要实际完成的效果：站在当前点 stand_by，跟随 follow_owner，移动 move_to，钓鱼 fish_at，勘察 investigate_site，回玩家 recall_to_owner；其他用相应能力 ID。" +
-            "各效果的 scope 写玩家指定的对象、数量、地点、来源或收尾等条件，例如 destination、biome、liquid、item_type、quantity、amount、target、finish；不要填你打算采用的步骤、工具结果、配方或站位。" +
+            "各效果的 scope 写玩家指定的对象、数量、地点、来源或收尾等条件，例如 biome、liquid、item_type、quantity、amount、target、finish；不要填你打算采用的步骤、工具结果、配方或站位。" +
+            "地点类效果的 destination 是游戏选择器。自然地名或描述用 subject 逐字引用原话；群系和液体用相应字段。选择器尚不明确时可省略 destination，后续用 find_game 查证。不要填写占位词或把自然地名当 destination。" +
             "数量写该对象和范围下的委托总量。分别委托的对象或范围各列一项。" +
             "若指示交通，travel 表示明确指定的 required_pylon、建议的 preferred_pylon、禁止的 forbidden_pylon、只走陆路 walk，或明确恢复自动 auto。" +
             "原话指定了哪座晶塔时，用 source_pylon_name 或 destination_pylon_name 照录其实际名称。" +
             "玩家明确说禁止虫洞时用 wormhole=forbid，明确撤销原有禁用才用 wormhole=allow。一般执行一次虫洞用 recall_to_owner 效果。" +
             "对已受理目标，含追问的同目标明确交通建议也可判 revise。地点名加引号仍可作为真实委托的一部分。一次只根据玩家原话判读，下一轮才可提交执行。",
             "\"act\":{\"type\":\"string\",\"enum\":[\"read\",\"commission\",\"revise\"]}," +
-            "\"evidence\":{\"type\":\"string\"},\"travel\":" + GoalTravelModes + "," +
+            "\"evidence\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":" + MaxChatText +
+            ",\"description\":\"本条玩家消息中的连续逐字引文或整条原文；commission、revise 必填，read 可省。\"},\"travel\":" + GoalTravelModes + "," +
             "\"source_pylon_name\":{\"type\":\"string\"},\"destination_pylon_name\":{\"type\":\"string\"}," +
             "\"wormhole\":{\"type\":\"string\",\"enum\":[\"forbid\",\"allow\"]}," +
             "\"effects\":{\"type\":\"array\",\"maxItems\":12,\"items\":{\"type\":\"object\",\"properties\":{" +
-            "\"effect\":{\"type\":\"string\"},\"scope\":{\"type\":\"object\"}},\"required\":[\"effect\"],\"additionalProperties\":false}}",
-            ",\"required\":[\"act\"]");
+            "\"effect\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64}," +
+            "\"scope\":{\"type\":\"object\",\"maxProperties\":16,\"additionalProperties\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"integer\"},{\"type\":\"string\",\"maxLength\":160}]}}}," +
+            "\"required\":[\"effect\"],\"additionalProperties\":false,\"allOf\":[" +
+            SiteScopeSchema(String.Join(",", PlayerSiteContract.Fields.Select(field => field.Schema).Append(PlayerSiteContract.Destination("move_to").Schema)),
+                true, "move_to", "fish_at", "stand_by", "investigate_site") + "," +
+            SiteScopeSchema(PlayerSiteContract.Destination("stand_by").Schema, false, "stand_by") + "," +
+            SiteScopeSchema(PlayerSiteContract.Destination("investigate_site").Schema, false, "investigate_site") + "]}}",
+            ",\"required\":[\"act\"],\"oneOf\":[" +
+            "{\"properties\":{\"act\":{\"enum\":[\"read\"]},\"effects\":{\"maxItems\":0}},\"not\":{\"anyOf\":[{\"required\":[\"travel\"]},{\"required\":[\"wormhole\"]},{\"required\":[\"source_pylon_name\"]},{\"required\":[\"destination_pylon_name\"]}]}}," +
+            "{\"properties\":{\"act\":{\"enum\":[\"commission\"]},\"effects\":{\"minItems\":1}},\"required\":[\"evidence\",\"effects\"]}," +
+            "{\"properties\":{\"act\":{\"enum\":[\"revise\"]}},\"required\":[\"evidence\"],\"anyOf\":[{\"required\":[\"effects\"],\"properties\":{\"effects\":{\"minItems\":1}}},{\"required\":[\"travel\"]},{\"required\":[\"wormhole\"]}]}]");
 
         private sealed class PlayerSemantics
         {
@@ -92,38 +129,52 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var args = command.Call.Arguments;
             var run = command.Run;
-            if (run.ResumeGoal != null || run.Semantics != null ||
-                !ChatFields(args, "act", "evidence", "effects", "travel", "source_pylon_name", "destination_pylon_name", "wormhole") ||
-                !ChatString(args, "act", 10, out var act) || act != "read" && act != "commission" && act != "revise" ||
-                !ChatString(args, "evidence", MaxChatText, out var evidence) ||
-                !ChatString(args, "travel", 24, out var method) || !TryGoalTravelMethod(method, out var travel) ||
+            if (run.ResumeGoal != null || run.Semantics != null)
+            { RejectChatTool(command, "本条玩家判读已结束。"); return; }
+            if (!ChatFields(args, "act", "evidence", "effects", "travel", "source_pylon_name", "destination_pylon_name", "wormhole") ||
+                !ChatString(args, "act", 10, out var act) || act != "read" && act != "commission" && act != "revise")
+            { RejectMeaning(command, "semantic_act", "请用 act=read、commission 或 revise 判读本条玩家消息。"); return; }
+            bool validEvidence = ChatString(args, "evidence", MaxChatText, out var evidence);
+            if (act != "read" && (!args.ContainsKey("evidence") || validEvidence && String.IsNullOrWhiteSpace(evidence)))
+            { RejectMeaning(command, "semantic_evidence_missing", "委托和修订须填写 evidence。可逐字复制本条玩家消息的连续原文或整条原文。"); return; }
+            if (!validEvidence || evidence != null && !run.Authority.ContainsRaw(evidence))
+            { RejectMeaning(command, "semantic_evidence_source", "evidence 必须与本条玩家消息中的连续原文完全一致，请直接复制。"); return; }
+            if (act == "revise")
+            {
+                var goal = CurrentChatGoal(run);
+                if (goal == null || goal.Cancelled || goal.Id != run.GoalAtSend || goal.Version != run.GoalVersionAtSend ||
+                    run.Conversation.ControlEpoch != run.StartingControlEpoch)
+                { RejectMeaning(command, "semantic_revision_state", "本条消息没有仍可对应的当前目标版本。请先查询当前目标状态。"); return; }
+            }
+
+            if (!ChatString(args, "travel", 24, out var method) || !TryGoalTravelMethod(method, out var travel) ||
                 !ChatString(args, "source_pylon_name", 64, out var source) ||
                 !ChatString(args, "destination_pylon_name", 64, out var destination) ||
                 !ChatString(args, "wormhole", 6, out var wormhole) || wormhole != null && wormhole != "forbid" && wormhole != "allow" ||
                 (source != null || destination != null) && travel != CompanionTravelMethod.RequirePylon &&
                     travel != CompanionTravelMethod.PreferPylon ||
-                source != null && !run.Authority.ContainsRaw(source) || destination != null && !run.Authority.ContainsRaw(destination) ||
-                act != "read" && !run.Authority.ContainsRaw(evidence) ||
-                act == "revise" && run.GoalAtSend == Guid.Empty)
-            { RejectChatTool(command, "请只判读并引用本条玩家消息。"); return; }
+                source != null && !run.Authority.ContainsRaw(source) || destination != null && !run.Authority.ContainsRaw(destination))
+            { RejectMeaning(command, "semantic_travel", "交通请使用登记的枚举。指定晶塔时使用本条原话中的名称。"); return; }
             var effects = new List<(string, IReadOnlyDictionary<string, object>)>();
             if (args.TryGetValue("effects", out var raw))
             {
                 if (!(raw is IReadOnlyList<object> rows) || rows.Count > 12)
-                { RejectChatTool(command, "玩家委托效果参数无效。"); return; }
+                { RejectMeaning(command, "semantic_effect", "effects 必须是至多 12 项的已登记效果数组。"); return; }
                 foreach (var row in rows)
                 {
                     if (!(row is IReadOnlyDictionary<string, object> record) || !ChatFields(record, "effect", "scope") ||
                         !ChatString(record, "effect", 64, out var effect) || effect == null ||
-                        !ChatCapabilities().TryGetValue(effect, out var operation) || operation.Kind == ChatCapabilityKind.Observation)
-                    { RejectChatTool(command, "委托效果必须使用游戏中已登记的操作。"); return; }
+                        !ChatCapabilities().TryGetValue(effect, out var operation) || operation.Kind == ChatCapabilityKind.Observation ||
+                        effect == "submit_task" || effect == "execute_operation" || effect == "submit_strategy")
+                    { RejectMeaning(command, "semantic_effect", "请填写实际受委托的游戏效果 ID。只读能力或通用提交工具不是效果。"); return; }
                     var scope = NoOperationArguments;
                     if (record.TryGetValue("scope", out var declared))
                     {
                         if (!(declared is IReadOnlyDictionary<string, object> map) || map.Count > 16 ||
                             map.Any(pair => !(pair.Value is bool || pair.Value is int ||
                                 pair.Value is string value && value.Length <= 160)))
-                        { RejectChatTool(command, "委托效果范围无效。"); return; }
+                        { RejectMeaning(command, "semantic_scope_type", "scope 必须是由有限长度文本、整数或布尔值组成的对象。"); return; }
+                        if (!ReadPlayerSiteScope(command, effect, map)) return;
                         scope = map;
                     }
                     effects.Add((effect == "use_item_once" ? "use_item" : effect == "manual_recall" ? "recall_to_owner" :
@@ -132,7 +183,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (act == "read" && (effects.Count != 0 || method != null || wormhole != null) ||
                 act == "commission" && effects.Count == 0 || act == "revise" && effects.Count == 0 && method == null && wormhole == null)
-            { RejectChatTool(command, "判读与所列效果不一致。"); return; }
+            { RejectMeaning(command, "semantic_effect", "read 不附带委托。commission 要写实际效果，revise 要写明确变化。"); return; }
 
             // The source is this already-bound game-thread message. Tool
             // outputs cannot add authority or alter a sealed interpretation.
@@ -140,6 +191,39 @@ namespace JueMingR.TerrariaHost.Companions
                 method == null ? (CompanionTravelMethod?)null : travel, source, destination, wormhole));
             CompleteChatQuery(command, act == "read" ? "当前玩家消息只读，请查询或回复。" :
                 "已独立判读玩家本句的效果范围。接下来可以提出执行方案，由游戏核对目标、条件和资源。", show: false);
+        }
+
+        private static bool ReadPlayerSiteScope(ChatCommand command, string effect, IReadOnlyDictionary<string, object> scope)
+        {
+            if (effect != "stand_by" && effect != "move_to" && effect != "fish_at" && effect != "investigate_site") return true;
+            foreach (var pair in scope)
+            {
+                if (pair.Key == "destination")
+                {
+                    if (PlayerSiteContract.Destination(effect).Accepts(pair.Value)) continue;
+                    RejectMeaning(command, "semantic_scope_selector", "destination 须用该效果的原版地点选择器。" +
+                        "自然描述填 subject 并照录本条原话。尚不明确的选择器可以省略，之后用 find_game 核实地点。", "destination");
+                    return false;
+                }
+                var field = PlayerSiteContract.Fields.FirstOrDefault(candidate => candidate.Name == pair.Key);
+                if (field == null)
+                { RejectMeaning(command, "semantic_scope_selector", "请使用地点范围中已定义的字段。路线和站位留待现场核实。"); return false; }
+                if (!field.Accepts(pair.Value))
+                { RejectMeaning(command, "semantic_scope_type", "地点范围字段 " + field.Name + " 的类型或取值不符合工具定义。", field.Name); return false; }
+                if (field.Name == "subject" && !command.Run.Authority.ContainsRaw((string)pair.Value))
+                { RejectMeaning(command, "semantic_scope_selector", "subject 要逐字保留本条消息中的自然地名或地点描述。", "subject"); return false; }
+            }
+            return true;
+        }
+
+        private static void RejectMeaning(ChatCommand command, string code, string reason, string field = null)
+        {
+            // Only fixed, host-owned reason categories can grant a correction.
+            // Changing the call ID or the wrong value cannot buy another turn.
+            string key = field == null ? code : code + ":" + field;
+            bool repeated = !command.Run.QueryEvidence.Add(key);
+            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "rejected：" + reason + "\n原因类别：" + code, true,
+                recoveryFact: reason, repeated: repeated, evidenceChanged: false, factIdentity: null, correctionIdentity: key));
         }
 
         private bool PlayerAllowsPlan(ChatRun run, IReadOnlyList<CompanionTaskStep> steps, bool complete = false)
@@ -260,13 +344,15 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool AllowsSiteEffect(ChatRun run, string action, string subject, string biome, string liquid,
-            string finish, int quantity, int radius, string relative, int itemType, bool requireSelector = false)
+            string finish, int quantity, int radius, string relative, int itemType, bool requireSelector = false,
+            string reference = null, string purpose = null)
         {
             var facts = new Dictionary<string, object>
             {
                 ["subject"] = subject, ["biome"] = biome, ["liquid"] = liquid,
-                ["finish"] = finish, ["quantity"] = quantity, ["radius"] = radius,
-                ["relative_to"] = relative, ["item_type"] = itemType, ["destination"] = "site"
+                ["finish"] = finish ?? (action == "stay" ? "stay" : null), ["quantity"] = quantity, ["radius"] = radius,
+                ["relative_to"] = relative, ["item_type"] = itemType, ["destination"] = "site",
+                ["reference"] = reference, ["purpose"] = purpose ?? SiteActionPurpose(action)
             };
             var semantic = run.Semantics;
             string effect = SiteSemanticEffect(action);
@@ -282,6 +368,9 @@ namespace JueMingR.TerrariaHost.Companions
         private static string SiteSemanticEffect(string action) => action == "fish" ? "fish_at" : action == "stay" ? "stand_by" :
             action == "survey" ? "investigate_site" : "move_to";
 
+        private static string SiteActionPurpose(string action) => action == "fish" ? "fish" :
+            action == "survey" || action == "observe" ? "observe" : "stand";
+
         private static int[] MatchingEffectGrants(PlayerSemantics permission, string operation,
             IReadOnlyDictionary<string, object> args, int repeat, bool complete)
         {
@@ -289,7 +378,7 @@ namespace JueMingR.TerrariaHost.Companions
                 operation != "buy_item" && operation != "sell_item" && operation != "world_use") return Array.Empty<int>();
             var facts = args;
             string effect = ProposedEffect(operation, args);
-            if (repeat > 1 || operation == "use_item" || effect == "fish_at" && operation == "investigate_site")
+            if (repeat > 1 || operation == "use_item" || operation == "investigate_site")
             {
                 var totals = args.ToDictionary(field => field.Key, field => field.Value);
                 foreach (string field in new[] { "amount", "quantity", "count" })
@@ -300,8 +389,8 @@ namespace JueMingR.TerrariaHost.Companions
                         totals[field] = (int)total;
                     }
                 if (operation == "use_item") totals["quantity"] = repeat;
-                if (effect == "fish_at" && operation == "investigate_site" && StepText(args, "relative_to") == "here")
-                    totals["destination"] = "here";
+                if (operation == "investigate_site")
+                    totals["destination"] = effect == "fish_at" && StepText(args, "relative_to") == "here" ? "here" : "site";
                 facts = totals;
             }
             return Enumerable.Range(0, permission.Effects.Count).Where(index =>

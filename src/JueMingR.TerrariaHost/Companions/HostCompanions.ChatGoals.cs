@@ -77,7 +77,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly List<(Guid Message, string Text)> PlanOrigins = new List<(Guid, string)>();
             internal CompanionTaskOutcome SiteObservation;
             internal string Progress;
-            internal string Purpose => SearchPurpose ?? (Action == "fish" ? "fish" : Action == "observe" || Action == "survey" ? "observe" : "stand");
+            internal string Purpose => SearchPurpose ?? SiteActionPurpose(Action);
             internal string End => Finish == "stay" && Action != "fish" ? Finish : Action;
         }
 
@@ -340,7 +340,8 @@ namespace JueMingR.TerrariaHost.Companions
                 !ResolvePlayerSiteConditions(run, ref biome, ref liquid, out var siteDenial, intent == GoalIntent.Locate, action == "fish"))
             { RejectChatTool(command, siteDenial, code: "site_constraint"); return; }
             relative = relative ?? previous?.RelativeTo ?? namedOrigin ?? "companion";
-            if (intent == GoalIntent.Commission && !AllowsSiteEffect(run, action, subject, biome, liquid, finish, quantity, radius, relative, fishType))
+            if (intent == GoalIntent.Commission && !AllowsSiteEffect(run, action, subject, biome, liquid, finish, quantity, radius, relative, fishType,
+                reference: reference, purpose: purpose))
             { RejectChatTool(command, ChatAuthority.Denied, code: "player_effect"); return; }
             string coast = previous?.Coast ?? groundedOcean;
             if (!revised && intent != GoalIntent.Locate && (biome != null || liquid != null) &&
@@ -348,7 +349,7 @@ namespace JueMingR.TerrariaHost.Companions
                 !(biome != null && SiteBiomes.Any(row => row.Key == biome && NamesBiome(run.PlayerText, row)) ||
                     liquid != null && NamedChatLiquid(run.PlayerText) == liquid ||
                     intent == GoalIntent.Commission && AllowsSiteEffect(run, action, subject, biome, liquid, finish, quantity,
-                        radius, relative, fishType, requireSelector: true)))
+                        radius, relative, fishType, requireSelector: true, reference: reference, purpose: purpose)))
             { RejectChatTool(command, "本条消息没有可指向这个群系或水域的地点。", code: "site_reference"); return; }
             if (coast != null && (radius > 0 || biome != null && biome != "ocean" || liquid != null && liquid != "water"))
             { RejectChatTool(command, "该海岸的钓鱼路线无法同时满足这组范围或水域条件，队友还没出发。"); return; }
@@ -516,7 +517,7 @@ namespace JueMingR.TerrariaHost.Companions
             string effect = siteEffects?.Length == 1 ? siteEffects[0].Effect : null;
             if (effect != null)
             {
-                foreach (string field in new[] { "biome", "liquid", "relative_to", "reference", "radius", "ore_type" })
+                foreach (string field in new[] { "biome", "liquid", "purpose", "relative_to", "reference", "radius" })
                     if (siteEffects[0].Scope.TryGetValue(field, out var value) && !Preserve(field, value))
                     { RejectChatTool(command, "查找条件与当前玩家已指定的地点范围不一致。", code: "site_constraint"); return; }
             }
@@ -1001,7 +1002,7 @@ namespace JueMingR.TerrariaHost.Companions
                 { RejectChatTool(command, "玩家明确要求别钓鱼。", code: "fishing_effect"); return; }
             }
             if (!shortChoice && !AllowsSiteEffect(run, action, prior.Subject, prior.Biome, prior.Liquid,
-                finish, quantity, prior.Radius, prior.RelativeTo, goal.FishType))
+                finish, quantity, prior.Radius, prior.RelativeTo, goal.FishType, reference: goal.Reference, purpose: goal.Purpose))
             { RejectChatTool(command, ChatAuthority.Denied, code: "player_effect"); return; }
             if (prior.Liquid == null && prior.Ore < 0 && prior.SiteObservation.Completed == 1 &&
                 prior.SiteObservation.Value is string named && ExactChatDestination(named, prior.Subject))

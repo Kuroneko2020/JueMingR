@@ -119,6 +119,23 @@ namespace NativeWorldTextProbe
                     Require(honest.Exchanges[0].Completion.StructuredCalls == 2 && honest.Exchanges[0].Dispatched == 1 &&
                         honest.Exchanges[1].Refused == 1 && !honest.Exchanges.Any(exchange => exchange.HostAdmitted),
                         "production diagnostics distinguish structured calls, refused host plans, and task admission");
+                    const string staleRevision = "把它改成走陆路。";
+                    string InvalidRevision() => Turn(Use(Guid.NewGuid().ToString("N"), "interpret_player_request",
+                        Fields(("act", "revise"), ("evidence", staleRevision), ("travel", "walk"))));
+                    Send(staleRevision,
+                        _ => InvalidRevision(),
+                        body =>
+                        {
+                            Require(body.Contains("semantic_revision_state"), "missing current goal has a precise revision-state reason");
+                            return InvalidRevision();
+                        },
+                        _ => InvalidRevision(),
+                        body =>
+                        {
+                            Require(body.Contains("\"tool_choice\":\"none\""), "repeating the same rejection stops tools despite new call IDs");
+                            return Text("当前没有可改的目标。");
+                        });
+                    Require(TaskView() == null, "a stale revision never admits native work");
 
                     var ledger = (System.Collections.IDictionary)Get(host, "taskLedger");
                     object Grant(string effect, params (string Key, object Value)[] scope) =>
@@ -368,15 +385,54 @@ namespace NativeWorldTextProbe
                         "the proposal cannot borrow additional authority from the read result");
 
                     const string commission = "我指的是微光池。你先在它岸边找块能站的干地等我。";
+                    object StandScope(string selector) => Grant("stand_by", ("subject", "微光池"), ("destination", selector),
+                        ("finish", "stay"), ("purpose", "stand"), ("liquid", "shimmer"));
+                    object CommissionMeaning(string id, string evidence, object scope) => Use(id, "interpret_player_request",
+                        Fields(("act", "commission"), ("evidence", evidence), ("effects", new[] { scope })));
                     Send(commission,
-                        body => Turn(Use("commission-meaning", "interpret_player_request", Fields(("act", "commission"), ("evidence", commission),
-                            ("effects", new[] { Grant("stand_by") })))),
-                        _ => Turn(FindInitial("sealed-natural-query")),
+                        wire =>
+                        {
+                            Require(wire.Contains("\"required\":[\"evidence\",\"effects\"]") && wire.Contains("连续逐字引文"),
+                                "the actual provider schema makes the evidence requirement discoverable");
+                            return Turn(Use("missing-quotation", "interpret_player_request",
+                                Fields(("act", "commission"), ("effects", new[] { StandScope("site") }))));
+                        },
+                        wire =>
+                        {
+                            Require(wire.Contains("semantic_evidence_missing"), "missing quotation gives the exact correction reason");
+                            return Turn(CommissionMeaning("invented-quotation", "我需要你去看一看。", StandScope("site")));
+                        },
+                        wire =>
+                        {
+                            Require(wire.Contains("semantic_evidence_source"), "invented evidence is rejected without sealing the scope");
+                            return Turn(CommissionMeaning("wrong-scope-type", commission, Grant("stand_by", ("radius", "很近"))));
+                        },
+                        wire =>
+                        {
+                            Require(wire.Contains("semantic_scope_type"), "a wrongly typed scope has a different correction");
+                            return Turn(CommissionMeaning("uncanonical-selector", commission, StandScope("unresolved")));
+                        },
+                        wire =>
+                        {
+                            Require(wire.Contains("semantic_scope_selector"), "an unresolved destination has explicit selector guidance");
+                            return Turn(CommissionMeaning("wrong-effect", commission, Grant("observe_tiles")));
+                        },
+                        wire =>
+                        {
+                            Require(wire.Contains("semantic_effect"), "a read-only observation cannot be sealed as the commissioned effect");
+                            return Turn(CommissionMeaning("corrected-meaning", "你先在它岸边找块能站的干地等我。", StandScope("site")));
+                        },
+                        wire =>
+                        {
+                            Require(wire.Contains("已独立判读") && ledger.Count == beforeSite,
+                                "the corrected verbatim quotation and canonical scope are sealed without admitting a task");
+                            return Turn(FindInitial("sealed-natural-query"));
+                        },
                         wire =>
                         {
                             Require(ActualPoolSeen(wire) && wire.Contains("实际查询 query_sites") && wire.Contains("未受理行动") &&
                                 ledger.Count == beforeSite, "bare public sites resolves authorized language scope and never admits a task");
-                            return Turn(Use("commission-plan", "interpret_goal", Fields(("intent", "commission"), ("subject", "微光"),
+                            return Turn(Use("commission-plan", "interpret_goal", Fields(("intent", "commission"), ("subject", "微光池"),
                                 ("action", "stay"), ("liquid", "shimmer"), ("commit", true))));
                         },
                         body => Text("已受理去微光等待。"));
@@ -386,6 +442,7 @@ namespace NativeWorldTextProbe
                     var registeredChat = ((System.Collections.IDictionary)Get(host, "chats"))[(profile.OwnerId, profileId)];
                     var registeredSite = (CompanionTaskOutcome)Get(Get(registeredChat, "Goal"), "SiteObservation");
                     Require(ActualPoolSeen(registeredSite.Detail), "the formal goal consumes the same independently grounded pre-admission native witness");
+                    Console.WriteLine("PASS semantic wire and correction: separate quote, type, selector, effect and revision reasons; repeated errors close; a corrected request reaches the native task.");
                     Console.WriteLine("PASS public sites before goal: native rare liquid on ready index, bounded actual selectors, no task before a separate commission, and no authority from a read witness.");
 
                     var job = ledger[admitted.TaskId];

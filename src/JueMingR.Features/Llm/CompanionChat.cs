@@ -43,6 +43,7 @@ namespace JueMingR.Features.Llm
             string notice = null;
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var seenFacts = new HashSet<string>(StringComparer.Ordinal);
+            var seenCorrections = new HashSet<string>(StringComparer.Ordinal);
             var restoredFacts = new HashSet<string>(StringComparer.Ordinal);
             var observed = new List<(int Priority, string Text)>();
             var diagnostics = new List<LlmExchangeDiagnostic>(8);
@@ -258,7 +259,11 @@ namespace JueMingR.Features.Llm
                     .Where(identity => identity != null), StringComparer.Ordinal);
                 foreach (var result in results)
                 {
-                    if (result.IsError) continue;
+                    if (result.IsError)
+                    {
+                        if (result.CorrectionIdentity != null) progressed |= seenCorrections.Add(result.CorrectionIdentity);
+                        continue;
+                    }
                     if (result.FactIdentity != null)
                     {
                         // An evicted full result may restore one useful opportunity

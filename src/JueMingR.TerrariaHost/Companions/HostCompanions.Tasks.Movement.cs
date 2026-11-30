@@ -98,10 +98,18 @@ namespace JueMingR.TerrariaHost.Companions
             internal Point? SiteWater;
         }
 
+        private static class TravelLocationContract
+        {
+            internal static readonly string[] Destinations =
+            {
+                "here", "owner", "bed", "world_spawn", "left_ocean", "right_ocean", "marker", "selected",
+                "task_target", "departure", "reference", "memory", "site"
+            };
+        }
+
         private void RegisterMovementTaskOperations()
         {
-            TaskField destination = new TaskField("destination", "string", true, 1, 24, "here", "owner", "bed",
-                "world_spawn", "left_ocean", "right_ocean", "marker", "selected", "task_target", "departure", "reference", "memory", "site");
+            TaskField destination = new TaskField("destination", "string", true, 1, 24, TravelLocationContract.Destinations);
             TaskField reference = new TaskField("reference", "string", false, 1, 120);
             RegisterTaskOperation("move_to", "Reach an observed destination on the real body. Here means the send-time location. Use a returned reference for NPCs or a saved map marker.",
                 TravelTask, CancelTravelTask, destination, reference);

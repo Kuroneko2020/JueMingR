@@ -169,12 +169,17 @@ namespace JueMingR.Platform.Llm
     {
         public LlmToolResult(string id, string output, bool isError = false, string recoveryFact = null, bool repeated = false,
             bool evidenceChanged = false, string factIdentity = null)
+            : this(id, output, isError, recoveryFact, repeated, evidenceChanged, factIdentity, null) { }
+
+        public LlmToolResult(string id, string output, bool isError, string recoveryFact, bool repeated,
+            bool evidenceChanged, string factIdentity, string correctionIdentity)
         {
             Id = id; Output = output; IsError = isError;
             RecoveryFact = recoveryFact;
             Repeated = repeated;
             EvidenceChanged = evidenceChanged;
             FactIdentity = factIdentity;
+            CorrectionIdentity = correctionIdentity;
         }
 
         public string Id { get; }
@@ -187,6 +192,8 @@ namespace JueMingR.Platform.Llm
         public bool EvidenceChanged { get; }
         // Host-owned identity of a complete operation detail or live observation.
         public string FactIdentity { get; }
+        // Host-classified input correction. Each distinct cause can help once.
+        public string CorrectionIdentity { get; }
     }
 
     public enum LlmHistoryPresentation { Direct, Process, Result }

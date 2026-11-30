@@ -364,18 +364,20 @@ namespace NativeWorldTextProbe
                 var stand = body.Bottom;
                 var before = chat.Current?.TaskId;
                 const string observation = "沙漠水池就在旁边，原地待命。";
-                IReadOnlyList<LlmToolResult> wrong = null;
+                IReadOnlyList<LlmToolResult> receiptsForStandby = null;
                 chat.Replay(observation, "stand_by", (_, request, round) =>
                 {
                     if (round == 1) return NativeCompanionContinuityChecks.ProtocolReply(null,
                         Wire("misread-standby", Goal("commission", "沙漠水池", observation, "fish", liquid: "water", biome: "沙漠")),
                         Wire("unfounded-site", Sites()), Wire("unfounded-cast", Start()));
-                    wrong = request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results;
+                    receiptsForStandby = request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results;
                     return new LlmTurn("收到。", Array.Empty<LlmToolCall>(), "{}");
                 });
-                Require(wrong?.Count == 3 && wrong.All(row => row.IsError) && chat.Current?.TaskId == before &&
+                Require(receiptsForStandby?.Count == 3 && receiptsForStandby.Any(row => row.Id == "misread-standby" && row.IsError) &&
+                    receiptsForStandby.Any(row => row.Id == "unfounded-cast" && row.IsError) &&
+                    receiptsForStandby.Any(row => row.Id == "unfounded-site" && !row.IsError && row.Output.Contains("已见到液体")) && chat.Current?.TaskId == before &&
                     GetOptional(chat.Actor, "Fishing") == null,
-                    "a nearby pond mentioned in a standby request provides no authority to cast: " + chat.Transcript());
+                    "a standby request allows reading the nearby original pond but leaves both fishing writes unauthorized: " + chat.Transcript());
                 const string onsite = "在沙漠水池钓鱼。";
                 var receipts = chat.Send(onsite, "fish_at", new[]
                 {
@@ -1315,9 +1317,14 @@ namespace NativeWorldTextProbe
                 connections.SaveAsync(draft).GetAwaiter().GetResult();
                 int requests = 0;
                 int semanticRequests = 0;
+                string wireFailure = null;
                 var json = typeof(LlmHttpTransport).Assembly.GetType("JueMingR.Infrastructure.Llm.LlmJson", true);
                 var write = json.GetMethod("Write");
+                var parse = json.GetMethod("Parse");
                 string WireJson(object value) => (string)write.Invoke(null, new[] { value });
+                IEnumerable<IDictionary<string, object>> WireRows(IDictionary<string, object> value, string key) =>
+                    value.TryGetValue(key, out var field) && field is IEnumerable rows ?
+                        rows.Cast<object>().OfType<IDictionary<string, object>>() : Enumerable.Empty<IDictionary<string, object>>();
                 var interpretation = NativeCompanionChatChecks.SemanticGrant(raw, effect).ToolCalls.Single();
                 var function = new Dictionary<string, object>
                 {
@@ -1339,17 +1346,26 @@ namespace NativeWorldTextProbe
                 string semanticPacket = WireJson(new Dictionary<string, object> { ["choices"] = new[] { semanticChoice } });
                 using (var transport = new LlmHttpTransport(_ => new SpawnHttpFixture(body =>
                 {
-                    if (Interlocked.CompareExchange(ref semanticRequests, 1, 0) == 0)
+                    try
                     {
-                        Require(body.Contains("\"name\":\"interpret_player_request\"") && !body.Contains("\"name\":\"start_local_task\""),
-                            "the actual provider sees only the semantic and query tools before interpreting the raw request");
-                        return stream ? "data: " + semanticPacket + "\n\ndata: [DONE]\n\n" : semanticPacket;
+                        var request = (IDictionary<string, object>)parse.Invoke(null, new object[] { body });
+                        var offered = WireRows(request, "tools").Select(tool => (string)((IDictionary<string, object>)tool["function"])["name"]).ToArray();
+                        if (Interlocked.CompareExchange(ref semanticRequests, 1, 0) == 0)
+                        {
+                            Require(offered.Contains("interpret_player_request") && !offered.Contains("start_local_task"),
+                                "the first HTTP request offers semantics and no write tool, advertised=" + String.Join(",", offered));
+                            return stream ? "data: " + semanticPacket + "\n\ndata: [DONE]\n\n" : semanticPacket;
+                        }
+                        int round = Interlocked.Increment(ref requests);
+                        if (round == 1)
+                            Require(WireRows(request, "messages").Any(message => Equals(message["role"], "tool") &&
+                                message.TryGetValue("tool_call_id", out var callId) && Equals(callId, interpretation.Id)) &&
+                                offered.Contains("start_local_task"),
+                                "the HTTP request includes the semantic tool receipt before any scripted write proposal, advertised=" +
+                                String.Join(",", offered));
+                        return reply(body, round);
                     }
-                    int round = Interlocked.Increment(ref requests);
-                    if (round == 1)
-                        Require(body.Contains("\"tool_call_id\":\"" + interpretation.Id + "\"") && body.Contains("\"name\":\"start_local_task\""),
-                            "the real HTTP receipt precedes the first round that can propose execution");
-                    return reply(body, round);
+                    catch (Exception error) { wireFailure = error.Message; throw; }
                 }, stream)))
                 {
                     Set(host, "chatTransport", transport);
@@ -1361,7 +1377,9 @@ namespace NativeWorldTextProbe
                     }
                     finally { Set(host, "chatTransport", fixture.Remote); }
                 }
-                Require(semanticRequests == 1 && requests > 0, "the semantic HTTP exchange reached native Host before the scripted proposals");
+                Require(semanticRequests == 1 && requests > 0 && wireFailure == null,
+                    $"the semantic HTTP exchange reached native Host before the scripted proposals: semantic={semanticRequests} " +
+                    $"action={requests} wire={wireFailure} / {Transcript()}");
                 return requests;
             }
 
