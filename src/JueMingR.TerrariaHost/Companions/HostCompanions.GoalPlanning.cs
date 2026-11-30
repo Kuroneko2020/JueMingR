@@ -54,6 +54,80 @@ namespace JueMingR.TerrariaHost.Companions
                     row.State == "blocked" || row.State == "unconfirmed") && proposed.Any(step => SameEffect(job.Steps[row.StepIndex], step)));
         }
 
+        private bool TryReadSiteStandbyPlan(IReadOnlyList<CompanionTaskStep> steps, out CompanionTaskStep siteWork)
+        {
+            siteWork = null;
+            if (steps.Any(UsesStepReference)) return false;
+            var work = steps.Where(step => !IsGoalObservation(step)).ToArray();
+            if (work.Any(step => step.Condition != null || step.Repeat != 1 || step.Each.Count != 0)) return false;
+            if (work.Length == 1 && work[0].Operation == "investigate_site" && StepText(work[0].Arguments, "finish") == "stay")
+            {
+                siteWork = work[0];
+                return true;
+            }
+            if (work.Length != 2 || work[0].Operation != "move_to" || work[1].Operation != "stand_by") return false;
+            string reference = StepText(work[0].Arguments, "reference");
+            if (!IsSiteDestination(StepText(work[0].Arguments, "destination"), reference)) return false;
+            siteWork = work[0];
+            return true;
+        }
+
+        private bool TryBindSiteStandbyPlan(ChatRun run, CompanionTaskStep work, out ChatGoal goal, out string denial)
+        {
+            goal = null;
+            if (run.Semantics?.Act != "commission" || run.StartingControlEpoch != run.Conversation.ControlEpoch)
+            { denial = "需要本条消息仍有效的地点和留守委托。"; return false; }
+            if (run.Semantics.Effects.Any(grant => grant.Effect != "move_to" && grant.Effect != "stand_by") ||
+                run.Semantics.Effects.Count(grant => grant.Effect == "stand_by") > 1)
+            { denial = "这组步骤还需保留原话中的其他受托效果。"; return false; }
+            string reference = StepText(work.Arguments, work.Operation == "move_to" ? "reference" : "site");
+            if (!actors.TryGetValue(run.Boundary.Profile, out var actor))
+            { denial = "当前队友已变化，请先核实现场。"; return false; }
+            SiteSpec spec;
+            SiteWitness witness = null;
+            CompanionTaskOutcome observed = null;
+            if (reference != null || work.Operation == "move_to")
+            {
+                if (reference == null || !run.SiteLookups.TryGetValue(reference, out observed) ||
+                    !TryResolveSite(reference, actor, out witness) || witness.Spec.Purpose != "stand" ||
+                    !ActualSiteResource(witness.Candidate.Point, witness.Spec, false))
+                { denial = "请先用 find_game 查询本条委托的现场，使用可站立用途的当前地点凭据。"; return false; }
+                spec = witness.Spec;
+            }
+            else if (!TrySiteSpec(actor, run.Anchor, StepText(work.Arguments, "biome"), StepText(work.Arguments, "liquid"),
+                StepText(work.Arguments, "purpose"), StepText(work.Arguments, "relative_to"), StepText(work.Arguments, "reference"),
+                ChatSiteRadius(work.Arguments), out spec, work.Arguments.TryGetValue("ore_type", out var ore) && ore is int material ? material : -1) ||
+                spec.Purpose != "stand" || spec.Biome == null && !spec.NeedsResource && spec.Reference == null)
+            { denial = "留守任务需要可站立的具体地点条件。请提供已核实的凭据，或写明原委托的查找条件。"; return false; }
+
+            string biome = spec.Biome;
+            string liquid = spec.Liquid == 0 ? "water" : spec.Liquid == 1 ? "lava" : spec.Liquid == 2 ? "honey" :
+                spec.Liquid == 3 ? "shimmer" : null;
+            string checkedBiome = biome, checkedLiquid = liquid;
+            if (!ResolvePlayerSiteConditions(run, ref checkedBiome, ref checkedLiquid, out denial, fishing: false)) return false;
+            if (checkedBiome != biome || checkedLiquid != liquid ||
+                run.Authority.LocalSearchRadius is int radius && spec.Radius != radius ||
+                ExplicitSiteOrigin(run.Authority.GameRequestText) is string origin && spec.Around != origin)
+            { denial = "地点凭据须保留玩家指定的地点条件、参照点和范围。"; return false; }
+            string subject = run.Semantics.UniqueScopeValue("move_to", "subject") as string ??
+                run.Semantics.UniqueScopeValue("stand_by", "subject") as string ?? witness?.Candidate.Name ?? "现场地点";
+            if (!AllowsSiteEffect(run, "stay", subject, biome, liquid, null, 0, spec.Radius, spec.Around, 0,
+                    reference: spec.Reference, purpose: spec.Purpose, site: reference) ||
+                !run.Authority.DescribesNativeSite() &&
+                !AllowsSiteEffect(run, "stay", subject, biome, liquid, null, 0, spec.Radius, spec.Around, 0,
+                    requireSelector: true, reference: spec.Reference, purpose: spec.Purpose, site: reference))
+            { denial = "已封存的委托须同时允许抵达这个地点和在那里留守。"; return false; }
+            goal = new ChatGoal
+            {
+                Boundary = run.Boundary, Anchor = run.Anchor, MessageId = run.Id, RawEvidence = run.PlayerText,
+                Subject = subject, Action = "stay", Biome = biome, Liquid = liquid, RelativeTo = spec.Around, Reference = spec.Reference,
+                Radius = spec.Radius, Ore = spec.Ore, Permission = run.Authority, PlayerPermission = run.Semantics,
+                ForbidWormhole = run.Authority.ForbidsWormhole, SiteObservation = witness == null ? null : observed, ChosenSite = reference
+            };
+            denial = null;
+            return true;
+        }
+
         private bool AllowedSitePlan(ChatRun run, ChatGoal goal, IReadOnlyList<CompanionTaskStep> steps, bool localSkill)
         {
             if (goal.Cancelled || !SameGoalWorld(goal.Boundary, run.Boundary) || goal.Boundary.Activation != run.Boundary.Activation ||
@@ -76,8 +150,10 @@ namespace JueMingR.TerrariaHost.Companions
             int end = steps.Count;
             if (goal.Finish == "return_and_stay" && (end < 3 || steps[--end].Operation != "stand_by")) return false;
             if (FinishesWithReturn(goal.Finish) && (end < 2 || !ReturnsToOwnerStep(steps[--end]))) return false;
-            if ((goal.Action == "stay" || goal.Finish == "stay") && end > 1 && steps[end - 1].Operation == "stand_by") end--;
-            else if (goal.Finish == "stay" || goal.Action == "stay" && goal.Coast != null) return false;
+            bool siteStandby = IsSiteStandby(goal.Action, goal.Finish);
+            bool separateHold = (siteStandby || goal.Finish == "stay") && end > 1 && steps[end - 1].Operation == "stand_by";
+            if (separateHold) end--;
+            else if (!siteStandby && goal.Finish == "stay" || siteStandby && goal.Coast != null) return false;
             // The local expansion resolves and revalidates references before
             // calling common admission. Explicit plans must carry the same scope.
             if (localSkill) return end == 1;
@@ -95,9 +171,16 @@ namespace JueMingR.TerrariaHost.Companions
                     site != null && (!actors.TryGetValue(run.Boundary.Profile, out var siteActor) ||
                         !TryChatSite(site, siteActor, goal.Anchor, goal.Biome, goal.Liquid, goal.Purpose, goal.RelativeTo, goal.Reference, goal.Radius, goal.Ore))) return false;
                 string finish = StepText(work.Arguments, "finish");
-                return (goal.Action == "stay" ? finish == "stay" || finish == "survey" && steps.Count > end : finish == goal.Action)
+                return (siteStandby ? separateHold ? finish == "arrive" || finish == "survey" && goal.FromProposal : finish == "stay" :
+                    finish == goal.Action)
                     && SiteQuantityMatches(goal, work);
             }
+            if (siteStandby && separateHold && work.Operation == "move_to" && IsSiteDestination(destination, reference))
+                return (goal.ChosenSite == null || goal.ChosenSite == reference) &&
+                    actors.TryGetValue(run.Boundary.Profile, out var mover) &&
+                    TryChatSite(reference, mover, goal.Anchor, goal.Biome, goal.Liquid, goal.Purpose, goal.RelativeTo,
+                        goal.Reference, goal.Radius, goal.Ore);
+            if (siteStandby && !separateHold) return false;
             return goal.Biome == null && goal.Liquid == null && goal.Ore < 0 &&
                 (destination == "reference" || destination == "memory" && goal.PriorPlace == reference) &&
                 reference != null && (goal.PriorPlace == reference || ExactChatDestination(reference, goal.Subject)) &&

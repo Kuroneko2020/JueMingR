@@ -207,6 +207,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal int GoalCursorAtSend;
             internal ChatGoal Goal;
             internal CompanionTaskOutcome SiteLookup;
+            internal readonly Dictionary<string, CompanionTaskOutcome> SiteLookups = new Dictionary<string, CompanionTaskOutcome>(StringComparer.Ordinal);
+            internal readonly Queue<string> SiteLookupOrder = new Queue<string>();
             internal ChatSiteProposal Proposal;
             internal bool OnsiteRequested, FieldWorkCandidate;
             internal string RequestedStandbySite;

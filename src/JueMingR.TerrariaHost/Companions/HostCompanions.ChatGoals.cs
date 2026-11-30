@@ -323,7 +323,8 @@ namespace JueMingR.TerrariaHost.Companions
             liquid = previous?.Liquid ?? liquid;
             if (intent == GoalIntent.Commission)
             {
-                string effect = SiteSemanticEffect(action);
+                string effect = IsSiteStandby(action, finish) && run.Semantics?.Effects.Any(grant => grant.Effect == "move_to") == true ?
+                    "move_to" : SiteSemanticEffect(action);
                 var requestedBiome = run.Semantics?.UniqueScopeValue(effect, "biome") as string;
                 if (biome == null && requestedBiome != null &&
                     SiteBiomes.Any(entry => entry.Key == requestedBiome && NamesBiome(run.PlayerText, entry)))
@@ -340,8 +341,16 @@ namespace JueMingR.TerrariaHost.Companions
                 !ResolvePlayerSiteConditions(run, ref biome, ref liquid, out var siteDenial, intent == GoalIntent.Locate, action == "fish"))
             { RejectChatTool(command, siteDenial, code: "site_constraint"); return; }
             relative = relative ?? previous?.RelativeTo ?? namedOrigin ?? "companion";
+            string statedSite = run.Semantics?.Effects.Select(grant => StepText(grant.Scope, "reference"))
+                .FirstOrDefault(target => target?.StartsWith("site:", StringComparison.Ordinal) == true);
+            string checkedSite = null;
+            if (intent == GoalIntent.Commission)
+            {
+                if (statedSite != null && run.SiteLookups.ContainsKey(statedSite)) checkedSite = statedSite;
+                else if (statedSite == null) checkedSite = run.SiteLookup?.Value;
+            }
             if (intent == GoalIntent.Commission && !AllowsSiteEffect(run, action, subject, biome, liquid, finish, quantity, radius, relative, fishType,
-                reference: reference, purpose: purpose))
+                reference: reference, purpose: purpose, site: checkedSite))
             { RejectChatTool(command, ChatAuthority.Denied, code: "player_effect"); return; }
             string coast = previous?.Coast ?? groundedOcean;
             if (!revised && intent != GoalIntent.Locate && (biome != null || liquid != null) &&
@@ -349,7 +358,7 @@ namespace JueMingR.TerrariaHost.Companions
                 !(biome != null && SiteBiomes.Any(row => row.Key == biome && NamesBiome(run.PlayerText, row)) ||
                     liquid != null && NamedChatLiquid(run.PlayerText) == liquid ||
                     intent == GoalIntent.Commission && AllowsSiteEffect(run, action, subject, biome, liquid, finish, quantity,
-                        radius, relative, fishType, requireSelector: true, reference: reference, purpose: purpose)))
+                        radius, relative, fishType, requireSelector: true, reference: reference, purpose: purpose, site: checkedSite)))
             { RejectChatTool(command, "本条消息没有可指向这个群系或水域的地点。", code: "site_reference"); return; }
             if (coast != null && (radius > 0 || biome != null && biome != "ocean" || liquid != null && liquid != "water"))
             { RejectChatTool(command, "该海岸的钓鱼路线无法同时满足这组范围或水域条件，队友还没出发。"); return; }
@@ -415,10 +424,15 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "发话时没有可确认的上一次微光池记录。"); return; }
             // Only a separately authorized goal can consume a prior lookup.
             // The native witness still has to match the full admitted selectors.
-            if (intent == GoalIntent.Commission && run.SiteLookup?.Value is string checkedSite &&
+            if (checkedSite != null && run.SiteLookups.TryGetValue(checkedSite, out var observation) &&
                 TryChatSite(checkedSite, actor, goal.Anchor, goal.Biome, goal.Liquid, goal.Purpose,
                     goal.RelativeTo, goal.Reference, goal.Radius, goal.Ore))
-                goal.SiteObservation = run.SiteLookup;
+            {
+                goal.SiteObservation = observation;
+                if (statedSite != null) goal.ChosenSite = checkedSite;
+            }
+            else if (statedSite != null && IsSiteStandby(action, finish))
+            { RejectChatTool(command, "已指定的现场凭据与本次地点条件不符，请重新核实原地点。", code: "site_constraint"); return; }
             if (previous != null)
             {
                 // Keep the accepted goal untouched until its replacement has
@@ -456,10 +470,11 @@ namespace JueMingR.TerrariaHost.Companions
                 case "sites" when operation == null:
                     var goal = run.Goal ?? run.ResumeGoal;
                     if (goal == null || arguments.Count != 0 && run.ResumeGoal == null)
-                    { FindInitialChatSite(command, arguments); return; }
+                    { FindInitialChatSite(command, actor, arguments); return; }
                     if (arguments.Count != 0)
                     { RejectChatTool(command, "后台只查看已受理的地点条件，请省略 arguments。"); return; }
                     var found = QueryChatGoalSite(run, goal, actor);
+                    RememberChatSiteLookup(run, actor, found);
                     string evidence = found.Detail + (found.Value == null ? "" : "\n地点凭据：" + found.Value);
                     bool queryError = found.State == "rejected" || found.State == "failed";
                     string fact = NativeObservationEvidence("query_sites", found);
@@ -502,7 +517,7 @@ namespace JueMingR.TerrariaHost.Companions
             RejectChatTool(command, "这项查询或其参数不可用。");
         }
 
-        private void FindInitialChatSite(ChatCommand command, IReadOnlyDictionary<string, object> arguments)
+        private void FindInitialChatSite(ChatCommand command, Actor actor, IReadOnlyDictionary<string, object> arguments)
         {
             var run = command.Run;
             if (!ChatFields(arguments, "biome", "liquid", "purpose", "relative_to", "reference", "radius", "ore_type", "limit") ||
@@ -513,12 +528,17 @@ namespace JueMingR.TerrariaHost.Companions
             var siteEffects = run.Semantics?.Effects.Where(grant =>
                 grant.Effect == "stand_by" || grant.Effect == "move_to" ||
                 grant.Effect == "fish_at" || grant.Effect == "investigate_site").Take(2).ToArray();
+            if (siteEffects?.Length == 2 && siteEffects.Any(grant => grant.Effect == "stand_by" && StepText(grant.Scope, "destination") == "site") &&
+                siteEffects.Any(grant => grant.Effect == "move_to"))
+                siteEffects = siteEffects.Where(grant => grant.Effect == "move_to").ToArray();
             var selectors = arguments.ToDictionary(field => field.Key, field => field.Value, StringComparer.Ordinal);
             string effect = siteEffects?.Length == 1 ? siteEffects[0].Effect : null;
             if (effect != null)
             {
                 foreach (string field in new[] { "biome", "liquid", "purpose", "relative_to", "reference", "radius" })
-                    if (siteEffects[0].Scope.TryGetValue(field, out var value) && !Preserve(field, value))
+                    if (siteEffects[0].Scope.TryGetValue(field, out var value) &&
+                        !(field == "reference" && value is string target && target.StartsWith("site:", StringComparison.Ordinal)) &&
+                        !Preserve(field, value))
                     { RejectChatTool(command, "查找条件与当前玩家已指定的地点范围不一致。", code: "site_constraint"); return; }
             }
             string origin = ExplicitSiteOrigin(run.Authority.GameRequestText);
@@ -550,7 +570,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             var found = ReadChatTaskObservation(TaskIdentity(run.Boundary), "query_sites", selectors, run.Anchor);
             bool error = found.State == "rejected" || found.State == "failed";
-            if (!error) run.SiteLookup = found;
+            RememberChatSiteLookup(run, actor, found);
             string text = found.Detail + (found.Value == null ? "" : "\n地点凭据：" + found.Value) +
                 "\n实际查询 query_sites，条件 " + String.Join("，", selectors.Select(field => field.Key + "=" + field.Value)) +
                 "。这次只读查看，未受理行动。";
@@ -567,6 +587,22 @@ namespace JueMingR.TerrariaHost.Companions
                         NormalizeSiteBiome(proposed) == NormalizeSiteBiome(requested) : Equals(supplied, value);
                 selectors[field] = value;
                 return true;
+            }
+        }
+
+        private void RememberChatSiteLookup(ChatRun run, Actor actor, CompanionTaskOutcome found)
+        {
+            if (found.State != "succeeded" || !TryResolveSite(found.Value, actor, out var witness)) return;
+            run.SiteLookup = found;
+            Record(found.Value);
+            foreach (var option in witness.QueryOptions ?? Array.Empty<SiteCandidate>())
+                Record(RememberSite(actor, witness.Spec, option, witness.FixedOption));
+
+            void Record(string reference)
+            {
+                if (!run.SiteLookups.ContainsKey(reference)) run.SiteLookupOrder.Enqueue(reference);
+                run.SiteLookups[reference] = found;
+                if (run.SiteLookupOrder.Count > 128) run.SiteLookups.Remove(run.SiteLookupOrder.Dequeue());
             }
         }
 

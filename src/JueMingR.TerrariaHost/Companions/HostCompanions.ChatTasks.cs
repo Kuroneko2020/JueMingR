@@ -139,6 +139,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!ChatFields(args, "operation", "arguments") || !ChatString(args, "operation", 64, out var observedId) ||
                         String.IsNullOrWhiteSpace(observedId) || !ReadTaskArguments(args, out var observedArgs)) break;
                     var outcome = ReadChatTaskObservation(identity, observedId, observedArgs, run.Anchor);
+                    if (observedId == "query_sites" && actors.TryGetValue(run.Boundary.Profile, out var observingActor))
+                        RememberChatSiteLookup(run, observingActor, outcome);
                     CompleteChatQuery(command, outcome.State + " · " + outcome.Detail +
                         (String.IsNullOrEmpty(outcome.Value) ? "" : " · 引用 " + outcome.Value), PlayerChatFact(outcome.Detail),
                         error: outcome.State == "rejected" || outcome.State == "failed",
@@ -249,6 +251,14 @@ namespace JueMingR.TerrariaHost.Companions
             steps = bound;
             if (!ValidateTaskSteps(steps, 0, out var invalid))
             { RejectChatTool(command, invalid); return; }
+            bool localSkill = siteGoal != null;
+            var goal = siteGoal ?? run.Goal;
+            bool siteStandbyPlan = TryReadSiteStandbyPlan(steps, out var siteWork);
+            if (run.ResumeGoal == null && goal == null && siteStandbyPlan)
+            {
+                if (!TryBindSiteStandbyPlan(run, siteWork, out goal, out var denial))
+                { RejectChatTool(command, denial, code: "site_standby"); return; }
+            }
             bool omittedFishing = run.ResumeGoal == null && run.Goal?.Stages == null &&
                 (run.Semantics?.FishingEffect == true || run.Authority.MayCommissionFishing) &&
                 !steps.Any(step => step.Operation == "fish_at" || step.Operation == "investigate_site" && StepText(step.Arguments, "finish") == "fish");
@@ -258,7 +268,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (omittedFishing && run.Authority.LocalSearchRadius.HasValue &&
                 run.Semantics?.Effects.Any(grant => grant.Effect == "fish_at") == true)
             { RejectChatTool(command, ChatAuthority.ScopedSearchRequired, code: "site_constraint"); return; }
-            if (run.ResumeGoal == null && siteGoal == null && !PlayerAllowsPlan(run, steps))
+            if (run.ResumeGoal == null && !localSkill &&
+                !(siteStandbyPlan && goal != null && IsSiteStandby(goal.Action, goal.Finish)) && !PlayerAllowsPlan(run, steps))
             { RejectChatTool(command, ChatAuthority.Denied, code: "player_effect"); return; }
             if (run.ResumeGoal == null && run.Authority.RequestsCoastalQuestFishing && run.Authority.QuestFishingQuantity != 1 &&
                 steps.Any(step => step.Operation == "fish_at"))
@@ -269,7 +280,7 @@ namespace JueMingR.TerrariaHost.Companions
                     "计划没有保留本次委托的钓鱼要求。");
                 return;
             }
-            if (run.RequiresSiteStandby && (siteGoal ?? run.Goal)?.Action == null)
+            if (run.RequiresSiteStandby && goal?.Action == null)
             { RejectChatTool(command, SiteStandbyRegistrationRequired); return; }
 
             string key = PlanFingerprint(steps);
@@ -299,7 +310,6 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (RejectRepeatedChatWrite(command)) return;
 
-            var goal = siteGoal ?? run.Goal;
             if (run.Semantics?.Act == "revise" && goal == null)
             { RejectChatTool(command, "请用当前目标编号和相应的修订入口保留原任务。"); return; }
             ChatAuthority.Cost cost = null;
@@ -316,7 +326,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (goal != null)
             {
-                if (!AllowedSitePlan(run, goal, steps, siteGoal != null) ||
+                if (!AllowedSitePlan(run, goal, steps, localSkill) ||
                     !CompleteRequestedFinish(run.Authority, steps))
                 { RejectChatTool(command, "计划与已登记的地点、动作、数量或收尾安排不一致。"); return; }
                 anchor = siteAnchor ?? goal.Anchor;
@@ -368,6 +378,22 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
 
+            string selectedSite = goal.ChosenSite;
+            if (selectedSite != null && IsSiteStandby(goal.Action, goal.Finish) &&
+                actors.TryGetValue(run.Boundary.Profile, out var siteActor) && TryResolveSite(selectedSite, siteActor, out var witness))
+            {
+                var investigation = steps.FirstOrDefault(step => step.Operation == "investigate_site" &&
+                    StepText(step.Arguments, "site") == selectedSite);
+                if (investigation != null)
+                {
+                    // An explicitly selected reference must retain its identity
+                    // even though unselected search hints may be replaced on site.
+                    selectedSite = RememberSite(siteActor, witness.Spec, witness.Candidate, fixedOption: true);
+                    var selectors = investigation.Arguments.ToDictionary(field => field.Key, field => field.Value);
+                    selectors["site"] = selectedSite;
+                    steps = steps.Select(step => step == investigation ? new CompanionTaskStep("investigate_site", selectors) : step).ToArray();
+                }
+            }
             goal.Requirements = steps.ToArray();
             if (run.Semantics?.Travel is CompanionTravelMethod requestedMethod &&
                 (run.Semantics.Act == "commission" || goal.RevisionTaskId != Guid.Empty && prior?.Id == goal.Id))
@@ -402,6 +428,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (cost != null) run.Authority.Commit(cost);
                 if (cost != null) goal.CurrentCost = cost;
+                goal.ChosenSite = selectedSite;
                 if (replacesSameGoal)
                 {
                     goal.PreviousTasks.Add(prior.TaskId);

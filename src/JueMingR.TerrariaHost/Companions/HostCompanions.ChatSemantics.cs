@@ -345,7 +345,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool AllowsSiteEffect(ChatRun run, string action, string subject, string biome, string liquid,
             string finish, int quantity, int radius, string relative, int itemType, bool requireSelector = false,
-            string reference = null, string purpose = null)
+            string reference = null, string purpose = null, string site = null)
         {
             var facts = new Dictionary<string, object>
             {
@@ -355,6 +355,8 @@ namespace JueMingR.TerrariaHost.Companions
                 ["reference"] = reference, ["purpose"] = purpose ?? SiteActionPurpose(action)
             };
             var semantic = run.Semantics;
+            if (IsSiteStandby(action, finish))
+                return AllowsSiteStandby(run, facts, site, requireSelector);
             string effect = SiteSemanticEffect(action);
             bool allows = requireSelector ? semantic != null && semantic.Act != "read" && semantic.Effects.Any(grant =>
                 grant.Effect == effect && (grant.Scope.ContainsKey("biome") && biome != null ||
@@ -364,6 +366,36 @@ namespace JueMingR.TerrariaHost.Companions
                 (finish != "stay" || action == "stay" ||
                     Equals(semantic.UniqueScopeValue(effect, "finish"), "stay") || semantic.Allows("stand_by", facts));
         }
+
+        private static bool IsSiteStandby(string action, string finish) => action == "stay" || action == "arrive" && finish == "stay";
+
+        private static bool AllowsSiteStandby(ChatRun run, IReadOnlyDictionary<string, object> facts, string site, bool requireSelector)
+        {
+            var permission = run.Semantics;
+            if (permission == null || permission.Act == "read") return false;
+            var moves = permission.Effects.Where(grant => grant.Effect == "move_to").ToArray();
+            var stays = permission.Effects.Where(grant => grant.Effect == "stand_by").ToArray();
+
+            // Site arrival and its finish are one effect in either native
+            // shape. A separate hold must refer to this site, never to a
+            // different anchor or to an independent body action.
+            if (moves.Length == 0)
+                return stays.Any(grant => Matches(grant.Scope) && (!requireSelector || NamesSiteSelector(grant.Scope)));
+            if (moves.Length != 1 || stays.Length > 1 || moves.Length + stays.Length != permission.Effects.Count ||
+                !Matches(moves[0].Scope) || stays.Length == 1 && !Matches(stays[0].Scope)) return false;
+            bool grantsStay = StepText(moves[0].Scope, "finish") == "stay" || stays.Length == 1 &&
+                (StepText(stays[0].Scope, "destination") == "site" || NamesSiteSelector(stays[0].Scope) ||
+                    stays[0].Scope.ContainsKey("reference") || stays[0].Scope.ContainsKey("subject") || run.RequiresSiteStandby);
+            return grantsStay && (!requireSelector || NamesSiteSelector(moves[0].Scope) ||
+                stays.Length == 1 && NamesSiteSelector(stays[0].Scope));
+
+            bool Matches(IReadOnlyDictionary<string, object> scope) => scope.All(pair =>
+                pair.Key == "reference" && pair.Value is string target && target.StartsWith("site:", StringComparison.Ordinal)
+                    ? site == target : facts.TryGetValue(pair.Key, out var actual) && Equals(actual, pair.Value));
+        }
+
+        private static bool NamesSiteSelector(IReadOnlyDictionary<string, object> scope) =>
+            scope.ContainsKey("biome") || scope.ContainsKey("liquid");
 
         private static string SiteSemanticEffect(string action) => action == "fish" ? "fish_at" : action == "stay" ? "stand_by" :
             action == "survey" ? "investigate_site" : "move_to";

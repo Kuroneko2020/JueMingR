@@ -334,6 +334,162 @@ namespace NativeWorldTextProbe
                         selectors.Length == 0 ? Fields(("kind", "sites")) : Fields(("kind", "sites"), ("arguments", Fields(selectors))));
                     bool ActualPoolSeen(string wire) => wire.Contains("已见到液体") && Enumerable.Range(pool, 5).Any(x =>
                         Enumerable.Range(floor - 3, 3).Any(y => wire.Contains("(" + x + "," + y + ")")));
+                    bool compareOldSiteStay = Environment.GetEnvironmentVariable("JUEMINGR_SITE_STAY_COMPARE_378") == "1";
+                    CheckSiteStayEquivalence();
+                    if (compareOldSiteStay) return;
+
+                    void CheckSiteStayEquivalence()
+                    {
+                        const string subject = "那片泛着紫亮光的液体";
+                        const string words = "你先到" + subject + "边找块干地，就在那里等我。";
+                        object PositionGrant(bool named = true) => named ?
+                            Grant("move_to", ("subject", subject), ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay")) :
+                            Grant("move_to", ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay"));
+                        object Stay() => Fields(("operation", "stand_by"));
+                        object MoveAt(string site) => Fields(("operation", "move_to"),
+                            ("arguments", Fields(("destination", "site"), ("reference", site))));
+                        object InspectAt(string site) => Fields(("operation", "investigate_site"),
+                            ("arguments", Fields(("site", site), ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay"))));
+                        object Registered(string action, bool explicitFinish)
+                        {
+                            var args = Fields(("intent", "commission"), ("action", action), ("subject", subject), ("liquid", "shimmer"),
+                                ("purpose", "stand"), ("commit", true));
+                            if (explicitFinish) args["finish"] = "stay";
+                            return Use("site-effect", "interpret_goal", args);
+                        }
+                        string LastToolResult(string wire)
+                        {
+                            var json = typeof(LlmHttpTransport).Assembly.GetType("JueMingR.Infrastructure.Llm.LlmJson");
+                            var request = (Dictionary<string, object>)json.GetMethod("Parse").Invoke(null, new object[] { wire });
+                            return (string)((object[])request["messages"]).Cast<Dictionary<string, object>>()
+                                .Last(message => Equals(message["role"], "tool"))["content"];
+                        }
+                        string SiteFromResult(string wire)
+                        {
+                            var found = Regex.Matches(wire, @"地点凭据：(site:[0-9a-f]{32})").Cast<Match>().LastOrDefault();
+                            Require(found != null && ActualPoolSeen(wire), "the normal tool reads a real dry-bank search witness before writing");
+                            return found.Groups[1].Value;
+                        }
+                        string firstNativeWitness = null;
+                        void Scenario(string name, bool separateGrant, Func<string, object> proposal)
+                        {
+                            player.Bottom = resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
+                            player.velocity = resident.velocity = Vector2.Zero;
+                            int before = ledger.Count;
+                            var grants = separateGrant ? new[] { PositionGrant(), Grant("stand_by", ("destination", "site")) } :
+                                new[] { PositionGrant(named: false) };
+                            string returnedWitness = null, returnedReason = null;
+                            bool interveningLookup = name == "native-move-and-hold";
+                            var exchanges = new List<Func<string, string>> {
+                                _ => Meaning(words, grants),
+                                _ => Turn(FindInitial("same-site-read", ("liquid", "shimmer"), ("purpose", "stand"))),
+                                wire =>
+                                {
+                                    returnedWitness = SiteFromResult(wire);
+                                    if (firstNativeWitness == null) firstNativeWitness = returnedWitness;
+                                    Require(ledger.Count == before, "a site lookup itself does not create a job");
+                                    if (interveningLookup)
+                                        return Turn(FindInitial("independent-site-read", ("liquid", "shimmer"), ("purpose", "stand"), ("radius", 100)));
+                                    return Turn(proposal(returnedWitness));
+                                }
+                            };
+                            if (interveningLookup) exchanges.Add(wire =>
+                            {
+                                Require(SiteFromResult(wire) != returnedWitness && ledger.Count == before,
+                                    "a subsequent real lookup returns a different witness without invalidating the first");
+                                return Turn(proposal(returnedWitness));
+                            });
+                            exchanges.Add(
+                                wire =>
+                                {
+                                    string receipt = LastToolResult(wire);
+                                    returnedReason = Regex.Match(receipt, @"原因类别：([a-z_]+)") is Match code && code.Success ?
+                                        code.Groups[1].Value : receipt.Contains(" · accepted · ") ? "accepted" : "native-plan-rejected";
+                                    if (compareOldSiteStay) return Text(ledger.Count > before ? "已受理。" : "未受理。");
+                                    var repeat = (Dictionary<string, object>)proposal(returnedWitness);
+                                    repeat["id"] = "repeat-site-effect";
+                                    return Turn(repeat);
+                                });
+                            if (!compareOldSiteStay) exchanges.Add(_ => Text("按当前回执继续。"));
+                            Send(words, exchanges.ToArray());
+                            if (compareOldSiteStay)
+                            {
+                                Require(ledger.Count == before, "378086d9 comparison: the old candidate really fails to admit " + name);
+                                Console.WriteLine($"SITE-STAY baseline {name}: real Shimmer witness={returnedWitness != null}; admission={returnedReason}; job delta=0.");
+                                return;
+                            }
+                            var start = TaskView();
+                            Require(start?.State == "accepted" && start.GoalId != Guid.Empty && ledger.Count == before + 1,
+                                "the production path admits exactly one scoped site goal for " + name + ": " + returnedReason);
+                            if (interveningLookup)
+                            {
+                                const string travelChange = "这趟别用晶塔。";
+                                Send(travelChange,
+                                    _ => Turn(Use("hold-mode-meaning", "interpret_player_request", Fields(("act", "revise"),
+                                        ("evidence", travelChange), ("travel", "forbidden_pylon")))),
+                                    _ => Turn(Use("hold-mode-change", "revise_goal_travel", Fields(("goal_id", start.GoalId.ToString("N")),
+                                        ("mode", "forbidden_pylon")))),
+                                    _ => Text("已改交通。"));
+                                Require(TaskView()?.GoalId == start.GoalId && TaskView()?.TaskId == start.TaskId &&
+                                    Get(ledger[start.TaskId], "TravelMethod").ToString() == "ForbidPylon",
+                                    "ordinary task admission owns a current goal that can revise live travel after an intervening read");
+                                Console.WriteLine("PASS native submitted site goal retains its earlier observation and actual task under transport revision.");
+                            }
+                            for (int tick = 0; tick < 1100 && TaskView()?.IsActive == true; tick++)
+                            {
+                                Call(siteMemory, "Update", (ulong)Main.GameUpdateCount + 1);
+                                scene.StepOwner(Vector2.Zero);
+                            }
+                            var arrivedAtSite = TaskView();
+                            Require(arrivedAtSite?.State == "succeeded" && arrivedAtSite.GoalId == start.GoalId && arrivedAtSite.TaskId == start.TaskId &&
+                                !resident.wet && Math.Abs(resident.Center.X / 16 - pool) < 8 &&
+                                GetOptional(scene.Actor, "TaskTravel") is object hold && (bool)Get(hold, "Arrived"),
+                                "the original body actually walks to a dry Shimmer bank and stays on " + name + ": " + arrivedAtSite?.Detail);
+                            Console.WriteLine($"SITE-STAY fixed {name}: result={arrivedAtSite.State}; real site={returnedWitness != null}; dry arrival x={resident.Bottom.X:F2}; one goal and task.");
+                        }
+
+                        Scenario("declared-stay-combined", true, _ => Registered("stay", false));
+                        Scenario("declared-arrive-and-stay", false, _ => Registered("arrive", true));
+                        Scenario("native-move-and-hold", false, site => Task("site-effect", MoveAt(site), Stay()));
+                        Scenario("native-investigate-and-hold", true, site => Task("site-effect", InspectAt(site)));
+                        if (compareOldSiteStay) return;
+
+                        void Refuse(string name, object[] grants, Func<string, object> proposal)
+                        {
+                            int before = ledger.Count;
+                            Send(words, _ => Meaning(words, grants),
+                                _ => Turn(FindInitial("same-site-read", ("liquid", "shimmer"), ("purpose", "stand"))),
+                                wire => Turn(proposal(SiteFromResult(wire))),
+                                _ => Text("没有接单。"));
+                            Require(ledger.Count == before, "native admission refuses " + name);
+                        }
+                        Refuse("travel without authorized stay", new[] { Grant("move_to", ("liquid", "shimmer"), ("purpose", "stand")) },
+                            site => Task("site-effect", MoveAt(site), Stay()));
+                        Refuse("an unrelated authorized here hold", new[] { PositionGrant(), Grant("stand_by", ("destination", "here")) },
+                            site => Task("site-effect", MoveAt(site), Stay()));
+                        Refuse("an invented destination receipt", new[] { PositionGrant() },
+                            _ => Task("site-effect", MoveAt("site:" + Guid.NewGuid().ToString("N")), Stay()));
+                        Refuse("a substituted liquid in the work step", new[] { PositionGrant() }, site =>
+                            Task("site-effect", Fields(("operation", "investigate_site"), ("arguments",
+                                Fields(("site", site), ("liquid", "honey"), ("purpose", "stand"), ("finish", "stay"))))));
+                        Refuse("two separate holds from one commission", new[] { PositionGrant() }, site => Task("site-effect", MoveAt(site), Stay(), Stay()));
+                        int beforeOtherWitness = ledger.Count;
+                        Send(words, _ => Meaning(words, Grant("move_to", ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay"),
+                                ("reference", firstNativeWitness))),
+                            _ => Turn(FindInitial("different-native-witness", ("liquid", "shimmer"), ("purpose", "stand"), ("radius", 100))),
+                            wire =>
+                            {
+                                string other = SiteFromResult(wire);
+                                Require(other != firstNativeWitness, "a different native site scope produces its own real witness");
+                                return Turn(Task("wrong-explicit-reference", MoveAt(other), Stay()));
+                            },
+                            _ => Text("地点不符。"));
+                        Require(ledger.Count == beforeOtherWitness, "a second real site witness cannot substitute an explicitly granted reference");
+                        Console.WriteLine("PASS site-stay counterexamples: no added stay, mismatched hold location, forged reference, altered liquid, or duplicate effect can admit.");
+                        player.Bottom = resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
+                        player.velocity = resident.velocity = Vector2.Zero;
+                    }
+
                     int beforeSite = ledger.Count;
                     const string readSite = "只看看50格内那片发亮的液体。";
                     Send(readSite,
