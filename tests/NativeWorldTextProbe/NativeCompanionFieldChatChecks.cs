@@ -474,7 +474,7 @@ namespace NativeWorldTextProbe
                     int requested = 0;
                     bool detailsMatch = false, rejectsSnow = false, acceptsDesert = false;
                     string snow = null, desert = null, proposalReceipts = null;
-                    chat.OnPlanner(request =>
+                    LlmTurn ContinueRemainingCatches(LlmRequest request)
                     {
                         if (request.Messages.Last().Kind == LlmMessageKind.User)
                         {
@@ -506,7 +506,8 @@ namespace NativeWorldTextProbe
                             acceptsDesert = !results.Single(row => row.Id == "continue-same-scope").IsError;
                         }
                         return new LlmTurn("继续剩下的两条。", Array.Empty<LlmToolCall>(), "{}");
-                    });
+                    }
+                    chat.OnPlanner(ContinueRemainingCatches);
                     // One original item reached the main bag. Exhaust the currently
                     // known local candidates before a new pool appears. The native
                     // search would correctly take an already available second pool
@@ -537,6 +538,9 @@ namespace NativeWorldTextProbe
                     Require(!routed.IsActive && routed.Attempts.Last().Completed == 1 && Bass() == before + 1,
                         "the rerouted attempt still reports the actual old catch when the lake is still dry: " + Details(routed));
                     Console.WriteLine("PASS R5 real dry-bank route change: an exhausted 1/3 commission retains its original accepted fish and reopens only two.");
+                    // The foreground replay replaces the fixture provider.
+                    // Restore its planner before the newly opened site is reported.
+                    chat.OnPlanner(ContinueRemainingCatches);
                     for (int x = secondPool.Left; x < secondPool.Right; x++)
                         for (int y = secondPool.Top; y < secondPool.Bottom; y++)
                             Main.tile[x, y] = new Tile { liquid = 255 };
