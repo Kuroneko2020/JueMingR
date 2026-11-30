@@ -342,10 +342,10 @@ namespace JueMingR.TerrariaHost.Companions
                 return Math.Abs(contact.X - target.X) <= 12f && Math.Abs(contact.Y - target.Y) <= 5f;
             }
             if (acceptance.RequiresStableSupport) return false;
-            if (node.Cell != goal.Cell) return false;
             if (node.Medium == NavigationMedium.Air)
-                return SameAirLane(node, feet, target);
-            return KnownClear(feet, target, node.Gravity, node.MountMode, choice: node.MountChoice);
+                return (node.Cell == goal.Cell || acceptance.Kind == NavigationGoalKind.Follow && acceptance.Near(feet, target)) &&
+                    SameAirLane(node, feet, target);
+            return node.Cell == goal.Cell && KnownClear(feet, target, node.Gravity, node.MountMode, choice: node.MountChoice);
         }
 
         internal bool SameGroundRegion(NavigationNode node, NavigationNode goal, Vector2? from = null, Vector2? target = null)
@@ -518,16 +518,18 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        internal bool LocalPlatformExit(Vector2 feet, Vector2 target, NavigationNode from,
+        internal bool LocalPlatformExit(Vector2 feet, NavigationNode from, NavigationNode goal, Vector2? goalPose,
             Predicate<NavigationTransition> rejected, out NavigationTransition edge)
         {
             edge = default;
-            if (!from.Grounded || from.Gravity < 0 || IgnoresPlatforms(from) || (target.Y - feet.Y) * from.Gravity < 16f ||
+            if (!from.Grounded || !goal.Grounded || from.Gravity < 0 || IgnoresPlatforms(from) ||
                 Read(from.Cell).Kind != NavigationCellKind.Platform ||
                 budget.ExpansionsRemaining < 2 || !budget.TryExpand()) return false;
-            // Prefer one column toward a distant owner when the release can
-            // feed that landing. Keep the aligned fallback in the same
-            // bounded set and leave short isolated steps to the real route.
+            Vector2 target = goalPose ?? Feet(goal);
+            if ((target.Y - feet.Y) * from.Gravity < 16f) return false;
+            // Near releases can bypass graph search only when the receiving
+            // body can use the same supported run as the destination. A safe
+            // floor closer in Y may be inside a pocket with no way out.
             float horizontal = target.X - feet.X;
             int preferred = Math.Abs(horizontal) < 24f ? 0 : horizontal < 0f ? 1 : 2;
             Vector2? inlet = LocalPlatformInlet(from, feet);
@@ -541,10 +543,10 @@ namespace JueMingR.TerrariaHost.Companions
                 for (int receiver = 0; receiver < 6; receiver++)
                 {
                     budget.RecordCandidate();
-                    if (!PlatformDropOffer(from, feet, offset, inlet, ref branch, out var drop)) break;
+                    if (!PlatformDropOffer(from, feet, offset, inlet, ref branch, out var drop, out var receiverNode)) break;
                     if ((drop.To.Y - feet.Y >= 24f || Math.Abs(target.Y - drop.To.Y) <= 8f) &&
-                        Math.Abs(target.Y - drop.To.Y) < Math.Abs(target.Y - feet.Y) &&
-                        !rejected(drop) && ClearsLocalOutlet(from, drop.To, target) && CanAttach(feet, drop, out edge)) return true;
+                        !rejected(drop) && SameGroundRegion(receiverNode, goal, drop.To, goalPose) &&
+                        CanAttach(feet, drop, out edge)) return true;
                     if (branch == FirstBranch || Pending || budget.ExpansionsRemaining < 4 || !budget.TryExpand()) break;
                 }
                 if (Pending || budget.ExpansionsRemaining < 2 || !budget.TryExpand()) break;
@@ -629,10 +631,10 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private bool PlatformDropOffer(NavigationNode from, Vector2 feet, int option, Vector2? inlet, ref int branch,
-            out NavigationTransition edge)
+            out NavigationTransition edge, out NavigationNode to)
         {
             edge = default;
-            if (!Drop(from, DropOffsets[option], ref branch, out var to, out var kind, inlet, verifyHazard: true) ||
+            if (!Drop(from, DropOffsets[option], ref branch, out to, out var kind, inlet, verifyHazard: true) ||
                 Pending) return false;
             Vector2 landing = Feet(to);
             // Refinement starts from the measured body. Its own live release
@@ -642,18 +644,6 @@ namespace JueMingR.TerrariaHost.Companions
                 world.Revision, (landing.Y - feet.Y) * from.Gravity > Math.Max(80f, caps.JumpHeight),
                 to.Grounded ? NavigationTraversalDetail.None : NavigationTraversalDetail.AirborneDescent);
             return !Pending;
-        }
-
-        private bool ClearsLocalOutlet(NavigationNode from, Vector2 landing, Vector2 target)
-        {
-            // A same-level receiver can be on the wrong side of a wall
-            // farther along its run. Leave that branch to the graph while
-            // the upper floor can still feed a legal outlet. A receiver
-            // on a different level is only a provisional handoff.
-            float reach = Math.Abs(landing.Y - target.Y) <= 12f ? 112f : 32f;
-            float offset = MathHelper.Clamp(target.X - landing.X, -reach, reach);
-            return Math.Abs(offset) < 16f || KnownClear(landing, landing + new Vector2(offset, 0f), from.Gravity,
-                from.MountMode, 2, from.MountChoice);
         }
 
         internal bool LocalTrack(Vector2 feet, Vector2 target, NavigationNode from, out NavigationTransition edge)
@@ -989,7 +979,10 @@ namespace JueMingR.TerrariaHost.Companions
             for (int i = 0; i <= steps; i++)
                 if (!Clear(Vector2.Lerp(from, to, i / (float)steps), gravity, mount, allowance, default, false,
                     choice: choice)) return false;
-            return platformRelease || gravity < 0 || to.Y <= from.Y || !CrossesPlatform(from, to, BodyWidth(mount, choice));
+            bool ignoresPlatforms = mount != NavigationTraversalDetail.None &&
+                CompanionNativeContact.AlwaysIgnoresMountPlatforms(choice.Valid ? choice.Type : caps.ActiveMountType);
+            return platformRelease || ignoresPlatforms || gravity < 0 || to.Y <= from.Y ||
+                !CrossesPlatform(from, to, BodyWidth(mount, choice));
         }
 
         private bool CrossesPlatform(Vector2 from, Vector2 to, int width)
@@ -1417,7 +1410,8 @@ namespace JueMingR.TerrariaHost.Companions
                 NavigationModes.Swim | NavigationModes.Track | NavigationModes.FlightMount | NavigationModes.WaterMount)) return false;
             // Leave one-way support by the edge or by an explicit Down
             // transition, before generic flight can descend underneath it.
-            if (from.Grounded && offset.Y * from.Gravity > 0 && Read(from.Cell).Kind == NavigationCellKind.Platform) return false;
+            if (from.Grounded && !IgnoresPlatforms(from) && offset.Y * from.Gravity > 0 &&
+                Read(from.Cell).Kind == NavigationCellKind.Platform) return false;
             Point point = new Point(from.Cell.X + offset.X, from.Cell.Y + offset.Y);
             if (offset.Y == 0 && Math.Abs(offset.X) == 2 && !from.Grounded &&
                 world.TrySpan(from.Cell, true, budget, out var fromSpan, out _))

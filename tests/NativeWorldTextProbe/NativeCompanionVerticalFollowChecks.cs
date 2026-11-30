@@ -76,6 +76,17 @@ namespace NativeWorldTextProbe
                     AcceptanceFollowsGoalKind,
                     RetainRealOpenAcrossPages
                 };
+                var routeRecovery = new Action<object, object, Player>[]
+                {
+                    (h, p, owner) => R5UTrap(context, h, p, owner, 1),
+                    (h, p, owner) => R5UTrap(context, h, p, owner, -1),
+                    (h, p, owner) => R5ReverseWall(context, h, p, owner, fixedGoal: false, sealedPassage: false),
+                    (h, p, owner) => R5ReverseWall(context, h, p, owner, fixedGoal: true, sealedPassage: false),
+                    (h, p, owner) => R5ReverseWall(context, h, p, owner, fixedGoal: true, sealedPassage: true),
+                    (h, p, owner) => R5OwnerContactSection(context, h, p, owner),
+                    NativeCompanionFacilityFollowChecks.DelayedPylonDuringEscape,
+                    (h, p, owner) => R5OriginalBase(context, h, p, owner)
+                };
                 var repairAdjacent = new Action<object, object, Player>[]
                 {
                     DescendingDetour,
@@ -175,9 +186,11 @@ namespace NativeWorldTextProbe
                         System.Linq.Enumerable.Concat(longerFollow, System.Linq.Enumerable.Concat(hoik, structure)))));
                 if (!historical) full = System.Linq.Enumerable.Concat(full,
                     System.Linq.Enumerable.Concat(edgeTrials, System.Linq.Enumerable.Concat(shaped,
-                        System.Linq.Enumerable.Concat(dashSources, System.Linq.Enumerable.Concat(warpReturn, systemRepair)))));
+                        System.Linq.Enumerable.Concat(dashSources, System.Linq.Enumerable.Concat(warpReturn,
+                            System.Linq.Enumerable.Concat(systemRepair, routeRecovery))))));
                 var scenarios = comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :
                     comparisonFocus == "system-repair" ? System.Linq.Enumerable.Concat(systemRepair, repairAdjacent) :
+                    comparisonFocus == "r5-navigation" ? routeRecovery :
                     comparisonFocus == "wormhole-follow" ? practicalFollow :
                     comparisonFocus == "detour-descent" ? longerFollow : comparisonFocus == "contact-descent" ? contact :
                     comparisonFocus == "hoik-baseline" ? hoik : comparisonFocus == "movement-structure" ? structure :

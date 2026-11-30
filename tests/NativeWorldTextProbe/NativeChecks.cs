@@ -191,7 +191,7 @@ namespace NativeWorldTextProbe
                         string focus = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_NAV_FOCUS");
                         if (!historical && (focus == "integration" || focus == "planned" || focus == "tail"))
                             NativeCompanionNavigationChecks.Run(context, plannedOnly: focus == "planned", facilityOnly: focus == "tail");
-                        else if (!historical && (focus == "vertical-all" || focus == "system-repair"))
+                        else if (!historical && (focus == "vertical-all" || focus == "system-repair" || focus == "r5-navigation"))
                             NativeCompanionVerticalFollowChecks.Run(context, focus);
                         else if (!historical && focus == "timing")
                             NativeCompanionVerticalFollowChecks.Run(context, "timing");

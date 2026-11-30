@@ -19,6 +19,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal const float FlightBankClearance = 4f;
         internal const float FlightClimbTolerance = 4f;
         internal bool FlightLanding;
+        internal bool BoundedFlight;
         internal long Id;
         internal bool Direct, Committed;
         internal bool CanRetarget => Id != 0 && !Committed &&
@@ -66,6 +67,7 @@ namespace JueMingR.TerrariaHost.Companions
             Outcome = CompanionActionOutcome.Running;
             phase = direct ? Phase.Travel : Phase.Approach;
             Committed = false;
+            BoundedFlight = false;
             best = float.NegativeInfinity;
             noProgress = noVerticalProgress = waiting = elapsed = sequence = observedToolRejection = 0;
             roofEscape = roofEscapeAge = ledgeBrakeDirection = 0;
@@ -85,6 +87,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void Reset()
         {
             Id = 0;
+            BoundedFlight = false;
             Outcome = CompanionActionOutcome.Idle;
             hasDelivery = false;
         }
@@ -969,6 +972,11 @@ namespace JueMingR.TerrariaHost.Companions
                 if (Edge.Kind == NavigationAction.Dash && dashIssued && !state.DashActive && supported)
                     return Outcome = CompanionActionOutcome.Complete;
                 if (atGoal && !Committed && Edge.Kind != NavigationAction.Dismount)
+                    return Outcome = CompanionActionOutcome.Complete;
+                // The next region owns no input yet. Brake inside this
+                // envelope before releasing it, including after a fast wing run.
+                if (BoundedFlight && Near(feet, Edge.To, 9f, 10f) &&
+                    Math.Abs(body.velocity.X) <= .8f)
                     return Outcome = CompanionActionOutcome.Complete;
                 // Completion of the horizontal prefix leaves the owner's Y
                 // outstanding. A settled body can now wait for its inlet

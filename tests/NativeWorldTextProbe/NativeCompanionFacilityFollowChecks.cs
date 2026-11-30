@@ -1,7 +1,10 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Reflection;
+using HarmonyLib;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -16,6 +19,144 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionFacilityFollowChecks
     {
+        private static object delayedPylonActor;
+
+        // Only the native action submission uses the guest transport in
+        // this in-process scene. The relay holds the real module packet
+        // while the ordinary body receives its next threat observations.
+        private static void BeginPylonRelay(object actor, out int __state)
+        {
+            __state = Main.netMode;
+            if (!ReferenceEquals(actor, delayedPylonActor)) return;
+            var mobility = Get(actor, "Mobility");
+            if ((bool)Get(mobility, "Prepared") && Get(mobility, "Action").ToString() == "Pylon") Main.netMode = 1;
+        }
+
+        private static void EndPylonRelay(int __state) => Main.netMode = __state;
+
+        internal static void DelayedPylonDuringEscape(object host, object profiles, Player human)
+        {
+            const int source = 46, destination = 65, goal = 75, floor = 73, row = floor - 4;
+            var originalPylons = Main.PylonSystem;
+            var originalSections = Main.sectionManager;
+            var originalNpcs = new[] { Main.npc[0], Main.npc[1], Main.npc[2] };
+            double originalSurface = Main.worldSurface;
+            var relay = new Harmony("JueMingR.Tests.DelayedPylonReceipt");
+            var patch = AccessTools.Method(host.GetType(), "SubmitMobility");
+            try
+            {
+                var net = NetManager.Instance;
+                if (net.GetModule<NetTeleportPylonModule>() == null) net.Register<NetTeleportPylonModule>();
+                var module = net.GetModule<NetTeleportPylonModule>();
+                Main.worldSurface = row - 12;
+                Main.sectionManager = new WorldSections(1, 2);
+                Main.sectionManager.SetSectionLoaded(0, 0);
+                relay.Patch(patch,
+                    prefix: new HarmonyMethod(typeof(NativeCompanionFacilityFollowChecks), nameof(BeginPylonRelay)),
+                    postfix: new HarmonyMethod(typeof(NativeCompanionFacilityFollowChecks), nameof(EndPylonRelay)));
+                foreach (bool wrongSequence in new[] { true, false })
+                {
+                    Main.PylonSystem = new TeleportPylonsSystem();
+                    using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human,
+                        "r5-pylon-" + wrongSequence, source * 16 + 8, floor, () => Floor(40, 106, floor)))
+                    {
+                        PlacePylon(source, row, TeleportPylonType.Victory);
+                        var exit = PlacePylon(destination, row, TeleportPylonType.Underground);
+                        Main.npc[0] = PylonResident(NPCID.Guide, 0, destination + 3, floor);
+                        Main.npc[1] = PylonResident(NPCID.Merchant, 1, destination + 4, floor);
+                        var body = run.Body;
+                        human.Bottom = new Vector2(goal * 16 + 8, floor * 16);
+                        var profile = (CompanionProfile)Get(run.Actor, "Profile");
+                        var identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
+                            (long)Get(run.Actor, "Generation"), profile.DataEpoch);
+                        var move = new CompanionTaskStep("move_to", new Dictionary<string, object> { ["destination"] = "here" });
+                        var task = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "前往发送位置", new[] { move },
+                            Call(host, "CaptureTaskSendAnchor", human), Guid.NewGuid());
+                        Require(task.State == "accepted", "a real fixed task owns the delayed transport");
+                        var job = Get(run.Actor, "TaskWork");
+                        var sourceTile = new Point(source, row);
+                        var exitTile = new Point(destination, row);
+                        Set(job, "TravelMethod", Enum.Parse(Get(job, "TravelMethod").GetType(), "RequirePylon"));
+                        Set(job, "SourcePylon", sourceTile);
+                        Set(job, "DestinationPylon", exitTile);
+                        Call(host, "ApplyTaskTravelMethod", run.Actor, job);
+                        var wire = new List<byte[]>();
+                        var packet = NetTeleportPylonModule.SerializeUseRequest(exit);
+                        packet.ShrinkToFit();
+                        var expected = packet.Buffer.Data.Take(packet.Length).ToArray();
+                        packet.Recycle();
+                        var connectionType = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection", true);
+                        var connection = (IDisposable)Activator.CreateInstance(connectionType, BindingFlags.Instance | BindingFlags.NonPublic,
+                            null, new object[] { (Action<byte[]>)(bytes => { if (bytes.SequenceEqual(expected)) wire.Add(bytes); }), (Action)(() => { }) }, null);
+                        var mobility = Get(run.Actor, "Mobility");
+                        var navigator = Get(Get(run.Actor, "Behavior"), "Navigator");
+                        try
+                        {
+                            delayedPylonActor = run.Actor;
+                            Set(run.Actor, "Connection", connection);
+                            for (int frame = 0; frame < 350 && wire.Count == 0; frame++) run.StepOwner(Vector2.Zero);
+                            int sequence = (int)Get(mobility, "Sequence");
+                            long action = (long)Get(navigator, "ActionId");
+                            Require(wire.Count == 1 && action != 0 && Get(mobility, "Result").ToString() == "Started",
+                                "the real companion submit sends the same original pylon module and retains its started action");
+                            var danger = new NPC { whoAmI = 2, active = true };
+                            danger.SetDefaults(NPCID.Zombie);
+                            danger.whoAmI = 2;
+                            danger.active = true;
+                            danger.damage = 1;
+                            danger.Bottom = body.Bottom - new Vector2(8f, 0f);
+                            Main.npc[2] = danger;
+                            run.StepOwner(Vector2.Zero);
+                            Require((bool)Get(navigator, "TemporaryControl") && (long)Get(navigator, "ActionId") == action && wire.Count == 1,
+                                "real native threat requests temporary movement while the issued transport retains its action");
+                            // Test the invalid-identity contrast at the same
+                            // original destination. The network decoder still
+                            // performs the real native pylon interaction.
+                            if (wrongSequence) Set(mobility, "Sequence", sequence + 16);
+                            Vector2 before = body.Bottom;
+                            using (var stream = new MemoryStream(wire[0], 5, wire[0].Length - 5))
+                            using (var reader = new BinaryReader(stream))
+                                Require(module.Deserialize(reader, body.whoAmI), "the retained pylon packet is understood by the original decoder");
+                            Require(Get(mobility, "Result").ToString() == "Completed" && Vector2.Distance(before, body.Bottom) > 150f &&
+                                Math.Abs(body.Bottom.X - (destination * 16 + 18)) < 3f,
+                                "the original decoder authorizes a real arrival while temporary control is pending");
+                            danger.active = false;
+                            run.StepOwner(Vector2.Zero);
+                            var observed = (bool)Call(navigator, "HasTaskPylonReceipt", task.TaskId, (Point?)sourceTile, (Point?)exitTile);
+                            Require(observed == !wrongSequence && wire.Count == 1,
+                                "only the original action sequence settles the original task, once, after a temporary movement request");
+                            if (!wrongSequence)
+                            {
+                                for (int tick = 0; tick < 300 && task.IsActive; tick++)
+                                {
+                                    run.StepOwner(Vector2.Zero);
+                                    task = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, task.TaskId);
+                                }
+                                Require(task.State == "succeeded" && wire.Count == 1 && body.Bottom.X > destination * 16 + 72,
+                                    "the original owner resumes the physical last leg after the one real received pylon");
+                            }
+                            Console.WriteLine($"R5 pylon sequence={sequence} mismatch={wrongSequence} receipt={observed} sends={wire.Count} end={body.Bottom} task={task.State}");
+                        }
+                        finally
+                        {
+                            delayedPylonActor = null;
+                            Set(run.Actor, "Connection", null);
+                            connection.Dispose();
+                            Main.npc[2] = originalNpcs[2];
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                relay.UnpatchAll(relay.Id);
+                Main.PylonSystem = originalPylons;
+                Main.sectionManager = originalSections;
+                Main.worldSurface = originalSurface;
+                for (int i = 0; i < originalNpcs.Length; i++) Main.npc[i] = originalNpcs[i];
+            }
+        }
+
         internal static void PylonFollow(object host, object profiles, Player human)
         {
             const int source = 46, destination = 108, floor = 73, pylonY = floor - 4;

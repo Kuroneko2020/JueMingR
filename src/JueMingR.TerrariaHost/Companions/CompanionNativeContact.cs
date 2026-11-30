@@ -26,6 +26,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal Vector2 Position, Velocity;
             internal bool Ground, Wall, Known, WaterSurface, StairFall;
+            internal Point? MissingCell;
         }
         private const float NativeSlopeRestSpeed = .0101f;
 
@@ -131,7 +132,11 @@ namespace JueMingR.TerrariaHost.Companions
             bool steps, out Step result, bool throughDoor)
         {
             result = default;
-            if(!Footprint(body,position,velocity))return false;
+            if (!Footprint(body, position, velocity))
+            {
+                result.MissingCell = FirstUnknownFootprint(body, position, velocity);
+                return false;
+            }
             int direction = body.gravDir < 0 ? -1 : 1;
             if(steps && !contact.IgnorePlatforms && direction == 1)
             {
@@ -150,7 +155,11 @@ namespace JueMingR.TerrariaHost.Companions
                     if(throughDoor) CompanionDoorCollision.StepUp(ref position,ref velocity,body.width,body.height,ref stepSpeed,ref gfx,1,body.controlUp,0);
                     else Collision.StepUp(ref position,ref velocity,body.width,body.height,ref stepSpeed,ref gfx,1,body.controlUp);
                 }
-                if(!Footprint(body,position,velocity))return false;
+                if (!Footprint(body, position, velocity))
+                {
+                    result.MissingCell = FirstUnknownFootprint(body, position, velocity);
+                    return false;
+                }
             }
             Vector2 actual=ResolveGroundContact(body,position,velocity,contact,throughDoor,out bool waterSurface);
             bool ground=velocity.Y * direction > 0 && actual.Y * direction < velocity.Y * direction;
@@ -164,6 +173,7 @@ namespace JueMingR.TerrariaHost.Companions
                 slope.W * direction <= NativeSlopeRestSpeed;
             result=new Step{Position=position,Velocity=new Vector2(slope.Z,slope.W),Ground=ground,Wall=wall,
                 Known=Footprint(body,position,Vector2.Zero),WaterSurface=waterSurface && position.Y == advanced.Y,StairFall=stairFall};
+            if (!result.Known) result.MissingCell = FirstUnknownFootprint(body, position, Vector2.Zero);
             return result.Known && ClearBody(body,position,throughDoor);
         }
         internal static bool Supported(Player body,Vector2 position,bool platforms=true)
@@ -177,11 +187,12 @@ namespace JueMingR.TerrariaHost.Companions
                 contact.Ground;
         }
 
-        internal static bool ObservedSupport(Player body) => TryObserveSupport(body, out bool supported) && supported;
+        internal static bool ObservedSupport(Player body) => TryObserveSupport(body, out bool supported, out _) && supported;
 
-        private static bool TryObserveSupport(Player body, out bool supported)
+        private static bool TryObserveSupport(Player body, out bool supported, out Point? missingCell)
         {
             supported = false;
+            missingCell = null;
             if (body == null || body.shimmering || body.grappling[0] >= 0 || body.carpetFrame != -1 || body.IsRidingTracks)
                 return true;
             float vertical = body.velocity.Y * body.gravDir;
@@ -190,7 +201,12 @@ namespace JueMingR.TerrariaHost.Companions
             float stepY = MathHelper.Clamp(body.gravity + Math.Max(0, vertical), .05f,
                 Math.Max(.05f, body.maxFallSpeed)) * body.gravDir;
             if (!TryMove(body, body.position, new Vector2(0, stepY), contact, false, out Step step))
-                return false;
+            {
+                // The unloaded section can touch the swept shoulder or
+                // the next support row while the owner's feet remain known.
+                missingCell = step.MissingCell;
+                return step.Known;
+            }
             // Native Y velocity can still be the previous clipped
             // displacement in the first frame on a floor. Admit that
             // precise contact, never an approaching sweep's endpoint.
@@ -249,14 +265,15 @@ namespace JueMingR.TerrariaHost.Companions
             return !mobility.GrappleAttached && !mobility.Pulley && !mobility.Track && !mobility.Shimmer && vertical >= 0 && vertical <= 1;
         }
 
-        internal static bool TryOwnerSupport(Player body, out bool supported)
+        internal static bool TryOwnerSupport(Player body, out bool supported, out Point? missingCell)
         {
             if (body.pulley || body.stairFall)
             {
                 supported = false;
+                missingCell = null;
                 return true;
             }
-            return TryObserveSupport(body, out supported);
+            return TryObserveSupport(body, out supported, out missingCell);
         }
 
     }

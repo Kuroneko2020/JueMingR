@@ -6,7 +6,7 @@ namespace JueMingR.TerrariaHost.Companions
 {
     // Ready admits the next action. A witness is present only when its
     // predicted endpoint can be used as a physical continuation.
-    internal enum CompanionRefinementResult { Pending, Ready, Failed, Unavailable, Unsafe, Unknown }
+    internal enum CompanionRefinementResult { Pending, Ready, Failed, Unavailable, Unsafe, Unknown, Alternate }
 
     internal readonly struct CompanionMotionWitness
     {
@@ -36,6 +36,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal CompanionFallRisk.ReleaseCorridor FallRelease => releaseCorridor;
         internal float FallOutletX { get; private set; }
         internal Point? UnknownCell { get; private set; }
+        internal Vector2? HigherJumpContact { get; private set; }
 
         internal void Begin(Player body, NavigationTransition edge, bool supported)
         {
@@ -54,6 +55,7 @@ namespace JueMingR.TerrariaHost.Companions
             FallOutletX = edge.To.X;
             Witness = default;
             UnknownCell = null;
+            HigherJumpContact = null;
             Vector2 actual = CompanionNativeContact.Feet(body);
             bool runningJump = edge.Detail == NavigationTraversalDetail.RunningJump;
             bool near = CompanionMotionAction.Near(actual, edge.From, runningJump ? 26f : 10f, 14f);
@@ -286,7 +288,20 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 else return CompanionRefinementResult.Failed;
                 if (result.Ground && ticks > duration && !flight)
+                {
+                    if (!hatch && rise > 16f && Math.Abs(position.X - destination.X) <= 15f &&
+                        (destination.Y - position.Y) * gravity > 17f)
+                    {
+                        // Full native jump input may catch a higher platform
+                        // in the same column. The route decides whether this
+                        // proved support can replace the planned contact.
+                        HigherJumpContact = position + new Vector2(body.width * .5f, gravity > 0 ? body.height : 0f);
+                        var received = Ready(body, state, position, velocity, true,
+                            CompanionFallRisk.LandingFallLoss(body, position, fallStart));
+                        return received == CompanionRefinementResult.Ready ? CompanionRefinementResult.Alternate : received;
+                    }
                     return CompanionRefinementResult.Failed;
+                }
                 // A short vertical launch intentionally waits for its first
                 // clearing sample; a ceiling cannot be declared a new inlet.
                 if (Math.Abs(vy) > .4f && result.Velocity.Y == 0f && vy < 0 && Math.Abs(horizontal) <= 12f)

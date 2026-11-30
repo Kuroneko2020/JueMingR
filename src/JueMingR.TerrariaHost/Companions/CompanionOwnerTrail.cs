@@ -23,6 +23,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal float Gravity;
             internal Contact Mode;
             internal bool Landmark, SupportKnown;
+            internal Point? MissingSupportCell;
         }
 
         private readonly Sample[] witnesses = new Sample[WitnessCapacity];
@@ -104,9 +105,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (hasObservation && previous.Tick == tick && previous.Center == center && previous.Feet == feet &&
                 previous.Velocity == velocity && previous.Gravity == gravity && previous.Width == owner.width &&
                 (previous.Mode & changingContact) == medium) return;
-            bool supportKnown = CompanionNativeContact.TryOwnerSupport(owner, out bool supported);
+            bool supportKnown = CompanionNativeContact.TryOwnerSupport(owner, out bool supported, out var missingCell);
             var sample = new Sample { Tick = tick, Center = center, Feet = feet, Velocity = velocity, Width = owner.width,
-                Gravity = gravity, Mode = ReadMode(owner, medium, supported), SupportKnown = supportKnown };
+                Gravity = gravity, Mode = ReadMode(owner, medium, supported), SupportKnown = supportKnown, MissingSupportCell = missingCell };
             if (hasObservation)
             {
                 uint elapsed = unchecked(tick - previous.Tick);

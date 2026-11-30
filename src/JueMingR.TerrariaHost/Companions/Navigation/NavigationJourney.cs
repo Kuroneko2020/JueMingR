@@ -94,9 +94,10 @@ namespace JueMingR.TerrariaHost.Companions
             var status = route.Status;
             bool settled = status == NavigationQueryStatus.NoRouteInKnownGraph && !route.RetryingActions;
             bool capacityLimited = status == NavigationQueryStatus.NeedsMoreRegion;
+            bool stageExhausted = settled || capacityLimited && route.CorridorLength == 0;
             if (alternate.HasValue)
             {
-                if (!reached && !settled) return false;
+                if (!reached && !stageExhausted) return false;
                 alternate = null;
                 if (reached) return true;
                 if (route.TryTakeAlternative(from, budget, out var further)) alternate = further;
@@ -107,7 +108,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (current.Gravity != gravity) { Reset(); return true; }
                 reached |= passed == current.Sequence;
-                if (!reached && !settled) return false;
+                if (!reached && !stageExhausted) return false;
                 if (reached) passed = current.Sequence;
                 else
                 {

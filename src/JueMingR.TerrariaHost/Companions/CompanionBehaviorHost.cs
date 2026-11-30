@@ -159,7 +159,8 @@ namespace JueMingR.TerrariaHost.Companions
             Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
             var frame = Navigator.Decide(body, mobility, goal, velocity, new NavigationAcceptance(kind, spacing),
                 emergency, escape, followInAir, targetContactKnown, method,
-                TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, taskFishing || TaskTravel != null);
+                TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, taskFishing || TaskTravel != null,
+                targetContactKnown ? null : pose.MissingSupportCell);
             frame.TemporaryGoal = Navigator.TemporaryControl;
             return frame;
         }
