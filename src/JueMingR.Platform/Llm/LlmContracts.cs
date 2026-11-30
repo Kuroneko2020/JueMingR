@@ -37,7 +37,7 @@ namespace JueMingR.Platform.Llm
         public int? HttpStatus { get; }
     }
 
-    public enum LlmCompletionState { Open, Complete, Truncated, Interrupted, Invalid }
+    public enum LlmCompletionState { Open, Complete, Truncated, Interrupted, Invalid, Refused, ContextWindow }
 
     public sealed class LlmCompletion
     {

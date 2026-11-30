@@ -36,6 +36,23 @@ namespace JueMingR.Infrastructure.Llm
         }
 
         internal void Interrupted() => ObserveCompletion(Completion?.Code, LlmCompletionState.Interrupted, false, Completion?.StructuredCalls ?? 0);
+
+        protected static LlmException EndedWithoutTools(LlmCompletionState state)
+        {
+            switch (state)
+            {
+                case LlmCompletionState.Refused:
+                    return new LlmException(LlmFailure.Incomplete, "模型服务拒绝或过滤了本次回复，本次未提交新动作。");
+                case LlmCompletionState.ContextWindow:
+                    return new LlmException(LlmFailure.Incomplete, "模型服务报告上下文窗口已满，本次未提交新动作。");
+                case LlmCompletionState.Truncated:
+                    return new LlmException(LlmFailure.Incomplete, "模型输出达到长度上限，本次未提交新动作。");
+                case LlmCompletionState.Interrupted:
+                    return new LlmException(LlmFailure.Incomplete, "模型服务中止了回复，本次未提交新动作。");
+                default:
+                    return InvalidFinish();
+            }
+        }
         public abstract void ReadResponseUsage(object response);
 
         protected static string FilterTextBlocks(IReadOnlyList<(Dictionary<string, object> Row, string Field)> blocks,
@@ -135,10 +152,16 @@ namespace JueMingR.Infrastructure.Llm
             return new LlmTurn(text ?? "", calls, Write(wire), usage: ObservedUsage, suppressedToolMarkup: suppressedToolMarkup);
         }
 
-        protected static void ThrowEmbeddedError(object message)
+        protected void ThrowEmbeddedError(object message)
         {
             object error = Get(message, "error");
             if (error == null && Text(message, "type") != "error") return;
+            string code = Text(error ?? message, "code");
+            if (code == "context_length_exceeded" || code == "context_window_exceeded")
+            {
+                ObserveCompletion(code, LlmCompletionState.ContextWindow, true, Completion?.StructuredCalls ?? 0);
+                throw EndedWithoutTools(LlmCompletionState.ContextWindow);
+            }
             throw LlmProviderFailure.Classify(message) ??
                 new LlmException(LlmFailure.Service, "服务在回复中报告错误，本次未提交新工具动作。");
         }

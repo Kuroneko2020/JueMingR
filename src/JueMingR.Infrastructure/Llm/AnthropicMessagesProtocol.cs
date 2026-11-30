@@ -154,6 +154,7 @@ namespace JueMingR.Infrastructure.Llm
             else if (type == "message_stop")
             {
                 ObserveAnthropicEnd(stopReason, blocks.Values.Count(block => block.Type == "tool_use"));
+                if (Completion.State != LlmCompletionState.Invalid) throw EndedWithoutTools(Completion.State);
                 if (blocks.Values.Any(block => !block.Closed)) throw Incomplete();
                 delta(streamFilter.Flush());
                 turn = Finish(blocks.Values.Select(block => (object)block.Wire).ToArray(), stopReason);
@@ -188,7 +189,7 @@ namespace JueMingR.Infrastructure.Llm
                 .Select(block => (RequireMap(block), "text")).ToArray(), explainDsml, out bool suppressed);
             suppressedReplyMarkup = suppressed;
             if (reason != "end_turn" && reason != "tool_use" && reason != "stop_sequence")
-                throw InvalidFinish();
+                throw EndedWithoutTools(Completion.State);
             var calls = new List<LlmToolCall>();
             foreach (object block in content)
             {
@@ -203,6 +204,8 @@ namespace JueMingR.Infrastructure.Llm
 
         private void ObserveAnthropicEnd(string reason, int count) => ObserveCompletion(reason,
             reason == "max_tokens" ? LlmCompletionState.Truncated :
+                reason == "refusal" ? LlmCompletionState.Refused :
+                reason == "model_context_window_exceeded" ? LlmCompletionState.ContextWindow :
                 reason == "pause_turn" ? LlmCompletionState.Interrupted : LlmCompletionState.Invalid, true, count);
 
         private sealed class Block

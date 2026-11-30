@@ -132,20 +132,20 @@ namespace JueMingR.Infrastructure.Llm
         {
             var rawCalls = Array(Get(message, "tool_calls"));
             var state = reason == "length" ? LlmCompletionState.Truncated :
+                reason == "content_filter" || reason == "stop" && !String.IsNullOrWhiteSpace(Text(message, "refusal")) ?
+                    LlmCompletionState.Refused :
+                reason == "context_length_exceeded" || reason == "model_context_window_exceeded" ? LlmCompletionState.ContextWindow :
                 reason == "aborted" || reason == "insufficient_system_resource" ? LlmCompletionState.Interrupted : LlmCompletionState.Invalid;
             ObserveCompletion(reason, state, true, rawCalls.Length);
-            if (Text(message, "role") != "assistant") throw Protocol();
             string text = Text(message, "content") ?? Texts(Get(message, "content"), "text", "text");
             if (string.IsNullOrWhiteSpace(text) && rawCalls.Length == 0) text = Text(message, "refusal");
             var filter = new LlmDsmlText(explainDsml);
             string safe = filter.Next(text) + filter.Flush();
             completeSuppressed = filter.Suppressed;
+            if (state != LlmCompletionState.Invalid) throw EndedWithoutTools(state);
+            if (Text(message, "role") != "assistant") throw Protocol();
             if (!(reason == "tool_calls" && rawCalls.Length != 0 || reason == "stop" && rawCalls.Length == 0))
-                throw state == LlmCompletionState.Truncated
-                    ? new LlmException(LlmFailure.Incomplete, "模型输出达到长度上限，本次未提交新动作。")
-                    : state == LlmCompletionState.Interrupted
-                        ? new LlmException(LlmFailure.Incomplete, "模型服务中止了回复，本次未提交新动作。")
-                        : InvalidFinish();
+                throw EndedWithoutTools(state);
             if (string.IsNullOrWhiteSpace(text) && rawCalls.Length == 0) throw Incomplete();
             var tools = new List<LlmToolCall>();
             foreach (object raw in rawCalls)

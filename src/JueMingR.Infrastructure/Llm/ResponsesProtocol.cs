@@ -87,10 +87,13 @@ namespace JueMingR.Infrastructure.Llm
                 case "response.failed":
                 case "response.incomplete":
                     var response = Get(frame, "response");
-                    ObserveResponsesEnd(response, type == "response.failed" ? "failed" : "incomplete", finishedItems.Values);
+                    var output = Array(Get(response, "output"));
+                    var knownItems = output.Length != 0 ? (IEnumerable<object>)output : finishedItems.Values;
+                    ObserveResponsesEnd(response, type == "response.failed" ? "failed" : "incomplete", knownItems);
                     ReadResponseUsage(response);
+                    ReadPublicResponseText(knownItems);
                     ThrowEmbeddedError(response);
-                    throw InvalidFinish();
+                    throw EndedWithoutTools(Completion.State);
                 case "response.completed":
                     delta(streamFilter.Flush());
                     turn = Finish(Get(frame, "response"), finishedItems);
@@ -108,7 +111,7 @@ namespace JueMingR.Infrastructure.Llm
             if (Text(response, "status") != "completed")
             {
                 ReadPublicResponseText(output);
-                throw InvalidFinish();
+                throw EndedWithoutTools(Completion.State);
             }
             if (completedItems != null && completedItems.Count != 0)
             {
@@ -145,6 +148,12 @@ namespace JueMingR.Infrastructure.Llm
                 }
             }
             string text = ReadPublicResponseText(output);
+            if (output.Any(item => Text(item, "type") == "message" &&
+                Array(Get(item, "content")).Any(content => Text(content, "type") == "refusal")))
+            {
+                ObserveCompletion("refusal", LlmCompletionState.Refused, true, calls.Count);
+                throw EndedWithoutTools(Completion.State);
+            }
             if (calls.Count == 0 && text.Length == 0 && !suppressedReplyMarkup) throw Incomplete();
             return CompleteTurn(text, calls, output, suppressedReplyMarkup);
         }
@@ -167,7 +176,11 @@ namespace JueMingR.Infrastructure.Llm
         {
             string status = Text(response, "status") ?? fallback;
             string reason = Text(Get(response, "incomplete_details"), "reason");
+            string errorCode = Text(Get(response, "error"), "code");
+            if (errorCode == "context_length_exceeded" || errorCode == "context_window_exceeded") reason = errorCode;
             ObserveCompletion(reason ?? status, reason == "max_output_tokens" ? LlmCompletionState.Truncated :
+                reason == "content_filter" ? LlmCompletionState.Refused :
+                reason == "context_length_exceeded" || reason == "context_window_exceeded" ? LlmCompletionState.ContextWindow :
                 status == "failed" || status == "cancelled" || status == "incomplete" ? LlmCompletionState.Interrupted :
                 LlmCompletionState.Invalid, true, output.Count(item => Text(item, "type") == "function_call"));
         }

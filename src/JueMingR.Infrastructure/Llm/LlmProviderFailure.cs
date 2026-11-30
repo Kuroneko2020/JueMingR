@@ -14,6 +14,8 @@ namespace JueMingR.Infrastructure.Llm
             // Only recognized machine codes cross the classification boundary. A remote message may echo request secrets.
             switch (code.ToLowerInvariant())
             {
+                case "context_length_exceeded": case "context_window_exceeded":
+                    return Error(LlmFailure.Configuration, "模型服务报告请求超过上下文窗口，本次未提交新动作。", status);
                 case "insufficient_balance": case "arrearage": case "accountoverdueerror": case "operationdenied.serviceoverdue":
                     return Error(LlmFailure.Balance, "当前连接的账户余额不足或有欠费。请查看这个账户的计费控制台。", status);
                 case "insufficient_quota": case "billing_hard_limit_reached": case "allocationquota.freetieronly":

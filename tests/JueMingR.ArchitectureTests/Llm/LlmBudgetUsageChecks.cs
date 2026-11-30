@@ -326,7 +326,7 @@ namespace JueMingR.ArchitectureTests
         {
             const string markup = "可见文字<｜DSML｜invoke name=\"sample\"></｜DSML｜invoke>";
             foreach (bool streaming in new[] { false, true })
-            foreach (string ending in new[] { "stop", "length", "aborted" })
+            foreach (string ending in new[] { "stop", "length", "aborted", "content_filter" })
             {
                 var tools = new[] { new LlmToolDefinition("sample", "Inspect", "{\"type\":\"object\"}") };
                 using (var transport = new LlmHttpTransport(_ => new Fixture(http => streaming
@@ -343,10 +343,57 @@ namespace JueMingR.ArchitectureTests
                     else await Failure(() => transport.CompleteAsync(connection, request, null, CancellationToken.None),
                         LlmFailure.Incomplete).ConfigureAwait(false);
                     LlmCompletionState expected = ending == "stop" ? LlmCompletionState.Complete :
-                        ending == "length" ? LlmCompletionState.Truncated : LlmCompletionState.Interrupted;
+                        ending == "length" ? LlmCompletionState.Truncated :
+                        ending == "content_filter" ? LlmCompletionState.Refused : LlmCompletionState.Interrupted;
                     Require(request.Completion?.Code == ending && request.Completion.State == expected && request.Completion.EndSignal &&
                         request.Completion.StructuredCalls == 0 && request.SuppressedToolMarkup && request.WireToolsDisabled &&
                         request.AdvertisedToolCount == 1, "the actual wire stop, suppression and local permission are independent: " + ending);
+                }
+            }
+        }
+
+        private static async Task KnownProviderStops()
+        {
+            const string function = "{\"type\":\"function_call\",\"id\":\"fc_x\",\"call_id\":\"call_x\",\"name\":\"sample\",\"arguments\":\"{}\",\"status\":\"completed\"}";
+            (string Preset, string Stop, LlmCompletionState State, bool Stream, string Body)[] cases =
+            {
+                (Preset: "openai_official_chat", Stop: "content_filter", State: LlmCompletionState.Refused, Stream: false,
+                    Body: StructuredChatCall("call_x", "sample").Replace("\"finish_reason\":\"tool_calls\"", "\"finish_reason\":\"content_filter\"")),
+                ("openai_official_responses", "content_filter", LlmCompletionState.Refused, false,
+                    "{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"content_filter\"},\"output\":[" + function + "]}"),
+                ("openai_official_responses", "context_length_exceeded", LlmCompletionState.ContextWindow, false,
+                    "{\"status\":\"failed\",\"error\":{\"code\":\"context_length_exceeded\"},\"output\":[" + function + "]}"),
+                ("claude_official_messages", "refusal", LlmCompletionState.Refused, false,
+                    "{\"stop_reason\":\"refusal\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_x\",\"name\":\"sample\",\"input\":{}}]}"),
+                ("claude_official_messages", "model_context_window_exceeded", LlmCompletionState.ContextWindow, true,
+                    E("{\"type\":\"message_start\",\"message\":{\"content\":[]}}") +
+                    E("{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_x\",\"name\":\"sample\",\"input\":{}}}") +
+                    E("{\"type\":\"content_block_stop\",\"index\":0}") +
+                    E("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"model_context_window_exceeded\"}}") +
+                    E("{\"type\":\"message_stop\"}"))
+            };
+            var tools = new[] { new LlmToolDefinition("sample", "Inspect", "{\"type\":\"object\"}") };
+            foreach (var item in cases)
+            {
+                int sent = 0, dispatched = 0;
+                LlmChatProgress progress = null;
+                using (var transport = new LlmHttpTransport(_ => new Fixture(http =>
+                {
+                    sent++;
+                    return item.Stream ? Events(item.Body, fragmented: true) : Json(item.Body);
+                })))
+                {
+                    var connection = Connection(item.Preset, item.Stream, modelTurns: 5);
+                    var result = await CompanionChat.RunAsync(transport, connection, "Inspect",
+                        new List<LlmMessage> { LlmMessage.User("确认结果") }, tools,
+                        (call, _) => { dispatched++; return Task.FromResult(new LlmToolResult(call.Id, "unexpected")); },
+                        null, CancellationToken.None, originalText: "确认结果", recoverActionFormat: () => true,
+                        progress: value => progress = value).ConfigureAwait(false);
+                    var completion = progress.Exchanges.Single().Completion;
+                    Require(sent == 1 && dispatched == 0 && completion.State == item.State && completion.Code == item.Stop &&
+                        completion.EndSignal && completion.StructuredCalls == 1 &&
+                        result.LocalNotice.Contains(item.State == LlmCompletionState.Refused ? "拒绝或过滤" : "上下文窗口"),
+                        "known stop is distinct from a malformed but correctable tool group: " + item.Preset + "/" + item.Stop);
                 }
             }
         }
