@@ -260,7 +260,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool AllowsSiteEffect(ChatRun run, string action, string subject, string biome, string liquid,
-            string finish, int quantity, int radius, string relative, int itemType)
+            string finish, int quantity, int radius, string relative, int itemType, bool requireSelector = false)
         {
             var facts = new Dictionary<string, object>
             {
@@ -270,7 +270,11 @@ namespace JueMingR.TerrariaHost.Companions
             };
             var semantic = run.Semantics;
             string effect = SiteSemanticEffect(action);
-            return semantic?.Allows(effect, facts) == true &&
+            bool allows = requireSelector ? semantic != null && semantic.Act != "read" && semantic.Effects.Any(grant =>
+                grant.Effect == effect && (grant.Scope.ContainsKey("biome") && biome != null ||
+                    grant.Scope.ContainsKey("liquid") && liquid != null) && PlayerSemantics.ScopeMatches(grant.Scope, facts)) :
+                semantic?.Allows(effect, facts) == true;
+            return allows &&
                 (finish != "stay" || action == "stay" ||
                     Equals(semantic.UniqueScopeValue(effect, "finish"), "stay") || semantic.Allows("stand_by", facts));
         }

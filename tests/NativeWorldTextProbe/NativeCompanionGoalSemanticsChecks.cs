@@ -305,16 +305,88 @@ namespace NativeWorldTextProbe
                     Console.WriteLine("PASS aggregate effects: one catch cannot fund two cursors or each bindings; split quantity has one receipt; two scoped item bindings settle natively; direct and planned replays do not double-admit.");
                     CheckColloquialFishing();
 
-                    const string commission = "去微光等我";
+                    var siteMemory = Get(host, "SharedWorldMemory");
+                    PumpUntil(() =>
+                    {
+                        Call(siteMemory, "Update", (ulong)Main.GameUpdateCount + 1);
+                        scene.StepOwner(Vector2.Zero);
+                        return (bool)Get(siteMemory, "Ready") && GetOptional(siteMemory, "live") is object indexed &&
+                            (int)Get(indexed, "KnownCells") == Main.maxTilesX * Main.maxTilesY;
+                    });
+                    object FindInitial(string id, params (string Key, object Value)[] selectors) => Use(id, "find_game",
+                        selectors.Length == 0 ? Fields(("kind", "sites")) : Fields(("kind", "sites"), ("arguments", Fields(selectors))));
+                    bool ActualPoolSeen(string wire) => wire.Contains("已见到液体") && Enumerable.Range(pool, 5).Any(x =>
+                        Enumerable.Range(floor - 3, 3).Any(y => wire.Contains("(" + x + "," + y + ")")));
+                    int beforeSite = ledger.Count;
+                    const string readSite = "只看看50格内那片发亮的液体。";
+                    Send(readSite,
+                        _ => Turn(Use("read-sites-meaning", "interpret_player_request", Fields(("act", "read")))),
+                        _ => Turn(FindInitial("invalid-query", ("liquid", "shimmer"), ("finish", "stay")),
+                            FindInitial("wide-query", ("liquid", "shimmer"), ("radius", 70))),
+                        wire =>
+                        {
+                            Require(wire.Contains("site_selector") && wire.Contains("site_constraint"),
+                                "the public lookup rejects fake task arguments and a widened player search distance");
+                            return Turn(FindInitial("read-native-query", ("liquid", "shimmer"), ("purpose", "stand")));
+                        },
+                        wire =>
+                        {
+                            Require(ActualPoolSeen(wire) && wire.Contains("radius=50"),
+                                "structured selectors observe the real rare liquid and retain the player's search limit");
+                            return Turn(Use("read-witness-is-not-admission", "interpret_goal",
+                                Fields(("intent", "commission"), ("subject", "微光"), ("action", "stay"), ("liquid", "shimmer"), ("commit", true))));
+                        },
+                        wire =>
+                        {
+                            Require(wire.Contains("player_semantics"), "an actual read-only site witness cannot create an execution grant");
+                            return Text("已看到微光。");
+                        });
+                    Require(ledger.Count == beforeSite && GetOptional(scene.Actor, "TaskWork") == null,
+                        "the lookup and forged action do not create a native task");
+
+                    const string unbound = "你先到那片泛着紫亮光的液体边找块干地，等我会合。";
+                    Send(unbound,
+                        _ => Meaning(unbound, Grant("stand_by")),
+                        _ => Turn(FindInitial("needs-selector")),
+                        wire =>
+                        {
+                            Require(wire.Contains("site_selector"), "an unresolved description points to the real structured lookup fields");
+                            return Turn(FindInitial("structured-selector", ("liquid", "shimmer")));
+                        },
+                        wire =>
+                        {
+                            Require(ActualPoolSeen(wire), "a natural description can be investigated using a structured read");
+                            return Turn(Use("query-cannot-seal-location", "interpret_goal",
+                                Fields(("intent", "commission"), ("subject", "微光"), ("action", "stay"), ("liquid", "shimmer"), ("commit", true))));
+                        },
+                        wire =>
+                        {
+                            Require(wire.Contains("site_reference"), "a query's chosen selector cannot add the location to an unscoped written proposal");
+                            return Text("地点还需确认。");
+                        });
+                    Require(ledger.Count == beforeSite && GetOptional(scene.Actor, "TaskWork") == null,
+                        "the proposal cannot borrow additional authority from the read result");
+
+                    const string commission = "我指的是微光池。你先在它岸边找块能站的干地等我。";
                     Send(commission,
                         body => Turn(Use("commission-meaning", "interpret_player_request", Fields(("act", "commission"), ("evidence", commission),
-                            ("effects", new[] { Fields(("effect", "stand_by"), ("scope", Fields(("liquid", "shimmer")))) })))),
-                        body => Turn(Use("commission-plan", "interpret_goal", Fields(("intent", "commission"), ("subject", "微光"),
-                            ("action", "stay"), ("liquid", "shimmer"), ("commit", true)))),
+                            ("effects", new[] { Grant("stand_by") })))),
+                        _ => Turn(FindInitial("sealed-natural-query")),
+                        wire =>
+                        {
+                            Require(ActualPoolSeen(wire) && wire.Contains("实际查询 query_sites") && wire.Contains("未受理行动") &&
+                                ledger.Count == beforeSite, "bare public sites resolves authorized language scope and never admits a task");
+                            return Turn(Use("commission-plan", "interpret_goal", Fields(("intent", "commission"), ("subject", "微光"),
+                                ("action", "stay"), ("liquid", "shimmer"), ("commit", true))));
+                        },
                         body => Text("已受理去微光等待。"));
                     var admitted = TaskView();
                     Require(admitted != null && admitted.GoalId != Guid.Empty && admitted.TaskId != Guid.Empty,
                         "native task ledger accepted an actual scoped commissioning action");
+                    var registeredChat = ((System.Collections.IDictionary)Get(host, "chats"))[(profile.OwnerId, profileId)];
+                    var registeredSite = (CompanionTaskOutcome)Get(Get(registeredChat, "Goal"), "SiteObservation");
+                    Require(ActualPoolSeen(registeredSite.Detail), "the formal goal consumes the same independently grounded pre-admission native witness");
+                    Console.WriteLine("PASS public sites before goal: native rare liquid on ready index, bounded actual selectors, no task before a separate commission, and no authority from a read witness.");
 
                     var job = ledger[admitted.TaskId];
                     var navigation = Get(Get(scene.Actor, "Behavior"), "Navigator");

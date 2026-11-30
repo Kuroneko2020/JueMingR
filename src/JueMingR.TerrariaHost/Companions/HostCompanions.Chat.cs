@@ -206,6 +206,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Guid GoalTaskAtSend;
             internal int GoalCursorAtSend;
             internal ChatGoal Goal;
+            internal CompanionTaskOutcome SiteLookup;
             internal ChatSiteProposal Proposal;
             internal bool OnsiteRequested, FieldWorkCandidate;
             internal string RequestedStandbySite;

@@ -98,8 +98,9 @@ namespace JueMingR.TerrariaHost.Companions
                 "\"radius\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":8400}," +
                 "\"quantity\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":100}," +
                 "\"item_type\":{\"type\":\"integer\",\"minimum\":1},\"finish_if_blocked\":{\"type\":\"boolean\"}," + GoalRequirementsField, ",\"required\":[\"intent\"]," + InterpretGoalShape),
-            ChatTool("find_game", "查询现场与知识。sites 按已登记目标找地点；capabilities 给简要概览；details 按 operation 查能力参数；" +
-                "observe 按 operation 做登记的现场观察；tool 用 operation 指定其他只读工具，arguments 传它的参数。",
+            ChatTool("find_game", "查询现场与知识。sites 可在写目标以前查，使用已封存的地点条件，或在 arguments 指定 query_sites 的 biome、liquid、purpose、relative_to、reference、radius、ore_type、limit。" +
+                "liquid 指原版液体，purpose 指需要核实的用途，radius 指以参照点为中心的图格范围。地点凭据表示只读事实，写委托用 interpret_goal 的 commission 保留玩家原条件。" +
+                "capabilities 给简要概览；details 按 operation 查能力参数；observe 按 operation 做登记的现场观察；tool 用 operation 指定其他只读工具，arguments 传它的参数。",
                 "\"kind\":{\"type\":\"string\",\"enum\":[\"sites\",\"capabilities\",\"details\",\"observe\",\"tool\"]}," +
                 OperationField + ",\"arguments\":{\"type\":\"object\"}", ",\"required\":[\"kind\"]," + FindGameShape),
             ChatTool("start_local_task", "按玩家委托提交实际动作。operation 使用 details 给出的能力 ID，arguments 直接传该能力参数。" +
@@ -142,9 +143,15 @@ namespace JueMingR.TerrariaHost.Companions
             "{\"properties\":{\"intent\":{\"enum\":[\"investigate\",\"revise\"]}},\"not\":{\"required\":[\"commit\"]}}]";
         private const string CommissionActions = "{\"enum\":[\"arrive\",\"stay\",\"survey\",\"fish\"]}";
         private const string FindGameShape = "\"oneOf\":[" +
-            "{\"properties\":{\"kind\":{\"enum\":[\"sites\",\"capabilities\"]},\"arguments\":{\"maxProperties\":0}},\"not\":{\"required\":[\"operation\"]}}," +
+            "{\"properties\":{\"kind\":{\"enum\":[\"sites\"]},\"arguments\":" + SiteLookupShape + "},\"not\":{\"required\":[\"operation\"]}}," +
+            "{\"properties\":{\"kind\":{\"enum\":[\"capabilities\"]},\"arguments\":{\"maxProperties\":0}},\"not\":{\"required\":[\"operation\"]}}," +
             "{\"properties\":{\"kind\":{\"enum\":[\"details\"]},\"arguments\":{\"maxProperties\":0}},\"required\":[\"operation\"]}," +
             "{\"properties\":{\"kind\":{\"enum\":[\"observe\",\"tool\"]}},\"required\":[\"operation\"]}]";
+        private const string SiteLookupShape = "{\"additionalProperties\":false,\"properties\":{" +
+            "\"biome\":{\"type\":\"string\"},\"liquid\":{\"type\":\"string\",\"enum\":[\"water\",\"shimmer\",\"honey\",\"lava\"]}," +
+            "\"purpose\":{\"enum\":[\"fish\",\"stand\",\"observe\"]},\"relative_to\":{\"enum\":[\"companion\",\"here\",\"selected\",\"reference\"]}," +
+            "\"reference\":{\"type\":\"string\"},\"radius\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":8400}," +
+            "\"ore_type\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8}}}";
         private const string StartLocalTaskShape = "\"oneOf\":[" +
             "{\"required\":[\"operation\"],\"not\":{\"anyOf\":[{\"required\":[\"site\"]},{\"required\":[\"steps\"]},{\"required\":[\"title\"]}]}}," +
             "{\"required\":[\"steps\"],\"not\":{\"anyOf\":[{\"required\":[\"site\"]},{\"required\":[\"operation\"]},{\"required\":[\"arguments\"]}]}}," +
@@ -332,13 +339,16 @@ namespace JueMingR.TerrariaHost.Companions
             if (!revised && !exactLookup &&
                 !ResolvePlayerSiteConditions(run, ref biome, ref liquid, out var siteDenial, intent == GoalIntent.Locate, action == "fish"))
             { RejectChatTool(command, siteDenial, code: "site_constraint"); return; }
+            relative = relative ?? previous?.RelativeTo ?? namedOrigin ?? "companion";
             if (intent == GoalIntent.Commission && !AllowsSiteEffect(run, action, subject, biome, liquid, finish, quantity, radius, relative, fishType))
             { RejectChatTool(command, ChatAuthority.Denied, code: "player_effect"); return; }
             string coast = previous?.Coast ?? groundedOcean;
             if (!revised && intent != GoalIntent.Locate && (biome != null || liquid != null) &&
                 !run.Authority.DescribesNativeSite() &&
                 !(biome != null && SiteBiomes.Any(row => row.Key == biome && NamesBiome(run.PlayerText, row)) ||
-                    liquid != null && NamedChatLiquid(run.PlayerText) == liquid))
+                    liquid != null && NamedChatLiquid(run.PlayerText) == liquid ||
+                    intent == GoalIntent.Commission && AllowsSiteEffect(run, action, subject, biome, liquid, finish, quantity,
+                        radius, relative, fishType, requireSelector: true)))
             { RejectChatTool(command, "本条消息没有可指向这个群系或水域的地点。", code: "site_reference"); return; }
             if (coast != null && (radius > 0 || biome != null && biome != "ocean" || liquid != null && liquid != "water"))
             { RejectChatTool(command, "该海岸的钓鱼路线无法同时满足这组范围或水域条件，队友还没出发。"); return; }
@@ -365,7 +375,6 @@ namespace JueMingR.TerrariaHost.Companions
                 action == "fish" && liquid == "shimmer" || biome == "unknown" ||
                 !namedPlace && !revised && biome == null && liquid == null && ore < 0)
             { RejectChatTool(command, "当前目标的液体条件与活动不符。"); return; }
-            relative = relative ?? previous?.RelativeTo ?? namedOrigin ?? "companion";
             if (relative != "companion" && relative != "here" && relative != "selected" && relative != "reference")
             { RejectChatTool(command, "没有可用的距离参照。"); return; }
             if (namedOrigin != null && namedOrigin != relative)
@@ -403,6 +412,12 @@ namespace JueMingR.TerrariaHost.Companions
             };
             if (run.Authority.ReferencesLastShimmer && !goal.PriorPoint.HasValue)
             { RejectChatTool(command, "发话时没有可确认的上一次微光池记录。"); return; }
+            // Only a separately authorized goal can consume a prior lookup.
+            // The native witness still has to match the full admitted selectors.
+            if (intent == GoalIntent.Commission && run.SiteLookup?.Value is string checkedSite &&
+                TryChatSite(checkedSite, actor, goal.Anchor, goal.Biome, goal.Liquid, goal.Purpose,
+                    goal.RelativeTo, goal.Reference, goal.Radius, goal.Ore))
+                goal.SiteObservation = run.SiteLookup;
             if (previous != null)
             {
                 // Keep the accepted goal untouched until its replacement has
@@ -437,9 +452,12 @@ namespace JueMingR.TerrariaHost.Companions
 
             switch (kind)
             {
-                case "sites" when operation == null && arguments.Count == 0:
+                case "sites" when operation == null:
                     var goal = run.Goal ?? run.ResumeGoal;
-                    if (goal == null) { RejectChatTool(command, "先说明要找的地方及限制条件。"); return; }
+                    if (goal == null || arguments.Count != 0 && run.ResumeGoal == null)
+                    { FindInitialChatSite(command, arguments); return; }
+                    if (arguments.Count != 0)
+                    { RejectChatTool(command, "后台只查看已受理的地点条件，请省略 arguments。"); return; }
                     var found = QueryChatGoalSite(run, goal, actor);
                     string evidence = found.Detail + (found.Value == null ? "" : "\n地点凭据：" + found.Value);
                     bool queryError = found.State == "rejected" || found.State == "failed";
@@ -481,6 +499,74 @@ namespace JueMingR.TerrariaHost.Companions
                     return;
             }
             RejectChatTool(command, "这项查询或其参数不可用。");
+        }
+
+        private void FindInitialChatSite(ChatCommand command, IReadOnlyDictionary<string, object> arguments)
+        {
+            var run = command.Run;
+            if (!ChatFields(arguments, "biome", "liquid", "purpose", "relative_to", "reference", "radius", "ore_type", "limit") ||
+                !ChatString(arguments, "biome", 24, out string biome) ||
+                !ChatString(arguments, "liquid", 16, out string liquid))
+            { RejectChatTool(command, "地点查询只接受 query_sites 的查找条件。", code: "site_selector"); return; }
+
+            var siteEffects = run.Semantics?.Effects.Where(grant =>
+                grant.Effect == "stand_by" || grant.Effect == "move_to" ||
+                grant.Effect == "fish_at" || grant.Effect == "investigate_site").Take(2).ToArray();
+            var selectors = arguments.ToDictionary(field => field.Key, field => field.Value, StringComparer.Ordinal);
+            string effect = siteEffects?.Length == 1 ? siteEffects[0].Effect : null;
+            if (effect != null)
+            {
+                foreach (string field in new[] { "biome", "liquid", "relative_to", "reference", "radius", "ore_type" })
+                    if (siteEffects[0].Scope.TryGetValue(field, out var value) && !Preserve(field, value))
+                    { RejectChatTool(command, "查找条件与当前玩家已指定的地点范围不一致。", code: "site_constraint"); return; }
+            }
+            string origin = ExplicitSiteOrigin(run.Authority.GameRequestText);
+            if (origin != null && !Preserve("relative_to", origin) ||
+                run.Authority.LocalSearchRadius is int radius && !Preserve("radius", radius))
+            { RejectChatTool(command, "请按玩家消息中的参照点和搜索距离查询。", code: "site_constraint"); return; }
+
+            biome = NormalizeSiteBiome(StepText(selectors, "biome"));
+            liquid = StepText(selectors, "liquid");
+            if (biome == "shimmer" && liquid == null) { biome = null; liquid = "shimmer"; }
+            if (!ResolvePlayerSiteConditions(run, ref biome, ref liquid, out var denial, fishing: effect == "fish_at"))
+            { RejectChatTool(command, denial, code: "site_constraint"); return; }
+            if (biome == null) selectors.Remove("biome");
+            else selectors["biome"] = biome;
+            if (liquid != null) selectors["liquid"] = liquid;
+            if (!selectors.ContainsKey("purpose"))
+                selectors["purpose"] = effect == "fish_at" ? "fish" : effect == "stand_by" || effect == "move_to" ? "stand" : "observe";
+            if (!selectors.ContainsKey("relative_to")) selectors["relative_to"] = "companion";
+            if ((StepText(selectors, "relative_to") == "reference") != selectors.ContainsKey("reference") ||
+                selectors.ContainsKey("reference") && String.IsNullOrWhiteSpace(StepText(selectors, "reference")))
+            { RejectChatTool(command, "地点引用只用于 relative_to=reference，并且须为实际地点引用。", code: "site_selector"); return; }
+            if (biome == null && liquid == null && !selectors.ContainsKey("ore_type") && !selectors.ContainsKey("reference") &&
+                StepText(selectors, "purpose") != "fish")
+            {
+                RejectChatTool(command, "这里还没有可规范化的地点条件。请在 find_game 的 kind=sites、arguments 中" +
+                    "用 query_sites 的 liquid、biome、ore_type 或地点参照指定要查的对象。查找不接单。", code: "site_selector");
+                return;
+            }
+
+            var found = ReadChatTaskObservation(TaskIdentity(run.Boundary), "query_sites", selectors, run.Anchor);
+            bool error = found.State == "rejected" || found.State == "failed";
+            if (!error) run.SiteLookup = found;
+            string text = found.Detail + (found.Value == null ? "" : "\n地点凭据：" + found.Value) +
+                "\n实际查询 query_sites，条件 " + String.Join("，", selectors.Select(field => field.Key + "=" + field.Value)) +
+                "。这次只读查看，未受理行动。";
+            if (!error && run.Semantics?.Act == "commission")
+                text += "\n若需执行本条已封存的委托，用 interpret_goal(intent=commission)，填写原话指向的 subject、action 和同一地点条件。" +
+                    "可以在条件完整时用 commit=true，或登记后用 start_local_task 及同条件的地点凭据。";
+            CompleteChatQuery(command, text, SiteChatSummary(found, locations: true), error: error,
+                evidence: NativeObservationEvidence("query_sites", found));
+
+            bool Preserve(string field, object value)
+            {
+                if (selectors.TryGetValue(field, out var supplied))
+                    return field == "biome" && supplied is string proposed && value is string requested ?
+                        NormalizeSiteBiome(proposed) == NormalizeSiteBiome(requested) : Equals(supplied, value);
+                selectors[field] = value;
+                return true;
+            }
         }
 
         private void StartChatGoal(ChatCommand command, Actor actor)
