@@ -262,6 +262,7 @@ namespace JueMingR.TerrariaHost.Companions
             // different usable sources. Only the latter consume fact progress.
             bool repeatedDisplay = show && !run.QueryFacts.Add(command.Call.Name + "\n" + fact);
             bool repeated = readback || (evidence == null ? repeatedDisplay : !run.QueryEvidence.Add(evidence));
+            evidenceChanged &= evidence == null || !repeated;
             if (show && !readback && !repeatedDisplay && (run.ResumeGoal == null || !error))
                 AddChatEntry(run.Conversation, "query", fact, factOwner: run, processId: run.ProcessId,
                     presentation: error ? LlmHistoryPresentation.Result :

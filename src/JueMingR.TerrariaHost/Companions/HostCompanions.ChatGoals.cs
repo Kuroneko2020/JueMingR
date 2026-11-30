@@ -456,7 +456,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (run.Intent == GoalIntent.Locate && !queryError &&
                         (goal.Liquid != null || goal.Biome != null || goal.Ore >= 0 || found.Completed == 1 && found.Value != null))
                         RememberChatProposal(run, goal, actor);
-                    CompleteChatQuery(command, evidence, goal.Progress, error: queryError, evidence: fact);
+                    CompleteChatQuery(command, evidence, goal.Progress, error: queryError, evidenceChanged: true, evidence: fact);
                     Volatile.Write(ref run.OfficialProgress, ExplainChatGoal(run, goal));
                     return;
                 case "capabilities" when operation == null && arguments.Count == 0:
