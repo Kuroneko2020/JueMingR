@@ -87,11 +87,12 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal bool Advance(CompanionOwnerTrail trail, NavigationWorld terrain, NavigationRoute route,
-            Vector2 from, Vector2 destination, float gravity, uint now, bool reached, bool noUsefulControl, NavigationBudget budget)
+            Vector2 from, Vector2 destination, float gravity, uint now, bool reached, bool noUsefulControl,
+            NavigationBudget budget, bool pendingApproach = false)
         {
             world = terrain;
             var status = route.Status;
-            bool settled = (status == NavigationQueryStatus.NoRouteInKnownGraph || route.WaitingAtCapacity) && !route.RetryingActions;
+            bool settled = status == NavigationQueryStatus.NoRouteInKnownGraph && !route.RetryingActions;
             if (alternate.HasValue)
             {
                 if (!reached && !settled) return false;
@@ -122,7 +123,9 @@ namespace JueMingR.TerrariaHost.Companions
             // entire attachment with this body's dimensions and abilities.
             bool recentDescent = trail != null && (destination.Y - from.Y) * gravity >= 48f &&
                 status == NavigationQueryStatus.PendingBudget;
-            bool needsConnection = noUsefulControl && route.CorridorLength == 0 && (settled || recentDescent);
+            bool ascent = pendingApproach && trail != null && (from.Y - destination.Y) * gravity >= 48f;
+            bool needsConnection = route.CorridorLength == 0 &&
+                (noUsefulControl && (settled || recentDescent) || ascent && pendingApproach);
             if (!removed && !needsConnection) return false;
             if (settled && route.TryTakeAlternative(from, budget, out var replacement))
             {
@@ -133,8 +136,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!removed && consideredAt == trail.Latest && unchecked((int)(now - reconsiderAt)) < 0) return false;
             consideredAt = trail.Latest;
             reconsiderAt = now + 60;
-            if (trail.TryConnection(from, destination, gravity, passed, !settled, now, canTry, out current,
-                recentDeparture: !settled)) return true;
+            if (trail.TryConnection(from, destination, gravity, passed, !settled && !ascent, now, canTry, out current,
+                recentDeparture: !settled, approachBand: ascent)) return true;
             // At the end of the witnessed segment, try the live destination
             // again. A teleport has already retired this segment upstream.
             return removed;

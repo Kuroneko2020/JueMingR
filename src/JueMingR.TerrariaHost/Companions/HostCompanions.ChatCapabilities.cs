@@ -16,25 +16,32 @@ namespace JueMingR.TerrariaHost.Companions
             internal ChatCapabilityKind Kind;
             internal bool Native;
             internal string WriteFlag;
+            internal bool VisibleWhileContinuing => Native || Kind == ChatCapabilityKind.Observation || Kind == ChatCapabilityKind.Conditional;
             internal ChatCapabilityKind Effect(IReadOnlyDictionary<string, object> args) => Kind != ChatCapabilityKind.Conditional ? Kind :
                 args.TryGetValue(WriteFlag, out var enabled) && Equals(enabled, true) ? ChatCapabilityKind.Action : ChatCapabilityKind.Observation;
 
-            internal string Details()
+            internal string Details(bool continuing = false)
             {
-                string call = Kind == ChatCapabilityKind.Observation ? ReadInvocation() : WriteInvocation();
+                bool readOnly = Kind == ChatCapabilityKind.Observation || continuing && Kind == ChatCapabilityKind.Conditional;
+                string call = readOnly ? ReadInvocation() : WriteInvocation(continuing);
                 if (Kind == ChatCapabilityKind.Conditional)
-                    call = ReadInvocation() + "（" + WriteFlag + "=false 或省略）\n" + WriteInvocation() + "（写入）";
+                    call = readOnly ? call + "（" + WriteFlag + "=false 或省略）" :
+                        ReadInvocation() + "（" + WriteFlag + "=false 或省略）\n" + WriteInvocation(continuing) + "（写入）";
                 return Tool.Name + " · " + LocalTaskLabel(Tool.Name).TrimStart(' ', '·') + " " + Tool.Description +
                     "\n类别：" + Kind + "\n调用结构：" + call +
                     "\n发起调用前按下面的 schema 填齐 arguments 中的 required 字段。没有必填字段时可用空对象。\n" + Tool.SchemaJson +
-                    (Kind == ChatCapabilityKind.Observation ? "\n结果：实际现场或知识查询回执。" :
+                    (readOnly ? "\n结果：实际现场或知识查询回执。" :
                         "\n结果：受理或拒绝。游戏效果与完成状态以原生回执为准。");
             }
 
             private string ReadInvocation() => "find_game {\"kind\":\"" + (Native ? "observe" : "tool") +
                 "\",\"operation\":\"" + Tool.Name + "\",\"arguments\":{}}";
-            private string WriteInvocation() => "start_local_task {\"operation\":\"" + Tool.Name + "\",\"arguments\":{" +
-                (WriteFlag == null ? "" : "\"" + WriteFlag + "\":true") + "}}";
+            private string WriteInvocation(bool continuing)
+            {
+                string effect = "\"operation\":\"" + Tool.Name + "\",\"arguments\":{" +
+                    (WriteFlag == null ? "" : "\"" + WriteFlag + "\":true") + "}";
+                return continuing ? "start_local_task {\"steps\":[{" + effect + "}]}" : "start_local_task {" + effect + "}";
+            }
         }
 
         private Dictionary<string, ChatCapability> chatCapabilities;
@@ -84,7 +91,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             string description = entry.Tool.Description;
             string title = operation == "return_to_spawn" ? "返回出生点" :
-                operation == "mine_area" ? "挖掘指定区域" : description.Substring(0, Math.Min(100, description.Length));
+                operation == "mine_area" ? "挖掘指定区域" : operation == "fish_at" ? "前往钓鱼" : description.Substring(0, Math.Min(100, description.Length));
             SubmitChatTask(command, TaskIdentity(command.Run.Boundary), title,
                 new[] { new CompanionTaskStep(operation, arguments) });
         }

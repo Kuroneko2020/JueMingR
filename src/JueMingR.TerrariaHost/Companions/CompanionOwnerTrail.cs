@@ -5,8 +5,8 @@ using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
-    // One observed trail per owner. Contact changes and corners survive
-    // beyond the short live-pose window, within the same native segment.
+    // One observed trail per owner. Supported samples and contact changes
+    // stay in traversal order within the same native segment.
     internal sealed class CompanionOwnerTrail
     {
         private const int WitnessCapacity = 128;
@@ -58,7 +58,8 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal bool TryConnection(Vector2 from, Vector2 goal, float gravity, long after,
-            bool departureOnly, uint now, Predicate<Sample> eligible, out Sample witness, bool recentDeparture = false)
+            bool departureOnly, uint now, Predicate<Sample> eligible, out Sample witness, bool recentDeparture = false,
+            bool approachBand = false)
         {
             const Contact usableContact = Contact.Supported | Contact.Wet | Contact.Rope | Contact.Rail | Contact.Door;
             const Contact departure = Contact.Ledge | Contact.Rope | Contact.Rail | Contact.Door;
@@ -70,6 +71,8 @@ namespace JueMingR.TerrariaHost.Companions
                 float ownerDistance = Vector2.DistanceSquared(point.Feet, goal);
                 if (point.Sequence <= after || point.Gravity != gravity ||
                     (point.Mode & usableContact) == 0 ||
+                    !approachBand && !point.Landmark ||
+                    approachBand && after == 0 && Math.Abs(from.Y - point.Feet.Y) > 20f ||
                     departureOnly && ((point.Mode & departure) == 0 || Math.Abs(from.Y - point.Feet.Y) > 22f ||
                         (recentDeparture ? unchecked(now - point.Tick) > 120u :
                             unchecked(now - point.Tick) < 150u || ownerDistance <= 256f * 256f)) ||
@@ -137,7 +140,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             point.Sequence = ++write;
             latest = point;
-            if (point.Landmark) RememberWitness(point);
+            const Contact usable = Contact.Supported | Contact.Wet | Contact.Rope | Contact.Rail | Contact.Door;
+            if (point.Landmark || (point.Mode & usable) != 0) RememberWitness(point);
         }
 
         private void RememberWitness(Sample point)
@@ -153,7 +157,11 @@ namespace JueMingR.TerrariaHost.Companions
                     return;
                 }
                 if (witnesses[last].Mode == point.Mode &&
-                    Vector2.DistanceSquared(witnesses[last].Feet, point.Feet) <= 12f * 12f) return;
+                    Vector2.DistanceSquared(witnesses[last].Feet, point.Feet) <= 12f * 12f)
+                {
+                    if (point.Landmark && !witnesses[last].Landmark) witnesses[last] = point;
+                    return;
+                }
             }
             int next = (witnessStart + witnessCount) % WitnessCapacity;
             witnesses[next] = point;

@@ -34,8 +34,11 @@ namespace JueMingR.TerrariaHost.Companions
 
         private readonly NavigationWorld world;
         private readonly NavigationTraversal traversal;
+        private readonly NavigationQuery.SearchHistory searchHistory = new NavigationQuery.SearchHistory();
         private readonly List<NavigationTransition> corridor = new List<NavigationTransition>();
         private readonly List<NavigationTransition> candidate = new List<NavigationTransition>();
+        private readonly List<NavigationTransition> outletPrefix = new List<NavigationTransition>();
+        private readonly List<NavigationTransition> reconnectPrefix = new List<NavigationTransition>();
         private readonly List<int> stageEnds = new List<int>();
         private readonly List<NavigationQuery.OutletApproach> newOutlets = new List<NavigationQuery.OutletApproach>();
         private readonly List<NavigationQuery.OutletApproach> alternatives = new List<NavigationQuery.OutletApproach>();
@@ -59,16 +62,17 @@ namespace JueMingR.TerrariaHost.Companions
         private NavigationNode corridorGoal;
         private Vector2? corridorGoalPose;
         private NavigationTransition offer, checking;
-        private NavigationTransition reconnectHead, reconnectTail;
         private NavigationQuery.OutletApproach? reconnectOutlet;
         private int worldEpoch, corridorIndex, cursor, clock;
+        private int searchHistoryRevision;
         private int offerIndex, offerEnd, checkIndex, checkEnd, verificationIndex, stageIndex;
         private int lastTraversal = -1;
         private bool known, offered, issued, committed, verifying, connector;
         private bool facilitiesChanged, skipFlightMerge, verificationChanged, awaitingFacilityLanding, recheckRoot;
+        private bool continuingCapacity;
         private NavigationTransition? shapeReceipt;
         private Vector2 targetMotion;
-        private bool needFlightMount, targetAirborne, attachedHook;
+        private bool needFlightMount, targetAirborne, attachedHook, followBand;
         private NavigationTransition? localFixture;
 
         internal NavigationQueryStatus Status { get; private set; }
@@ -80,9 +84,12 @@ namespace JueMingR.TerrariaHost.Companions
             corridor[stageIndex < stageEnds.Count ? stageEnds[stageIndex] : corridor.Count - 1].To;
         internal bool RetryingActions => waitingReads != null && clock < waitingNativeRetry;
         internal bool HasAlternative => alternatives.Count != 0;
-        internal bool WaitingAtCapacity => waitingReads != null && waitingStatus == NavigationQueryStatus.NeedsMoreRegion;
+        internal bool ContinuingCapacity => continuingCapacity;
         internal int EvidenceRevision { get; private set; }
         internal long ProvenStages { get; private set; }
+#if DEBUG
+        internal int SearchCapacityHandoffs { get; private set; }
+#endif
 
         internal NavigationRoute(NavigationWorld world)
         {
@@ -159,6 +166,9 @@ namespace JueMingR.TerrariaHost.Companions
             visitedOutlets.Clear();
             corridorFrontier = null;
             reconnectOutlet = null;
+            reconnectPrefix.Clear();
+            searchHistory.Clear();
+            continuingCapacity = false;
         }
 
         internal bool TryTakeAlternative(Vector2 feet, NavigationBudget budget, out Vector2 alternate)
@@ -167,7 +177,6 @@ namespace JueMingR.TerrariaHost.Companions
             if (alternatives.Count == 0) return false;
             int selected = -1;
             float closest = float.MaxValue;
-            NavigationTransition head = default, tail = default;
             traversal.Begin(capabilities, budget);
             var start = traversal.Anchor(feet, capabilities.Supported, actual: true);
             int i = 0;
@@ -180,23 +189,34 @@ namespace JueMingR.TerrariaHost.Companions
                 Vector2 point = traversal.Feet(node);
                 float distance = Vector2.DistanceSquared(feet, point);
                 if (distance >= closest || distance <= 20f * 20f) continue;
-                // A former endpoint is useful only if the current body can
-                // reconnect to its receiving edge or verified support run.
-                // Retrying a stale coordinate would just repeat its search.
-                bool walks = traversal.GroundGoalLink(start, node, out _, out var join, out _, feet, point);
-                if (!walks && !traversal.CanAttach(feet, approach.ReceivingEdge, out join)) continue;
-                head = join;
-                tail = !walks && join.Kind == NavigationAction.Walk && approach.ReceivingEdge.Kind != NavigationAction.Walk ?
-                    approach.ReceivingEdge : default;
                 alternate = point;
                 closest = distance;
                 selected = i;
             }
             if (selected >= 0)
             {
-                reconnectOutlet = alternatives[selected];
-                reconnectHead = head;
-                reconnectTail = tail;
+                var approach = alternatives[selected];
+                reconnectPrefix.Clear();
+                traversal.Begin(capabilities, budget);
+                if (traversal.GroundGoalLink(start, approach.Node, out _, out var join, out _, feet, alternate))
+                    reconnectPrefix.Add(join);
+                else
+                {
+                    // Inspect the chosen shared parent chain's tail. A nearby
+                    // entry can reuse it directly. Otherwise the alternate
+                    // becomes a real local retreat/reconnection goal.
+                    approach.CopyTail(outletPrefix, 16);
+                    for (int entry = outletPrefix.Count - 1; entry >= 0 && budget.TryExpand() && !traversal.Pending; entry--)
+                    {
+                        var next = outletPrefix[entry];
+                        if (IsRejected(next) || !traversal.CanAttach(feet, next, out join)) continue;
+                        reconnectPrefix.Add(join);
+                        if (join.Kind == NavigationAction.Walk && next.Kind != NavigationAction.Walk) reconnectPrefix.Add(next);
+                        for (int rest = entry + 1; rest < outletPrefix.Count; rest++) reconnectPrefix.Add(outletPrefix[rest]);
+                        break;
+                    }
+                }
+                reconnectOutlet = reconnectPrefix.Count != 0 ? approach : (NavigationQuery.OutletApproach?)null;
                 alternatives.RemoveAt(selected);
                 return true;
             }
@@ -256,6 +276,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal void SetTargetAirborne(bool airborne) => targetAirborne = airborne;
 
+        internal void SetFollowBand(bool ordinaryFollow) => followBand = ordinaryFollow;
+
         internal void SetHookContact(bool attached) => attachedHook = attached;
 
         internal void SetCommitted(bool value) => committed = issued && value;
@@ -299,6 +321,12 @@ namespace JueMingR.TerrariaHost.Companions
             capabilities = current;
             known = true;
             worldEpoch = world.Epoch;
+            if (searchHistoryRevision != world.EditRevision)
+            {
+                searchHistory.Clear();
+                continuingCapacity = false;
+                searchHistoryRevision = world.EditRevision;
+            }
             traversal.Begin(current, budget);
             NavigationNode start = traversal.Anchor(feet, current.Supported, actual: true);
             var observed = traversal.Anchor(target, !targetAirborne);
@@ -341,15 +369,16 @@ namespace JueMingR.TerrariaHost.Companions
                 if (goal.EqualsRegion(outlet.Node) && outlet.Reads.Current())
                 {
                     ClearCorridor();
-                    AddCorridorEdge(reconnectHead);
-                    if (reconnectTail.Kind != NavigationAction.Walk) AddCorridorEdge(reconnectTail);
+                    foreach (var edge in reconnectPrefix) AddCorridorEdge(edge);
                     corridorFrontier = outlet.Node;
                     corridorGoal = goal;
                     corridorGoalPose = goalPose;
                 }
+                reconnectPrefix.Clear();
             }
 
             var localCandidate = localFixture;
+            NavigationTransition? localCrossing = null;
             bool sameCorridorGoal = corridor.Count != 0 && SameGoal(corridorGoal, goal, corridorGoalPose, goalPose);
             if (!issued && needFlightMount && traversal.LocalFlightMount(feet, start, rejectFilter, out var mount))
                 localCandidate = mount;
@@ -364,6 +393,12 @@ namespace JueMingR.TerrariaHost.Companions
                 Vector2 descentTarget = targetAirborne && goal.Grounded ? traversal.Feet(goal) : target;
                 if (traversal.LocalPlatformExit(feet, descentTarget, start, rejectFilter, out var descent))
                     localCandidate = descent;
+                else if (followBand && goal.Grounded && traversal.LocalPlatformBridge(feet, descentTarget, start,
+                    rejectFilter, out descent, out var crossing))
+                {
+                    localCandidate = descent;
+                    localCrossing = crossing;
+                }
             }
             if (facilitiesChanged) query = null;
             if (facilitiesChanged) waitingReads = null;
@@ -395,6 +430,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     ClearCorridor();
                     AddCorridorEdge(fixture);
+                    if (localCrossing.HasValue) AddCorridorEdge(localCrossing.Value);
                     corridorGoal = goal;
                     corridorGoalPose = goalPose;
                     sameCorridorGoal = true;
@@ -436,9 +472,9 @@ namespace JueMingR.TerrariaHost.Companions
                 query = null;
             if (query == null)
             {
-                query = new NavigationQuery(traversal, current, start, goal, facilityIndex, world, observed,
-                    feet, target, visitedOutletFilter);
                 Generation++;
+                query = new NavigationQuery(traversal, current, start, goal, facilityIndex, world, observed,
+                    feet, target, visitedOutletFilter, followBand, searchHistory, Generation, continuingCapacity);
             }
             query.Advance(budget, rejectFilter);
             AwaitingCell = query.Dependencies.UnknownCell;
@@ -467,8 +503,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (corridor.Count == 0 && currentGoal && start.EqualsRegion(completedQuery.Start) &&
                     (completedQuery.Status == NavigationQueryStatus.NoRouteInKnownGraph ||
-                    completedQuery.Status == NavigationQueryStatus.AwaitingWorldData ||
-                    completedQuery.Status == NavigationQueryStatus.NeedsMoreRegion))
+                    completedQuery.Status == NavigationQueryStatus.AwaitingWorldData))
                 {
                     // Retain only consulted chunks/conditions while a settled
                     // search waits. A scheduled terrain edit probe can wake
@@ -497,6 +532,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (currentGoal && completedQuery.FrontierNode is NavigationNode frontier)
             {
                 corridorFrontier = frontier;
+                continuingCapacity = true;
+#if DEBUG
+                SearchCapacityHandoffs++;
+#endif
                 completedQuery.CopyFrontierAlternatives(newOutlets);
                 foreach (var approach in newOutlets)
                 {
@@ -507,6 +546,7 @@ namespace JueMingR.TerrariaHost.Companions
                     alternatives.Add(approach);
                 }
             }
+            else if (currentGoal) continuingCapacity = false;
             foreach (var edge in candidate) AddCorridorEdge(edge);
             EvidenceRevision++;
             candidate.Clear();
@@ -569,7 +609,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool IsTraversalApproach(NavigationTransition transition)
         {
             if (!offered || !offer.SameEdge(transition)) return false;
-            return (connector ? offerIndex : offerIndex + (offer.Kind == NavigationAction.Walk ? 1 : 0)) <= lastTraversal;
+            return corridorFrontier.HasValue || offer.Detail == NavigationTraversalDetail.PlatformBridge ||
+                (connector ? offerIndex : offerIndex + (offer.Kind == NavigationAction.Walk ? 1 : 0)) <= lastTraversal;
         }
 
         internal bool TryTraversalApproach(Vector2 feet, out Vector2 approach)
@@ -577,7 +618,7 @@ namespace JueMingR.TerrariaHost.Companions
             approach = default;
             if (issued || corridorIndex >= corridor.Count) return false;
             var first = corridor[corridorIndex];
-            if (Vector2.DistanceSquared(feet, first.From) > 42f * 42f || corridorIndex > lastTraversal)
+            if (Vector2.DistanceSquared(feet, first.From) > 42f * 42f || corridorIndex > lastTraversal && !corridorFrontier.HasValue)
                 return false;
             // Walk and Dash share a ground-run waypoint while proof is
             // pending. Ordinary steering still sweeps and brakes on its own
@@ -593,7 +634,8 @@ namespace JueMingR.TerrariaHost.Companions
                 stageEnds.Add(corridor.Count - 1);
             // Keep the chosen exit visible even beyond a long floor run.
             // The per-update handoff check never scans the published path.
-            if (edge.Kind != NavigationAction.Walk && edge.Kind != NavigationAction.Dash)
+            if (edge.Kind != NavigationAction.Walk && edge.Kind != NavigationAction.Dash ||
+                edge.Detail == NavigationTraversalDetail.PlatformBridge)
                 lastTraversal = corridor.Count;
             corridor.Add(edge);
         }
@@ -775,6 +817,17 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
+        internal bool HasRejectedDescentNearby(Vector2 feet)
+        {
+            foreach (var failure in failures)
+                if (failure.Until > clock && failure.Geometric &&
+                    (failure.Edge.Kind == NavigationAction.PlatformDrop || failure.Edge.Kind == NavigationAction.Drop) &&
+                    Vector2.DistanceSquared(feet, failure.Edge.From) <= 18f * 18f &&
+                    failure.Capabilities.SameFailureConditions(capabilities, failure.Edge.Kind) &&
+                    failure.Revision == EdgeVersion(failure.Edge, failure.Contact, capabilities)) return true;
+            return false;
+        }
+
         private void Prepare(Vector2 feet, NavigationBudget budget)
         {
             if (awaitingFacilityLanding)
@@ -883,7 +936,10 @@ namespace JueMingR.TerrariaHost.Companions
                 query = null;
                 return;
             }
-            offer = checking;
+            traversal.Begin(capabilities, budget);
+            var checkedMotion = traversal.BindDropPolicy(checking);
+            if (traversal.Pending) return;
+            offer = checkedMotion;
             offerIndex = checkIndex;
             offerEnd = checkEnd;
             connector = !checking.SameEdge(corridor[checkIndex]) && checking.To == corridor[checkIndex].From;
@@ -948,17 +1004,21 @@ namespace JueMingR.TerrariaHost.Companions
             // Nearby separated floors can be distinguished from gradual
             // slopes. Horizontal pursuit and open-air travel keep the search
             // as the owner moves beyond the original terminal envelope.
-            return current.Grounded && Math.Abs(previous.Cell.Y - current.Cell.Y) > 1 &&
+            return current.Grounded && (Math.Abs(previous.Cell.Y - current.Cell.Y) > 1 ||
+                    Math.Abs(previous.Cell.X - current.Cell.X) > 4) &&
                 Math.Abs(previous.Cell.X - current.Cell.X) <= 18 &&
                 !SameGoal(previous, current, previousPose, currentPose) && !traversal.Pending && !traversal.Unknown;
         }
 
         internal static bool SameFailure(NavigationTransition a, NavigationTransition b) =>
-            a.Kind == b.Kind && a.Detail == b.Detail && a.RailFrame == b.RailFrame && a.RailDirection == b.RailDirection &&
+            a.Kind == b.Kind && (a.Detail == b.Detail || a.Kind == NavigationAction.PlatformDrop &&
+                a.Detail != NavigationTraversalDetail.AirborneDescent && b.Detail != NavigationTraversalDetail.AirborneDescent) &&
+            a.RailFrame == b.RailFrame && a.RailDirection == b.RailDirection &&
             a.RailEntryFrame == b.RailEntryFrame && a.MountChoice.Equals(b.MountChoice) &&
             a.EntryTile == b.EntryTile && a.ExitTile == b.ExitTile &&
             NavigationTraversal.CellAt(a.From) == NavigationTraversal.CellAt(b.From) &&
             NavigationTraversal.CellAt(a.To) == NavigationTraversal.CellAt(b.To) &&
+            Math.Abs(a.From.X - b.From.X) <= 3f && Math.Abs(a.To.X - b.To.X) <= 3f &&
             Math.Sign(a.To.X - a.From.X) == Math.Sign(b.To.X - b.From.X);
 
         private int EdgeVersion(NavigationTransition edge, Vector2 contact, NavigationCapabilities body)

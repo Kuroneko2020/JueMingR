@@ -64,7 +64,7 @@ namespace JueMingR.Features.Llm
                 string requestInstructions = limit == null ? instructions : instructions + "\n请只用文字回复。当前不接受工具调用。" + limit;
                 bool correctionRound = correctingAction;
                 if (correctionRound && limit == null)
-                    requestInstructions += "\n上次工具格式无效。这次请用接口的结构化工具字段。依本条玩家原话登记目标，能交给游戏时调用 start_local_task；缺少必要信息就只问该信息。不要在正文写工具标记，已经受理的动作不得再提交。";
+                    requestInstructions += "\n上次工具格式无效。这次请用接口的结构化工具字段。依据当前消息的明确委托或游戏已受理的目标，使用本次提供的工具；缺少必要信息时说明该条件。不要在正文写工具标记，已经受理的动作不得再提交。";
                 correctingAction = false;
                 var request = new LlmRequest(requestInstructions, wire, tools, textOnly: limit != null, playerText: originalText);
                 long size = MeasureRequest(transport, connection, request);

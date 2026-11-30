@@ -278,7 +278,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var target = state.Nearby[i];
                 var choice = new CompanionAttackChoice { Slot = command.Source.Slot, Weapon = item,
                     Type = item.type, Prefix = item.prefix, Target = target, TargetGeneration = target.generation };
-                if (AttackLine(actor, choice, geometry, out aim, i)) return true;
+                if (AttackLine(actor, choice, geometry, out aim, out _, i, automatic: false)) return true;
             }
             reason = "队友当前没有合适的攻击位置。";
             return false;

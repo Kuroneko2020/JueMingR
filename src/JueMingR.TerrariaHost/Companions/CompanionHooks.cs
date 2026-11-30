@@ -37,6 +37,7 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Main),"UpdateWorld_Items",postfix:nameof(PersonalItemsAfter));
             Patch(typeof(Main),"DrawPlayerChatBubbles",postfix:nameof(CompanionNamesAfter));
             Patch(typeof(Player),"ItemCheck",nameof(UseBefore),finalizer:nameof(ScopeFinal));
+            Patch(typeof(Player),nameof(Player.AnimatePlayerAndGetItemFrame),postfix:nameof(CompanionSwingFrame));
             InstallAchievements();
             Patch(typeof(Player),"PlaceThing",nameof(PlaceBefore),args:new[]{typeof(bool),typeof(Player.ItemCheckContext).MakeByRefType()});
             Patch(typeof(Player),"ItemCheck_UseWiringTools",nameof(PlaceBefore));
@@ -74,7 +75,7 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Projectile),"Update",transpiler:nameof(ProjectileSyncTail),args:new[]{typeof(int)});
             Patch(typeof(Projectile),"AI_075",transpiler:nameof(DrillTileGate));
             Patch(typeof(Projectile),"Damage",nameof(ProjectileBefore),nameof(ProjectileDamageAfter),nameof(ScopeFinal));
-            Patch(typeof(Projectile),"Kill",nameof(ProjectileBefore),finalizer:nameof(ScopeFinal));
+            Patch(typeof(Projectile),"Kill",nameof(ProjectileBefore),nameof(AttackProjectileEnded),nameof(ScopeFinal));
             Harmony.Patch(AccessTools.Method(typeof(Projectile), "Kill", Type.EmptyTypes),
                 prefix: new HarmonyMethod(typeof(MineSlushLanding), nameof(MineSlushLanding.Before)),
                 postfix: new HarmonyMethod(typeof(MineSlushLanding), nameof(MineSlushLanding.After)));
@@ -82,7 +83,7 @@ namespace JueMingR.TerrariaHost.Companions
             // packet 29 still needs the leased actor's native owner scope.
             var despawn = AccessTools.Method(typeof(Projectile), "Despawn", Type.EmptyTypes);
             if (despawn != null && !despawn.IsStatic && despawn.ReturnType == typeof(void))
-                Harmony.Patch(despawn, prefix: Hook(nameof(ProjectileBefore)), finalizer: Hook(nameof(ScopeFinal)));
+                Harmony.Patch(despawn, prefix: Hook(nameof(ProjectileBefore)), postfix: Hook(nameof(AttackProjectileEnded)), finalizer: Hook(nameof(ScopeFinal)));
             Patch(typeof(NetMessage),"SendPacketToServer",nameof(Send));
             Patch(typeof(MessageBuffer),"GetData",nameof(Packet),nameof(PacketAfter));
             Patch(typeof(NPC),"GetPendingDamage",nameof(ObservationPending));
@@ -102,6 +103,8 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Projectile),"Damage_PVE_Inner",nameof(ProjectilePredictionBefore),finalizer:nameof(PredictionFinal),transpiler:nameof(NpcStaticImmunityWrites));
             Patch(typeof(Player),"ProcessHitAgainstNPC",nameof(MeleePredictionBefore),finalizer:nameof(PredictionFinal),transpiler:nameof(PredictionTarget));
             Patch(typeof(Player),"ApplyDamageToNPC",nameof(DirectPredictionBefore),finalizer:nameof(PredictionFinal),args:new[]{typeof(NPC),typeof(int),typeof(float),typeof(int),typeof(bool),typeof(PlayerNPCHitSource)});
+            Patch(typeof(NPC), nameof(NPC.StrikeNPC), postfix: nameof(AttackStrikeAfter),
+                args: new[] { typeof(int), typeof(float), typeof(int), typeof(bool), typeof(bool), typeof(int) });
             F5.CompanionCreationHooks.Install(Harmony);
             F5.CompanionPetPreviewHooks.Install(Harmony);
             InstallFurnitureHooks();
@@ -119,6 +122,12 @@ namespace JueMingR.TerrariaHost.Companions
         private static HarmonyMethod Hook(string name){return name==null?null:new HarmonyMethod(typeof(CompanionHooks),name);}
         internal static void Uninstall(){UninstallFishing();CompanionSupplyHooks.Uninstall();Harmony.UnpatchAll(Harmony.Id);installed=false;host=null;}
         internal static void ProjectileBorn(Player player,Projectile projectile){host?.ProjectileBorn(player,projectile);}
+        private static void CompanionSwingFrame(Player __instance, float mountOffset, Item sItem, Rectangle __result)
+        {
+            var actor = current?.Actor;
+            if (actor != null && ReferenceEquals(actor.Body, __instance) && sItem.shoot <= 0 && HostSwingAttack.Handles(sItem))
+                actor.Behavior.Swing.Observe(sItem, __result, mountOffset);
+        }
         internal static bool ProjectileCanDealDamage(Projectile projectile) => canDamage(projectile);
         private static void WorldProductBirth(IEntitySource __0, int __result)
         {
@@ -142,6 +151,10 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (host == null || (uint)__result >= (uint)Main.maxProjectiles) return;
             var projectile = Main.projectile[__result];
+            if (current?.Actor is HostCompanions.Actor actor && __0 is EntitySource_ItemUse weaponUse && ReferenceEquals(weaponUse.Entity, actor.Body))
+                host.AttackProjectileBorn(actor, projectile, weaponUse.Item);
+            else if (current?.Actor is HostCompanions.Actor parentActor && __0 is EntitySource_Parent parent && parent.Entity is Projectile parentShot)
+                host.AttackProjectileChild(parentActor, parentShot, projectile);
             if (Main.netMode == 0 && projectile.type == ProjectileID.SlushBall && __0 is EntitySource_TileBreak source)
                 host.ObserveMineSlushBirth(projectile, source);
             if (host.WantsFishingBackground) CompanionThreatField.RecordShotSource(projectile, __0);
@@ -406,6 +419,8 @@ namespace JueMingR.TerrariaHost.Companions
         {try{if(__state!=null)host.ObserveDeath(__state.Actor);}finally{__state?.Dispose();}return __exception;}
         private static void ProjectileBefore(Projectile __instance,ref Scope __state)
         {if(host==null || !host.HasActors)return;var a=host.ProjectileActor(__instance);if(a!=null && a.Ready && !a.Closing)__state=Enter(a,host.ProjectileAim(a,__instance));}
+        private static void AttackProjectileEnded(Projectile __instance)
+        { if (!__instance.active) host?.EndAttackProjectile(__instance); }
         private static void ProjectileDamageAfter(Projectile __instance)
         {
             if(host==null || !host.HasActors || !__instance.active || !__instance.hostile || __instance.damage<=0 || !ProjectileCanDealDamage(__instance))return;

@@ -19,44 +19,48 @@ namespace NativeWorldTextProbe
         private static Type NavigationType(Assembly assembly, string name) =>
             assembly.GetType("JueMingR.TerrariaHost.Companions." + name, true);
 
-        private static void EmptyCapacityWait(object host, object profiles, Player human)
+        private static void RetainRealOpenAcrossPages(object host, object profiles, Player human)
         {
             Main.tile = new Tile[Width, Height];
             for (int y = 0; y < Height; y++)
                 for (int x = 0; x < Width; x++) Main.tile[x, y] = new Tile();
-            PlaceFixtureStrip(48, 80, 82, TileID.Stone);
-            PlaceFixtureStrip(48, 80, 97, TileID.Stone);
+            PlaceFixtureStrip(48, 85, 82, TileID.Stone);
+            PlaceFixtureStrip(48, 85, 77, TileID.Stone);
+            PlaceFixtureStrip(41, 85, 97, TileID.Stone);
+            for (int y = 78; y <= 97; y++) PlaceFixtureTile(85, y, TileID.Stone);
             var assembly = host.GetType().Assembly;
+            var pageLimit = NavigationType(assembly, "NavigationQuery").GetField("NodePageOverride", ReflectionMembers);
+            if (pageLimit == null) return; // An explicit historical comparison has no page seam.
             var budgetType = NavigationType(assembly, "NavigationBudget");
-            object Budget(int expansions) => Make(budgetType, 2600, expansions, expansions);
+            object Budget(int expansions) => Make(budgetType, 420, expansions, expansions);
             var world = Make(NavigationType(assembly, "NavigationWorld"));
             var route = Make(NavigationType(assembly, "NavigationRoute"), world);
             var caps = Make(NavigationType(assembly, "NavigationCapabilities"), 20, 42, 1, 80f, 112f,
                 0, 0, 0f, 0f, Enum.ToObject(NavigationType(assembly, "NavigationModes"), 0), true, false);
-            var start = new Vector2(RoomX(62), 82 * 16);
-            var goal = new Vector2(RoomX(62), 97 * 16);
-            var changed = new Point(62, 83);
-            Require((bool)Call(world, "Read", new object[] { changed, Budget(12), null }), "seed the consulted start chunk");
-            Call(route, "Advance", start, goal, caps, Budget(0));
-            var query = Get(route, "query");
+            var start = new Vector2(RoomX(78), 82 * 16);
+            var goal = new Vector2(RoomX(82), 97 * 16);
+            var transition = NavigationType(assembly, "NavigationTransition");
+            var selected = new object[] { start, Activator.CreateInstance(transition) };
+            int pageCount = 0, slice;
+            pageLimit.SetValue(null, 3);
+            try
+            {
+                for (slice = 0; slice < 450; slice++)
+                {
+                    var budget = Budget(28);
+                    Call(route, "Advance", start, goal, caps, budget);
+                    Require((int)Get(budget, "Tiles") <= 420 && (int)Get(budget, "Expansions") <= 28,
+                        "contact and path work respect the native route allowance");
+                    var query = GetOptional(route, "query");
+                    if (query != null) pageCount = Math.Max(pageCount, (int)Get(query, "CompletedNodePages"));
+                    if ((bool)Call(route, "TrySelect", selected)) break;
+                }
+            }
+            finally { pageLimit.SetValue(null, 0); }
             int generation = (int)Get(route, "Generation");
-            Require(Get(route, "Status").ToString() == "PendingBudget" && query != null,
-                "a slice with no expansion retains OPEN");
-            // Inject only the capacity counter to force the otherwise rare
-            // empty-root terminal. Finish, Route and terrain wake are original.
-            int capacity = (int)query.GetType().GetField("NodeLimit", ReflectionMembers).GetRawConstantValue();
-            Set(query, "expanded", capacity);
-            for (int t = 0; t < 60; t++) Call(route, "Advance", start, goal, caps, Budget(12));
-            Require((bool)Get(route, "WaitingAtCapacity") && (int)Get(route, "Generation") == generation &&
-                (int)Get(route, "CorridorLength") == 0 && Get(route, "Status").ToString() == "NeedsMoreRegion",
-                "an empty capacity result retains evidence and never creates an identical root every slice");
-            PlaceFixtureTile(changed.X, changed.Y, TileID.Stone);
-            var verification = new object[] { changed, Budget(12), false };
-            Require((bool)Call(world, "TryVerify", verification) && (bool)verification[2], "the original cache observes the related lower tile edit");
-            Call(route, "Advance", start, goal, caps, Budget(12));
-            Console.WriteLine($"SYSTEM REPAIR capacity retained generation={generation} after edit={Get(route, "Generation")}");
-            Require((int)Get(route, "Generation") > generation && !(bool)Get(route, "WaitingAtCapacity"),
-                "a consulted terrain version change wakes that same capacity wait");
+            Console.WriteLine($"R2 N-F realOpenPages={pageCount} generation={generation} slice={slice} head={Get(selected[1], "To")}");
+            Require(pageCount >= 2 && generation == 1 && slice < 450 && ((Vector2)Get(selected[1], "To")).X < start.X,
+                "the actual search crosses multiple capped pages without reopening its root and publishes retreat toward the only outlet");
         }
 
         private static void RouteGraphContracts(object host, object profiles, Player human)
@@ -106,8 +110,10 @@ namespace NativeWorldTextProbe
             object caps = Make(NavigationType(assembly, "NavigationCapabilities"), 20, 42, 1, 80f, 112f,
                 0, 0, 0f, 0f, Enum.ToObject(NavigationType(assembly, "NavigationModes"), 0), true, false);
             Vector2 start = new Vector2(RoomX(52), 80 * 16);
-            Vector2 target = new Vector2(RoomX(72), 80 * 16);
+            Vector2 target = new Vector2(RoomX(72) + 4, 80 * 16);
             Vector2 initialTarget = new Vector2(RoomX(83), 80 * 16);
+            Require(!Collision.SolidCollision(target - new Vector2(10, 42), 20, 42),
+                "the exact retarget is clear of the neighboring half block");
             var tiny = NewBudget(4, 1);
             Call(route, "Advance", start, initialTarget, caps, tiny);
             Require(Get(route, "Status").ToString() == "PendingBudget", "an incomplete tiny slice remains pending");
@@ -123,7 +129,7 @@ namespace NativeWorldTextProbe
             }
             Require(offer != null && (int)Get(route, "Generation") > generation &&
                 ((Vector2)Get(offer, "To")).X > start.X,
-                "the same retained terrain answers a new goal through real intermediate edges after an earlier query");
+                $"the same retained terrain answers a new goal through real intermediate edges after an earlier query (gen={generation}->{Get(route, "Generation")}, offer={offer != null}, status={Get(route, "Status")}, goal={GetOptional(route, "QueryGoal")})");
             Call(route, "MarkIssued", offer);
             Vector2 outside = new Vector2(RoomX(48), 80 * 16);
             object reversed = null;

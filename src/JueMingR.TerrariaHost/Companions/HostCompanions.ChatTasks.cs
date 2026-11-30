@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
+using Terraria;
 
 namespace JueMingR.TerrariaHost.Companions
 {
@@ -66,7 +67,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case "list_capabilities":
                     if (!ChatFields(args, "filter", "offset") || !ChatString(args, "filter", 48, out var filter) ||
                         !ReadChatInt(args, "offset", 0, 0, 1000, out int offset)) break;
-                    var capabilities = ChatCapabilities().Values.Select(capabilityRow => capabilityRow.Tool).Where(tool => String.IsNullOrEmpty(filter) ||
+                    var capabilities = ChatCapabilities().Values.Where(row => run.ResumeGoal == null || row.VisibleWhileContinuing).Select(row => row.Tool).Where(tool => String.IsNullOrEmpty(filter) ||
                         tool.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 ||
                         tool.Description.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 || LocalTaskLabel(tool.Name).Contains(filter))
                         .Select(tool=>tool.Name+LocalTaskLabel(tool.Name)).Concat(GetTaskCapabilities().Any(tool=>tool.Name=="world_use") ?
@@ -85,6 +86,8 @@ namespace JueMingR.TerrariaHost.Companions
                     var capability = entry?.Tool;
                     if (capability == null)
                         RejectChatTool(command, "没有登记该能力。使用 list_capabilities 查找当前候选。");
+                    else if (run.ResumeGoal != null && !entry.VisibleWhileContinuing)
+                        RejectChatTool(command, "后台只能观察或提交当前目标剩余的原版步骤。");
                     else
                     {
                         string label=capability.Name+(actionInfo.Id==null?LocalTaskLabel(capability.Name):"/"+actionInfo.Id+" · "+actionInfo.Label);
@@ -100,7 +103,7 @@ namespace JueMingR.TerrariaHost.Companions
                             details += pick>0?" 当前已可选镐力最高为 "+pick+"，还需根据所选矿物检查可挖条件。":" 当前队友没有可用的镐力工具。";
                         }
                         CompleteCapabilityQuery(command,"describe:"+capability.Name+":"+actionInfo.Id,
-                            entry.Details() + (actionInfo.Id == null ? "" : "\n" + details),"查看 "+label+" 的原生执行条件。");
+                            entry.Details(run.ResumeGoal != null) + (actionInfo.Id == null ? "" : "\n" + details),"查看 "+label+" 的原生执行条件。");
                     }
                     return true;
                 case "get_task":
@@ -232,6 +235,9 @@ namespace JueMingR.TerrariaHost.Companions
                 CompleteChatQuery(command, FormatTask(snapshot), FormatTaskPublic(snapshot), show: false);
                 return;
             }
+            if (!BindChatFishingEffects(run, steps, out var bound, out string siteDenial))
+            { RejectChatTool(command, siteDenial, code: "site_constraint"); return; }
+            steps = bound;
             if (!ValidateTaskSteps(steps, 0, out var invalid))
             { RejectChatTool(command, invalid); return; }
             if (run.ResumeGoal == null && run.Authority.RequestsCoastalQuestFishing && run.Authority.QuestFishingQuantity != 1 &&
@@ -307,7 +313,7 @@ namespace JueMingR.TerrariaHost.Companions
                 goal = new ChatGoal
                 {
                     Boundary = run.Boundary, Anchor = anchor, Subject = title, RawEvidence = run.PlayerText,
-                    MessageId = run.Id, ForbidWormhole = run.Authority.ForbidsWormhole
+                    MessageId = run.Id, Permission = run.Authority, ForbidWormhole = run.Authority.ForbidsWormhole
                 };
             }
             if (goal.ForbidWormhole && steps.Any(WormholeStep))
@@ -321,15 +327,28 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (OverlapsUnsettledResource(previousJob, steps))
                 { RejectChatTool(command, "上一项资源操作尚未核对结果，等待原版回执后才能提交新操作。"); return; }
-                if (previousJob.Active && prior.RawEvidence == run.PlayerText && PlanFingerprint(previousJob.Steps) == key)
-                { CompleteChatQuery(command, FormatTask(previousJob.View), FormatTaskPublic(previousJob.View), show: false); return; }
+                if (SameFishingOrigin(previousJob, steps, anchor) &&
+                    (previousJob.Active && prior.RawEvidence == run.PlayerText && PlanFingerprint(previousJob.Steps) == key ||
+                    actors.TryGetValue(run.Boundary.Profile, out var activeActor) &&
+                    ContinuousFishingMatches(activeActor, prior, goal, previousJob, steps)))
+                {
+                    var view = CurrentGoalTask(chat, previousJob.View);
+                    run.Goal = prior;
+                    if (chat.PendingGoal == goal) chat.PendingGoal = null;
+                    run.SubmittedPlans[key] = prior.TaskId;
+                    MarkChatEffectAccepted(run);
+                    CompleteChatQuery(command, FormatTask(view), FormatTaskPublic(view), show: false);
+                    return;
+                }
             }
 
             goal.Requirements = steps.ToArray();
             var result = SubmitGoalTask(identity, title.Trim(), steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole, exactItem,
                 chatProcess: run.ProcessId, chatHistoryEpoch: run.HistoryEpoch,
                 requireWorldSpawn: run.Authority.SpawnDestination == "world",
-                preferObservedShore: goal.Action == "fish" && !goal.Nearest && goal.RelativeTo == "companion");
+                preferObservedShore: goal.Action == "fish" && !goal.Nearest && goal.RelativeTo == "companion" ||
+                    steps.Count == 1 && steps[0].Operation == "investigate_site" && RunsSiteFishing(steps[0]) &&
+                    StepText(steps[0].Arguments, "relative_to") == "here");
             if (result.TaskId != Guid.Empty)
             {
                 if (cost != null) run.Authority.Commit(cost);
@@ -347,6 +366,47 @@ namespace JueMingR.TerrariaHost.Companions
             else if (run.OnsiteRequested) run.OnsiteRejection = FormatTaskPublic(result);
             string receipt = FormatTask(result);
             CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result.TaskId == Guid.Empty, show: false, privateFact: receipt);
+        }
+
+        private static bool OwnsContinuousFishing(Actor actor, Guid taskId) =>
+            taskId != Guid.Empty && actor.TaskControlId == taskId && actor.Fishing?.OwnerTaskId == taskId;
+
+        private static bool SameFishingOrigin(TaskJob job, IReadOnlyList<CompanionTaskStep> steps, FishingAnchor anchor)
+        {
+            // Identical tool arguments can carry different frozen here
+            // locations. Do not turn a previous pool receipt into an admission
+            // at the new player anchor just because the plan text is identical.
+            for (int i = 0; i < steps.Count; i++)
+            {
+                var step = steps[i];
+                if (!RunsSiteFishing(step) || StepText(step.Arguments, "destination") != "here" &&
+                    StepText(step.Arguments, "relative_to") != "here") continue;
+                if (i >= job.StepAnchors.Count || !job.StepAnchors[i].Valid || !anchor.Valid ||
+                    job.StepAnchors[i].Feet.ToTileCoordinates() != anchor.Feet.ToTileCoordinates() ||
+                    job.StepAnchors[i].Gravity != anchor.Gravity || job.StepAnchors[i].Seat != anchor.Seat) return false;
+            }
+            return true;
+        }
+
+        private static bool ContinuousFishingMatches(Actor actor, ChatGoal current, ChatGoal proposed, TaskJob job,
+            IReadOnlyList<CompanionTaskStep> steps)
+        {
+            // A verified wet bobber settles the proof step. Its native activity
+            // keeps the same task identity after the finite proof job has left.
+            if (!(job.Active || OwnsContinuousFishing(actor, job.Id)) || job.Steps.Count != 1 || steps.Count != 1 ||
+                !RunsSiteFishing(job.Steps[0]) || !RunsSiteFishing(steps[0]) || current.Quantity != 0 ||
+                proposed.Quantity != 0 || current.Finish != proposed.Finish || proposed.RevisionTaskId != Guid.Empty)
+                return false;
+            if (current.Action == null || proposed.Action == null)
+                return PlanFingerprint(job.Steps) == PlanFingerprint(steps);
+            return current.Action == "fish" && proposed.Action == "fish" && current.Biome == proposed.Biome &&
+                current.Liquid == proposed.Liquid && current.FishType == proposed.FishType &&
+                current.FishingFinishCondition == proposed.FishingFinishCondition && current.Radius == proposed.Radius &&
+                (current.Radius == 0 || current.RelativeTo == "here") &&
+                current.RelativeTo == proposed.RelativeTo && current.Reference == proposed.Reference &&
+                current.Coast == proposed.Coast && current.ChosenSite == proposed.ChosenSite && (!proposed.Nearest || current.Nearest) &&
+                (!proposed.ForbidWormhole || current.ForbidWormhole) &&
+                (current.Biome != null || current.Liquid != null || current.Coast != null || current.Subject == proposed.Subject);
         }
 
         private bool ReportLegacySiteFishingAdmission(ChatCommand command, IReadOnlyList<CompanionTaskStep> proposed)
@@ -396,7 +456,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (run.Authority.RefersSurveyedOre && run.Authority.WorldSite == null && run.SurveyTaskAtSend == Guid.Empty &&
                 steps.Any(step => step.Operation == "mine_area"))
             { cost = new ChatAuthority.Cost { Denial = SurveyOreUnavailable }; return false; }
-            if (!run.Authority.Plan(steps,out cost,declared,staged,remainingEffect) || !AuthorizeChatWorldSite(run,steps,cost,ref anchor)) return false;
+            if (!run.Authority.Plan(steps,out cost,declared,staged,remainingEffect) || !AuthorizeChatWorldSite(run,steps,cost,ref anchor) ||
+                !AuthorizeFishingPlan(run, steps, anchor, cost)) return false;
             foreach (var step in steps.Where(step=>step.Operation=="shimmer_item"))
             {
                 if (step.Each.Count!=0) return false;

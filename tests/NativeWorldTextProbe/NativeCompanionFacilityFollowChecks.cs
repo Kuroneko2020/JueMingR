@@ -566,6 +566,17 @@ namespace NativeWorldTextProbe
                         Step(host, body);
                         bool busy = (bool)Get(Get(mobility, "Observed"), "HandBusy");
                         held = body.controlUseItem && body.channel && busy && body.statMana < 200 ? held + 1 : 0;
+                        if (tick % 8 == 0)
+                        {
+                            var combat = Get(actor, "Combat");
+                            var brain = Get(actor, "Behavior");
+                            Console.WriteLine($"NAV CHANNEL setup={tick} slot={body.selectedItem} planned={Get(Get(combat,"Choice"),"Slot")} " +
+                                $"weapon={((Item)GetOptional(Get(combat,"Choice"),"Weapon"))?.type} " +
+                                $"alternate={((Item)GetOptional(Get(combat,"ReadyChoice"),"Weapon"))?.type} " +
+                                $"preferredTrial={((Item)GetOptional(Get(Get(combat,"LastPreferredTrial"),"Choice"),"Weapon"))?.type} " +
+                                $"using={body.controlUseItem}/{body.channel}/{busy} mana={body.statMana} " +
+                                $"foot={body.Bottom} target={target.Center} move={Get(Get(brain,"Navigator"),"TemporaryControl")} status={Get(actor,"Status")}");
+                        }
                     }
                     Require(held >= 6, "the companion is already continuously using and paying for its real channelled weapon");
                 }

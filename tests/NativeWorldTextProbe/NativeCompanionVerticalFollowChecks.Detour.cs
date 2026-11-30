@@ -49,11 +49,23 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void LongAutonomousDetour(object context, object host, object profiles, Player human)
+        private static void HardCappedDetour(object context, object host, object profiles, Player human)
+        {
+            var query = NavigationType(host.GetType().Assembly, "NavigationQuery");
+            var cap = query.GetField("LabelLimitOverride", ReflectionMembers);
+            if (cap == null) return;
+            cap.SetValue(null, 42);
+            try { LongAutonomousDetour(context, host, profiles, human, hardCapped: true); }
+            finally { cap.SetValue(null, 0); }
+        }
+
+        private static void LongAutonomousDetour(object context, object host, object profiles, Player human, bool hardCapped = false)
         {
             const int upper = 82, lower = 94, lip = 65, closeWall = 112;
-            const int startX = 105 * 16, firstGoal = 107 * 16, secondGoal = 98 * 16, ownerReversal = 720;
-            using (var run = new NativeFollowWorld(context, host, profiles, human, "long-detour",
+            const int startX = 105 * 16, firstGoal = 107 * 16, secondGoal = 98 * 16;
+            int ownerReversal = hardCapped ? 1400 : 720;
+            int updateLimit = hardCapped ? 1820 : 930;
+            using (var run = new NativeFollowWorld(context, host, profiles, human, hardCapped ? "capped-detour" : "long-detour",
                 new Vector2(startX, upper * 16), new Vector2(firstGoal, lower * 16), () =>
                 {
                     Fill(lip, closeWall, upper, TileID.Stone);
@@ -62,7 +74,7 @@ namespace NativeWorldTextProbe
                     for (int y = 78; y < lower; y++) Fill(closeWall, closeWall, y, TileID.Stone);
                 }))
             {
-                run.JoinPeer("long-detour-peer", run.Body.Bottom - new Vector2(16, 0));
+                run.JoinPeer(hardCapped ? "capped-detour-peer" : "long-detour-peer", run.Body.Bottom - new Vector2(16, 0));
                 Player peer = run.Peer;
                 object peerActor = run.PeerActor;
                 var first = new DetourObservation(run.Body, run.Actor);
@@ -72,7 +84,7 @@ namespace NativeWorldTextProbe
                 int teamWork = 0, ownerMoved = 0, steps = 0;
                 int nextLipTrace = 0, nextPeerTrace = 0;
                 long elapsed = 0, peak = 0, pairedElapsed = 0, pairedPeak = 0;
-                for (; steps < 930; steps++)
+                for (; steps < updateLimit; steps++)
                 {
                     // The owner starts below the sealed corridor and never visits the far exit.
                     // The final turn follows the same clock even if neither companion arrives.
@@ -92,7 +104,7 @@ namespace NativeWorldTextProbe
                         teamWork = Math.Max(teamWork, work - previousWork);
                         previousWork = work;
                     }
-                    if (steps == 99 || steps == 249 || steps == 499 || steps == ownerReversal || steps == 929)
+                    if (steps == 99 || steps == 249 || steps == 499 || steps == ownerReversal || steps == updateLimit - 1)
                         Console.WriteLine($"DETOUR checkpoint tick={steps} owner={human.Bottom} first={run.Body.Bottom}/{RouteStep(run.Actor)} {first.SearchState()} second={peer.Bottom}/{RouteStep(peerActor)} {second.SearchState()}");
                     if (run.Body.Bottom.X < (lip + 4) * 16 && steps >= nextLipTrace && first.Exit < 0)
                     {
@@ -118,6 +130,14 @@ namespace NativeWorldTextProbe
                     "two autonomous native bodies retreat along the upper floor, take the far exit, descend, settle below, and follow the owner's next movement");
                 Require(!debugWork || first.WithoutGrant > 30 && second.WithoutGrant > 30 && teamWork > 0 && teamWork <= 96,
                     "both bodies execute real movement while the other actor owns the shared planning slice");
+                if (hardCapped)
+                {
+                    int firstCap = (int)Get(Get(first.Navigation, "route"), "SearchCapacityHandoffs");
+                    int secondCap = (int)Get(Get(second.Navigation, "route"), "SearchCapacityHandoffs");
+                    Console.WriteLine($"R2 N-F labelLimit=42 actualHandoffs={firstCap}/{secondCap} crossed={first.Exit}/{second.Exit} received={first.Landing}/{second.Landing}");
+                    Require(firstCap + secondCap > 0,
+                        "the same two original bodies continue through a real hard label-capacity handoff and traverse the exit");
+                }
             }
         }
 

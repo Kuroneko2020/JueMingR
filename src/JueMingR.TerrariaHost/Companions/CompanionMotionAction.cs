@@ -460,7 +460,10 @@ namespace JueMingR.TerrariaHost.Companions
             bool platform = Edge.Kind == NavigationAction.PlatformDrop;
             bool lostDescentProtection = Edge.Detail == NavigationTraversalDetail.AirborneDescent &&
                 !CompanionMotionProfile.CanContinueDescent(body, state);
-            if (phase != Phase.Travel && (cancellingDrop || lostDescentProtection || !FallRelease.CanRelease(body, feet, target, supported)))
+            bool intermediateSupport = supported && Edge.Detail == NavigationTraversalDetail.PlatformThrough &&
+                (target.Y - feet.Y) * gravity > 13f;
+            if ((phase != Phase.Travel || intermediateSupport) &&
+                (cancellingDrop || lostDescentProtection || !FallRelease.CanRelease(body, feet, target, supported)))
             {
                 // Damage and accessories can change while aligning. Never
                 // release the source support with stale survivability.
@@ -471,26 +474,14 @@ namespace JueMingR.TerrariaHost.Companions
             }
             float depth = (feet.Y - entry.Y) * gravity;
             frame.Drop = CompanionNativeContact.DropDown(body, platform, depth, (target.Y - feet.Y) * gravity,
-                body.velocity.Y * gravity);
-            if (platform && (phase != Phase.Travel || depth <= 6f))
-            {
-                frame.Move = CompanionMotionProfile.Steer(body, state, entry.X, 0f, 2f, !supported);
-            }
-            else
-            {
-                bool releasingLedge = !platform && phase != Phase.Travel && groundedInlet;
-                // The verified first landing can be a toe-width overlap.
-                // Keep the next native stride at a wall face until actual
-                // support arrives, even if the bank is one pixel away.
-                frame.Move = releasingLedge ? Math.Sign(FallOutletX - entry.X) :
-                    CompanionMotionProfile.Steer(body, state, target.X, 0f, supported ? 1.5f : .25f, !supported);
-                // A shifted release beside solid support must not steer
-                // back into that support while the body is still crossing
-                // its height. Keep safe air steering and the normal Down tail.
-                if (platform && (entry.X - Edge.From.X) * frame.Move < 0f &&
-                    (feet.Y - Edge.From.Y) * gravity < body.height + 16f &&
-                    !ClearAhead(body, frame.Move, Math.Max(3f, Math.Abs(body.velocity.X) + 1f), false)) frame.Move = 0;
-            }
+                body.velocity.Y * gravity, Edge.Detail == NavigationTraversalDetail.PlatformThrough);
+            frame.Move = CompanionMotionProfile.DropSteering(body, state, feet.X, body.velocity.X, entry.X,
+                target.X, FallOutletX, platform, groundedInlet, !supported, phase == Phase.Travel ? depth : 0f);
+            // A shifted release beside solid support must not steer back
+            // into the original wall while the native shoulder is beside it.
+            if (platform && depth > 6f && (entry.X - Edge.From.X) * frame.Move < 0f &&
+                (feet.Y - Edge.From.Y) * gravity < body.height + 16f &&
+                !ClearAhead(body, frame.Move, Math.Max(3f, Math.Abs(body.velocity.X) + 1f), false)) frame.Move = 0;
             if (phase == Phase.Travel && !frame.Drop && CanStartRam(body, state, supported) &&
                 (target.Y - feet.Y) * gravity > 40f && Math.Abs(target.X - feet.X) <= 12f &&
                 Math.Abs(body.velocity.X) < 1f && CanReleaseRam(body, feet, target))
@@ -1116,7 +1107,10 @@ namespace JueMingR.TerrariaHost.Companions
                 case NavigationAction.Rope:
                     return near && (state.Pulley || supported);
                 case NavigationAction.Hoik:
-                    return startedMovement && (near || (feet.X - Edge.To.X) * horizontal >= 0 && Math.Abs(feet.Y - Edge.To.Y) < 8f);
+                    // The Hoik exit is chosen with trailing-foot clearance.
+                    // The ordinary arrival band can still leave the body
+                    // in the last tooth after the final native impulse.
+                    return startedMovement && (feet.X - Edge.To.X) * horizontal >= -1f && Math.Abs(feet.Y - Edge.To.Y) < 8f;
                 default:
                     return near;
             }

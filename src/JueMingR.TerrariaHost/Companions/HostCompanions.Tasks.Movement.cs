@@ -108,7 +108,7 @@ namespace JueMingR.TerrariaHost.Companions
                 "Only on explicit request, finish_if_blocked ends this step with the observed catch count when out of bait or after actual inventory overflow.",
                 FishTask, CancelFishingTask, destination, reference, new TaskField("item_type","integer", false, 1, ItemID.Count - 1),
                 new TaskField("quantity","integer", false, 0, 100), new TaskField("quest_fish","boolean"),
-                new TaskField("notify_no_bait","boolean"),new TaskField("finish_if_blocked","boolean"));
+                new TaskField("notify_no_bait","boolean"),new TaskField("finish_if_blocked","boolean"), new TaskField("finish_when", "string", false, 1, 9, "bait", "inventory", "either"));
             RegisterTaskOperation("summon_duke", "Only on explicit request: fish with one eligible Truffle Worm and confirm Duke Fishron using the native coastal pond and pull rules.",
                 FishTask,CancelFishingTask,destination,reference);
             RegisterTaskOperation("attack_npc", "Engage the observed enemy within a fixed pursuit radius. The NPC reference includes instance generation.",

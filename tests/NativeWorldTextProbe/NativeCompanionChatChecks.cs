@@ -1125,13 +1125,18 @@ namespace NativeWorldTextProbe
     internal sealed class SpawnHttpFixture : HttpMessageHandler
     {
         private readonly Func<string, string> respond;
-        internal SpawnHttpFixture(Func<string, string> respond) { this.respond = respond; }
+        private readonly string contentType;
+        internal SpawnHttpFixture(Func<string, string> respond, bool stream = true)
+        {
+            this.respond = respond;
+            contentType = stream ? "text/event-stream" : "application/json";
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             string body = await request.Content.ReadAsStringAsync().ConfigureAwait(false);
             return new HttpResponseMessage(HttpStatusCode.OK)
-            { Content = new StringContent(respond(body), System.Text.Encoding.UTF8, "text/event-stream") };
+            { Content = new StringContent(respond(body), System.Text.Encoding.UTF8, contentType) };
         }
     }
 }

@@ -22,7 +22,7 @@ namespace JueMingR.TerrariaHost.Companions
     internal enum NavigationTraversalDetail
     {
         None, MountGround, MountFlight, MountWater, Teleporter, Portal, Pylon, Rod, GravitySwitch, MountNarrow,
-        TrackBoard, TrackRide, CarpetGlide, RunningJump, FlightDash, AirborneDescent
+        TrackBoard, TrackRide, CarpetGlide, RunningJump, FlightDash, AirborneDescent, PlatformThrough, PlatformBridge
     }
 
     internal enum NavigationQueryStatus
@@ -184,6 +184,12 @@ namespace JueMingR.TerrariaHost.Companions
         internal readonly NavigationTraversalDetail Detail;
         internal readonly int RailDirection, RailFrame, RailEntryFrame;
         internal readonly CompanionMountChoice MountChoice;
+
+        // A supported foot can extend beyond its tile's center. A ledge
+        // can therefore release left even when the receiving pose lies a
+        // few pixels right of the actual takeoff pose.
+        internal int DropReleaseDirection => Kind == NavigationAction.Drop && EntryTile.X != ExitTile.X
+            ? Math.Sign(ExitTile.X - EntryTile.X) : Math.Sign(To.X - From.X);
 
         internal NavigationTransition(NavigationAction kind, Vector2 from, Vector2 to, Point entryTile = default,
             Point exitTile = default, int terrainVersion = 0, bool irreversible = false,

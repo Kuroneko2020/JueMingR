@@ -39,7 +39,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const string ModelChatContract = "你是 Terraria 队友。用玩家的语言回答，只陈述游戏回执证实的结果。" +
             "问候直接聊天；概括能力用 find_game 的 capabilities；追问进度、为什么、要求解释用 interpret_goal 的 status，查同一件事，勿开启新行动。" +
             "由你解释玩家的正常话。只问位置用 interpret_goal 的 locate，再用 find_game 的 sites 核实。明确前往、调查、在那等候或钓鱼用 commission，包括已经站在岸边的现场委托。省略原话不必拆句；接续上文的地点用 target=previous，动作仍以本句为准。" +
-            "最近等选址条件适用于每个地点任务。目标和动作已经确定时，用 start_local_task 交给游戏查找、行走并执行，无需再向玩家索要坐标或重复查询。只有歧义确实影响结果时才问。改在办任务用 revise，明确返回用 return。" +
+            "最近等选址条件适用于每个地点任务。目标和动作已经确定时，可在 commission 设置 commit=true 交给游戏查找、行走并执行。条件需要先查时再使用 find_game、start_local_task。只有歧义确实影响结果时才问。调整正在执行的委托用 revise，新地点或新效果用 commission，明确返回用 return。" +
             "玩家明确叫停时，用 start_local_task 的 stop_task 或 stop_activity。" +
             "其他能力用 find_game 的 details 按名称查参数，用 kind=tool 查询知识、背包、存档等，用 start_local_task 的 operation 和 arguments 提交已授权的动作。" +
             "回出生点用 return_to_spawn，不用召回主人。挖空明确的局部范围用 mine_area 的 extent=all，不填数量。玩家明确要到达后待命时把 stand_by 放在到达步骤后。" +
@@ -76,6 +76,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal ChatRun Planner;
             internal ChatGoal Goal;
             internal ChatGoal PendingGoal;
+            internal ChatAttempt LastAttempt;
             internal ChatSiteProposal Proposal;
             internal Task<LlmChatArchive> Loading;
             internal Task Clearing;
@@ -156,6 +157,32 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
+        // The latest rejected player turn is a separate fact from the active
+        // body-side task. It is never used as permission or sent as new user input.
+        private sealed class ChatAttempt
+        {
+            internal ChatBoundary Boundary;
+            internal Guid MessageId;
+            internal Guid GoalId;
+            internal string Code, Reason;
+        }
+
+        private static ChatAttempt LatestChatAttempt(ChatRun run)
+        {
+            var attempt = run.Conversation.LastAttempt;
+            return attempt != null && SameGoalWorld(attempt.Boundary, run.Boundary) ? attempt : null;
+        }
+
+        private static void RecordChatAttempt(ChatRun run, string code, string reason)
+        {
+            if (run.ResumeGoal != null || Volatile.Read(ref run.AcceptedEffect) != 0 || String.IsNullOrWhiteSpace(reason)) return;
+            run.Conversation.LastAttempt = new ChatAttempt
+            {
+                Boundary = run.Boundary, MessageId = run.Id, GoalId = run.Goal?.Id ?? Guid.Empty,
+                Code = code, Reason = reason
+            };
+        }
+
         private sealed class ChatRun
         {
             internal ChatSession Conversation;
@@ -171,14 +198,13 @@ namespace JueMingR.TerrariaHost.Companions
             internal ChatGoal Goal;
             internal ChatSiteProposal Proposal;
             internal bool OnsiteRequested, FieldWorkCandidate;
-            internal bool SemanticSiteCommission;
             internal string RequestedStandbySite;
             internal bool RequiresSiteStandby => RequestedStandbySite != null;
             internal int OnsiteReady, OnsiteAttempted, OnsiteFormatTurn, OnsiteNeedsChoice;
             internal int AcceptedEffect;
             internal int NetworkExchanges;
             internal string OnsiteRejection, OnsiteUnavailable;
-            internal string ActionRejection;
+            internal string ActionRejection, RejectionCode;
             internal GoalIntent? Intent;
             internal string OfficialProgress, PlayerText;
             internal ChatGoal ResumeGoal;
@@ -367,6 +393,10 @@ namespace JueMingR.TerrariaHost.Companions
             var currentTask = CurrentGoalTask(chat);
             if (!authority.IsSocial && chat.Goal != null && SameGoalWorld(chat.Goal.Boundary, boundary) && currentTask?.GoalId == chat.Goal.Id)
                 instructions += "\n" + GoalFacts(chat.Goal, currentTask);
+            var attempt = chat.LastAttempt;
+            if (!authority.IsSocial && attempt != null && SameGoalWorld(attempt.Boundary, boundary))
+                instructions += "\n最近未受理的尝试 [" + attempt.Code + "]，玩家消息 " + attempt.MessageId.ToString("N") +
+                    (attempt.GoalId == Guid.Empty ? "" : "，目标 " + attempt.GoalId.ToString("N")) + "。实际原因：" + attempt.Reason;
             if (proposal != null && !authority.IsSocial)
                 instructions += "\n刚才实际查过「" + proposal.Goal.Subject + "」。这是可供当前明确委托使用的调查对象。";
             if (proposal?.ChoiceAction != null && proposal.SecondChoice != null && !authority.IsSocial)
@@ -762,7 +792,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var turn = run.Task.GetAwaiter().GetResult();
                 bool admittedBeforeFinish = Volatile.Read(ref run.AcceptedEffect) != 0;
-                if (turn.LocalNotice == null ? run.SemanticSiteCommission && run.Goal?.SiteObservation != null :
+                if (turn.LocalNotice == null ? run.Intent == GoalIntent.Commission && run.Goal?.FromProposal == false && run.Goal.SiteObservation != null :
                     Volatile.Read(ref run.OnsiteFormatTurn) > 0)
                     FinishValidatedSiteSubmission(run);
                 bool admitted = Volatile.Read(ref run.AcceptedEffect) != 0;
@@ -784,9 +814,14 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     string reason = run.OnsiteRejection ?? run.ActionRejection ?? run.OnsiteUnavailable ??
                         (run.Goal == null ? Volatile.Read(ref run.OfficialProgress) : ExplainChatGoal(run, run.Goal));
-                    AddChatEntry(chat, "status", String.IsNullOrWhiteSpace(reason) ? "这次委托尚未受理。" : reason,
+                    string publicReason = String.IsNullOrWhiteSpace(reason) ? "这次委托尚未受理。" : reason;
+                    RecordChatAttempt(run, run.RejectionCode ?? (turn.LocalNotice == null ? "not_admitted" : "protocol"), publicReason);
+                    AddChatEntry(chat, "status", publicReason,
                         presentation: LlmHistoryPresentation.Result, processId: run.ProcessId);
                 }
+                if (admitted) chat.LastAttempt = null;
+                else if (turn.LocalNotice != null && (run.OnsiteRequested || run.ActionRejection != null))
+                    RecordChatAttempt(run, run.RejectionCode ?? "protocol", run.ActionRejection ?? turn.LocalNotice);
                 chat.Current = null;
                 if (!String.IsNullOrWhiteSpace(finalText)) AddChatEntry(chat, "assistant", PlayerChatFact(finalText));
                 chat.Status = turn.LocalNotice ?? "模型回复已结束。";
@@ -805,6 +840,8 @@ namespace JueMingR.TerrariaHost.Companions
             var error = run.Task.Exception?.GetBaseException();
             chat.Status = run.Task.IsCanceled ? "模型回复超时，已撤回尚未开始的操作。" :
                 error is LlmException || error is InvalidOperationException ? error.Message : "模型回复失败。";
+            if (run.OnsiteRequested || run.ActionRejection != null)
+                RecordChatAttempt(run, run.RejectionCode ?? "transport", run.ActionRejection ?? chat.Status);
             RecoverChatFacts(run);
             AddChatEntry(chat, "status", chat.Status);
         }

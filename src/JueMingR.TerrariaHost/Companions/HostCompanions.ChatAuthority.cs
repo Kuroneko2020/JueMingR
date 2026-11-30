@@ -37,9 +37,9 @@ namespace JueMingR.TerrariaHost.Companions
                 @"^(?:请问|想知道|我想知道|去查|去看一下|查|看看|看一下|告诉我|说明|介绍|如果|假如|假设|例如|比如|只是|先别|别|不要|不许|无需|不必|不用|能否|能不能|可以吗|是否|怎么|怎样|如何|要不要|会不会|为什么|什么|how\b|what\b|why\b|if\b|suppose\b|tell me\b|show me\b|check\b|do not\b|don't\b|can\b|could\b|would\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private const string TextChangeVerb = @"(?:翻译|译[成为]|改写|重写|润色|复述|转述|解释|总结|引用)";
-            private const string TextMaterial = @"(?:攻略|指南|文章|文案|原话|引文|句子|语句|译文|文字|台词|说法|措辞|方法|(?:这|那)(?:段话|句话|段|句))";
+            private const string TextMaterial = @"(?:攻略|指南|文章|文案|原话|引文|句子|语句|译文|文字|台词|说法|措辞|方法|印象|(?:这|那)(?:段话|句话|段|句))";
             private static readonly Regex TextRequest = new Regex(
-                @"^(?:(?:劳驾|替我|给我)\s*)*(?:写|撰写|起草|拟写|描述|" + TextChangeVerb +
+                @"^(?:(?:劳驾|替我|给我)\s*)*(?:写|撰写|起草|拟写|描述|模拟|" + TextChangeVerb +
                 @"|整理[^，,。！？?!；;\r\n]*?" + TextMaterial +
                 @"|(?:给我|发我|发来|提供|分享|推荐|想(?:个|一个)|列出)[^，,。！？?!；;\r\n]*?" + TextMaterial + @"\s*[吧呀呢]?[。.!！]?$" +
                 @"|(?:把|将)[^。！？?!；;\r\n]*?" + TextChangeVerb +
@@ -70,9 +70,6 @@ namespace JueMingR.TerrariaHost.Companions
                 @"(?:^|[，,；;。])\s*(?:(?:我(?:自己|刚(?:刚|才)(?![在那的])|刚(?![刚才])|本来|以前|昨天|打算|计划|准备去|想去|会去|要去|去过|记得|(?:现在|正在)(?:去|走|钓))|(?:他|她|队友|朋友)(?:说|提到|打算|去了)|据说)|I\s+(?:went|was|will|intend to|plan to|am (?:going|planning))\b|(?:she|he|they)\s+(?:said|went|plans?)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex QuotedClause = new Regex(@"“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|""[^""]*""|`[^`]*`", RegexOptions.CultureInvariant);
-            private static readonly Regex Delegation = new Regex(
-                @"^(?:(?:先|然后|再|那就|那么|现在|接着)\s*)*(?:请(?!问)|劳驾|麻烦|拜托|帮我|替我|让队友|你\s*(?:先|就|直接|只|得|要|负责|替我|帮我)|(?:please|kindly|you should|you must|you need to)\b)",
-                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex BareLocalDirective = new Regex(
                 @"^(?:去(?!了|过)|到(?!了|过|底)|前往|回(?!了|过|答)|走(?!了|过)|带路|钓|等|待命|留在|站着|(?:go|move|walk|return|come|fish|cast|wait|stay|stand by)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -102,23 +99,19 @@ namespace JueMingR.TerrariaHost.Companions
                 @"^(?:\s|的?(?:水池边|水面旁|水边|岸边|边上|旁边|附近|一带|周围|那里|那儿|里面|边|旁|里)|到达后|之后|然后|就|再|先|去)*$",
                 RegexOptions.CultureInvariant);
             private const string FishingPrincipalPattern =
-                @"(?:钓(?!竿|位|点|场|具)|垂钓|\b(?:fish|cast)\b|(?:把|将)\s*(?:(?:这|那)[根支]|你(?:自己)?的|手里(?:的)?)?\s*(?:鱼|钓鱼?)?竿\s*(?:支|架|甩|抛|放)|(?:支|架|甩|抛|下)(?:鱼|钓鱼?)?竿)";
-            private static readonly Regex FishingPrincipal = new Regex("^" + FishingPrincipalPattern, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+                @"(?:钓(?!竿|位|点|场|具)|垂钓|\b(?:fish|cast)\b|(?:把|将)\s*(?:(?:这|那)[根支]|你(?:自己)?的|手里(?:的)?)?\s*(?:鱼|钓鱼?)?竿\s*(?:支|架|甩|抛|放)|(?:支|架|甩|抛|下)(?:[一二两三四五六七八九十0-9]+\s*)?(?:鱼|钓鱼?)?竿)";
             private static readonly Regex FishingPrincipals = new Regex(FishingPrincipalPattern, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-            private static readonly Regex FishingActionLead = new Regex(
-                @"^(?:去|过去|开始|继续|接着|原地|到了就|go(?:\s+and)?|start|continue|right here)?\s*$",
-                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-            private static readonly Regex FishingLocationLead = new Regex(
-                @"^(?:在|去(?:找)?|到|前往|走到|赶到|于)\s*(?<place>.{1,96}?)\s*(?:开始|接着|就)?$",
-                RegexOptions.CultureInvariant);
             private static readonly Regex FishingLocationAsAction = new Regex(@"^(?:看|听|问|学|教|指导|观察|提醒|通知|劝|叫|陪|帮|跟)",
                 RegexOptions.CultureInvariant);
             private static readonly Regex FishingNominalTail = new Regex(
                 @"^\s*(?:鱼(?:台|场|点|位|具|竿|池|区|方法|计划|的(?:地方|地点|办法))|(?:pond|tank|spot|rod|bait|equipment)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-            private static readonly Regex FishingFinishLink = new Regex(
-                @"^\s*(?:钓?(?:[0-9一二两三四五六七八九十百零]+\s*[条尾])?鱼)?\s*(?:完成后|收竿后|之后|然后|后|再)\s*$",
-                RegexOptions.CultureInvariant);
+            private static readonly Regex SiteAppraisal = new Regex(
+                @"(?:很|真|挺|太|比较|特别|非常|确实|最)(?:有趣|好玩|无聊|舒服|漂亮|有意思|适合|值得|容易|难)|(?:is|was|would be)\s+(?:really\s+|very\s+)?(?:fun|interesting|easy|hard|nice|beautiful)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex LocativeWait = new Regex(
+                @"^(?:在|就地|原地|留在|去|到|前往|走到|(?:at|by|near|go to|head to)\b).+?(?:等候?|待命|待着|留守|歇|休息|站着|\b(?:wait|stay|remain|rest|stand by)\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex ObserveOrWaitOnly = new Regex(
                 @"^(?:只|就|先)?(?:看|观察|核对|等|待命|待着|留在|站着|停在|(?:look|check|observe|watch|wait|stay|remain|stand by)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -151,8 +144,6 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex BareSiteChoice = new Regex(@"^\s*(?:(?:就|选|就选)\s*)?第(?<ordinal>[一二12])处[。！!.\s]*$",
                 RegexOptions.CultureInvariant);
-            private static readonly Regex SurveyEffect = new Regex(@"^(?:调查|探查|查看|核实|核对|确认|看看?|实地看|(?:inspect|investigate|check|scout|look)\b)",
-                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex ReturnDirective = new Regex(
                 @"^\s*(?:(?:你|请|先|现在|劳驾|麻烦)\s*)*(?:回来|回到我(?:身边|这里|这儿)|回我(?:身边|这里|这儿)|(?:please\s+)?(?:come|head|return|go)\s+back(?:\s+to\s+me)?)[。！!.\s]*$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -292,122 +283,20 @@ namespace JueMingR.TerrariaHost.Companions
                 return !count.Success || String.Equals(count.Value, "one", StringComparison.OrdinalIgnoreCase) ? 1 : CoinNumber(count.Value);
             }
 
-            // Matching two snippets does not establish who was asked to act.
-            // Check the cue's actual clause for a request or direct imperative;
-            // the model may map its meaning to a bounded action after that.
-            internal bool GroundLocalGoal(string evidence, string subject, string cue, string action, string finish, bool revision, out string coast)
+            // A recent live lookup may resolve an anaphor or an ordinal.
+            // This validates the current message's reference separately from
+            // the action interpretation, with no dependency on model cue spans.
+            internal bool GroundPreviousSite(string evidence, string action, string finish, string ordinal = null)
             {
-                coast = null;
-                evidence = String.IsNullOrWhiteSpace(evidence) && !revision ? raw : evidence;
-                cue = cue?.Trim().TrimEnd(LocalClauseStops);
-                int groundedCue = -1;
-                if (!revision && (String.IsNullOrWhiteSpace(cue) || cue.IndexOfAny(LocalClauseStops) >= 0 ||
-                    !String.IsNullOrWhiteSpace(subject) && cue.IndexOf(subject, StringComparison.Ordinal) >= 0))
+                if (!GroundSiteIntent(evidence, action, finish) || Use || Recall || Mine || Transfer) return false;
+                foreach (Match target in PreviousSiteWords.Matches(raw))
                 {
-                    // A complete quote or the actual player message is also
-                    // usable evidence. Find the principal within its real clause.
-                    if (!String.IsNullOrWhiteSpace(cue) && !ContainsRaw(cue)) return false;
-                    cue = FindLocalActionCue(evidence, subject, action, out groundedCue);
-                }
-                if (String.IsNullOrWhiteSpace(evidence) || String.IsNullOrWhiteSpace(cue) || cue.IndexOfAny(LocalClauseStops) >= 0 || !CanInterpretLocalAction ||
-                    ReadOnly.IsMatch(Prefix.Replace(evidence.Trim(), "")) ||
-                    groundedCue < 0 && !ContainsSeparateSpans(evidence, cue, revision ? null : subject)) return false;
-                int statement = raw.IndexOf(evidence, StringComparison.Ordinal);
-                int cueStart = statement + (groundedCue >= 0 ? groundedCue : evidence.IndexOf(cue, StringComparison.Ordinal));
-                if (statement < 0 || IsQuoted(cueStart) || IsTextObject(cueStart)) return false;
-                string clause = LocalCueClause(cueStart);
-                string directive = Prefix.Replace(clause, "");
-                bool delegated = Delegation.IsMatch(clause) || BareLocalDirective.IsMatch(directive);
-                if (ReadOnly.IsMatch(directive) || Question.IsMatch(directive) || IsTextClause(directive) || revision &&
-                    !RevisionEffect.IsMatch(directive) && !(finish != null && delegated && NamesWaiting(cue))) return false;
-                if (!revision && !GroundPrincipalEffect(cueStart, cue, subject, action)) return false;
-                // Fishing can spend bait. Addressing the companion to only
-                // observe or wait cannot authorize that additional action.
-                if (action == "fish" && !GroundFishingAction(directive, cue, revision)) return false;
-                if (finish != null)
-                {
-                    if (!revision && finish.Length == 0)
-                        finish = FindLocalFinishCue(evidence, subject, action, statement, cueStart + cue.Length);
-                    if (String.IsNullOrWhiteSpace(finish)) return false;
-                    int finishStart = statement + evidence.IndexOf(finish, StringComparison.Ordinal);
-                    if (!NamesWaiting(finish) || !ContainsSeparateSpans(evidence, finish, revision ? null : subject) ||
-                        !revision && finishStart < cueStart + cue.Length || IsQuoted(finishStart) ||
-                        IsTextObject(finishStart) || IsTextClause(Prefix.Replace(LocalCueClause(finishStart), ""))) return false;
-                    if (!GroundPrincipalEffect(finishStart, finish, subject, "stay") &&
-                        !(revision && RevisionLeadsIntoWait(finishStart)) &&
-                        !(!revision && (action == "fish" || action == "survey") && FishingLeadsIntoWait(cueStart + cue.Length, finishStart))) return false;
-                }
-                if (!revision && action == "fish") coast = CoastalFishingLead(cueStart, subject);
-                return true;
-            }
-
-            private string FindLocalFinishCue(string evidence, string subject, string action, int origin, int actionEnd)
-            {
-                int start = actionEnd - origin;
-                while (start < evidence.Length)
-                {
-                    var match = WaitEffect.Match(evidence.Substring(start));
-                    int position = origin + start;
-                    if (match.Success && !IsQuoted(position) && !IsTextObject(position) &&
-                        !IsTextClause(Prefix.Replace(LocalCueClause(position), "")) &&
-                        (GroundPrincipalEffect(position, match.Value, subject, "stay") ||
-                         (action == "fish" || action == "survey") && FishingLeadsIntoWait(actionEnd, position)) &&
-                        evidence.IndexOf(match.Value, StringComparison.Ordinal) == start) return match.Value;
-                    // The finish can only follow the action or lead the next
-                    // instruction. Do not scan arbitrary later text for verbs.
-                    if (start - (actionEnd - origin) >= 32) break;
-                    start++;
-                }
-                return null;
-            }
-
-            private string FindLocalActionCue(string evidence, string subject, string action, out int position)
-            {
-                position = -1;
-                if (!CanInterpretLocalAction || !ContainsRaw(evidence) || String.IsNullOrWhiteSpace(subject)) return null;
-                int origin = raw.IndexOf(evidence, StringComparison.Ordinal);
-                var principal = LocalActionPrincipal(action);
-                foreach (Match section in ClauseText.Matches(evidence))
-                {
-                    int subjectAt = section.Value.IndexOf(subject, StringComparison.Ordinal);
-                    if (subjectAt < 0) continue;
-                    int before = section.Index;
-                    while (before < section.Index + section.Length && Char.IsWhiteSpace(evidence[before])) before++;
-                    foreach (int offset in new[] { before, section.Index + subjectAt + subject.Length })
-                    {
-                        int end = offset == before ? section.Index + subjectAt : section.Index + section.Length;
-                        // Courtesy and grammatical location connectors belong
-                        // to the clause, not to a model-invented target or verb.
-                        for (int start = offset; start < end && start - offset < 24; start++)
-                        {
-                            var match = principal.Match(evidence.Substring(start, end - start));
-                            if (!match.Success || IsQuoted(origin + start) || IsTextObject(origin + start) ||
-                                !GroundPrincipalEffect(origin + start, match.Value, subject, action)) continue;
-                            position = start;
-                            return match.Value;
-                        }
-                    }
-                }
-                return null;
-            }
-
-            private static Regex LocalActionPrincipal(string action) => action == "arrive" ? TravelEffect : action == "stay" ? WaitEffect :
-                action == "survey" ? SurveyEffect : FishingPrincipal;
-
-            internal bool GroundPreviousSite(string evidence, string cue, string action, string finish, out string actualEvidence, string ordinal = null)
-            {
-                actualEvidence = evidence ?? raw;
-                if (!CanInterpretLocalAction || !ContainsRaw(actualEvidence) || Use || Recall || Mine || Transfer) return false;
-                int start = raw.IndexOf(actualEvidence, StringComparison.Ordinal);
-                foreach (Match target in PreviousSiteWords.Matches(actualEvidence))
-                {
-                    int position = start + target.Index;
-                    string spoken = ChoiceOrdinal(target);
-                    if (ordinal != null && (spoken != ordinal || IsQuoted(position) || IsTextObject(position))) continue;
-                    if (ClauseText.Matches(raw).Cast<Match>().Any(clause => clause.Index + clause.Length < position &&
+                    if (IsQuoted(target.Index) || IsTextObject(target.Index) ||
+                        ordinal != null && ChoiceOrdinal(target) != ordinal) continue;
+                    if (ClauseText.Matches(raw).Cast<Match>().Any(clause => clause.Index + clause.Length < target.Index &&
                         BareLocalDirective.IsMatch(RemoveLocalCourtesy(clause.Value)) && !PreviousSiteWords.IsMatch(clause.Value) &&
                         !IsTextClause(RemoveLocalCourtesy(clause.Value)))) continue;
-                    if (GroundLocalGoal(actualEvidence, target.Value, cue, action, finish, false, out _)) return true;
+                    return true;
                 }
                 return false;
             }
@@ -423,7 +312,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal string BarePreviousOrdinal => ChoiceOrdinal(BareSiteChoice.Match(raw));
 
             internal bool MayContinueSite => CanInterpretLocalAction && PreviousSiteWords.IsMatch(raw) &&
-                (GroundPreviousSite(null, null, "stay", null, out _) || GroundPreviousSite(null, null, "arrive", null, out _));
+                (GroundPreviousSite(null, "stay", null) || GroundPreviousSite(null, "arrive", null));
 
             internal bool IsPreviousSitePhrase(string label)
             {
@@ -431,31 +320,6 @@ namespace JueMingR.TerrariaHost.Companions
                 var match = PreviousSiteWords.Match(label);
                 return match.Success && match.Length == label.Length;
             }
-
-            // Courtesy proves the request is addressed to the companion. The
-            // action itself must lead its clause or follow a grounded place,
-            // rather than being a verb buried in something the player wants.
-            private bool GroundPrincipalEffect(int position, string cue, string subject, string action)
-            {
-                string effect = RemoveLocalCourtesy(cue);
-                var principal = LocalActionPrincipal(action);
-                if (!principal.IsMatch(effect)) return false;
-                string lead = RemoveLocalCourtesy(LocalClauseLead(position));
-                if (lead.Length == 0) return true;
-                if (String.IsNullOrWhiteSpace(subject)) return false;
-                int site = lead.IndexOf(subject, StringComparison.Ordinal);
-                return site > 0 && SiteLead.IsMatch(lead.Substring(0, site)) && SiteLink.IsMatch(lead.Substring(site + subject.Length));
-            }
-
-            private bool RevisionLeadsIntoWait(int position)
-            {
-                string lead = RemoveLocalCourtesy(LocalClauseLead(position));
-                var revision = RevisionEffect.Match(lead);
-                return revision.Success && (revision.Length == lead.Length || lead.Substring(revision.Length).Trim() == "原地");
-            }
-
-            private bool FishingLeadsIntoWait(int start, int end) => end >= start &&
-                FishingFinishLink.IsMatch(raw.Substring(start, end - start));
 
             private string LocalClauseLead(int position)
             {
@@ -468,37 +332,67 @@ namespace JueMingR.TerrariaHost.Companions
 
             private static bool IsTextClause(string directive) => TextRequest.IsMatch(directive) || TextNominalEnding.IsMatch(directive);
 
-            private static bool GroundFishingAction(string directive, string cue, bool revision)
+            private static bool GroundFishingAction(string directive, string cue)
             {
                 if (ObserveOrWaitOnly.IsMatch(directive) || ObserveOrWaitOnly.IsMatch(cue)) return false;
                 if (FishingVerb.IsMatch(cue)) return true;
                 if (ObserveOrWaitCue.IsMatch(directive)) return false;
-                return revision || FishingEquipment.IsMatch(cue) && !FishingEquipmentName.IsMatch(cue);
+                return FishingEquipment.IsMatch(cue) && !FishingEquipmentName.IsMatch(cue);
             }
 
-            // Explicit native plans do not carry the model's commission cue.
-            // Apply the same principal and locate it in a real directive before
-            // allowing a native action that can spend bait.
-            private bool GroundsFishingDirective()
+            private static readonly Regex FishingProhibition = new Regex(
+                @"^(?:(?:先|也|再|暂时|千万)\s*)*(?:别|不要|不许|不准|不允许|禁止|不能|不必|无需|\bdo not\b|\bdon't\b|\bno\b)\s*(?:(?:再|去|开始|继续)\s*)*(?:" + FishingPrincipalPattern + @")",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+            // Prohibitions come from the current player even when the
+            // affirmative-clause reader drops them before interpreting actions.
+            internal bool ForbidsFishing => SiteSpeechClauses().Any(FishingProhibition.IsMatch);
+
+            private IEnumerable<string> SiteSpeechClauses()
             {
-                foreach (var directive in EffectClauses())
+                // Mask quoted and transformed operands before splitting. The
+                // unquoted occurrence in this clause is the evidence, even
+                // when the same words appeared in an earlier quote.
+                var speech = QuotedClause.Replace(TextObjectFrame.Replace(raw, ""), " ");
+                foreach (Match sentence in Sentence.Matches(speech))
                 {
-                    if (Question.IsMatch(directive)) continue;
-                    foreach (Match cue in FishingPrincipals.Matches(directive))
+                    string statement = RemoveLocalCourtesy(sentence.Value);
+                    if (Hypothesis.IsMatch(statement) || statement.EndsWith("?", StringComparison.Ordinal) ||
+                        statement.EndsWith("？", StringComparison.Ordinal) || statement.EndsWith("吗。", StringComparison.Ordinal)) continue;
+                    foreach (Match part in ClauseText.Matches(statement))
                     {
-                        if (!GroundFishingAction(directive, cue.Value, false)) continue;
-                        if ((cue.Value == "钓" || cue.Value.Equals("fish", StringComparison.OrdinalIgnoreCase)) &&
-                            FishingNominalTail.IsMatch(directive.Substring(cue.Index + cue.Length))) continue;
-                        string lead = directive.Substring(0, cue.Index);
-                        if (ObserveOrWaitCue.IsMatch(lead)) continue;
-                        if (FishingActionLead.IsMatch(lead) && GroundGoalSource(null, cue.Value)) return true;
-                        var site = FishingLocationLead.Match(lead);
-                        if (site.Success && !FishingLocationAsAction.IsMatch(site.Groups["place"].Value) &&
-                            GroundLocalGoal(null, site.Groups["place"].Value, cue.Value, "fish", null, false, out _)) return true;
+                        string clause = RemoveLocalCourtesy(part.Value);
+                        if (!IsTextClause(clause) && !Narration.IsMatch(clause)) yield return clause;
                     }
                 }
-                return false;
             }
+
+            private IEnumerable<string> SiteActionClauses() => SiteSpeechClauses().Where(clause =>
+                !ReadOnly.IsMatch(clause) && !Question.IsMatch(clause) && !Advisory.IsMatch(clause) &&
+                !NonCommissionEffect.IsMatch(clause) && !SiteAppraisal.IsMatch(clause));
+
+            internal bool GroundsFishingDirective() => !ForbidsFishing && FishingEffectClauses().Any();
+
+            private IEnumerable<string> FishingEffectClauses()
+            {
+                foreach (var directive in SiteActionClauses())
+                {
+                    foreach (Match effect in FishingPrincipals.Matches(directive))
+                    {
+                        if (!GroundFishingAction(directive, effect.Value)) continue;
+                        if ((effect.Value == "钓" || effect.Value.Equals("fish", StringComparison.OrdinalIgnoreCase)) &&
+                            FishingNominalTail.IsMatch(directive.Substring(effect.Index + effect.Length))) continue;
+                        string lead = directive.Substring(0, effect.Index);
+                        if (ObserveOrWaitCue.IsMatch(lead) || FishingLocationAsAction.IsMatch(lead)) continue;
+                        // Identify the independently named effect, not its word
+                        // order relative to a location or a model display label.
+                        yield return directive;
+                        break;
+                    }
+                }
+            }
+
+            internal string[] FishingProductClauses() => FishingEffectClauses().ToArray();
 
             private string LocalCueClause(int cueStart)
             {
@@ -514,13 +408,6 @@ namespace JueMingR.TerrariaHost.Companions
                 .Any(frame => position >= frame.Index && position < frame.Index + frame.Length);
 
             internal bool ContainsRaw(string text) => !String.IsNullOrWhiteSpace(text) && raw.IndexOf(text, StringComparison.Ordinal) >= 0;
-
-            // A reference belongs to the acting clause, not to an example,
-            // attributed speech or a second clause that gave no instruction.
-            internal bool GroundEffectReference(string text) => !String.IsNullOrWhiteSpace(text) &&
-                clauses.Any(clause => !Narration.IsMatch(clause) && !Advisory.IsMatch(clause) && !IsTextClause(clause) &&
-                    clause.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 &&
-                    (!QuotedClause.IsMatch(clause) || IsDirectedQuotedObject(clause)));
 
             // The model proposes the action. Only the current player's own
             // words may ground it, and quoted or text transformation operands
@@ -540,6 +427,86 @@ namespace JueMingR.TerrariaHost.Companions
                     position = raw.IndexOf(evidence, StringComparison.Ordinal) + local;
                 }
                 return position >= 0 && !IsQuoted(position) && !IsTextObject(position);
+            }
+
+            // These are player-message facts. Model labels and optional display
+            // evidence cannot contribute new native entities or permissions.
+            internal IEnumerable<string> SiteSources(bool fishing = false)
+            {
+                var sources = clauses.Where(clause => !Narration.IsMatch(clause) && !Advisory.IsMatch(clause) &&
+                    !IsTextClause(clause)).Select(clause => QuotedClause.Replace(clause, "")).ToArray();
+                if (!fishing) return sources;
+                // An independent place mentioned in background is not the
+                // fishing destination. If the request itself joins a known
+                // entity to the effect, prefer that clause. For contextual or
+                // idiomatic requests keep the available entity mentions.
+                var linked = sources.Where(clause => FishingVerb.IsMatch(clause) &&
+                    (SiteBiomes.Any(row => NamesBiome(clause, row)) || NamedChatLiquid(clause) != null)).ToArray();
+                return linked.Length == 0 ? sources : linked;
+            }
+
+            internal string CoastForSiteAction(string action) => action == "fish" ?
+                FishingVerb.Matches(raw).Cast<Match>().Select(cue => CoastalFishingLead(cue.Index)).FirstOrDefault(value => value != null) :
+                NamedCoast;
+
+            internal string LocationText => raw;
+
+            internal bool DescribesNativeSite() => SiteSources().Any(clause =>
+                SiteBiomes.Any(row => NamesBiome(clause, row)) || NamedChatLiquid(clause) != null ||
+                NamesSite(clause, "水") || NamesSite(clause, "pool") || NamesSite(clause, "bank") ||
+                NamesSite(clause, "shore") || NamesSite(clause, "pond") || NamesSite(clause, "river") || NamesSite(clause, "lake"));
+
+            internal bool GroundsLocationQuery(string subject) => !IsSocial && (ContainsRaw(subject) ||
+                SiteBiomes.Any(biome => NamesBiome(subject ?? "", biome) && NamesBiome(raw, biome)) ||
+                NamedChatLiquid(subject ?? "") is string liquid && NamedChatLiquid(raw) == liquid);
+
+            internal bool GroundSiteIntent(string evidence, string action, string finish)
+            {
+                if (!GroundGoalSource(evidence)) return false;
+                // A place, positive description, or travel request cannot
+                // authorize spending bait. Model intent may supply method and
+                // references after the player's own statement supplies the effect.
+                var sources = SiteSources().ToArray();
+                if (action == "fish" && !GroundsFishingDirective()) return false;
+                if (action != "fish" && GroundsFishingDirective() && MayCommissionFishing) return false;
+                if (action == "arrive" && !SiteActionClauses().Any(clause => TravelEffect.IsMatch(clause) ||
+                    WaitEffect.IsMatch(clause) || LocativeWait.IsMatch(clause))) return false;
+                if (action == "stay" && !SiteActionClauses().Any(clause => WaitEffect.IsMatch(clause) ||
+                    LocativeWait.IsMatch(clause))) return false;
+                if (finish == "stay" && action != "stay")
+                {
+                    int lastWait = Array.FindLastIndex(sources, clause => ObserveOrWaitCue.IsMatch(clause));
+                    if (lastWait < 0 || sources.Skip(lastWait + 1).Any(clause => TravelEffect.IsMatch(RemoveLocalCourtesy(clause))))
+                        return false;
+                }
+                return true;
+            }
+
+            private static readonly Regex BaitExhausted = new Regex(
+                @"(?:没(?:有)?|缺(?:少)?)\s*(?:可用的?)?(?:鱼饵|钓饵|饵)|(?:鱼饵|钓饵|饵料|饵)[^，,。！？]{0,12}(?:用完|用光|耗尽|耗光|见底|没了)|\b(?:out of bait|bait\s+(?:runs out|is gone))\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FishingOverflow = new Regex(
+                @"(?:背包|鱼获|渔获|收获|钓获|\binventory\b|\bcatch\b).*(?:满|装不下|容不下|full|cannot fit)|(?:装不下|容不下).*(?:背包|鱼获|渔获|收获|钓获)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+            private static readonly Regex FishingEndAction = new Regex(
+                @"停|结束|收竿|收线|回来|回到我|\b(?:stop|finish|reel in|return|come back|until)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FishingReturnAction = new Regex(
+                @"回来|回到我身边|\b(?:return|come back)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+            // The model chooses the action and ending. Player-origin facts
+            // identify the resources that may actually trigger that ending.
+            internal string FishingFinishCondition
+            {
+                get
+                {
+                    var source = SiteSources().ToArray();
+                    bool bait = source.Any(clause => BaitExhausted.IsMatch(clause) && FishingEndAction.IsMatch(clause));
+                    bool capacity = source.Any(clause => FishingOverflow.IsMatch(clause) && FishingEndAction.IsMatch(clause));
+                    return bait ? (capacity ? "either" : "bait") : capacity ? "inventory" : null;
+                }
             }
 
             internal bool ForbidsWormhole => Sentence.Matches(raw).Cast<Match>().Any(statement =>
@@ -618,7 +585,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal int QuestFishingQuantity { get; }
             internal bool RequestsCoastalQuestFishing => QuestFishingOcean != null;
             internal bool RequestsQuestReturn => ReturnsToOwner || WaitAfterReturn || clauses.Any(WorkReturnClause.IsMatch) ||
-                Contains("然后回来", "再回来", "然后回到我身边", "then come back", "then return");
+                Contains("然后回来", "再回来", "然后回到我身边", "then come back", "then return") ||
+                SiteSources().Any(clause => FishingReturnAction.IsMatch(clause) &&
+                    (BaitExhausted.IsMatch(clause) || FishingOverflow.IsMatch(clause)));
             internal bool RequestsQuestWait => Wait;
             internal bool WaitAfterReturn => Contains("回来等我", "回到我身边等", "come back and wait", "return and wait", "return to me and wait");
             internal bool RequestsReturn => CanInterpretLocalAction && ReturnDirective.IsMatch(raw);
@@ -646,33 +615,23 @@ namespace JueMingR.TerrariaHost.Companions
 
             internal bool WriteMemory => CanInterpretLocalAction && Starts("记", "保存", "补记", "标记", "记录", "更新", "save", "remember", "record", "update");
 
-            internal bool FishingQuantity(int requested)
+            internal int RequestedFishingQuantity()
             {
-                var counts = CatchCount.Matches(raw).Cast<Match>().Select(match => CoinNumber(match.Groups["count"].Value)).Distinct().ToArray();
-                return counts.Length == 0 ? requested == 0 : counts.Length == 1 && requested > 0 && requested == counts[0];
+                var counts = FishingEffectClauses().SelectMany(clause => CatchCount.Matches(clause).Cast<Match>())
+                    .Select(match => CoinNumber(match.Groups["count"].Value)).Distinct().Take(2).ToArray();
+                return counts.Length == 0 ? 0 : counts.Length == 1 && counts[0] > 0 ? counts[0] : -1;
             }
+
+            internal bool FishingQuantity(int requested) => requested >= 0 && requested == RequestedFishingQuantity();
 
             internal int? LocalSearchRadius => LocalRadiusPhrase.Matches(raw).Cast<Match>()
                 .Where(match => !IsQuoted(match.Index) && !IsTextObject(match.Index) &&
                     !IsTextClause(Prefix.Replace(LocalCueClause(match.Index), "")))
                 .Select(match => (int?)CoinNumber(match.Groups["count"].Value)).Min();
 
-            internal static bool NamesWaiting(string evidence) => !String.IsNullOrWhiteSpace(evidence) &&
-                WaitEffect.IsMatch(Prefix.Replace(evidence.Trim(), ""));
+            internal bool RequestsStandby => Wait || SiteSources().Any(clause => ObserveOrWaitCue.IsMatch(clause) && !TravelEffect.IsMatch(clause));
 
-            internal bool GroundsSiteRevision(string finishCue) => clauses.Any(RevisionEffect.IsMatch) ||
-                NamesWaiting(finishCue) && clauses.Any(clause => WaitEffect.IsMatch(clause) &&
-                    clause.IndexOf(finishCue, StringComparison.OrdinalIgnoreCase) >= 0);
-
-            private static bool ContainsSeparateSpans(string evidence, string part, string subject)
-            {
-                if (String.IsNullOrWhiteSpace(part)) return false;
-                int cue = evidence.IndexOf(part, StringComparison.Ordinal);
-                if (cue < 0 || !part.Any(Char.IsLetterOrDigit)) return false;
-                if (subject == null) return true;
-                int target = evidence.IndexOf(subject, StringComparison.Ordinal);
-                return target >= 0 && (cue + part.Length <= target || target + subject.Length <= cue);
-            }
+            internal bool GroundsSiteRevision => clauses.Any(RevisionEffect.IsMatch) || RequestsStandby;
 
             private bool Starts(params string[] words) => clauses.Any(clause => words.Any(word => StartsWith(clause, word)));
 
@@ -891,7 +850,7 @@ namespace JueMingR.TerrariaHost.Companions
                 bool remainingEffect = false)
             {
                 cost = new Cost();
-                if (LocalSearchRadius.HasValue && (steps.Any(step => step.Operation == "move_to" || step.Operation == "fish_at") ||
+                if (LocalSearchRadius.HasValue && (steps.Any(step => step.Operation == "move_to" || step.Operation == "fish_at" && StepText(step.Arguments, "destination") != "site") ||
                     steps.All(step => step.Operation == "stand_by" || step.Operation == "follow_owner")))
                 {
                     cost.Denial = ScopedSearchRequired;
@@ -954,16 +913,17 @@ namespace JueMingR.TerrariaHost.Companions
                             (NamedCoast == null || destinationKind == NamedCoast);
                     case "follow_owner": return declared || Follow;
                     case "stand_by": return declared || GroundsFutureFinish("stand_by");
-                    case "fish_at": return GroundsFishingDirective() && repeats == 1 &&
+                    case "fish_at": return (remainingEffect || GroundsFishingDirective()) && repeats == 1 &&
                         (Flag(args, "quest_fish") ? RequestsCoastalQuestFishing && QuestFishingQuantity == 1 &&
                             StepText(args, "destination") == QuestFishingOcean &&
                             (!args.TryGetValue("quantity", out var questCount) || Equals(questCount, 1)) :
                             !RequestsCoastalQuestFishing && (NamedCoast == null || StepText(args, "destination") == NamedCoast) &&
-                            FishingQuantity(args.TryGetValue("quantity", out var fishCount) && fishCount is int fishQuantity ? fishQuantity : 0));
+                            (remainingEffect || FishingQuantity(args.TryGetValue("quantity", out var fishCount) && fishCount is int fishQuantity ? fishQuantity : 0)));
                     case "investigate_site":
-                        return declared && !Flag(args, "finish_if_blocked") &&
-                            (StepText(args, "finish") != "fish" || GroundsFishingDirective() && !RequestsCoastalQuestFishing && repeats == 1 &&
-                                FishingQuantity(args.TryGetValue("quantity", out var atSite) && atSite is int siteQuantity ? siteQuantity : 0));
+                        return (StepText(args, "finish") == "fish"
+                                ? (remainingEffect || GroundsFishingDirective()) && !RequestsCoastalQuestFishing && repeats == 1 &&
+                                  (remainingEffect || FishingQuantity(args.TryGetValue("quantity", out var atSite) && atSite is int siteQuantity ? siteQuantity : 0))
+                                : declared);
                     case "attack_npc": return (declared || Attack) && !ClearArea;
                     case "guard": return Attack && !ClearArea && RadiusWithin(args,"leash_tiles");
                     case "clear_area":

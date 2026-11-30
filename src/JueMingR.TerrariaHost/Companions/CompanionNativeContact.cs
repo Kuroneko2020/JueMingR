@@ -31,11 +31,18 @@ namespace JueMingR.TerrariaHost.Companions
         // Hover uses the same Down key as platform release. Keep just enough
         // descent to coast into support with Down up, including one stairFall
         // update while crossing the receiving platform's slope.
-        internal static bool DropDown(Player body, bool platform, float depth, float remaining, float descent)
+        internal static bool DropDown(Player body, bool platform, float depth, float remaining, float descent,
+            bool crossIntermediate = false)
         {
             if (body.gravDir < 0) return false;
             if (platform && depth <= 6f) return true;
-            if (!body.mount.CanHover()) return false;
+            if (!body.mount.CanHover())
+            {
+                // Keep native Down across the intermediate one-way faces,
+                // then allow its stair state and the foot to recatch.
+                float next = DropSpeed(body, descent, false);
+                return crossIntermediate && remaining > Math.Max(5f, next + 1f);
+            }
             float acceleration = body.mount.Acceleration;
             float coast = Math.Max(0f, descent - acceleration);
             return remaining > Math.Max(.01f, coast + Math.Max(0f, coast - acceleration));

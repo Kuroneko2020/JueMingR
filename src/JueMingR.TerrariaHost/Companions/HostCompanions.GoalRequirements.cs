@@ -29,7 +29,7 @@ namespace JueMingR.TerrariaHost.Companions
                 !ChatString(args, "evidence", 400, out string evidence) || !run.Authority.GroundGoalSource(evidence) ||
                 !ChatBool(args, "forbid_wormhole", out bool? forbid) ||
                 !ChatString(args, "goal_id", 36, out var goalId) ||
-                !TryReadGoalRequirements(args, run.Authority, out var requirements))
+                !TryReadGoalRequirements(args, run, out var requirements))
             { RejectChatTool(command, "请提供已明确委托的目标，以及有序、已登记的要求和能力参数。"); return; }
             var prior = CurrentChatGoal(run);
             if (revision && (prior == null || prior.Cancelled || !Guid.TryParse(goalId, out var expected) || expected != prior.Id ||
@@ -121,7 +121,7 @@ namespace JueMingR.TerrariaHost.Companions
                 step.Arguments.Count == 0 && step.Each.Count == 0 && step.Repeat == 1 && step.Condition == null;
         }
 
-        private bool TryReadGoalRequirements(IReadOnlyDictionary<string, object> args, ChatAuthority permission,
+        private bool TryReadGoalRequirements(IReadOnlyDictionary<string, object> args, ChatRun run,
             out IReadOnlyList<GoalRequirement> requirements)
         {
             requirements = null;
@@ -133,7 +133,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!(field is IReadOnlyDictionary<string, object> requirement) || !ChatFields(requirement, "id", "steps", "alternatives") ||
                     !ChatString(requirement, "id", 48, out var id) || String.IsNullOrWhiteSpace(id) || !ids.Add(id) ||
-                    !ReadTaskSteps(requirement, out var primary) || !ValidateTaskSteps(primary, 0, out _))
+                    !ReadTaskSteps(requirement, out var proposal) || !BindChatFishingEffects(run, proposal, out var primary, out _) ||
+                    !ValidateTaskSteps(primary, 0, out _))
                     return false;
                 var options = new List<IReadOnlyList<CompanionTaskStep>> { primary };
                 if (requirement.TryGetValue("alternatives", out var alternatives))
@@ -141,8 +142,9 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!(alternatives is IReadOnlyList<object> listOfPlans) || listOfPlans.Count > 3) return false;
                     foreach (var alternative in listOfPlans)
                     {
-                        if (!ReadTaskSteps(new Dictionary<string, object> { ["steps"] = alternative }, out var option) ||
-                            !ValidateTaskSteps(option, 0, out _) || !PreservesStageRequirements(primary, option, permission)) return false;
+                        if (!ReadTaskSteps(new Dictionary<string, object> { ["steps"] = alternative }, out var proposalOption) ||
+                            !BindChatFishingEffects(run, proposalOption, out var option, out _) ||
+                            !ValidateTaskSteps(option, 0, out _) || !PreservesStageRequirements(primary, option, run.Authority)) return false;
                         options.Add(option);
                     }
                 }
@@ -188,7 +190,14 @@ namespace JueMingR.TerrariaHost.Companions
                 var args = step.Arguments.Where(pair => pair.Key != methodField &&
                     (operation != "mine_area" || pair.Key != "effect_evidence" && pair.Key != "scope_evidence" && pair.Key != "material_evidence"))
                     .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-                if (operation == "investigate_site" && StepText(args, "finish") == "fish" && StepText(args, "site") is string site ||
+                if (operation == "investigate_site" && StepText(args, "finish") == "fish" &&
+                    (args.ContainsKey("biome") || args.ContainsKey("liquid")))
+                {
+                    args.Remove("site");
+                    return PlanFingerprint(new[] { new CompanionTaskStep(operation, args, step.Repeat, step.Condition) });
+                }
+                if (operation == "investigate_site" && StepText(args, "finish") == "fish" && StepText(args, "site") != null &&
+                    !args.ContainsKey("item_type") && !args.ContainsKey("finish_if_blocked") ||
                     operation == "fish_at" && StepText(args, "destination") == "site" && StepText(args, "reference") != null &&
                     !args.ContainsKey("item_type") && !args.ContainsKey("quest_fish") && !args.ContainsKey("finish_if_blocked"))
                 {

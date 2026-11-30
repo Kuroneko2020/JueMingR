@@ -84,6 +84,18 @@ namespace JueMingR.TerrariaHost.Companions
         internal int NearbyCount, NearbyOffset;
         internal CompanionAttackChoice Choice, ReadyChoice, Hand, Pursuit;
         internal CompanionAttackChoice Probe;
+        internal CompanionAttackChoice InspectSwing;
+        internal CompanionAttackChoice PendingPreferredTrial;
+        internal Item ExaminedSwing;
+        internal CompanionAttackChoice Armed;
+        internal CompanionAttackUse ActiveUse;
+        internal uint UseSerial;
+        internal readonly CompanionAttackUse[] Uses = new CompanionAttackUse[12];
+        internal readonly CompanionAttackOpportunity[] Misses = new CompanionAttackOpportunity[6];
+        internal CompanionAttackOpportunity LastContact;
+        internal CompanionAttackOpportunity LastPreferredTrial;
+        internal int MissCursor;
+        internal bool StartedAttack => ActiveUse != null;
         internal uint NextSummon;
         internal readonly CompanionAttackRejection[] Rejections=new CompanionAttackRejection[CompanionBehavior.MainInventorySlots];
         internal readonly CompanionAttackProof[] Proofs = new CompanionAttackProof[4];
@@ -102,6 +114,16 @@ namespace JueMingR.TerrariaHost.Companions
         {
             ResetHand();
             Choice = ReadyChoice = Pursuit = Probe = default(CompanionAttackChoice);
+            InspectSwing = default;
+            PendingPreferredTrial = default;
+            ExaminedSwing = null;
+            Armed = default;
+            ActiveUse = null;
+            Array.Clear(Uses, 0, Uses.Length);
+            Array.Clear(Misses, 0, Misses.Length);
+            LastContact = default;
+            LastPreferredTrial = default;
+            MissCursor = 0;
             Array.Clear(Proofs,0,Proofs.Length);ProofCursor=0;
             Array.Clear(Rejections,0,Rejections.Length);NextSummon=0;
             ControlledShot=null;
@@ -294,12 +316,15 @@ namespace JueMingR.TerrariaHost.Companions
                 Velocity=target.velocity,Tick=Main.GameUpdateCount,Revision=NpcObservationRevision(target)};
         }
 
-        private bool AttackLine(Actor a, CompanionAttackChoice choice, CompanionShotGeometry geometry, out Vector2 point, int nearbyIndex = -1)
+        private bool AttackLine(Actor a, CompanionAttackChoice choice, CompanionShotGeometry geometry, out Vector2 point,
+            out bool proven, int nearbyIndex = -1, bool automatic = true)
         {
             point = choice.Target.Center + choice.Target.netOffset;
+            proven = false;
+            if (automatic && AttackOpportunityExhausted(a, choice)) return false;
             var proof=ReadAttackProof(a,choice);
             if(proof.Reachability==HostAttackReachability.Blocked)return false;
-            if(proof.Reachability==HostAttackReachability.Reachable){point=proof.Point;return true;}
+            if(proof.Reachability==HostAttackReachability.Reachable){point=proof.Point;return proven=true;}
             var player = a.Body;
             float range=WeaponRange(player,choice.Weapon);
             // Enter a close-range hand slightly inside its valid reach. This
@@ -307,6 +332,14 @@ namespace JueMingR.TerrariaHost.Companions
             if(choice.CloseCombat && a.Combat.LastSlot!=choice.Slot)range-=4;
             if (DistanceToReceiveBox(player, choice.Target) > range) return false;
             var state=a.Combat;
+            if (choice.Weapon.shoot <= 0 && HostSwingAttack.Handles(choice.Weapon))
+            {
+                state.DirectTerrain.Reset();
+                var swing = a.Behavior.Swing.ActorOpening(player, choice.Weapon, choice.Target, player.position, state.DirectTerrain);
+                // An unloaded frame can take one trial once the hand is
+                // selected. Real frames always govern subsequent attempts.
+                return (proven = swing == HostAttackReachability.Reachable) || swing == HostAttackReachability.Unknown;
+            }
             if (geometry.KnownFamily)
             {
                 if (state.ShotTerrainTick != Main.GameUpdateCount)
@@ -317,11 +350,14 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 // A precise basic result does not depend on the NPC sample
                 // revision. Freshness still governs the optional trajectory.
-                return BasicShotOpening(state, player, choice, geometry, out point) == HostAttackReachability.Reachable;
+                return proven = BasicShotOpening(state, player, choice, geometry, out point) == HostAttackReachability.Reachable;
             }
             // Sky births need their own solver. Neither an obstructed hand
             // ray nor a clear hand ray describes a projectile born above.
             if (HostSkyAttack.Handles(choice.Weapon.type)) return false;
+            // These hands produce an autonomous entity or place one at the
+            // cursor. Their native placement gate still runs at ItemCheck.
+            proven = DoesStaySummoned(choice.Weapon) || CurrentNativeContact(a, choice);
             Vector2 origin = choice.Weapon.shoot > 0 ? HostAttackModels.LaunchOrigin(player, choice.Weapon) : player.Center;
             if (nearbyIndex<0) return HostAttackAim.ActorDirectLine(state.DirectTerrain, origin, point);
             if (!state.DirectKnown[nearbyIndex] || state.DirectOrigins[nearbyIndex]!=origin)
@@ -361,11 +397,15 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private bool CurrentAttack(Actor a, CompanionAttackChoice choice, out int manaCost, out Vector2 point, bool afterShapeExit = false)
+        { return CurrentAttack(a, choice, out manaCost, out point, out _, afterShapeExit); }
+
+        private bool CurrentAttack(Actor a, CompanionAttackChoice choice, out int manaCost, out Vector2 point,
+            out bool proven, bool afterShapeExit = false)
         {
-            manaCost = 0; point = a.Body.Center;
+            manaCost = 0; point = a.Body.Center; proven = false;
             return choice.SameWeapon(a.Body) && TargetCurrent(a, choice.Target, choice.TargetGeneration) && AreaCombatWeapon(a,choice.Target,choice.Weapon) &&
                 LegalResources(a,choice.Slot,choice.Weapon,out manaCost,afterShapeExit) &&
-                AttackLine(a, choice, new CompanionShotGeometry(a.Body, choice.Weapon), out point);
+                AttackLine(a, choice, new CompanionShotGeometry(a.Body, choice.Weapon), out point, out proven);
         }
 
         private void NearbyTargets(Actor a)
@@ -411,16 +451,20 @@ namespace JueMingR.TerrariaHost.Companions
             NearbyTargets(a);
             var desired = default(CompanionAttackChoice);
             var ready = default(CompanionAttackChoice);
+            var trial = default(CompanionAttackChoice);
             state.Pursuit = default(CompanionAttackChoice);
             state.Probe = default(CompanionAttackChoice);
+            state.InspectSwing = default;
+            state.PendingPreferredTrial = default;
             if (state.NearbyCount == 0) { state.Choice = state.ReadyChoice = desired; return; }
 
             int probeOrder = Int32.MaxValue;
             int[] main = state.Preferences;
             MapWeaponSlots(a.Body, preferences.MainWeapons, main);
             for (int i = 0; i < preferences.MainWeapons.Length; i++)
-                EvaluateWeapon(a, main[i], afterShapeExit, ref desired, ref ready, ref probeOrder);
+                EvaluateWeapon(a, main[i], afterShapeExit, ref desired, ref ready, ref trial, ref probeOrder);
             var preferred = desired;
+            var preferredTrial = trial;
 
             // Even when the preferred plan needs mana, have a legal fallback
             // available if the actual native restoration cannot cover its fee.
@@ -428,7 +472,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 int retain = state.ReadyChoice.Weapon != null ? state.ReadyChoice.Slot : state.Choice.Weapon != null ? state.Choice.Slot : -1;
                 if (retain >= 0 && Array.IndexOf(main, retain, 0, preferences.MainWeapons.Length) < 0)
-                    EvaluateWeapon(a, retain, afterShapeExit, ref desired, ref ready, ref probeOrder);
+                    EvaluateWeapon(a, retain, afterShapeExit, ref desired, ref ready, ref trial, ref probeOrder);
                 int eligible = 0;
                 for (int checkedSlots = 0; checkedSlots < CompanionBehavior.MainInventorySlots && eligible < FallbackWeaponsPerSweep; checkedSlots++)
                 {
@@ -437,7 +481,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (slot == retain || Array.IndexOf(main, slot, 0, preferences.MainWeapons.Length) >= 0 ||
                         !CompanionItemRules.WeaponEligible(a.Body.inventory[slot])) continue;
                     eligible++;
-                    EvaluateWeapon(a, slot, afterShapeExit, ref desired, ref ready, ref probeOrder);
+                    EvaluateWeapon(a, slot, afterShapeExit, ref desired, ref ready, ref trial, ref probeOrder);
                 }
             }
 
@@ -456,11 +500,26 @@ namespace JueMingR.TerrariaHost.Companions
                     if (manaCost <= a.Body.statMana && (mainProbe || preferred.Weapon == null || ready.Weapon == null)) Prefer(ref ready, probe);
                 }
             }
-            state.Choice = preferred.Weapon == null ? desired : preferred;
+            state.Choice = preferred.Weapon != null ? preferred : desired.Weapon != null ? desired :
+                preferredTrial.Weapon != null ? preferredTrial : trial;
             state.ReadyChoice = ready;
+            // A favorable but unmeasured main hand can spend one native
+            // release edge in this physical opportunity. A fallback having
+            // a cheaper proof must not starve the main hand indefinitely.
+            // Confirmed blocks and the ordinary fallback remain available.
+            if (preferred.Weapon == null && ready.Weapon != null && preferredTrial.Weapon?.shoot > 0 &&
+                !afterShapeExit && CurrentAttack(a, preferredTrial, out int trialMana, out _) &&
+                trialMana <= a.Body.statMana && CanTryPreferredHand(a, preferredTrial))
+                state.Choice = state.PendingPreferredTrial = preferredTrial;
+            var inspection = preferredTrial.Weapon != null ? preferredTrial : state.Choice.Weapon == null ? state.Pursuit : default;
+            var unmeasured = inspection.Weapon;
+            if (unmeasured != null && unmeasured.shoot <= 0 && HostSwingAttack.Handles(unmeasured) &&
+                !a.Behavior.Swing.HasActorFrame(unmeasured) && !ReferenceEquals(state.ExaminedSwing, unmeasured))
+                state.InspectSwing = inspection;
         }
 
-        private void EvaluateWeapon(Actor a, int slot, bool afterShapeExit, ref CompanionAttackChoice desired, ref CompanionAttackChoice ready, ref int probeOrder)
+        private void EvaluateWeapon(Actor a, int slot, bool afterShapeExit, ref CompanionAttackChoice desired, ref CompanionAttackChoice ready,
+            ref CompanionAttackChoice trial, ref int probeOrder)
         {
             if (slot < 0) return;
             var weapon = a.Body.inventory[slot];
@@ -487,13 +546,18 @@ namespace JueMingR.TerrariaHost.Companions
                     Weapon = weapon, Type = weapon.type, Prefix = weapon.prefix, CloseCombat = close, Score = score };
                 Prefer(ref state.Pursuit, candidate);
                 if ((BetterAttack(desired, candidate) || !missingMana && BetterAttack(ready, candidate)) &&
-                    AttackLine(a, candidate, geometry, out _, i))
+                    AttackLine(a, candidate, geometry, out _, out bool proven, i))
                 {
-                    Prefer(ref desired, candidate);
-                    if (!missingMana) Prefer(ref ready, candidate);
+                    if (proven)
+                    {
+                        Prefer(ref desired, candidate);
+                        if (!missingMana) Prefer(ref ready, candidate);
+                    }
+                    else Prefer(ref trial, candidate);
                 }
                 if (weapon.shoot <= 0 || DoesStaySummoned(weapon) || distance > Math.Max(160, range) || !FreshNpcObservation(target) ||
-                    !NpcTilePhysicsKnown(target) || ReadAttackProof(a,candidate).Reachability!=HostAttackReachability.Unknown)continue;
+                    !NpcTilePhysicsKnown(target) || AttackOpportunityExhausted(a, candidate) ||
+                    ReadAttackProof(a,candidate).Reachability!=HostAttackReachability.Unknown)continue;
                 int index = slot * CompanionCombatState.NearbyCapacity + i;
                 int order = (index - state.ProbeCursor + pairCount) % pairCount;
                 if (order < probeOrder) { state.Probe = candidate; probeOrder = order; }

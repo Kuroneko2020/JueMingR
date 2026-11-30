@@ -16,7 +16,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal FishingActivity Activity;
             internal DukeFishing Duke;
             internal int Type, Quantity, Caught;
-            internal bool Quest, FinishIfBlocked;
+            internal bool Quest, FinishOnBait, FinishOnOverflow;
+            internal bool FinishIfBlocked => FinishOnBait || FinishOnOverflow;
             internal Item Overflow;
             internal uint NextCapacityCheck, ActiveFishingTicks;
 
@@ -54,14 +55,15 @@ namespace JueMingR.TerrariaHost.Companions
                     if (bait <= 0)
                     {
                         if (execution.Flag("notify_no_bait")) NotifyTaskFishing(actor.Profile.OwnerId,actor.Profile.Id,actor.Body.name + "缺少可用鱼饵。");
-                        return execution.Flag("finish_if_blocked") ?
+                        return FinishFishingOn(execution, "bait") ?
                             TaskOutcome("succeeded","队友现无可用鱼饵，已按委托结束钓鱼，本步渔获 0 件。",0,"0") :
                             TaskOutcome("failed", "队友没有可用鱼饵。");
                     }
                 }
                 work = new TaskFish { Site = site, Type = fish, Quest = quest, Quantity = execution.Number("quantity", quest ? 1 : 0) };
                 work.Duke = request;
-                work.FinishIfBlocked = execution.Flag("finish_if_blocked");
+                work.FinishOnBait = FinishFishingOn(execution, "bait");
+                work.FinishOnOverflow = FinishFishingOn(execution, "inventory");
                 execution.State = work;
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 SetTaskTravel(actor, null);
@@ -120,9 +122,9 @@ namespace JueMingR.TerrariaHost.Companions
                 actor.TaskLastFeet = work.Activity.FeetGoal;
                 return TaskOutcome("succeeded", "浮漂已进入可用水域，队友会继续钓鱼。", 0, work.Site.Reference);
             }
-            if (work.FinishIfBlocked && (work.Overflow != null || work.Activity.GearNotice == 2))
+            if (work.FinishOnOverflow && work.Overflow != null || work.FinishOnBait && work.Activity.GearNotice == 2)
             {
-                string blocker = work.Overflow != null ? "主背包无法承接实际渔获" : "鱼饵已用完";
+                string blocker = work.FinishOnOverflow && work.Overflow != null ? "主背包无法承接实际渔获" : "鱼饵已用完";
                 actor.TaskLastFeet = work.Activity.FeetGoal;
                 EndFishingActivity(actor);
                 return TaskOutcome("succeeded",blocker + "，已按委托结束钓鱼，实际渔获 " + work.Caught + " 件。",
@@ -138,6 +140,12 @@ namespace JueMingR.TerrariaHost.Companions
             return TaskOutcome(work.Activity.Defending || work.Activity.GearNotice != 0 || work.Activity.AwaitingTile.HasValue ?
                 "waiting" : "running", (work.Activity.Status ?? "正在前往钓位") +
                 (work.Quantity == 0 ? "" : "，渔获 " + work.Caught + "/" + work.Quantity), work.Caught);
+        }
+
+        private static bool FinishFishingOn(TaskExecution execution, string kind)
+        {
+            string requested = execution.Text("finish_when");
+            return execution.Flag("finish_if_blocked") && (requested == null || requested == "either" || requested == kind);
         }
 
         private void CancelFishingTask(TaskExecution execution)

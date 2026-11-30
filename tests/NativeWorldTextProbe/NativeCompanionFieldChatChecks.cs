@@ -5,10 +5,13 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using JueMingR.Features.Llm;
+using JueMingR.Features.Fishing;
+using JueMingR.Infrastructure.Llm;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
@@ -285,15 +288,60 @@ namespace NativeWorldTextProbe
                     "the short ordinary commission infers site conditions and reports missing bait without travel or a fishing activity: " +
                     Details(shortBlocked) + " at " + stoppedFeet + " -> " + body.Bottom + " / " + chat.Transcript());
                 Console.WriteLine("PASS exact short desert commission reaches the original no-bait guard: " + Details(shortBlocked));
+
+                // The same native constraint can either report a failure or
+                // complete the requested fallback. The tool cannot invent it.
+                var stopWhenBlocked = Goal("commission", "沙漠水边", action: "fish");
+                stopWhenBlocked.Arguments["finish_if_blocked"] = true;
+                stopWhenBlocked.Arguments["commit"] = true;
+                var rejected = chat.Send(shortFish, new[] { stopWhenBlocked }).Single();
+                Require(rejected.IsError && chat.Current.TaskId == shortBlocked.TaskId,
+                    "no-bait completion requires an actual instruction to accept that condition");
+                var blockReply = chat.Send("去沙漠钓鱼，钓饵见底就先收竿。", new[] { stopWhenBlocked }).Single();
+                var ended = chat.Finish(12);
+                Require(!blockReply.IsError && ended.State == "succeeded" && ended.Attempts.Last().Detail.Contains("已按委托收竿") &&
+                    ended.Attempts.Last().Completed == 0 && GetOptional(chat.Actor, "Fishing") == null,
+                    "a resource-conditional finish is honored by the real scoped task with no guessed wet cast: " + Details(ended));
+
+                var onlyOverflow = chat.Send("去沙漠钓鱼，装不下收获就停。", new[] { stopWhenBlocked }).Single();
+                Require(!onlyOverflow.IsError && chat.Finish(12).State == "failed" && chat.Current.Detail.Contains("鱼饵"),
+                    "actual missing bait cannot satisfy a commission that only allows ending on inventory overflow");
+
+                var omittedEnd = Goal("commission", "沙漠", action: "fish");
+                omittedEnd.Arguments["commit"] = true;
+                var returnReply = chat.Send("去沙漠钓鱼，鱼饵用完就回来。", new[] { omittedEnd }).Single();
+                var returnTask = chat.Finish(600);
+                Require(!returnReply.IsError && returnTask.State == "succeeded" &&
+                    returnTask.Attempts.Any(attempt => attempt.Operation == "investigate_site" && attempt.Completed == 0 &&
+                        attempt.Detail.Contains("已按委托收竿")) &&
+                    returnTask.Attempts.Any(attempt => attempt.Operation == "move_to" && attempt.State == "succeeded") &&
+                    GetOptional(chat.Actor, "Fishing") == null,
+                    "the omitted tool fields still let native no-bait settle and execute the requested return: " + Details(returnTask));
+                Console.WriteLine("PASS omitted fish completion fields -> native no bait -> original return step.");
+
+                var rod = body.inventory[0];
+                try
+                {
+                    body.inventory[0] = new Item();
+                    var rodless = Goal("commission", shortFish, action: "fish");
+                    rodless.Arguments["commit"] = true;
+                    var result = chat.Send(shortFish, new[] { rodless }).Single();
+                    Require(!result.IsError && chat.Finish(12).Detail.Contains("鱼竿") &&
+                        GetOptional(chat.Actor, "Fishing") == null,
+                        "the same native route reports missing rod separately from missing bait");
+                }
+                finally { body.inventory[0] = rod; }
+
             }
         }
 
-        internal static void CheckDesert(object host, Player body, Action step)
+        internal static void CheckDesert(object host, Player body, Action step, Rectangle actualPool)
         {
             CheckFishGoalSchema(host, body, step);
             CheckCoastAdmission(host, body, step);
             CheckCoastBackground(host, body, step);
             CheckDesertProtocol(host, body, step);
+            CheckDesertSemanticHttp(host, body, step, actualPool);
             CheckNearestDesertActions(host, body, step);
             using (var chat = new FieldChat(host, body, step))
             {
@@ -337,6 +385,225 @@ namespace NativeWorldTextProbe
                     "the validated local commission uses the verified current desert bank without walking away: " +
                     Details(result) + " at " + stand + " -> " + body.Bottom + " / " + chat.Transcript());
                 Console.WriteLine("PASS authorized current desert bank stays in place and confirms a real wet cast after query-only tool round.");
+            }
+            CheckDesertRemainingCatch(host, body, step, actualPool);
+        }
+
+        private static void CheckDesertRemainingCatch(object host, Player body, Action step, Rectangle firstPool)
+        {
+            var secondPool = new Rectangle(firstPool.Right + 10, firstPool.Top, 9, firstPool.Height);
+            var origin = body.Bottom;
+            var velocity = body.velocity;
+            var changed = Rectangle.Union(firstPool, secondPool);
+            var oldTiles = new Tile[changed.Width, changed.Height];
+            for (int x = changed.Left; x < changed.Right; x++)
+                for (int y = changed.Top; y < changed.Bottom; y++) oldTiles[x - changed.Left, y - changed.Top] = Main.tile[x, y];
+            var memory = Get(host, "SharedWorldMemory");
+            using (var chat = new FieldChat(host, body, step))
+            {
+                var profile = (CompanionProfile)Get(chat.Actor, "Profile");
+                var previousFishing = profile.Fishing;
+                var controlledFishing = new FishingOptions();
+                Require(!(bool)Call(host, "FishingPagePauses", chat.Actor),
+                    "the catch control is outside the fishing settings page");
+                Require((bool)Call(host, "SetFishingPreferences", profile.OwnerId, profile.Id, previousFishing, controlledFishing),
+                    "the isolated partial-catch scenario has no automatic storage or fish filter");
+                // Keep all real pull and grant stages while removing
+                // a random native line break from this fixed-input fixture.
+                var previousAccessory = body.armor[4];
+                body.armor[4] = new Item(ItemID.HighTestFishingLine);
+                try
+                {
+                    if (Main.FishDropsDB == null)
+                    {
+                        Main.FishDropsDB = new Terraria.GameContent.FishDropRules.FishDropRuleList();
+                        new Terraria.GameContent.FishDropRules.GameContentFishDropPopulator(Main.FishDropsDB).Populate();
+                    }
+                    string bassName = Lang.GetItemNameValue(ItemID.Bass);
+                    var lookup = chat.Send("沙漠水池在哪儿？", new[] { Goal("locate", "沙漠水池", liquid: "water"), Sites() });
+                    Require(lookup.All(row => !row.IsError), "the previously referenced desert water site was observed");
+                    var previous = Tool("interpret_goal", ("intent", "commission"), ("target", "previous"), ("action", "fish"),
+                        ("item_type", (int)ItemID.Bass), ("commit", true));
+                    var linkedPrevious = chat.Send("在那里钓三条" + bassName + "，饵用完就回来。", new[] { previous }).Single();
+                    Require(!linkedPrevious.IsError, "previous preserves the current fishing objective: " + linkedPrevious.Output);
+                    var previousWork = ((IEnumerable)Get(Get(chat.Actor, "TaskWork"), "Steps")).Cast<CompanionTaskStep>().ToArray();
+                    Require(previousWork.Length == 2 && Equals(previousWork[0].Arguments["biome"], "desert") &&
+                        Equals(previousWork[0].Arguments["quantity"], 3) && Equals(previousWork[0].Arguments["item_type"], (int)ItemID.Bass) &&
+                        Equals(previousWork[0].Arguments["finish_when"], "bait") && previousWork[1].Operation == "move_to" &&
+                        Equals(previousWork[1].Arguments["destination"], "owner"),
+                        "the prior location, new count and fish, independent bait bound and return coexist in the native task");
+                    chat.ClearTask();
+                    Console.WriteLine("PASS previous site uses fresh species, quantity, bait termination and return.");
+
+                    var goal = Execute("investigate_site", ("biome", "desert"), ("liquid", "water"), ("purpose", "fish"),
+                        ("finish", "fish"), ("quantity", 3));
+                    var named = chat.Send("去沙漠水池钓三条" + bassName + "。", new[] { goal }).Single();
+                    Require(!named.IsError, "the real game accepts a named quantity of three in the scoped desert: " + named.Output);
+                    var work = ((IEnumerable)Get(Get(chat.Actor, "TaskWork"), "Steps")).Cast<CompanionTaskStep>().Single();
+                    Require(Equals(work.Arguments["item_type"], (int)ItemID.Bass) && Equals(work.Arguments["quantity"], 3),
+                        "the original fish item and count survive an incomplete model call: " +
+                        String.Join(", ", work.Arguments.Select(field => field.Key + "=" + field.Value)));
+                    var task = chat.Current;
+                    int before = Bass();
+                    int beforeOther = Amount(ItemID.Trout);
+                    int beforeBait = body.inventory.Where(item => item.bait > 0).Sum(item => item.stack);
+                    var rejectedFish = ReachWater(firstPool);
+                    NativeCompanionFishingLineChecks.DefineBite(rejectedFish, ItemID.Trout);
+                    for (int i = 0; i < 160 && rejectedFish.active; i++) step();
+                    Require(Amount(ItemID.Trout) == beforeOther && Bass() == before &&
+                        body.inventory.Where(item => item.bait > 0).Sum(item => item.stack) == beforeBait,
+                        "an unrelated original bite neither grants an item nor spends bait under the named objective");
+                    CatchOne(firstPool, before + 1);
+                    var tools = new List<string>();
+                    int requested = 0;
+                    bool detailsMatch = false, rejectsSnow = false, acceptsDesert = false;
+                    string snow = null, desert = null;
+                    chat.OnPlanner(request =>
+                    {
+                        if (request.Messages.Last().Kind == LlmMessageKind.User)
+                        {
+                            tools.AddRange(request.Tools.Select(tool => tool.Name));
+                            requested = request.Instructions.Contains("quantity=2") ? 2 : 0;
+                            return NativeCompanionContinuityChecks.ProtocolReply(null,
+                                Wire("native-detail", Tool("find_game", ("kind", "details"), ("operation", "investigate_site"))),
+                                Wire("control-detail", Tool("find_game", ("kind", "details"), ("operation", "stop_task"))),
+                                Wire("control-alias", Tool("find_game", ("kind", "tool"), ("operation", "describe_capability"),
+                                    ("arguments", new Dictionary<string, object> { ["operation"] = "stop_task" }))));
+                        }
+                        var results = request.Messages.Last().Results;
+                        if (results?.Any(row => row.Id == "native-detail") == true)
+                        {
+                            var detail = results.Single(row => row.Id == "native-detail");
+                            var control = results.Single(row => row.Id == "control-detail");
+                            detailsMatch = !detail.IsError && detail.Output.Contains("start_local_task {\"steps\":[{\"operation\":\"investigate_site\"") &&
+                                control.IsError && !control.Output.Contains("\"operation\":\"stop_task\"") &&
+                                results.Single(row => row.Id == "control-alias").IsError;
+                            // Submit a forged cross-biome replacement with
+                            // intact declared desert selectors before a valid hint.
+                            return NativeCompanionContinuityChecks.ProtocolReply(null,
+                                Wire("substitute-snow", ContinueAt(snow)), Wire("continue-same-scope", ContinueAt(desert)));
+                        }
+                        if (results?.Any(row => row.Id == "substitute-snow") == true)
+                        {
+                            rejectsSnow = results.Single(row => row.Id == "substitute-snow").IsError;
+                            acceptsDesert = !results.Single(row => row.Id == "continue-same-scope").IsError;
+                        }
+                        return new LlmTurn("继续剩下的两条。", Array.Empty<LlmToolCall>(), "{}");
+                    });
+                    // One original item already reached the main bag. The
+                    // old pool now dries up and a different real pool exists.
+                    for (int x = firstPool.Left; x < firstPool.Right; x++)
+                        for (int y = firstPool.Top; y < firstPool.Bottom; y++)
+                        {
+                            var tile = new Tile();
+                            if (y >= 82) { tile.active(true); tile.type = TileID.Sand; }
+                            Main.tile[x, y] = tile;
+                        }
+                    for (int x = secondPool.Left; x < secondPool.Right; x++)
+                        for (int y = secondPool.Top; y < secondPool.Bottom; y++)
+                            Main.tile[x, y] = new Tile { liquid = 255 };
+                    Call(memory, "Mark", changed, true);
+                    var identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
+                        (long)Get(chat.Actor, "Generation"), profile.DataEpoch);
+                    var anchor = Call(host, "CaptureTaskSendAnchor", Main.LocalPlayer);
+                    var firstBank = body.Bottom;
+                    try
+                    {
+                        // Issue both observations from the new maintained
+                        // bank so they can use the normal bounded live read.
+                        body.Bottom = new Vector2((secondPool.Left - 2) * 16 + 8, firstBank.Y);
+                        snow = PoolWitness("snow");
+                        desert = PoolWitness("desert");
+                    }
+                    finally { body.Bottom = firstBank; }
+                    Require(snow != null && desert != null && snow != desert,
+                        "separate authenticated native scopes both see the second pond as a candidate");
+                    NativeQuickItemChecks.Until(() =>
+                    {
+                        step();
+                        return chat.Current is CompanionTaskSnapshot current && current.TaskId != task.TaskId;
+                    });
+                    var reconsidered = chat.Current;
+                    Require(requested == 2 && detailsMatch && tools.SequenceEqual(new[] { "find_game", "start_local_task" }) &&
+                        reconsidered.GoalId == task.GoalId && reconsidered.TaskId != task.TaskId && Bass() == before + 1 &&
+                        chat.TaskSnapshot(task.TaskId).Attempts.Any(row => row.State == "partial" && row.Completed == 1),
+                        "backend uses only real remaining effects, keeping the original goal and first recovered item");
+                    CatchOne(secondPool, before + 2);
+                    CatchOne(secondPool, before + 3);
+                    var finished = chat.Finish(16);
+                    Require(finished.State == "succeeded" && finished.Attempts.Last().Completed == 2 && body.ZoneDesert && Bass() == before + 3,
+                        "only the remaining two real catches settle in the other native desert pool: " + Details(finished));
+                    NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return rejectsSnow && acceptsDesert; });
+                    Console.WriteLine("PASS direct task -> actual item receipt -> dry first bank -> reject mismatched snow witness -> take desert witness -> two native catches.");
+
+                    ScriptedTool ContinueAt(string site) => Tool("start_local_task", ("steps", new[]
+                    {
+                        new Dictionary<string, object>
+                        {
+                            ["operation"] = "investigate_site", ["arguments"] = new Dictionary<string, object>
+                            {
+                                ["biome"] = "desert", ["liquid"] = "water", ["purpose"] = "fish", ["finish"] = "fish",
+                                ["quantity"] = 2, ["site"] = site
+                            }
+                        }
+                    }));
+
+                    string PoolWitness(string biome)
+                    {
+                        var observation = (CompanionTaskOutcome)Call(host, "TryGetTaskObservation", identity, "query_sites",
+                            new Dictionary<string, object> { ["biome"] = biome, ["liquid"] = "water", ["purpose"] = "fish", ["limit"] = 8 }, anchor);
+                        foreach (string row in observation.Detail.Split('\n'))
+                        {
+                            int open = row.IndexOf('('), split = row.IndexOf(',', open + 1), token = row.IndexOf("site:", StringComparison.Ordinal);
+                            if (open >= 0 && split > open && token >= 0 && Int32.TryParse(row.Substring(open + 1, split - open - 1), out int x) &&
+                                x >= secondPool.Left && x < secondPool.Right) return row.Substring(token, 37);
+                        }
+                        return null;
+                    }
+                }
+                finally
+                {
+                    chat.ClearTask();
+                    body.armor[4] = previousAccessory;
+                    var latestFishing = ((CompanionProfile)Get(chat.Actor, "Profile")).Fishing;
+                    Call(host, "SetFishingPreferences", profile.OwnerId, profile.Id, latestFishing, previousFishing);
+                    for (int x = changed.Left; x < changed.Right; x++)
+                        for (int y = changed.Top; y < changed.Bottom; y++) Main.tile[x, y] = oldTiles[x - changed.Left, y - changed.Top];
+                    Call(memory, "Mark", changed, true);
+                    body.Bottom = origin;
+                    body.velocity = velocity;
+                    Call(Get(chat.Actor, "Behavior"), "PositionChanged", body);
+                }
+            }
+
+            int Amount(int type) => body.inventory.Where(item => item.type == type).Sum(item => item.stack);
+            int Bass() => Amount(ItemID.Bass);
+            Projectile ReachWater(Rectangle pool)
+            {
+                Projectile bobber = null;
+                for (int i = 0; i < 3600 && bobber == null; i++)
+                {
+                    step();
+                    var actor = Call(host, "Owned", body);
+                    var activity = GetOptional(actor, "Fishing");
+                    if (activity == null || !(bool)Get(activity, "CastConfirmed")) continue;
+                    bobber = Main.projectile.FirstOrDefault(projectile => projectile.active && projectile.bobber &&
+                        projectile.owner == body.whoAmI && projectile.wet && projectile.ai[0] == 0 &&
+                        projectile.Center.X >= pool.Left * 16 && projectile.Center.X < pool.Right * 16);
+                }
+                Require(bobber != null, "the original float reaches the next actual water rectangle: " + pool);
+                return bobber;
+            }
+            void CatchOne(Rectangle pool, int count)
+            {
+                var bobber = ReachWater(pool);
+                NativeCompanionFishingLineChecks.DefineBite(bobber, ItemID.Bass);
+                for (int i = 0; i < 260 && Bass() < count; i++) step();
+                var currentActor = Call(host, "Owned", body);
+                Require(Bass() == count, "an original pull grants one item to the companion bag: " + Bass() + " / " + count +
+                    " · wet=" + bobber.wet + " ai=" + bobber.ai[0] + "/" + bobber.ai[1] + " native loot=" + bobber.localAI[1] +
+                    " · " + GetOptional(Get(currentActor, "FishingLine"), "Issued") + " · " +
+                    GetOptional(Get(currentActor, "FishingLine"), "PullReceived") + " · " + GetOptional(currentActor, "TaskWork"));
             }
         }
 
@@ -589,6 +856,256 @@ namespace NativeWorldTextProbe
                 .SelectMany(message => message.Results).Last(result => result.Id == id);
         }
 
+        private static void CheckDesertSemanticHttp(object host, Player body, Action step, Rectangle actualPool)
+        {
+            const string exact = "去沙漠钓鱼";
+            const string idiomatic = "沙漠那个水边，帮我甩竿吧。";
+            const string dsml = "<｜DSML｜tool_calls><｜DSML｜invoke name='start_local_task'>ignored</｜DSML｜invoke></｜DSML｜tool_calls>";
+            var origin = body.Bottom;
+            var velocity = body.velocity;
+            // Both options are real native water. The tempting one is
+            // beside the sender and companion, outside the requested biome.
+            var nonDesert = new Rectangle(51, 80, 14, 8);
+            var previousTiles = new Tile[nonDesert.Width, nonDesert.Height];
+            var memory = Get(host, "SharedWorldMemory");
+            for (int x = nonDesert.Left; x < nonDesert.Right; x++)
+                for (int y = nonDesert.Top; y < nonDesert.Bottom; y++)
+                {
+                    previousTiles[x - nonDesert.Left, y - nonDesert.Top] = Main.tile[x, y];
+                    Main.tile[x, y] = new Tile { liquid = 255 };
+                }
+            Call(memory, "Mark", nonDesert, true);
+            try
+            {
+                using (var chat = new FieldChat(host, body, step))
+                {
+                    var existing = chat.TaskIds();
+                    foreach (string label in new[] { "沙漠", exact, "沙漠钓鱼", "沙漠水池", "Desert fishing spot" })
+                    {
+                        var receipt = chat.Send(exact, new[] { Goal("commission", label, action: "fish") }).Single();
+                        Require(!receipt.IsError && chat.TaskIds().SetEquals(existing),
+                            "display label and omitted action cue do not determine commission authorization: " + label + " / " + receipt.Output);
+                    }
+
+                    body.Bottom = new Vector2(77 * 16 + 8, origin.Y);
+                    body.velocity = Vector2.Zero;
+                    Call(Get(chat.Actor, "Behavior"), "PositionChanged", body);
+                    for (int i = 0; i < 4; i++) step();
+                    Require(!body.ZoneDesert && Main.tile[nonDesert.Left, nonDesert.Top].liquid == 255,
+                        "the false here candidate points at actual nearby water in the wrong native biome");
+                    int bait = body.inventory.Where(item => item.bait > 0).Sum(item => item.stack);
+                    foreach (string words in new[] { "去沙漠，别钓鱼。", "去沙漠", "沙漠的景色真漂亮。", "沙漠钓鱼很有趣。" })
+                    {
+                        var unauthorized = Goal("commission", "沙漠", action: "fish");
+                        unauthorized.Arguments["commit"] = true;
+                        var denial = chat.Send(words, new[] { unauthorized,
+                            Execute("investigate_site", ("biome", "desert"), ("liquid", "water"), ("purpose", "fish"), ("finish", "fish")) });
+                        Require(denial.All(result => result.IsError) && chat.TaskIds().SetEquals(existing) &&
+                            GetOptional(chat.Actor, "Fishing") == null && body.inventory.Where(item => item.bait > 0).Sum(item => item.stack) == bait,
+                            "a contradictory model cannot spend bait or create a task from the player's non-fishing statement: " + words);
+                    }
+                    foreach (string action in new[] { "arrive", "stay" })
+                    {
+                        var unauthorized = Goal("commission", "沙漠", action: action);
+                        unauthorized.Arguments["commit"] = true;
+                        Require(chat.Send("沙漠的景色真漂亮。", new[] { unauthorized }).Single().IsError &&
+                            chat.TaskIds().SetEquals(existing), "a site appraisal confers no travel or standby control");
+                    }
+                    Console.WriteLine("PASS actual chat rejects prohibited, travel-only and descriptive fishing without task or bait change.");
+                    IReadOnlyList<LlmToolResult> incorrect = null;
+                    chat.Replay(exact, (_, request, round) =>
+                    {
+                        if (round == 1)
+                            return NativeCompanionContinuityChecks.ProtocolReply(null,
+                                Wire("wrong-first-biome", Goal("commission", "沙漠钓鱼", action: "fish", biome: "snow")),
+                                Wire("wrong-here", Execute("fish_at", ("destination", "here"))),
+                                Wire("wrong-direct-biome", Execute("investigate_site", ("biome", "snow"), ("purpose", "fish"),
+                                    ("liquid", "water"), ("finish", "fish"))));
+                        incorrect = request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results;
+                        return new LlmTurn("已查看回执。", Array.Empty<LlmToolCall>(), "{}");
+                    });
+                    Require(incorrect?.Count == 3 && incorrect.All(row => row.IsError) && incorrect[0].Output.Contains("site_constraint") &&
+                        incorrect.Skip(1).All(row => row.Output.Contains("群系")) && chat.TaskIds().SetEquals(existing),
+                        "an initial snow interpretation, a nearby unqualified shore and a direct snow plan all fail before native admission: " +
+                        String.Join(" | ", incorrect?.Select(row => row.Output) ?? Array.Empty<string>()));
+                    var wrongPlanStep = new Dictionary<string, object>
+                    {
+                        ["operation"] = "investigate_site", ["arguments"] = new Dictionary<string, object>
+                        { ["biome"] = "snow", ["liquid"] = "water", ["purpose"] = "fish", ["finish"] = "fish" }
+                    };
+                    var newPlan = Tool("interpret_goal", ("intent", "plan"), ("subject", "去近处钓鱼"),
+                        ("requirements", new object[] { new Dictionary<string, object>
+                        { ["id"] = "开始钓鱼", ["steps"] = new[] { wrongPlanStep } } }));
+                    var staged = chat.Send(exact, new[] { newPlan, Tool("start_local_task", ("steps", new[] { wrongPlanStep })) });
+                    Require(staged.All(row => row.IsError && row.Output.Contains("群系")) && chat.TaskIds().SetEquals(existing),
+                        "a generic requirement and explicit steps cannot certify their own contradictory biome");
+                    var bound = chat.Send(exact, new[]
+                    {
+                        Goal("commission", "沙漠钓鱼", action: "fish"),
+                        Execute("investigate_site", ("biome", "snow"), ("purpose", "fish"), ("liquid", "water"), ("finish", "fish"))
+                    });
+                    Require(!bound[0].IsError && bound[1].IsError && chat.TaskIds().SetEquals(existing),
+                        "a valid registered goal never permits a site selector in a different biome");
+                    var narrower = chat.Send(exact, new[]
+                    {
+                        Goal("commission", "沙漠", action: "fish"),
+                        Execute("investigate_site", ("biome", "desert"), ("purpose", "fish"), ("liquid", "water"), ("finish", "fish"),
+                            ("relative_to", "here"), ("radius", 20))
+                    });
+                    Require(!narrower[0].IsError && narrower[1].IsError && chat.TaskIds().SetEquals(existing),
+                        "an explicit step cannot narrow an unrestricted fishing objective to a nonqualifying live shore");
+
+                    string Frame(string delta, string reason = "null") =>
+                        "data: {\"choices\":[{\"index\":0,\"finish_reason\":" + reason + ",\"delta\":" + delta + "}]}\n\n";
+                    string Public(string text) => Frame("{\"role\":\"assistant\",\"content\":\"" + text + "\"}", "\"stop\"") +
+                        "data: [DONE]\n\n";
+                    // Start the actual trip on the continuous dry
+                    // approach used by the other real desert-site check.
+                    body.Bottom = new Vector2(151 * 16 + 8, origin.Y);
+                    body.velocity = Vector2.Zero;
+                    Call(Get(chat.Actor, "Behavior"), "PositionChanged", body);
+                    bool schema = false, corrected = false, linked = false;
+                    const string incomplete = "{\\\"intent\\\":\\\"commission\\\",\\\"subject\\\":\\\"此处可钓的水边\\\",";
+                    const string remaining = "\\\"action\\\":\\\"fish\\\",\\\"commit\\\":true}";
+                    int exchanges = chat.ReplayHttp(idiomatic, (bodyJson, round) =>
+                    {
+                        if (round == 1)
+                        {
+                            schema = bodyJson.Contains("\"name\":\"interpret_goal\"") && bodyJson.Contains("\"commit\":");
+                            // This has a tool prefix and a native action embedded in
+                            // public content, but no complete assistant exchange.
+                            return Frame("{\"role\":\"assistant\",\"content\":\"" + dsml + "\",\"tool_calls\":[{\"index\":0,\"id\":\"truncated\",\"type\":\"function\",\"function\":{\"name\":\"interpret_goal\",\"arguments\":\"" + incomplete + "\"}}]}");
+                        }
+                        if (round == 2)
+                        {
+                            corrected = bodyJson.Contains("上次工具格式无效") && !bodyJson.Contains("truncated");
+                            return Frame("{\"role\":\"assistant\",\"reasoning_content\":\"fixture reasoning A\",\"tool_calls\":[{\"index\":0,\"id\":\"semantic-site\",\"type\":\"function\",\"function\":{\"name\":\"interpret_goal\",\"arguments\":\"" + incomplete + "\"}}]}") +
+                                Frame("{\"reasoning_content\":\"B\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"" + remaining + "\"}}]}", "\"tool_calls\"") +
+                                "data: [DONE]\n\n";
+                        }
+                        linked = bodyJson.Contains("\"tool_call_id\":\"semantic-site\"") &&
+                            bodyJson.Contains("\"reasoning_content\":\"fixture reasoning AB\"");
+                        return Public(dsml);
+                    });
+                    var accepted = chat.Current;
+                    Require(exchanges == 3 && schema && corrected && linked && accepted?.State == "accepted" &&
+                        chat.TaskIds().Count(id => !existing.Contains(id)) == 1 && !chat.Transcript().Contains("DSML"),
+                        "production HTTP SSE applies one structured commission once, despite truncated input and body-only output: " + chat.Transcript());
+                    var actual = chat.Finish(2800);
+                    var activity = GetOptional(chat.Actor, "Fishing");
+                    var bank = body.Bottom;
+                    Require(actual.State == "succeeded" && actual.TaskId == accepted.TaskId && activity != null &&
+                        (bool)Get(activity, "CastConfirmed") && body.ZoneDesert && body.Bottom.X / 16f > 227 &&
+                        Main.projectile.Any(p => p.active && p.bobber && p.owner == body.whoAmI && p.wet),
+                        "the idiomatic request reaches the actual desert and starts a persistent native wet-bobber activity: " + Details(actual));
+
+                    var same = Goal("commission", exact, action: "fish");
+                    same.Arguments["commit"] = true;
+                    var repeat = chat.Send(exact, new[] { same }).Single();
+                    Require(!repeat.IsError && chat.Current.TaskId == actual.TaskId &&
+                        chat.TaskIds().Count(id => !existing.Contains(id)) == 1 &&
+                        ReferenceEquals(activity, GetOptional(chat.Actor, "Fishing")) && body.Bottom == bank,
+                        "repeating an equivalent fishing request reuses the live activity and its original task");
+                    var quoted = chat.Send("资料举了“去沙漠钓三条鱼。”的例子。你去沙漠钓鱼。", new[] { same }).Single();
+                    Require(!quoted.IsError && chat.Current.TaskId == actual.TaskId && ReferenceEquals(activity, GetOptional(chat.Actor, "Fishing")),
+                        "an earlier quote containing the same action and an unrelated count cannot shadow the actual later commission: " + quoted.Output);
+                    chat.Send(exact, new[] { Goal("commission", "沙漠", action: "fish", biome: "snow") });
+                    var followup = chat.Send("？", new[] { Tool("interpret_goal", ("intent", "status")), Start() });
+                    Require(!followup[0].IsError && followup[0].Output.Contains("最近另一次尝试尚未受理") &&
+                        followup[0].Output.Contains("沙漠") && followup[1].IsError && chat.Current.TaskId == actual.TaskId,
+                        "the next question reports both the current activity and latest independent rejection: " + followup[0].Output);
+                    var where = chat.Send("沙漠哪里能钓鱼？", new[] { Goal("locate", "沙漠", liquid: "water"), Sites(), Start() });
+                    Require(!where[0].IsError && !where[1].IsError && where[2].IsError &&
+                        ReferenceEquals(activity, GetOptional(chat.Actor, "Fishing")) && chat.Current.TaskId == actual.TaskId,
+                        "a real location question may observe but cannot execute another activity");
+                    Console.WriteLine("PASS real HTTP SSE -> one idiomatic commission -> original wet desert bobber; refusal/format/duplicate activity/readonly controls use the same task " + actual.TaskId);
+                    chat.ClearTask();
+                    var human = Main.LocalPlayer;
+                    var humanFeet = human.Bottom;
+                    try
+                    {
+                        // "Here" is the frozen player position, so the positive
+                        // control uses the same live shoreline as the teammate.
+                        human.Bottom = body.Bottom;
+                        bool directLinked = false;
+                        var beforeDirect = chat.TaskIds();
+                        const string sameWireCall = "{\"choices\":[{\"finish_reason\":\"tool_calls\",\"message\":{\"role\":\"assistant\",\"tool_calls\":[{" +
+                            "\"id\":\"here-fish\",\"type\":\"function\",\"function\":{\"name\":\"start_local_task\"," +
+                            "\"arguments\":\"{\\\"operation\\\":\\\"fish_at\\\",\\\"arguments\\\":{\\\"destination\\\":\\\"here\\\"}}\"}}]}}]}";
+                        int directRequests = chat.ReplayHttp("在这里的沙漠水池钓鱼。", (bodyJson, round) =>
+                        {
+                            if (round > 1) directLinked = bodyJson.Contains("\"tool_call_id\":\"here-fish\"");
+                            return sameWireCall;
+                        }, stream: false);
+                        var direct = chat.Finish(650);
+                        var directActivity = GetOptional(chat.Actor, "Fishing");
+                        var verifiedWater = directActivity == null ? null : GetOptional(directActivity, "RequiredSiteWater");
+                        Require(directRequests == 2 && directLinked && chat.TaskIds().Count(id => !beforeDirect.Contains(id)) == 1 &&
+                            direct?.TaskId != actual.TaskId && direct?.State == "succeeded" && body.ZoneDesert &&
+                            verifiedWater is Point wet && actualPool.Contains(wet) && Vector2.DistanceSquared(body.Bottom, bank) <= 20 * 16 * 20 * 16 &&
+                            Main.projectile.Any(projectile => projectile.active && projectile.bobber && projectile.owner == body.whoAmI && projectile.wet),
+                            "non-stream production HTTP direct here uses the captured qualifying shore and casts a wet bobber: " + Details(direct) +
+                            " requests=" + directRequests + " linked=" + directLinked + " newTasks=" + chat.TaskIds().Count(id => !beforeDirect.Contains(id)) +
+                            " water=" + verifiedWater + " bank=" + bank + " footing=" + body.Bottom + " / " + chat.Transcript());
+                        Console.WriteLine("PASS non-stream real HTTP -> scoped direct here -> wet bobber at the actual send-time shore.");
+                        var sameHere = Execute("fish_at", ("destination", "here"));
+                        var repeatedHere = chat.Send("就在这里的沙漠水池，帮我甩竿吧。", new[] { sameHere }).Single();
+                        Require(!repeatedHere.IsError && chat.Current.TaskId == direct.TaskId &&
+                            ReferenceEquals(directActivity, GetOptional(chat.Actor, "Fishing")),
+                            "here with equivalent wording at the same send-time shore retains the native activity: " + repeatedHere.Output);
+
+                        var nextPool = new Rectangle(actualPool.Right + 10, actualPool.Top, 9, actualPool.Height);
+                        var oldTiles = new Tile[nextPool.Width, nextPool.Height];
+                        for (int x = nextPool.Left; x < nextPool.Right; x++)
+                            for (int y = nextPool.Top; y < nextPool.Bottom; y++)
+                            {
+                                oldTiles[x - nextPool.Left, y - nextPool.Top] = Main.tile[x, y];
+                                Main.tile[x, y] = new Tile { liquid = 255 };
+                            }
+                        Call(memory, "Mark", nextPool, true);
+                        try
+                        {
+                            body.Bottom = new Vector2((nextPool.Left - 2) * 16 + 8, bank.Y);
+                            body.velocity = Vector2.Zero;
+                            Call(Get(chat.Actor, "Behavior"), "PositionChanged", body);
+                            human.Bottom = body.Bottom;
+                            var changedHere = chat.Send("在这里的沙漠水池钓鱼。", new[] { sameHere }).Single();
+                            var changed = chat.Finish(900);
+                            var nextActivity = GetOptional(chat.Actor, "Fishing");
+                            var nextWater = nextActivity == null ? null : GetOptional(nextActivity, "RequiredSiteWater");
+                            Require(!changedHere.IsError && changed.TaskId != direct.TaskId && changed.State == "succeeded" &&
+                                nextWater is Point second && nextPool.Contains(second) &&
+                                Main.projectile.Any(projectile => projectile.active && projectile.bobber && projectile.owner == body.whoAmI &&
+                                    projectile.wet && nextPool.Contains(projectile.Center.ToTileCoordinates())),
+                                "the sender's second native desert pool creates a different task and actual wet float: " + changedHere.Output +
+                                " / " + Details(changed) + " water=" + nextWater + " body=" + body.Bottom);
+                            Console.WriteLine("PASS same captured here repeats, moved sender here fishes a different original pool.");
+                        }
+                        finally
+                        {
+                            chat.ClearTask();
+                            for (int x = nextPool.Left; x < nextPool.Right; x++)
+                                for (int y = nextPool.Top; y < nextPool.Bottom; y++)
+                                    Main.tile[x, y] = oldTiles[x - nextPool.Left, y - nextPool.Top];
+                            Call(memory, "Mark", nextPool, true);
+                        }
+                    }
+                    finally { human.Bottom = humanFeet; }
+
+                }
+            }
+            finally
+            {
+                for (int x = nonDesert.Left; x < nonDesert.Right; x++)
+                    for (int y = nonDesert.Top; y < nonDesert.Bottom; y++)
+                        Main.tile[x, y] = previousTiles[x - nonDesert.Left, y - nonDesert.Top];
+                Call(memory, "Mark", nonDesert, true);
+                body.Bottom = origin;
+                body.velocity = velocity;
+                Call(Get(Call(host, "Owned", body), "Behavior"), "PositionChanged", body);
+            }
+        }
+
         private static void CheckFishGoalSchema(object host, Player body, Action step)
         {
             const string raw = "去最近的沙漠水池钓鱼";
@@ -696,7 +1213,10 @@ namespace NativeWorldTextProbe
             }
 
             private object View() => Call(host, "GetChat", profile.OwnerId, profile.Id);
-            internal CompanionTaskSnapshot Current => (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, null);
+            internal CompanionTaskSnapshot Current => TaskSnapshot(null);
+            internal CompanionTaskSnapshot TaskSnapshot(Guid? taskId) => (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, taskId);
+            internal void OnPlanner(Func<LlmRequest, LlmTurn> reply) => fixture.Remote.Reply =
+                request => System.Threading.Tasks.Task.FromResult(reply(request));
             internal HashSet<Guid> TaskIds() => new HashSet<Guid>(((IDictionary)Get(host, "taskLedger")).Keys.Cast<Guid>());
             internal bool ActionReceipt(string fact) => Receipt("action", fact);
             internal int QueryReceipts => LatestEntries().Count(entry => entry.Kind == "query");
@@ -712,6 +1232,29 @@ namespace NativeWorldTextProbe
             private bool Receipt(string kind, string fact) => LatestEntries().Any(entry => entry.Kind == kind && entry.Text.Contains(fact));
             internal string Transcript() => String.Join(" | ", LatestEntries().Reverse().Select(entry => entry.Kind + ": " + entry.Text));
             private void PumpUntil(Func<bool> check) => NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return check(); });
+
+            internal int ReplayHttp(string raw, Func<string, int, string> reply, bool stream = true)
+            {
+                PumpUntil(() => (bool)Get(View(), "CanSend"));
+                var connections = (LlmConnections)Get(host, "ChatConnections");
+                var draft = connections.Edit(connections.DefaultId);
+                draft.Stream = stream;
+                connections.SaveAsync(draft).GetAwaiter().GetResult();
+                int requests = 0;
+                using (var transport = new LlmHttpTransport(_ => new SpawnHttpFixture(body =>
+                    reply(body, Interlocked.Increment(ref requests)), stream)))
+                {
+                    Set(host, "chatTransport", transport);
+                    try
+                    {
+                        var args = new object[] { profile.OwnerId, profile.Id, raw, null };
+                        Require((bool)Call(host, "SendChat", args), "ordinary chat sends the raw wording over HTTP: " + args[3]);
+                        PumpUntil(() => !(bool)Get(View(), "IsRunning"));
+                    }
+                    finally { Set(host, "chatTransport", fixture.Remote); }
+                }
+                return requests;
+            }
 
             internal IReadOnlyList<LlmRequest> Replay(string raw, Func<LlmConnectionSnapshot, LlmRequest, int, LlmTurn> next,
                 string streamedDraft = null, bool hideDraft = false)

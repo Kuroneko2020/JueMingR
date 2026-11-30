@@ -370,6 +370,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             int gravity = body.gravDir < 0 ? -1 : 1;
             bool platform = Edge.Kind == NavigationAction.PlatformDrop;
+            bool crossesIntermediate = Edge.Detail == NavigationTraversalDetail.PlatformThrough;
             bool airborneExit = Edge.Detail == NavigationTraversalDetail.AirborneDescent;
             if (airborneExit && !CompanionMotionProfile.CanContinueDescent(body, state)) return CompanionRefinementResult.Unsafe;
             var exit = CompanionNativeContact.TopLeft(body, Edge.To);
@@ -379,7 +380,8 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     var released = FindRelease(body, budget, out var launch);
                     if (released != CompanionRefinementResult.Ready) return released;
-                    if (Math.Abs(launch.X - Entry.X) > .1f)
+                    if (Math.Abs(launch.X - (position.X + body.width * .5f)) > .1f ||
+                        Math.Abs(launch.X - Entry.X) > .1f)
                     {
                         Entry = launch;
                         position = CompanionNativeContact.TopLeft(body, launch);
@@ -399,21 +401,23 @@ namespace JueMingR.TerrariaHost.Companions
             var dependency = releaseCorridor.Capture(budget);
             if (dependency != CompanionRefinementResult.Ready) return dependency;
             var source = CompanionNativeContact.TopLeft(body, Entry);
-            float run = CompanionMotionProfile.HorizontalSpeed(body, state, false, false);
-            float accelerate = CompanionMotionProfile.HorizontalAcceleration(body, state, false, false);
-            int ledgeDirection = Edge.Kind == NavigationAction.Drop && grounded ? Math.Sign(FallOutletX - Entry.X) : 0;
             while (ticks < 96)
             {
                 if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
                 float depth = (position.Y - source.Y) * gravity;
-                bool released = depth > 6f;
-                float aim = released ? exit.X : platform ? source.X : FallOutletX - body.width * .5f;
-                float dx = aim - position.X;
-                int heading = !released && ledgeDirection != 0 ? ledgeDirection : Math.Sign(dx);
-                float vx = MathHelper.Clamp(velocity.X + heading * accelerate, -run, run);
-                if ((released || ledgeDirection == 0) && Math.Abs(dx) < Math.Abs(vx) + 1f) vx = dx;
+                bool airborne = !grounded || depth > .125f;
+                int heading = CompanionMotionProfile.DropSteering(body, state, position.X + body.width * .5f,
+                    velocity.X, Entry.X, Edge.To.X, FallOutletX, platform, grounded, airborne, depth);
+                float run = CompanionMotionProfile.HorizontalSpeed(body, state, airborne, false);
+                float accelerate = CompanionMotionProfile.HorizontalAcceleration(body, state, airborne, false);
+                // Advance the same signed native input used by the action.
+                // Neutral air input retains inertia and slows at half the
+                // grounded rate; a subpixel target cannot snap velocity.
+                float drag = body.runSlowdown * (airborne ? .5f : 1f);
+                float vx = heading == 0 ? Math.Sign(velocity.X) * Math.Max(0f, Math.Abs(velocity.X) - drag) :
+                    MathHelper.Clamp(velocity.X + heading * accelerate, -run, run);
                 bool pressDown = CompanionNativeContact.DropDown(body, platform, depth, (exit.Y - position.Y) * gravity,
-                    velocity.Y * gravity);
+                    velocity.Y * gravity, crossesIntermediate);
                 float vy = CompanionNativeContact.DropSpeed(body, velocity.Y * gravity, pressDown) * gravity;
                 var contact = CompanionNativeContact.PlatformContact.Native(body, pressDown, dropStairFall);
                 if (!CompanionNativeContact.TryMove(body, position, new Vector2(vx, vy), contact, false, out var step, throughDoor))
@@ -427,6 +431,18 @@ namespace JueMingR.TerrariaHost.Companions
                 depth = (position.Y - source.Y) * gravity;
                 if (step.Ground && (depth > 6f || !grounded && !platform))
                 {
+                    // Down cannot skip every platform at full falling speed.
+                    // Its next native update can release that temporary
+                    // contact. An original solid catch still stops the edge.
+                    if (crossesIntermediate && pressDown && (exit.Y - position.Y) * gravity > 13f)
+                    {
+                        if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
+                        if (CompanionNativeContact.CanReleasePlatform(body, position, Vector2.Zero, dropStairFall))
+                        {
+                            velocity.Y = 0f;
+                            continue;
+                        }
+                    }
                     releaseCorridor.SetLanding(position);
                     return position.Y > clearTop && CompanionMotionAction.Near(position, exit, 28f, 12f) ?
                         Ready(body, state, position, velocity, true,
@@ -442,7 +458,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionRefinementResult FindLedgeOutlet(Player body, int gravity, NavigationBudget budget)
         {
-            int direction = Math.Sign(Edge.To.X - Edge.From.X);
+            int direction = Edge.DropReleaseDirection;
             if (direction == 0) return CompanionRefinementResult.Failed;
             Vector2 from = CompanionNativeContact.TopLeft(body, Entry);
             var contact = CompanionNativeContact.PlatformContact.Native(body, false, false);

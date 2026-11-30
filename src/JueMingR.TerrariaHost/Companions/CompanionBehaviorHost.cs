@@ -10,17 +10,18 @@ namespace JueMingR.TerrariaHost.Companions
     internal sealed class CompanionBehaviorHost
     {
         internal CompanionNavigator Navigator { get; } = new CompanionNavigator();
+        internal HostSwingAttack Swing { get; } = new HostSwingAttack();
         private readonly PredictionTerrain sight = new PredictionTerrain();
         private readonly int[] seenThreats = new int[Main.projectile.Length + Main.npc.Length];
         private Vector2 lastAir, anchor;
-        private bool hasAir, initialized;
+        private bool hasAir, initialized, ownerRegroup;
         private Player goalOwner;
         private int threatStamp;
         private NPC openingTarget;
         private Item openingWeapon;
-        private int openingGeneration, openingSegment;
-        private uint openingUntil, nextTacticalProbe;
-        private Vector2 openingPosition, enemyAtOpening;
+        private int openingGeneration, openingSegment, openingSite = -1, rejectedSites;
+        private uint nextTacticalProbe;
+        private Vector2 openingPosition, openingOrigin, enemyAtOpening;
         private PredictionTerrain.CellLease openingTerrain;
         internal CompanionOwnerTrail OwnerTrail { private get; set; }
         internal HostCompanions.TaskTravel TaskTravel { private get; set; }
@@ -32,6 +33,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void PositionChanged(Player body)
         {
             hasAir = false;
+            ownerRegroup = false;
             anchor = body.Center;
             openingTarget = null;
             openingTerrain = null;
@@ -67,6 +69,7 @@ namespace JueMingR.TerrariaHost.Companions
                 goalOwner = currentOwner;
                 anchor = body.Center;
                 openingTarget = null;
+                ownerRegroup = false;
                 if (!segmentChanged) Navigator.IntentChanged(mobility);
             }
             if (segmentChanged)
@@ -113,7 +116,7 @@ namespace JueMingR.TerrariaHost.Companions
             // swing connects. Keep the same bounded approach through that
             // handoff instead of turning back toward the standby anchor.
             else if (mobility.Observed.Ready && (!canAttack || maintainMeleeApproach) && combatTarget != null &&
-                TryCombatPosition(body, follow, combatTarget, pursuitWeapon, closeCombat, allowPlanning, out var opening))
+                TryCombatPosition(body, follow, combatTarget, pursuitWeapon, closeCombat, canAttack, allowPlanning, out var opening))
             {
                 temporary = opening;
                 temporarySpacing = closeCombat ? 10f : 4f;
@@ -150,57 +153,81 @@ namespace JueMingR.TerrariaHost.Companions
             return frame;
         }
 
-        private bool TryCombatPosition(Player body, Vector2 follow, NPC target, Item weapon, bool closeCombat,
+        private bool TryCombatPosition(Player body, Vector2 follow, NPC target, Item weapon, bool closeCombat, bool canAttack,
             bool allowSightProbe, out Vector2 position)
         {
             float leash = TaskCombat?.Radius ?? 320f;
             position = body.Center;
             if (Vector2.DistanceSquared(position, follow) > leash * leash) return false;
+            // A follower may take a nearby firing position while its owner
+            // is with it. Explicit combat keeps its own leash, but an owner
+            // walking out of the skirmish takes back ordinary follow even
+            // while the navigator is still examining a speculative stand.
+            if (goalOwner != null && TaskCombat == null)
+            {
+                float ownerDistance = Vector2.DistanceSquared(position, follow);
+                float regroupDistance = ownerRegroup ? 52f : 96f;
+                ownerRegroup = ownerDistance > regroupDistance * regroupDistance;
+                if (ownerRegroup) return false;
+            }
             Vector2 enemy = target.Center + target.netOffset;
-            if (Vector2.DistanceSquared(enemy, position) > leash * leash) return false;
-            if (closeCombat && Vector2.DistanceSquared(enemy, follow) <= leash * leash)
+            if (Vector2.DistanceSquared(enemy, position) > leash * leash || Vector2.DistanceSquared(enemy, follow) > leash * leash) return false;
+            bool terrainChanged = openingTerrain != null && !openingTerrain.Current;
+            if (!ReferenceEquals(openingTarget, target) || !ReferenceEquals(openingWeapon, weapon) ||
+                openingGeneration != target.generation || openingSegment != (OwnerTrail?.Segment ?? 0) ||
+                Vector2.DistanceSquared(enemy, enemyAtOpening) >= 24f * 24f || terrainChanged ||
+                openingSite < 0 && Vector2.DistanceSquared(position, openingOrigin) >= 48f * 48f)
             {
-                position = enemy;
-                return true;
-            }
-            if (ReferenceEquals(openingTarget, target) && ReferenceEquals(openingWeapon, weapon) &&
-                openingGeneration == target.generation && Main.GameUpdateCount < openingUntil &&
-                openingSegment == (OwnerTrail?.Segment ?? 0) &&
-                Vector2.DistanceSquared(enemy, enemyAtOpening) < 24f * 24f &&
-                Vector2.DistanceSquared(openingPosition, follow) <= leash * leash && openingTerrain.Current)
-            {
-                position = openingPosition;
-                return true;
-            }
-            openingTarget = null;
-            if (!allowSightProbe || unchecked((int)(Main.GameUpdateCount - nextTacticalProbe)) < 0) return false;
-            nextTacticalProbe = Main.GameUpdateCount + 6;
-            int toward = Math.Sign(enemy.X - position.X);
-            if (toward == 0) toward = body.direction;
-            var geometry = new CompanionShotGeometry(body, weapon);
-            for (int candidate = 0; candidate < 3; candidate++)
-            {
-                var offset = candidate == 2 ? new Vector2(toward * 64, -52) :
-                    new Vector2((candidate == 0 ? toward : -toward) * 96, 0);
-                var destination = body.Center + offset;
-                if (Vector2.DistanceSquared(destination, follow) > leash * leash ||
-                    !LocalOpening(body, target, geometry, destination, enemy)) continue;
                 openingTarget = target;
                 openingWeapon = weapon;
                 openingGeneration = target.generation;
                 openingSegment = OwnerTrail?.Segment ?? 0;
+                openingOrigin = position;
                 enemyAtOpening = enemy;
+                openingSite = -1;
+                rejectedSites = 0;
+                openingTerrain = null;
+            }
+            if (openingSite >= 0)
+            {
+                var feet = openingPosition + new Vector2(0, body.height * .5f * body.gravDir);
+                bool arrivedWithoutOpening = !canAttack && Vector2.DistanceSquared(position, openingPosition) <= 8f * 8f;
+                if (!arrivedWithoutOpening && Vector2.DistanceSquared(openingPosition, follow) <= leash * leash &&
+                    !Navigator.TemporaryStandpointFailed(feet))
+                {
+                    position = openingPosition;
+                    return true;
+                }
+                rejectedSites |= 1 << openingSite;
+                openingSite = -1;
+            }
+            if (!allowSightProbe || unchecked((int)(Main.GameUpdateCount - nextTacticalProbe)) < 0) return false;
+            nextTacticalProbe = Main.GameUpdateCount + 6;
+            int toward = Math.Sign(enemy.X - openingOrigin.X);
+            if (toward == 0) toward = body.direction;
+            var geometry = new CompanionShotGeometry(body, weapon);
+            for (int candidate = 0; candidate < 3; candidate++)
+            {
+                if ((rejectedSites & (1 << candidate)) != 0) continue;
+                int side = candidate == 1 ? -toward : toward;
+                var destination = closeCombat ? enemy - new Vector2(side * (target.width * .5f + body.width * .5f),
+                    (body.height - target.height) * .5f * body.gravDir) + new Vector2(0, candidate == 2 ? -24 * body.gravDir : 0) :
+                    openingOrigin + (candidate == 2 ? new Vector2(toward * 64, -52 * body.gravDir) : new Vector2(side * 96, 0));
+                if (Vector2.DistanceSquared(destination, follow) > leash * leash ||
+                    !LocalOpening(body, target, weapon, geometry, destination, enemy)) continue;
                 position = openingPosition = destination;
-                openingUntil = Main.GameUpdateCount + 45;
+                openingSite = candidate;
                 openingTerrain = sight.FreezeCells();
                 return true;
             }
             return false;
         }
 
-        private bool LocalOpening(Player body, NPC target, CompanionShotGeometry geometry, Vector2 destination, Vector2 enemy)
+        private bool LocalOpening(Player body, NPC target, Item weapon, CompanionShotGeometry geometry, Vector2 destination, Vector2 enemy)
         {
             sight.Reset();
+            if (weapon != null && weapon.shoot <= 0 && HostSwingAttack.Handles(weapon))
+                return Swing.ActorOpening(body, weapon, target, body.position + destination - body.Center, sight) == HostAttackReachability.Reachable;
             if (!geometry.KnownFamily) return HostAttackAim.ActorDirectLine(sight, destination, enemy);
             return geometry.Opening(body, target, sight, destination - body.Center, out _) == HostAttackReachability.Reachable;
         }

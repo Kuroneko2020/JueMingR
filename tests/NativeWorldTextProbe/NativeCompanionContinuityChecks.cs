@@ -702,7 +702,8 @@ namespace NativeWorldTextProbe
                 var observed = new HashSet<LlmToolResult>();
                 fixture.Remote.Reply = request =>
                 {
-                    if (request.PlayerText == null && request.Instructions.Contains("此请求由游戏执行回执触发"))
+                    if (request.PlayerText == null && request.Messages.Any(message => message.Kind == LlmMessageKind.User &&
+                        message.Text?.StartsWith("本机事件：", StringComparison.Ordinal) == true))
                     {
                         // A settled obstruction can request its own follow-up before
                         // the editor sends the next message. Do not borrow its tool round.

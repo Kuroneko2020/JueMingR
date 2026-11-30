@@ -10,12 +10,12 @@ namespace JueMingR.Infrastructure.Llm
     internal sealed class LlmDsmlText
     {
         private static readonly Regex Tag = new Regex(
-            @"\G<\s*(?<end>/)?\s*[|｜]\s*[|｜]?\s*DSML\s*[|｜]\s*[|｜]?\s*(?<name>function_calls|calls|invoke|parameter)(?=[\s>])",
+            @"\G<\s*(?<end>/)?\s*[|｜]\s*[|｜]?\s*DSML\s*[|｜]\s*[|｜]?\s*(?<name>function_calls|tool_calls|calls|invoke|parameter)(?=[\s>])",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly string[] Leads =
         {
-            "<|DSML|CALLS", "<|DSML|FUNCTION_CALLS", "<|DSML|INVOKE", "<|DSML|PARAMETER",
-            "</|DSML|CALLS", "</|DSML|FUNCTION_CALLS", "</|DSML|INVOKE", "</|DSML|PARAMETER"
+            "<|DSML|CALLS", "<|DSML|FUNCTION_CALLS", "<|DSML|TOOL_CALLS", "<|DSML|INVOKE", "<|DSML|PARAMETER",
+            "</|DSML|CALLS", "</|DSML|FUNCTION_CALLS", "</|DSML|TOOL_CALLS", "</|DSML|INVOKE", "</|DSML|PARAMETER"
         };
         private readonly bool explain;
         private string pending = "";

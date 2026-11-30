@@ -64,7 +64,9 @@ namespace JueMingR.TerrariaHost.Companions
                 "With finish=observe, read evidence without travelling.",
                 TaskInvestigateSite, CancelSiteTask, fields.Concat(new[] { new TaskField("site", max: 64),
                     new TaskField("finish", "string", true, 1, 10, "arrive", "stay", "fish", "observe", "survey"),
-                    new TaskField("quantity", "integer", min: 0, max: 100) }).ToArray());
+                    new TaskField("quantity", "integer", min: 0, max: 100),
+                    new TaskField("item_type","integer", false, 1, ItemID.Count - 1),
+                    new TaskField("notify_no_bait","boolean"), new TaskField("finish_if_blocked","boolean"), new TaskField("finish_when", "string", false, 1, 9, "bait", "inventory", "either") }).ToArray());
         }
 
         private bool TrySiteSpec(Actor actor, FishingAnchor anchor, string biome, string liquid, string purpose, string relative,
@@ -414,8 +416,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (!TryResolveSite(reference, actor, out var site) ||
                 !TrySiteSpec(actor, anchor, biome, liquid, purpose, relativeTo, relativeReference, radius, out var expected, ore)) return false;
             var saved = site.Spec;
-            // Companion position intentionally freezes at query time.
-            return SameSiteSpec(saved, expected, saved.Around == "companion");
+            // A query may change the ranking origin for an unlimited search.
+            // A radius also binds its center and cannot move with the witness.
+            return SameSiteSpec(saved, expected, saved.Around == "companion" && saved.Radius == 0);
         }
 
         private static bool SameSiteSpec(SiteSpec left, SiteSpec right, bool frozenCompanionCenter) =>

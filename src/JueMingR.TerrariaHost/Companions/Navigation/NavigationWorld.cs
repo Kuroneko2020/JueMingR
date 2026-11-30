@@ -250,17 +250,59 @@ namespace JueMingR.TerrariaHost.Companions
             if (!chunks.TryGetValue(OriginOf(point), out var chunk)) return true;
             int index = (point.Y - chunk.Origin.Y) * ChunkSize + point.X - chunk.Origin.X;
             if (index >= chunk.ReadCount) return true;
-            var previous = chunk.Cells[index];
             var current = ReadNative(point);
             if (current.Active && !current.Actuated && current.Type == TileID.Switches) Wiring.Observe(point);
+            changed = ReplaceObservedCell(chunk, index, current);
+            if (changed) PublishEdit(chunk.Origin, chunk);
+            return true;
+        }
+
+        internal bool TryObservedCell(Point point, out NavigationCell cell)
+        {
+            cell = default;
+            if (!chunks.TryGetValue(OriginOf(point), out var chunk)) return false;
+            int index = (point.Y - chunk.Origin.Y) * ChunkSize + point.X - chunk.Origin.X;
+            if (index >= chunk.ReadCount) return false;
+            cell = chunk.Cells[index];
+            return true;
+        }
+
+        // Read-set verification compares with the original observation even
+        // when another body has evicted or already reloaded the shared block.
+        // It checks one native cell under the same budget and does not fill
+        // the cache or evict another body's active geometry.
+        internal bool TryVerifyObservedCell(Point point, NavigationCell expected, NavigationBudget budget, out bool changed)
+        {
+            changed = false;
+            if (!budget.TryTiles()) return false;
+            var origin = OriginOf(point);
+            var current = ReadNative(point);
+            bool changedResident = false;
+            if (chunks.TryGetValue(origin, out var chunk))
+            {
+                int index = (point.Y - origin.Y) * ChunkSize + point.X - origin.X;
+                if (index < chunk.ReadCount) changedResident = ReplaceObservedCell(chunk, index, current);
+            }
+            if (current.Active && !current.Actuated && current.Type == TileID.Switches) Wiring.Observe(point);
+            changed = !expected.Equals(current);
+            if (changed || changedResident) PublishEdit(origin, chunk);
+            return true;
+        }
+
+        private void PublishEdit(Point origin, NavigationChunk chunk)
+        {
+            edits[origin] = EditRevision = ++Revision;
+            if (chunk != null) chunk.Version = chunk.EditVersion = EditRevision;
+        }
+
+        private static bool ReplaceObservedCell(NavigationChunk chunk, int index, NavigationCell current)
+        {
+            var previous = chunk.Cells[index];
             chunk.VerifiedAt[index] = Main.GameUpdateCount;
-            if (previous.Equals(current)) return true;
+            if (previous.Equals(current)) return false;
             chunk.Cells[index] = current;
             chunk.UnknownCells += (current.Known ? 0 : 1) - (previous.Known ? 0 : 1);
-            chunk.Version = chunk.EditVersion = EditRevision = ++Revision;
-            edits[chunk.Origin] = EditRevision;
             chunk.Reindex();
-            changed = true;
             return true;
         }
 

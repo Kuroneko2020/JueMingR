@@ -1267,12 +1267,20 @@ namespace NativeWorldTextProbe
             {
                 if (body.velocity.Y < -.02f) return false;
                 float feet = body.Bottom.Y;
-                int column = (int)(body.Bottom.X / 16);
                 int row = (int)((feet + 1) / 16);
-                if (column < 0 || column >= Width || row < 0 || row >= Height) return false;
-                Tile tile = Main.tile[column, row];
-                if (tile == null || !tile.nactive() || !Main.tileSolid[tile.type] && !Main.tileSolidTop[tile.type]) return false;
-                return Math.Abs(feet - (row * 16 + (tile.halfBrick() ? 8 : 0))) < 2;
+                if (row < 0 || row >= Height) return false;
+                // Native can refill wings while a trailing toe is still
+                // on the lower full block beside a higher half brick.
+                // The center column alone classifies that contact as air.
+                int left = Math.Max(0, (int)Math.Floor(body.Left.X / 16f));
+                int right = Math.Min(Width - 1, (int)Math.Ceiling(body.Right.X / 16f) - 1);
+                for (int column = left; column <= right; column++)
+                {
+                    Tile tile = Main.tile[column, row];
+                    if (tile != null && tile.nactive() && (Main.tileSolid[tile.type] || Main.tileSolidTop[tile.type]) &&
+                        Math.Abs(feet - (row * 16 + (tile.halfBrick() ? 8 : 0))) < 2) return true;
+                }
+                return false;
             }
 
             public override string ToString() => $"room={room} nativeWing={body.wingsLogic}/{body.wingTimeMax} " +

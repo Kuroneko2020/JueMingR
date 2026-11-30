@@ -124,10 +124,12 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal static int Steer(Player body, CompanionMobilitySnapshot state, float targetX, float targetSpeed, float tolerance,
             bool airborne, bool hover = false)
+            => Steer(body, state, targetX - body.Center.X, body.velocity.X, targetSpeed, tolerance, airborne, hover);
+
+        internal static int Steer(Player body, CompanionMobilitySnapshot state, float offset, float velocity,
+            float targetSpeed, float tolerance, bool airborne, bool hover = false)
         {
-            float offset = targetX - body.Center.X;
             float error = Math.Sign(offset) * Math.Max(0f, Math.Abs(offset) - tolerance);
-            float velocity = body.velocity.X;
             float maximum = HorizontalSpeed(body, state, airborne, hover);
             float desired = MathHelper.Clamp(targetSpeed + error * .2f, -maximum, maximum);
             int current = Math.Sign(velocity);
@@ -151,6 +153,15 @@ namespace JueMingR.TerrariaHost.Companions
             if (wanted != 0 && (current != wanted || velocity * wanted < desired * wanted)) return wanted;
             float room = Math.Max(0f, offset * current) + 5f;
             return closing > .8f && closing * closing > 2f * drag * room ? -current : 0;
+        }
+
+        internal static int DropSteering(Player body, CompanionMobilitySnapshot state, float feetX, float velocityX,
+            float inlet, float outlet, float lip, bool platform, bool groundedInlet, bool airborne, float depth)
+        {
+            if (!platform && groundedInlet && depth <= 6f) return Math.Sign(lip - inlet);
+            bool align = platform && depth <= 6f;
+            float tolerance = align ? 2f : airborne ? .25f : 1.5f;
+            return Steer(body, state, (align ? inlet : outlet) - feetX, velocityX, 0f, tolerance, airborne, false);
         }
     }
 }

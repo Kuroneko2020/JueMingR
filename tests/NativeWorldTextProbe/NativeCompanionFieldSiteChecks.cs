@@ -258,7 +258,11 @@ namespace NativeWorldTextProbe
                 Index();
                 ClearTask();
                 PutBody(body, actor, 232);
-                if (fieldChat) NativeCompanionFieldChatChecks.CheckDesert(host, body, step);
+                if (fieldChat)
+                {
+                    NativeCompanionFieldChatChecks.CheckDesert(host, body, step, real);
+                    Index(); // The partial-catch scenario restored its two edited pools.
+                }
 
                 ClearTask();
                 // This column is just outside the former centre +/-24

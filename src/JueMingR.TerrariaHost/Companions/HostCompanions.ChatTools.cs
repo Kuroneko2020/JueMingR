@@ -147,6 +147,13 @@ namespace JueMingR.TerrariaHost.Companions
                     case "start_fishing":
                         if (!ChatFields(args, "notify_no_bait") || !ChatBool(args, "notify_no_bait", out var notify)) break;
                         if (!run.Authority.FishActivity) { RejectChatTool(command, ChatAuthority.Denied); return; }
+                        if (!TryResolveFishingEffect(run.Authority, 0, null, out int species, out var endWhen, out var fishingDenial) ||
+                            species != 0 || endWhen != null || run.Authority.RequestsQuestReturn || !run.Authority.FishingQuantity(0))
+                        { RejectChatTool(command, fishingDenial ?? "请登记这项钓鱼委托，以保留鱼种、数量和收竿安排。", code: "fishing_effect"); return; }
+                        string localBiome = null, localLiquid = null;
+                        if (!ResolvePlayerSiteConditions(run, ref localBiome, ref localLiquid, out string scopeReason) ||
+                            localBiome != null || localLiquid != null)
+                        { RejectChatTool(command, scopeReason ?? "先登记要钓鱼的群系和水域，由队友核实当前岸边是否合适。", code: "site_constraint"); return; }
                         StartChatFishing(command, actor, notify == true);
                         return;
                     case "set_companion_setting":
@@ -253,15 +260,18 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static string PlayerChatFact(string text) => ChatPrivateState.Replace(ChatPrivateReference.Replace(text ?? "", ""), "").Trim();
 
-        private static void RejectChatTool(ChatCommand command, string text, bool repeated = false)
+        private static void RejectChatTool(ChatCommand command, string text, bool repeated = false, string code = "tool_rejected")
         {
             if (!repeated && (command.Call.Name == "start_local_task" || command.Call.Name == "interpret_goal"))
+                {
                 command.Run.ActionRejection = text;
+                command.Run.RejectionCode = code;
+            }
             if (command.Run.FieldWorkCandidate && !repeated &&
                 (command.Call.Name == "interpret_goal" || command.Call.Name == "start_local_task") &&
                 (text != ChatAuthority.Denied || command.Run.OnsiteRejection == null))
                 command.Run.OnsiteRejection = text;
-            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "rejected：" + text, true,
+            command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, "rejected：" + text + (code == "tool_rejected" ? "" : "\n原因类别：" + code), true,
                 recoveryFact: ShortChatFact(text), repeated: repeated));
         }
 

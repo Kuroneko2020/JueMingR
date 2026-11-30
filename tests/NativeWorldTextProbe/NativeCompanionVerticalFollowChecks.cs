@@ -55,10 +55,26 @@ namespace NativeWorldTextProbe
                 var longerFollow = new Action<object, object, Player>[] { (h, p, owner) => LongAutonomousDetour(context, h, p, owner), RouteGraphContracts };
                 var systemRepair = new Action<object, object, Player>[]
                 {
+                    (h, p, owner) => CausalNarrowDescent(context, h, p, owner),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Outbound),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Inbound),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Walking),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.InTrap),
+                    (h, p, owner) => CausalActualBase(context, h, p, owner),
+                    CausalEvictedPassage,
+                    (h, p, owner) => CausalEvictedRoute(context, h, p, owner),
                     (h, p, owner) => MountedPlatformLanding(context, h, p, owner),
                     (h, p, owner) => FollowWaterToWingFlight(context, h, p, owner),
                     (h, p, owner) => FollowCentralOutlet(context, h, p, owner),
-                    EmptyCapacityWait
+                    (h, p, owner) => HardCappedDetour(context, h, p, owner),
+                    RetainRealOpenAcrossPages
+                };
+                var repairAdjacent = new Action<object, object, Player>[]
+                {
+                    DescendingDetour,
+                    NativeContactAndDescent,
+                    (h, p, owner) => NativeFollowAtEdge(context, h, p, owner, platform: true, stoneNeighbor: true, centered: true),
+                    (h, p, owner) => NativeLandedOwnerPlatform(context, h, p, owner)
                 };
                 var contact = new Action<object, object, Player>[] { NativeContactAndDescent, RunUpJumpAndHighExit };
                 var edgeTrials = new Action<object, object, Player>[]
@@ -152,9 +168,9 @@ namespace NativeWorldTextProbe
                         System.Linq.Enumerable.Concat(longerFollow, System.Linq.Enumerable.Concat(hoik, structure)))));
                 if (!historical) full = System.Linq.Enumerable.Concat(full,
                     System.Linq.Enumerable.Concat(edgeTrials, System.Linq.Enumerable.Concat(shaped,
-                        System.Linq.Enumerable.Concat(dashSources, warpReturn))));
+                        System.Linq.Enumerable.Concat(dashSources, System.Linq.Enumerable.Concat(warpReturn, systemRepair)))));
                 var scenarios = comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :
-                    comparisonFocus == "system-repair" ? systemRepair :
+                    comparisonFocus == "system-repair" ? System.Linq.Enumerable.Concat(systemRepair, repairAdjacent) :
                     comparisonFocus == "wormhole-follow" ? practicalFollow :
                     comparisonFocus == "detour-descent" ? longerFollow : comparisonFocus == "contact-descent" ? contact :
                     comparisonFocus == "hoik-baseline" ? hoik : comparisonFocus == "movement-structure" ? structure :

@@ -85,7 +85,16 @@ namespace JueMingR.TerrariaHost.Companions
                 if (reference != null && !TryResolveSite(reference, actor, out witness))
                     return TaskOutcome("failed", "这条现场地点引用已过期或不属于该队友。");
                 SiteSpec spec;
-                if (witness != null) spec = witness.Spec;
+                if (witness != null)
+                {
+                    // A replaceable shoreline hint cannot replace the native
+                    // task's selectors, even when both use the same actor.
+                    if (execution.Operation == "investigate_site" && !TryChatSite(reference, actor, execution.Anchor,
+                        execution.Text("biome"), execution.Text("liquid"), execution.Text("purpose", finish == "fish" ? "fish" : "observe"),
+                        execution.Text("relative_to"), execution.Text("reference"), execution.Number("radius"), execution.Number("ore_type", -1)))
+                        return TaskOutcome("failed", "地点凭据与所需群系、水域、范围或用途不符。", reason: "evidence_changed");
+                    spec = witness.Spec;
+                }
                 else if (!TrySiteSpec(actor, execution.Anchor, execution.Text("biome"), execution.Text("liquid"),
                     execution.Text("purpose", finish == "fish" ? "fish" : "observe"), execution.Text("relative_to"),
                     execution.Text("reference"), execution.Number("radius"), out spec, execution.Number("ore_type", -1)))
@@ -93,7 +102,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (finish == "observe") return QuerySiteEvidence(actor, spec, 4);
                 if (finish == "fish" && (spec.Purpose != "fish" || spec.Liquid < 0 || spec.Liquid == 3))
                     return TaskOutcome("failed", "此地点未以实际钓鱼用途查询。");
-                if (finish == "fish" && !SiteFishingReady(actor, spec.Liquid, out string equipment)) return TaskOutcome("failed", equipment);
+                if (finish == "fish" && !SiteFishingReady(actor, spec.Liquid, out string equipment, out bool noBait))
+                    return SiteFishingBlocked(execution, equipment, noBait, 0);
                 work = new SiteWork(spec) { Finish = finish, MemoryEpoch = SharedWorldMemory?.Epoch ?? 0,
                     SurveyJob = finish == "survey" ? execution.Job : null,
                     FixedOption = witness?.FixedOption == true || witness != null && execution.Operation != "investigate_site",
@@ -286,9 +296,15 @@ namespace JueMingR.TerrariaHost.Companions
                     (finish == "stay" ? "队友留在这里等候。" : ""), 1);
             }
 
-            if (!SiteFishingReady(actor, work.Spec.Liquid, out string reason)) return TaskOutcome("failed", reason);
+            if (!SiteFishingReady(actor, work.Spec.Liquid, out string reason, out bool noBaitAtBank))
+                return SiteFishingBlocked(execution, reason, noBaitAtBank, 0);
             var fishingSite = new FishingAnchor(actor.TaskTravel.Feet, actor.Body.gravDir);
-            work.Fish = new TaskFish { Site = work.Arrival, Quantity = execution.Number("quantity"), Activity = BeginFishingActivity(actor, fishingSite) };
+            work.Fish = new TaskFish
+            {
+                Site = work.Arrival, Quantity = execution.Number("quantity"), Type = execution.Number("item_type"),
+                FinishOnBait = FinishFishingOn(execution, "bait"), FinishOnOverflow = FinishFishingOn(execution, "inventory"),
+                Activity = BeginFishingActivity(actor, fishingSite)
+            };
             work.Fish.Activity.OwnerTaskId = execution.Job.Id;
             work.Fish.Activity.RequiredSiteLiquid = work.Spec.Liquid;
             work.Fish.Activity.RequiredSiteBiome = work.Spec.Biome;
@@ -554,9 +570,17 @@ namespace JueMingR.TerrariaHost.Companions
                 EndFishingActivity(actor);
                 return TaskOutcome("succeeded", "已在实际合格的水面钓到 " + work.Fish.Caught + " 件渔获。", work.Fish.Caught);
             }
-            if (!SiteFishingReady(actor, work.Spec.Liquid, out var reason))
-                return TaskOutcome(work.Fish.Caught > 0 ? "partial" : "failed", reason, work.Fish.Caught);
-            if (activity.CastConfirmed && work.Fish.Quantity == 0)
+            if (!SiteFishingReady(actor, work.Spec.Liquid, out var reason, out bool noBait))
+            {
+                if (noBait && work.Fish.FinishOnBait) EndFishingActivity(actor);
+                return SiteFishingBlocked(execution, reason, noBait, work.Fish.Caught);
+            }
+            if (work.Fish.FinishOnOverflow && work.Fish.Overflow != null)
+            {
+                EndFishingActivity(actor);
+                return TaskOutcome("succeeded", "队友背包已无法接收渔获，已按委托收竿，实际渔获 " + work.Fish.Caught + " 件。", work.Fish.Caught);
+            }
+            if (activity.CastConfirmed && work.Fish.Quantity == 0 && !work.Fish.FinishIfBlocked)
             {
                 actor.TaskLastFeet = activity.FeetGoal;
                 // The FishingActivity remains the already admitted owner
@@ -581,13 +605,26 @@ namespace JueMingR.TerrariaHost.Companions
             return TaskOutcome("running", activity.Status ?? "正在用原版方式抛竿。", work.Fish.Caught);
         }
 
-        private bool SiteFishingReady(Actor actor, int liquid, out string reason)
+        private CompanionTaskOutcome SiteFishingBlocked(TaskExecution execution, string reason, bool noBait, int caught)
+        {
+            var actor = execution.Actor;
+            if (noBait && execution.Flag("notify_no_bait"))
+                NotifyTaskFishing(actor.Profile.OwnerId, actor.Profile.Id, actor.Body.name + "缺少可用鱼饵。");
+            return noBait && FinishFishingOn(execution, "bait")
+                ? TaskOutcome("succeeded", reason + "已按委托收竿，实际渔获 " + caught + " 件。", caught)
+                : TaskOutcome(caught > 0 ? "partial" : "failed", reason, caught,
+                    reason: noBait ? "fishing_bait" : "fishing_gear");
+        }
+
+        private bool SiteFishingReady(Actor actor, int liquid, out string reason, out bool noBait)
         {
             reason = CompanionHooks.FishingUnavailable != null ? "当前原版钓鱼接口不可用。" :
                 !TryFishingRod(actor, liquid, out _) ? "队友没有适用于这种液体的鱼竿。" : null;
+            noBait = false;
             if (reason != null) return false;
             FishingNativeBait(actor.Body, out int bait, out _);
             if (bait > 0) return true;
+            noBait = true;
             reason = "队友没有可用鱼饵。";
             return false;
         }

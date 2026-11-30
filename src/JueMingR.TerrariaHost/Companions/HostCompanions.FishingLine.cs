@@ -157,7 +157,8 @@ namespace JueMingR.TerrariaHost.Companions
                     Main.GameUpdateCount - line.IssuedAt >= 240)) return CutFishingLine(a);
                 if (line.Confirmed && Main.GameUpdateCount - line.LastWet >= 60) return CutFishingLine(a);
                 if (pause) return false;
-                bool bite = false, rejected = false;
+                bool bite = false, rejected = false, differentTaskCatch = false;
+                int requestedCatch = CurrentTaskFish(a)?.Type ?? 0;
                 foreach (var b in line.Bobbers)
                 {
                     if (!b.Body.InLiquid || b.Body.Projectile.ai[1] >= 0) continue;
@@ -169,13 +170,21 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     bite = true;
                     var candidate = b.Body.Candidate;
+                    // A named catch is a native pull constraint. An actual
+                    // different bite is released without a bait-paying pull.
+                    if (requestedCatch != 0 && (!candidate.HasValue || candidate.Value.Kind != FishKind.Item ||
+                        requestedCatch != candidate.Value.Id))
+                    {
+                        rejected = true;
+                        differentTaskCatch |= candidate.HasValue;
+                    }
                     var value = a.Preferences.Fishing;
                     rejected |= !b.Qualified || !FishFilter.Keep(value, candidate,
                         candidate.HasValue ? FishingCatalog.Name(candidate.Value) : null, FishingCatalog.Sonar(p),
                         candidate.HasValue && FishingCatalog.Crate(candidate.Value),
                         candidate.HasValue && candidate.Value.Kind == FishKind.Item && ActorQuestType(a) == candidate.Value.Id);
                 }
-                if (bite && rejected && a.Preferences.Fishing.Cut)
+                if (bite && rejected && (a.Preferences.Fishing.Cut || differentTaskCatch))
                     return CutFishingLine(a);
                 if (!bite || rejected || !line.Confirmed || line.Issued == FishingHand.Pull ||
                     Main.GameUpdateCount < line.NextPull) return false;
