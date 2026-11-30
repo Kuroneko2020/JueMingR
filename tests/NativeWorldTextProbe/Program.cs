@@ -78,6 +78,9 @@ namespace NativeWorldTextProbe
                 if (args.Length == 4 && args[3] == "CompanionSpecialCold" &&
                     Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PACKAGE_HOST") is string specialHost)
                     VerifyCandidateAssemblies(specialHost, "SPECIAL");
+                if (args.Length == 4 && args[3] == "CompanionFullDataCold" &&
+                    Environment.GetEnvironmentVariable("JUEMINGR_FULL_PACKAGE_HOST") is string fullHost)
+                    VerifyCandidateAssemblies(fullHost, "FULL");
                 if(args.Length==4 && args[3]=="AimLightDiagnostics"){NativeAimLightChecks.Run(args[2]);return 0;}
                 if(args.Length==4 && args[3]=="PrismConsumerEvidence"){NativeCombatPrismDiagnosticChecks.ReadEvidence(args[1],args[2]);return 0;}
                 if(args.Length==4 && args[3]=="NpcPresentationOriginal")return NativeCombatPrivateImageChecks.PresentationOriginal(args[2]);

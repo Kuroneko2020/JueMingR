@@ -64,6 +64,33 @@ namespace NativeWorldTextProbe
             return false;
         }
 
+        internal static void ReadFullColdSeed(object context)
+        {
+            NativeCompanionGoalSemanticsChecks.PrepareWorld();
+            var host = Get(context, "Companions");
+            var archive = Get(host, "profiles");
+            var connections = (LlmConnections)Get(host, "ChatConnections");
+            NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(archive, "Ready"); });
+            var profile = ((IEnumerable<CompanionProfile>)Get(host, "Profiles")).Single(item => item.Name == SpecialProfileName);
+            NativeQuickItemChecks.Until(() =>
+            {
+                Call(context, "UpdateRuntime");
+                return connections.TryResolve(profile.OwnerId, profile.Id, out _, out _);
+            });
+            Require(connections.TryResolve(profile.OwnerId, profile.Id, out var bound, out _) &&
+                bound.CopySettings().Model == "fixture-local-model", "Full reads the existing isolated model binding");
+            NativeQuickItemChecks.Until(() =>
+            {
+                Call(context, "UpdateRuntime");
+                var view = Call(host, "GetChat", profile.OwnerId, profile.Id);
+                return ((IEnumerable<LlmHistoryEntry>)Get(view, "Entries"))
+                    .Any(entry => entry.Id == SpecialHistoryId && entry.Text == SpecialHistoryText);
+            });
+            Require(Volatile.Read(ref specialInference) == 0 && Volatile.Read(ref specialDiscovery) == 0,
+                "reading the existing isolated data from Full requires no model request");
+            Console.WriteLine("PASS Full existing isolated configuration, binding and conversation read through actual package composition with zero transport calls.");
+        }
+
         internal static void RunSpecialCold(object context, bool seed)
         {
             NativeCompanionGoalSemanticsChecks.PrepareWorld();

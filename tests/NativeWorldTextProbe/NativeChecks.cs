@@ -40,6 +40,21 @@ namespace NativeWorldTextProbe
                 NativeScopeDispatch.Enter("companions-special-cold");
                 return 0;
             }
+            if (scope == "CompanionFullDataCold")
+            {
+                Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                string package = Environment.GetEnvironmentVariable("JUEMINGR_FULL_PACKAGE_ID");
+                string candidate = Environment.GetEnvironmentVariable("JUEMINGR_FULL_PACKAGE_HOST");
+                if (package == null || !package.StartsWith("continuous-processing-", StringComparison.Ordinal) ||
+                    package.StartsWith("continuous-processing-s-", StringComparison.Ordinal) || candidate == null)
+                    throw new InvalidOperationException("Verified Full package identity required.");
+                NativeCompanionChatUiChecks.WithSpecialTransportSentinel(() => NativeQuickItemChecks.Run(
+                    NativeCompanionChatUiChecks.ReadFullColdSeed, processing: true, shortFeedback: true,
+                    candidateAssembly: candidate, candidatePackageId: package));
+                return 0;
+            }
             if (scope == "CompanionEnvironmentCpu")
             {
                 string candidate = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_ENVIRONMENT_CANDIDATE");
