@@ -713,6 +713,10 @@ namespace JueMingR.TerrariaHost.Companions
                 if (cost != null || advance) goal.CurrentCost = cost;
                 goal.AdmittedStages = admitted;
                 goal.PreviousTasks.Add(previous);
+                if (job.Identity.Activation == identity.Activation && job.TravelMethod == goal.TravelMethod &&
+                    job.SourcePylon == goal.SourcePylon && job.DestinationPylon == goal.DestinationPylon &&
+                    actors.TryGetValue(run.Boundary.Profile, out var continuingBody))
+                    continuingBody.Behavior.Navigator.CarryPylonReceipt(previous, result.TaskId);
                 run.SubmittedPlans.Add(PlanFingerprint(steps), result.TaskId);
                 MarkChatEffectAccepted(run);
             }

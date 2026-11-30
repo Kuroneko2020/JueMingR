@@ -20,6 +20,7 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly Rectangle targetSurface;
         private int nextAngle;
         private Dictionary<int, Point> missingAngles;
+        private Point? unqueuedDependency;
         internal readonly int RodType, BobberType;
         internal readonly float Gravity;
         internal readonly CompanionFishingWater.Entry Entry;
@@ -104,11 +105,21 @@ namespace JueMingR.TerrariaHost.Companions
         internal void Reject()
         { Found = false; footprint.Clear(); }
 
+        internal bool CanResume(Func<int, int, Tile> read)
+        {
+            if (unqueuedDependency is Point missing) return read(missing.X, missing.Y) != null;
+            if (missingAngles != null)
+                foreach (var cell in missingAngles.Values)
+                    if (WorldTileKnowledge.CellKnown(cell.X, cell.Y)) return true;
+            return false;
+        }
+
         internal CompanionFishingWater.Result Advance(Func<int, int, Tile> read, int anglesPerTurn = AnglesPerTurn) =>
             AdvanceAvailable(read, null, anglesPerTurn);
 
         internal CompanionFishingWater.Result AdvanceAvailable(Func<int, int, Tile> read, Action<Point> request, int anglesPerTurn = AnglesPerTurn)
         {
+            unqueuedDependency = null;
             LastSteps = 0;
             using (CompanionCollisionScope.Save())
             {
@@ -130,7 +141,10 @@ namespace JueMingR.TerrariaHost.Companions
                     if (result == CompanionFishingWater.Result.Unknown)
                     {
                         if (request == null || !missing.HasValue || WorldTileKnowledge.CellKnown(missing.Value.X, missing.Value.Y))
+                        {
+                            unqueuedDependency = missing;
                             return result;
+                        }
                         if (missingAngles == null) missingAngles = new Dictionary<int, Point>();
                         missingAngles[index] = missing.Value;
                         request(missing.Value);

@@ -71,10 +71,23 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (work.Activity == null)
             {
+                bool frozenHere = execution.Text("destination", "here") == "here" && execution.Anchor.Valid;
                 FishingAnchor anchor;
-                if (execution.Text("destination") == "here" && execution.Anchor.Valid) anchor = execution.Anchor;
+                if (frozenHere && actor.TaskTravel == null && FishingAlreadyAtSendPoint(actor, execution.Anchor))
+                {
+                    var job = execution.Job;
+                    // The send point is already occupied. Its local shortcut
+                    // cannot satisfy mandatory transport for this job.
+                    if (job.TravelMethod == CompanionTravelMethod.RequirePylon &&
+                        !actor.Behavior.Navigator.HasTaskPylonReceipt(job.Id, job.SourcePylon, job.DestinationPylon))
+                        return TaskOutcome("failed", "队友已在指定钓位，没有可用晶塔完成的路段。这次没有开始钓鱼。",
+                            reason: "travel_finished");
+                    anchor = execution.Anchor;
+                }
                 else
                 {
+                    // Reach a stand at the frozen destination through the
+                    // Task's travel policy before local fishing takes over.
                     RotateTaskFooting(actor, work.Site);
                     if (actor.TaskTravel == null)
                     {
@@ -85,7 +98,7 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     if (!actor.TaskTravel.Arrived || actor.TaskTravel.Temporary)
                         return TaskTravelProgress(actor, "正在接近钓位。");
-                    anchor = new FishingAnchor(actor.TaskTravel.Feet, actor.Body.gravDir);
+                    anchor = frozenHere ? execution.Anchor : new FishingAnchor(actor.TaskTravel.Feet, actor.Body.gravDir);
                 }
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 SetTaskTravel(actor, null);
@@ -113,13 +126,16 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 actor.TaskLastFeet = work.Activity.FeetGoal;
                 EndFishingActivity(actor);
-                SetTaskTravel(actor, new TaskTravel { Feet = actor.TaskLastFeet.Value, Arrived = true, Name = work.Site.Name });
+                execution.Job.KeepControl = execution.StepIndex == execution.Job.Steps.Count - 1;
+                SetTaskTravel(actor, new TaskTravel
+                { Feet = actor.TaskLastFeet.Value, Arrived = true, LocalHold = true, Name = work.Site.Name });
                 return TaskOutcome("succeeded", "实际取得所需渔获 " + work.Caught + " 件。", work.Caught,
                     work.Type > 0 ? work.Type.ToString() : null);
             }
             if (work.Quantity == 0 && !work.FinishIfBlocked && work.Activity.CastConfirmed)
             {
                 actor.TaskLastFeet = work.Activity.FeetGoal;
+                execution.Job.KeepControl = execution.StepIndex == execution.Job.Steps.Count - 1;
                 return TaskOutcome("succeeded", "浮漂已进入可用水域，队友会继续钓鱼。", 0, work.Site.Reference);
             }
             if (work.FinishOnOverflow && work.Overflow != null || work.FinishOnBait && work.Activity.GearNotice == 2)
@@ -142,6 +158,18 @@ namespace JueMingR.TerrariaHost.Companions
                 (work.Quantity == 0 ? "" : "，渔获 " + work.Caught + "/" + work.Quantity), work.Caught);
         }
 
+        private static bool FishingAlreadyAtSendPoint(Actor actor, FishingAnchor anchor)
+        {
+            var body = actor.Body;
+            if (body.gravDir != anchor.Gravity) return false;
+            if (anchor.Seat is Point seat && SameFishingSeat(body, seat)) return true;
+            var feet = CompanionNativeContact.Feet(body);
+            return CompanionMotionAction.Near(feet, anchor.Feet, 14f, 16f) &&
+                Math.Abs(body.velocity.X) <= 1.5f && Math.Abs(body.velocity.Y) <= 1f &&
+                !body.pulley && body.grappling[0] < 0 && CompanionNativeContact.ObservedSupport(body) &&
+                CompanionGroundRun.ConnectGroundTarget(body, anchor.Feet);
+        }
+
         private static bool FinishFishingOn(TaskExecution execution, string kind)
         {
             string requested = execution.Text("finish_when");
@@ -153,6 +181,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (execution.State is SiteWork) { CancelSiteTask(execution); return; }
             if (execution.State is TaskFish work && work.Activity != null && ReferenceEquals(execution.Actor.Fishing, work.Activity))
                 EndFishingActivity(execution.Actor);
+            if (execution.Actor.TaskControlId == execution.Job.Id) SetTaskTravel(execution.Actor, null);
         }
 
         private static int TaskCatchBefore(Actor actor, int type)

@@ -645,7 +645,13 @@ namespace JueMingR.TerrariaHost.Companions
                 return counts.Length == 0 ? 0 : counts.Length == 1 && counts[0] > 0 ? counts[0] : -1;
             }
 
-            internal bool FishingQuantity(int requested) => requested >= 0 && requested == RequestedFishingQuantity();
+            internal int FishingLimit(PlayerSemantics player)
+            {
+                int known = RequestedFishingQuantity();
+                return known > 0 ? known : player?.FishingQuantity ?? known;
+            }
+
+            internal bool FishingQuantity(int requested, PlayerSemantics player = null) => requested >= 0 && requested == FishingLimit(player);
 
             internal int? LocalSearchRadius => LocalRadiusPhrase.Matches(raw).Cast<Match>()
                 .Where(match => !IsQuoted(match.Index) && !IsTextObject(match.Index) &&
@@ -900,8 +906,15 @@ namespace JueMingR.TerrariaHost.Companions
                 return answer;
             }
 
+            private bool ReserveFishing(IReadOnlyDictionary<string, object> args, Cost cost, int total)
+            {
+                int requested = args.TryGetValue("quantity", out var count) && count is int quantity ? quantity : 0;
+                if (total < 0 || (total == 0 ? requested != 0 : requested <= 0)) return false;
+                return Reserve(cost, "fishing", 0, total == 0 ? 1 : requested, Math.Max(1, total));
+            }
+
             internal bool Plan(IReadOnlyList<CompanionTaskStep> steps, out Cost cost, bool declared = false, bool staged = false,
-                bool remainingEffect = false)
+                bool remainingEffect = false, PlayerSemantics player = null)
             {
                 cost = new Cost();
                 if (LocalSearchRadius.HasValue && (steps.Any(step => step.Operation == "move_to" || step.Operation == "fish_at" && StepText(step.Arguments, "destination") != "site") ||
@@ -922,12 +935,14 @@ namespace JueMingR.TerrariaHost.Companions
                     { returned = true; continue; }
                     if (step.Each.Count == 0)
                     {
-                        if (!Step(step.Operation, step.Arguments, step.Repeat, cost, declared, remainingEffect)) return false;
+                        if (!Step(step.Operation, step.Arguments, step.Repeat, cost, declared, remainingEffect, player)) return false;
                     }
                     else foreach (var binding in step.Each)
-                        if (!Step(step.Operation, MergeTaskArguments(step.Arguments, binding), 1, cost, declared, remainingEffect)) return false;
+                        if (!Step(step.Operation, MergeTaskArguments(step.Arguments, binding), 1, cost, declared, remainingEffect, player)) return false;
                     mined |= step.Operation == "mine_area";
                 }
+                if (!staged && !remainingEffect && cost.Items.TryGetValue(("fishing", 0), out long plannedCatch) &&
+                    plannedCatch != Math.Max(1, FishingLimit(player))) return false;
                 if (Mine && steps.Any(step=>step.Operation=="mine_area" || step.Operation=="world_use"))
                 {
                     if (!staged && mined && needsWorkReturn && !returned) return false;
@@ -955,7 +970,8 @@ namespace JueMingR.TerrariaHost.Companions
                 foreach (var item in cost.Items) committed.Items[item.Key] -= item.Value;
             }
 
-            private bool Step(string operation, IReadOnlyDictionary<string, object> args, int repeats, Cost cost, bool declared, bool remainingEffect)
+            private bool Step(string operation, IReadOnlyDictionary<string, object> args, int repeats, Cost cost, bool declared,
+                bool remainingEffect, PlayerSemantics player)
             {
                 switch (operation)
                 {
@@ -967,17 +983,19 @@ namespace JueMingR.TerrariaHost.Companions
                             (NamedCoast == null || destinationKind == NamedCoast);
                     case "follow_owner": return declared || Follow;
                     case "stand_by": return declared || GroundsFutureFinish("stand_by");
-                    case "fish_at": return (remainingEffect || GroundsFishingDirective()) && repeats == 1 &&
+                    case "fish_at": return (remainingEffect || !ForbidsFishing && (player?.FishingEffect == true || GroundsFishingDirective())) && repeats == 1 &&
                         (Flag(args, "quest_fish") ? RequestsCoastalQuestFishing && QuestFishingQuantity == 1 &&
                             StepText(args, "destination") == QuestFishingOcean &&
-                            (!args.TryGetValue("quantity", out var questCount) || Equals(questCount, 1)) :
+                            (!args.TryGetValue("quantity", out var questCount) || Equals(questCount, 1)) &&
+                            (remainingEffect || Reserve(cost, "quest fishing", 0, 1, 1)) :
                             !RequestsCoastalQuestFishing && (NamedCoast == null || StepText(args, "destination") == NamedCoast) &&
-                            (remainingEffect || FishingQuantity(args.TryGetValue("quantity", out var fishCount) && fishCount is int fishQuantity ? fishQuantity : 0)));
+                            (remainingEffect || ReserveFishing(args, cost, FishingLimit(player))));
                     case "investigate_site":
                         string siteFinish = StepText(args, "finish");
                         if (siteFinish == "fish")
-                            return (remainingEffect || GroundsFishingDirective()) && !RequestsCoastalQuestFishing && repeats == 1 &&
-                                (remainingEffect || FishingQuantity(args.TryGetValue("quantity", out var atSite) && atSite is int siteQuantity ? siteQuantity : 0));
+                            return (remainingEffect || !ForbidsFishing && (player?.FishingEffect == true || GroundsFishingDirective())) &&
+                                !RequestsCoastalQuestFishing && repeats == 1 &&
+                                (remainingEffect || ReserveFishing(args, cost, FishingLimit(player)));
                         return declared && (siteFinish == "observe" || GroundSiteIntent(null, siteFinish, null));
                     case "attack_npc": return (declared || Attack) && !ClearArea;
                     case "guard": return Attack && !ClearArea && RadiusWithin(args,"leash_tiles");
@@ -995,7 +1013,7 @@ namespace JueMingR.TerrariaHost.Companions
                     case "use_item":
                         return AuthorizeSpawnInventory(cost) && args.TryGetValue("item_type", out var item) && item is int type && Item(type) &&
                             (SpawnDestination == null || Reserve(cost, "spawn travel", 0, repeats, 1)) &&
-                            (!IsRareUse(ContentSamples.ItemsByType[type]) || Reserve(cost, "consume", type, repeats, AuthorizedCount(NamedUse, type, 1)));
+                            Reserve(cost, "use", type, repeats, AuthorizedCount(NamedUse, type, 1));
                     case "summon_duke": return Summon && Contains("猪鲨", "duke fishron") && Reserve(cost, "event", 0, repeats, 1);
                     case "trigger_event": return Summon && Event(args) && Reserve(cost, "event", 0, repeats, 1);
                     case "transfer_item":

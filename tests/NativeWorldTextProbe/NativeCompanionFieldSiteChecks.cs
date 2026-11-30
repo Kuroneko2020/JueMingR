@@ -405,6 +405,92 @@ namespace NativeWorldTextProbe
                     $"{wallCast.State}/{wallCast.Detail} feet={body.Bottom}/{wallStand}");
                 Console.WriteLine($"PASS field sites blocked straight ray at {wallStand}, same feet and actual wet float over short wall.");
 
+                RebuildField(450, 230);
+                var sectionEdgePool = new Rectangle(193, floor, 16, 9);
+                var knownPool = new Rectangle(170, floor, 10, 9);
+                Fill(sectionEdgePool, 0);
+                Fill(knownPool, 0);
+                PutBody(human, null, 187); PutBody(body, actor, 187); PutBody(sibling, other, 160);
+                var formerSections = Main.sectionManager;
+                int formerMode = Main.netMode;
+                Main.sectionManager = new WorldSections(3, 2);
+                Main.sectionManager.SetSectionLoaded(0, 0);
+                try
+                {
+                    Call(host, "SetFishing", profile.OwnerId, profile.Id, false);
+                    Require((bool)Call(host, "SetFishing", profile.OwnerId, profile.Id, true),
+                        "public fixed-bank activity admitted near two distinct raw water surfaces");
+                    var bankActivity = Get(actor, "Fishing");
+                    for (int i = 0; i < 45 && !(bool)Get(bankActivity, "Hold"); i++) step();
+                    Require((bool)Get(bankActivity, "Hold") && body.Bottom.ToTileCoordinates().X == 187,
+                        "the initial original body is stationary in the loaded section: " + body.Bottom + " / " + GetOptional(bankActivity, "Status"));
+                    int deferredAt = -1;
+                    Vector2 bankFeet = body.Bottom;
+                    Call(bankActivity, "ResetWater", bankFeet);
+                    void SearchWithOriginalSections()
+                    {
+                        // Keep the isolated body's native projectiles local. The
+                        // real search itself reads vanilla client section flags.
+                        Main.netMode = 1;
+                        try { Call(host, "AdvanceFishingSearch", actor); }
+                        finally { Main.netMode = formerMode; }
+                    }
+                    for (int frame = 0; frame < 450; frame++)
+                    {
+                        SearchWithOriginalSections();
+                        var deferred = GetOptional(bankActivity, "DeferredSurfaces") as IEnumerable;
+                        if (deferredAt < 0 && deferred != null && deferred.Cast<object>().Any(saved =>
+                            Get(saved, "Item1") is int index && index == 0 &&
+                            GetOptional(saved, "Item2") is Point missing && Netplay.GetSectionX(missing.X) == 1 &&
+                            GetOptional(saved, "Item3") != null)) deferredAt = frame;
+                        var planned = GetOptional(bankActivity, "Cast");
+                        if (planned != null && (bool)Get(planned, "Found")) break;
+                    }
+                    var alternative = GetOptional(bankActivity, "Cast");
+                    Require(alternative != null && (bool)Get(alternative, "Found") &&
+                        knownPool.Contains((Point)Get(alternative, "WetCell")) && deferredAt >= 0 &&
+                        !Main.sectionManager.SectionLoaded(1, 0),
+                        "the first surface's pending original section and measuring cursor survive while a later known surface earns a cast: " +
+                        $"deferred={deferredAt}, status={GetOptional(bankActivity, "Status")}");
+                    for (int i = 0; i < 180 && !WetAt(knownPool); i++) step();
+                    Require(WetAt(knownPool) && !WetAt(sectionEdgePool) && !Main.sectionManager.SectionLoaded(1, 0) &&
+                        ReferenceEquals(bankActivity, GetOptional(actor, "Fishing")) && Vector2.DistanceSquared(bankFeet, body.Bottom) < 8 * 8,
+                        "the same fixed-bank body actually sends and wets a native float in the later known pool while the other section is unacknowledged");
+                    Console.WriteLine($"PASS fixed bank original water choice: first surface waits on vanilla section 1/0 at {deferredAt}; second at {knownPool} gets a native wet float from {bankFeet}.");
+
+                    Call(host, "SetFishing", profile.OwnerId, profile.Id, false);
+                    Fill(knownPool, -1);
+                    Call(host, "SetFishing", profile.OwnerId, profile.Id, true);
+                    bankActivity = Get(actor, "Fishing");
+                    for (int i = 0; i < 45 && !(bool)Get(bankActivity, "Hold"); i++) step();
+                    Call(bankActivity, "ResetWater", body.Bottom);
+                    for (int i = 0; i < 200 && !(bool)Get(bankActivity, "WaterTerrainPending"); i++) SearchWithOriginalSections();
+                    var retainedPonds = ((IEnumerable)Get(bankActivity, "DeferredSurfaces")).Cast<object>()
+                        .Select(saved => GetOptional(saved, "Item3")).Where(saved => saved != null).ToArray();
+                    Require(retainedPonds.Length > 0 && (bool)Get(bankActivity, "WaterTerrainPending") &&
+                        !(bool)Get(bankActivity, "SiteWaterExhausted"),
+                        "with no usable alternative, no confirmed negative is emitted for the withheld section");
+                    Main.sectionManager.SetSectionLoaded(1, 0);
+                    for (int i = 0; i < 240; i++)
+                    {
+                        SearchWithOriginalSections();
+                        var resumed = GetOptional(bankActivity, "Cast");
+                        if (resumed != null && (bool)Get(resumed, "Found")) break;
+                    }
+                    Require(retainedPonds.Any(pond => ReferenceEquals(pond, GetOptional(bankActivity, "Pond"))),
+                        "the arriving original section continues a retained measuring cursor for this same activity");
+                    for (int i = 0; i < 180 && !WetAt(sectionEdgePool); i++) step();
+                    Require(WetAt(sectionEdgePool) && ReferenceEquals(bankActivity, GetOptional(actor, "Fishing")),
+                        "original wet float in the previously unknown pond after the section becomes known");
+                    Console.WriteLine("PASS fixed bank original water resume: unknown-only activity holds its measurement until section 1/0 arrives, then the same activity wets its original float.");
+                }
+                finally
+                {
+                    Main.netMode = formerMode;
+                    Main.sectionManager = formerSections;
+                    Call(host, "SetFishing", profile.OwnerId, profile.Id, false);
+                }
+
                 RebuildField(250, 230);
                 for (int x = 67; x <= 152; x++)
                     for (int y = 100; y < 142; y++) Main.tile[x, y] = Solid(TileID.Sand);

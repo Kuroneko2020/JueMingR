@@ -14,12 +14,14 @@ namespace NativeWorldTextProbe
     {
         internal static int Run(string content, string output, string scope)
         {
-            if (scope == "CompanionGoalSemantics")
+            if (scope == "CompanionGoalSemantics" || scope == "CompanionFishingTravel")
             {
                 Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
                 Directory.CreateDirectory(Terraria.Program.SavePath);
                 NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
-                NativeQuickItemChecks.Run(NativeCompanionGoalSemanticsChecks.Run, processing: true, shortFeedback: true,
+                Action<object> run = scope == "CompanionGoalSemantics" ? (Action<object>)NativeCompanionGoalSemanticsChecks.Run :
+                    NativeCompanionFieldChatChecks.CheckFishingTravel;
+                NativeQuickItemChecks.Run(run, processing: true, shortFeedback: true,
                     candidateAssembly: Environment.GetEnvironmentVariable("JUEMINGR_GOALS_HOST"));
                 return 0;
             }

@@ -42,10 +42,12 @@ namespace NativeWorldTextProbe
             CompanionTaskSnapshot TaskView() => (CompanionTaskSnapshot)Call(host,"GetTask",profile.OwnerId,profile.Id,null);
             string Receipts()=>String.Join(" | ",((IReadOnlyList<LlmHistoryEntry>)Get(View(),"Entries")).Reverse()
                 .Take(8).Select(entry=>entry.Text));
-            void Script(string playerText,Func<LlmRequest,int,LlmTurn> choose,Action afterSend=null)
+            void Script(string playerText,LlmTurn meaning,Func<LlmRequest,int,LlmTurn> choose,Action afterSend=null)
             {
                 int rounds=0;
                 Exception failure=null;
+                fixture.Remote.FixturePlayerText = playerText;
+                fixture.Remote.FixtureMeaning = meaning;
                 fixture.Remote.Reply=request=>
                 {
                     try { return Task.FromResult(choose(request,++rounds)); }
@@ -56,7 +58,7 @@ namespace NativeWorldTextProbe
                 afterSend?.Invoke();
                 NativeQuickItemChecks.Until(()=>{ Call(host,"PumpChat"); return !(bool)Get(View(),"IsRunning"); });
                 if (failure!=null) throw new InvalidOperationException("Native chat tool round " + rounds, failure);
-                Require(rounds==4,"default model turns completed with compact tool batches: "+rounds+" · "+Receipts());
+                Require(rounds==4,"four discovery and task exchanges completed after semantic interpretation: "+rounds+" · "+Receipts());
             }
             LlmTurn Tools(params LlmToolCall[] calls) => new LlmTurn("",calls,"{}");
             LlmTurn Done() => new LlmTurn("请看实际操作回执。",Array.Empty<LlmToolCall>(),"{}");
@@ -161,9 +163,15 @@ namespace NativeWorldTextProbe
                 Require(mine?.StartsWith("memory:",StringComparison.Ordinal)==true,"actual observation queued durable ore memory: "+memory.Detail);
                 var writerIdentity=new CompanionTaskIdentity(writerProfile.OwnerId,writerProfile.Id,(long)Get(host,"session"),
                     (long)Get(writer.Actor,"Generation"),writerProfile.DataEpoch);
+                Position(writer.Player,writer.Actor,77);
                 var wet=(CompanionTaskOutcome)Call(host,"TryGetTaskObservation",writerIdentity,"observe_tiles",new Dictionary<string,object>
                 { ["around"]="companion",["radius"]=4,["liquid"]="shimmer" },anchor);
-                string wetRow=wet.Detail.Split('；').First(row=>row.StartsWith("(79,",StringComparison.Ordinal));
+                string wetRow=wet.Detail.Split('；').FirstOrDefault(row=>row.StartsWith("(79,",StringComparison.Ordinal));
+                Require(wetRow != null, "the second actor has a current original Shimmer tile reference: " + wet.Detail +
+                    " / feet=" + writer.Player.Bottom + " dead=" + writer.Player.dead + " ready=" + Get(writer.Actor, "Ready") +
+                    " closing=" + Get(writer.Actor, "Closing") + " fault=" + GetOptional(writer.Actor, "TerminalFailure") +
+                    " archive-epoch=" + ((CompanionProfile)Call(host, "ChatProfile", writerProfile.OwnerId, writerProfile.Id))?.DataEpoch +
+                    " actor-epoch=" + writerProfile.DataEpoch + " activation=" + Get(writer.Actor, "Generation"));
                 var written=(CompanionTaskOutcome)Call(host,"WriteWorldMemory",writerProfile.Id,null,0,"聊天微光池",
                     "西侧矿道下面，从东边下去方便",wetRow.Substring(wetRow.LastIndexOf("· ",StringComparison.Ordinal)+2).Split(' ')[0],"shimmer",null);
                 string pool=written.Value;
@@ -180,6 +188,9 @@ namespace NativeWorldTextProbe
                 connections.ApplyPreset(alternate,"openai_official_responses");
                 alternate.ApiKey="local-second-model-key";
                 alternate.Model="gpt-5";
+                // Retain the observation and rejection rounds in addition to the new semantic exchange.
+                alternate.MaxModelTurns=5;
+                alternate.MaxToolCalls=9;
                 connections.SaveAndUseAsync(alternate,profile.OwnerId,profile.Id).GetAwaiter().GetResult();
                 Require(connections.TryResolve(profile.OwnerId,profile.Id,out var secondModel,out _) &&
                     secondModel.Id!=firstModel.Id && secondModel.Model!=firstModel.Model &&
@@ -200,7 +211,13 @@ namespace NativeWorldTextProbe
                 Call(Get(actor,"Behavior"),"PositionChanged",body);
                 int ore=body.inventory.Sum(item=>item.type==ItemID.CopperOre?item.stack:0);
                 string foundMine=null;
-                Script("去之前记下的矿点挖三块铜矿，挖完在那里等我",(request,round)=>
+                const string mineOrder = "去之前记下的矿点挖三块铜矿，挖完在那里等我";
+                var mineMeaning = NativeCompanionCommandSemanticsChecks.PlayerMeaning(mineOrder, "commission", new[]
+                {
+                    ("mine_area", new (string Key, object Value)[] { ("tile_type", (int)TileID.Copper), ("amount", 3) }),
+                    ("stand_by", Array.Empty<(string Key, object Value)>())
+                });
+                Script(mineOrder,mineMeaning,(request,round)=>
                 {
                     if (round==1) return Tools(Tool("mine-index","find_game_skills",("query","挖矿")),
                         Tool("mine-memory","find_world_memory",("filter","验收铜矿点"),("kind","ore")));
@@ -281,7 +298,9 @@ namespace NativeWorldTextProbe
                 void AskForShimmer(bool delayedChange=false)
                 {
                     string foundPool=null;
-                    Script("去上次那个微光池，把这件物品丢进去",(request,round)=>
+                    const string words = "去上次那个微光池，把这件物品丢进去";
+                    var meaning = NativeCompanionCommandSemanticsChecks.PlayerMeaning(words, "shimmer_item", ("held_at_send", true), ("amount", 1));
+                    Script(words,meaning,(request,round)=>
                     {
                         if (round==1)
                         {

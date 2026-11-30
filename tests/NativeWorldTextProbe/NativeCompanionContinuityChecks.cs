@@ -40,27 +40,29 @@ namespace NativeWorldTextProbe
                     chat.Task?.TaskId == previous && body.Bottom == origin && chat.NewTasks(acceptedBefore) == 0,
                     "an exact screenshot question observes original Shimmer without admitting work");
 
-                chat.Send(go, (_, round) => Malformed());
+                chat.Send(go, "investigate_site", (_, round) => Malformed());
                 Require(chat.Task?.TaskId == previous && chat.NewTasks(acceptedBefore) == 0 && chat.Requests.Count <= 4 &&
                     chat.Text.Contains("还没出发") && !chat.Text.Contains("DSML"),
                     "body-only markup before admission leaves the adjacent proposal visible and reports that the actor has not left: " + chat.Text);
 
-                chat.SetLimits(2);
+                chat.SetLimits(3);
                 Ask();
-                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Sites()) : Malformed());
+                chat.Send(go, "investigate_site", (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Sites()) : Malformed());
                 Require(chat.NewTasks(acceptedBefore) == 0 && chat.Task?.TaskId == previous && chat.Requests.Count == 2 &&
                     chat.Requests.Last().TextOnly && chat.Text.Contains("还没出发"),
                     "an interpretation with no remaining tool budget cannot trigger the local recovery submit: " + chat.Text);
-                // The last model turn may only answer in text. Local recovery
-                // spends the remaining tool slot without sending another turn.
-                chat.SetLimits(8, modelTurns: 2);
+                // A final eligible exchange can carry the actual structured admission.
+                // The runner then closes from the resulting game receipt without another model call.
+                chat.SetLimits(8, modelTurns: 3);
                 Ask();
 
-                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找")) : Malformed());
+                chat.Send(go, "investigate_site", (_, round) => round == 1 ? Tools(Investigate(go, "去找找")) : Tools(Start()));
                 var accepted = chat.Task;
                 Require(accepted?.State == "accepted" && accepted.TaskId != previous && chat.NewTasks(acceptedBefore) == 1 &&
-                    chat.Requests.Count == 2 && chat.Requests.Last().TextOnly && chat.Text.Contains("已接单") && !chat.Text.Contains("DSML"),
-                    "only the grounded local submit recovers after the malformed body, exactly once with no extra model request: " + chat.Text);
+                    chat.Requests.Count == 2 && !chat.Requests.Last().TextOnly &&
+                    chat.Requests.Last().Tools.Any(tool => tool.Name == "start_local_task") &&
+                    chat.Text.Contains("已接单") && !chat.Text.Contains("DSML"),
+                    "the final allowed structure admits exactly one grounded task with no extra model request: " + chat.Text);
                 chat.Close();
                 var arrived = Finish(chat, step, 620);
                 Require(arrived.TaskId == accepted.TaskId && arrived.State == "succeeded" && Math.Abs(body.Bottom.X - origin.X) >= 16 &&
@@ -80,7 +82,7 @@ namespace NativeWorldTextProbe
 
                 chat.Send("沙漠水池在哪儿？", (_, round) => round == 1 ? Tools(Tool("interpret_goal", "locate", ("intent", "locate"),
                     ("subject", "沙漠水池"), ("biome", "沙漠"), ("liquid", "water")), Sites()) : Reply());
-                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找")) : Reply());
+                chat.Send(go, "investigate_site", (_, round) => round == 1 ? Tools(Investigate(go, "去找找")) : Reply());
                 chat.Send("这次出发了吗？", (request, round) => round == 1 ? Tools(Tool("interpret_goal", "status", ("intent", "status"))) :
                     Reply(request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results.Single(result => result.Id == "status").Output));
                 var pending = chat.Result("status");
@@ -92,7 +94,7 @@ namespace NativeWorldTextProbe
                 Ask();
                 Require((bool)Call(host, "SetManualFollow", first.OwnerId, first.Id, first.Behavior.Follow),
                     "the original manual owner can take back a proposed investigation even if the selected Follow setting is unchanged");
-                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
+                chat.Send(go, "investigate_site", (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
                 Require(chat.NewTasks(acceptedBefore) == 1 && chat.Task?.TaskId == finishedTask && chat.Result("start").IsError,
                     "stale chat consent cannot reopen a proposal retired by the original manual control path");
                 var completed = chat.TaskCard;
@@ -102,19 +104,19 @@ namespace NativeWorldTextProbe
                     "manual Follow takes real control and retains the successful native card and exact attempt identities");
 
                 Ask();
-                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
+                chat.Send(go, "investigate_site", (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
                 var original = chat.Task;
                 Require(original?.State == "accepted" && original.TaskId != finishedTask, "a fresh observation and instruction can start another investigation");
                 const string revise = "把半径改成四格内。";
                 LlmToolCall Radius(string id, int tiles) => Tool("interpret_goal", id, ("intent", "revise"), ("evidence", revise),
                     ("action_evidence", "改成"), ("radius", tiles));
-                chat.Send(revise, (_, round) => round == 1 ? Tools(Radius("too-wide", 40), Radius("four-tiles", 4), Start()) : Reply());
+                chat.Send(revise, NativeCompanionChatChecks.SemanticGrant(revise, "revise", new[] { "investigate_site" }), (_, round) => round == 1 ? Tools(Radius("too-wide", 40), Radius("four-tiles", 4), Start()) : Reply());
                 var corrected = chat.Task;
                 Require(chat.Result("too-wide").IsError && !chat.Result("four-tiles").IsError && corrected?.State == "accepted" &&
                     corrected.TaskId != original.TaskId && chat.TaskById(original.TaskId)?.State == "cancelled",
                     "F5 correction can replace only the anchored current investigation and rejects a model-expanded radius: " + chat.Text);
 
-                chat.Send("回来", (_, round) => round == 1 ? Tools(Tool("interpret_goal", "return", ("intent", "return")), Start()) : Reply());
+                chat.Send("回来", "move_to", (_, round) => round == 1 ? Tools(Tool("interpret_goal", "return", ("intent", "return")), Start()) : Reply());
                 Require(chat.Task?.State == "accepted" && chat.Task.TaskId != corrected.TaskId && chat.TaskById(corrected.TaskId)?.State == "cancelled",
                     "explicit return replaces the corrected in-flight task through the real same-conversation scope: " + chat.Text);
                 var returned = Finish(chat, step, 480);
@@ -164,7 +166,7 @@ namespace NativeWorldTextProbe
                 var arguments = new Dictionary<string, object>
                 { ["intent"] = "commission", ["target"] = "previous", ["action"] = "arrive" };
                 if (cue != null) arguments["action_evidence"] = cue;
-                chat.Send(craft, (_, round) => round == 1 ?
+                chat.Send(craft, "craft_item", (_, round) => round == 1 ?
                     Tools(new LlmToolCall("substituted-place", "interpret_goal", "{}", arguments), Start()) : Reply());
                 Require(chat.Result("substituted-place").IsError && chat.Result("start").IsError &&
                     chat.NewTasks(before) == 0 && body.Bottom == origin,
@@ -191,7 +193,7 @@ namespace NativeWorldTextProbe
                         body.inventory[slot] = inventory[slot].Clone();
                 body.inventory[materialSlots[0]] = new Item(ItemID.Wood);
                 body.inventory[materialSlots[1]] = new Item(ItemID.Gel);
-                chat.Send(craft, (_, round) => round == 1 ? Tools(Tool("start_local_task", "exact-craft",
+                chat.Send(craft, "craft_item", (_, round) => round == 1 ? Tools(Tool("start_local_task", "exact-craft",
                     ("operation", "craft_item"), ("arguments", new Dictionary<string, object>
                     { ["item_type"] = (int)ItemID.Torch, ["amount"] = 3 }))) : Reply());
                 chat.Close();
@@ -214,7 +216,7 @@ namespace NativeWorldTextProbe
 
             // The structured reply only identifies the previous target and requested action. No
             // coordinate, liquid kind or survey directive is supplied by the controlled provider.
-            chat.Send(wait, (_, round) => round == 1 ? Tools(PriorStandby(), Start()) : Reply());
+            chat.Send(wait, "stand_by", (_, round) => round == 1 ? Tools(PriorStandby(), Start()) : Reply());
             var accepted = chat.Task;
             Require(!chat.Result("prior-standby").IsError && !chat.Result("start").IsError && accepted?.State == "accepted" &&
                 chat.NewTasks(afterCraft) == 1, "the explicit previous-place request still reuses the real same-world clue after intervening turns: " + chat.Text);
@@ -259,13 +261,24 @@ namespace NativeWorldTextProbe
             Require(chat.Result("start").IsError && chat.NewTasks(before) == 0 && body.Bottom == origin,
                 "negative compound wording cannot authorize either travel or standby: " + chat.Text);
             Ask();
-            // The scripted provider does not describe the destination or the
-            // final wait. Those are carried by the prior verified proposal and
-            // the player's actual new words respectively.
-            chat.Send(work, (_, round) => round == 1 ? Tools(Investigate(work, "去那里确认一下")) : Malformed());
+            // The prior observation still binds the site. The player interpretation
+            // supplies the survey and wait independently of the malformed prose.
+            chat.SetLimits(8, modelTurns: 5);
+            chat.Send(work, NativeCompanionChatChecks.SemanticGrant(work, "investigate_site", "stand_by"), (request, round) =>
+            {
+                if (round == 1) return Tools(Investigate(work, "去那里确认一下"));
+                if (round == 2) return Malformed();
+                if (round != 3) return Reply();
+                Require(request.Instructions.Contains("上次工具格式无效") &&
+                    !request.Messages.Any(message => message.Turn?.SuppressedToolMarkup == true),
+                    "a single bounded recovery round offers structured admission without replaying malformed text");
+                return Tools(Start());
+            });
+            chat.SetLimits(8, modelTurns: 4);
             var accepted = chat.Task;
-            Require(accepted?.State == "accepted" && accepted.StepCount == 2 && chat.NewTasks(before) == 1 && chat.Requests.Count == 2,
-                "the exact compound reply carries both steps and locally recovers only the missing submit: " + chat.Text);
+            Require(accepted?.State == "accepted" && accepted.StepCount == 2 && chat.NewTasks(before) == 1 && chat.Requests.Count == 4 &&
+                !chat.Result("start").IsError && !chat.Text.Contains("DSML"),
+                "the corrected structured submit admits the compound order with both steps exactly once: " + chat.Text);
             chat.Close();
             var arrived = Finish(chat, step, 780);
             Vector2 ground = body.Bottom;
@@ -327,7 +340,7 @@ namespace NativeWorldTextProbe
                 chat.Send("微光池在哪儿？", (_, round) => round == 1 ? Tools(Locate("微光池"), Sites()) : Reply());
                 Require(!chat.Result("sites").IsError && chat.Result("sites").Output.Contains(reference),
                     "a named saved resource lookup gives the real memory reference before the new terrain inspection: " + chat.Text);
-                chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
+                chat.Send(go, "investigate_site", (_, round) => round == 1 ? Tools(Investigate(go, "去找找"), Start()) : Reply());
                 Require(!chat.Result("start").IsError && chat.Task?.State == "accepted", "actual changed pool is received for fresh native survey: " + chat.Text);
                 var survey = chat.Task.TaskId;
                 chat.Close();
@@ -448,21 +461,21 @@ namespace NativeWorldTextProbe
                     Require(chat.Result("sites").Output.Contains("(" + x + "," + y + ")") &&
                         chat.Result("sites").Output.Contains("(" + otherX + "," + y + ")"),
                         "normal F5 lookup uses the two actual mineral coordinates: " + chat.Result("sites").Output);
-                    chat.Send("先别去", (_, round) => round == 1 ? Tools(Tool("start_local_task", "stop", ("operation", "stop_task"))) : Reply());
+                    chat.Send("先别去", "stop_task", (_, round) => round == 1 ? Tools(Tool("start_local_task", "stop", ("operation", "stop_task"))) : Reply());
                     Require(!chat.Result("stop").IsError && chat.Result("stop").Output.Contains("调查已取消"),
                         "the owner gets an actual withdrawal acknowledgement before departure: " + chat.Text);
-                    chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "Go", "nearest"), Start()) : Reply());
+                    chat.Send(go, "investigate_site", (_, round) => round == 1 ? Tools(Investigate(go, "Go", "nearest"), Start()) : Reply());
                     Require(chat.NewTasks(before) == 0 && chat.Result("start").IsError && body.Bottom == origin,
                         "explicit stop retires the unstarted proposal and late objectless approval cannot revive it");
 
                     Ask(where, "ore", "ore");
-                    chat.Send(ambiguous, (request, round) => round == 1 ? Tools(Investigate(ambiguous, "Go"), Start()) :
+                    chat.Send(ambiguous, "investigate_site", (request, round) => round == 1 ? Tools(Investigate(ambiguous, "Go"), Start()) :
                         Reply(request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results
                             .Single(result => result.Id == "investigate").Output.Substring("rejected：".Length)));
                     Require(chat.NewTasks(before) == 0 && body.Bottom == origin && chat.Result("start").IsError && chat.AssistantContains("你是指哪一处"),
                         "two live mineral sites require a specific visible clarification before starting: " + chat.Text);
                     const string compound = "Go and take a look at the closest one, then wait there for me.";
-                    chat.Send(compound, (_, round) => round == 1 ? Tools(Tool("interpret_goal", "investigate", ("intent", "commission"),
+                    chat.Send(compound, NativeCompanionChatChecks.SemanticGrant(compound, "investigate_site", "stand_by"), (_, round) => round == 1 ? Tools(Tool("interpret_goal", "investigate", ("intent", "commission"),
                         ("target", "previous"), ("action", "survey"),
                         ("evidence", compound), ("action_evidence", "Go"), ("selection", "nearest"),
                         ("finish", "stay"), ("finish_evidence", "wait there for me")), Start(), Start("repeat-admission")) : Malformed());
@@ -479,7 +492,7 @@ namespace NativeWorldTextProbe
                         (int)Get(chat.TaskJob(visited.TaskId), "SurveyOre") == Main.tile[x, y].type,
                         "the new phrasing visits the nearer live mineral before any tile or inventory changes: " + Details(visited) + " / " + body.Bottom + " / " + chat.Text);
 
-                    void SendMine(string text, int tile, int item, bool returnToOwner = false) => chat.Send(text, (_, round) =>
+                    void SendMine(string text, LlmTurn meaning, int tile, int item, bool returnToOwner = false) => chat.Send(text, meaning, (_, round) =>
                     {
                         if (round != 1) return Reply();
                         var mining = Node("mine_area", ("destination", "companion"), ("tile_type", tile), ("product_type", item),
@@ -496,7 +509,7 @@ namespace NativeWorldTextProbe
                         Refresh(); FullIndex();
                         chat.Close(); chat.Open();
                         Ask("Where is Cobalt Ore?", "Cobalt Ore", "Cobalt Ore");
-                        chat.Send(go, (_, round) => round == 1 ? Tools(Investigate(go, "Go", "nearest"), Start()) : Reply());
+                        chat.Send(go, "investigate_site", (_, round) => round == 1 ? Tools(Investigate(go, "Go", "nearest"), Start()) : Reply());
                         Require(!chat.Result("start").IsError && chat.Task?.State == "accepted", "a fresh Cobalt survey has an actual admission: " + chat.Text);
                         chat.Close();
                         var surveyed = Finish(chat, WorldTick, 600);
@@ -512,14 +525,18 @@ namespace NativeWorldTextProbe
                     Put(otherX - 3);
                     chat.Open();
                     Main.tile[x, y] = new Tile(); Refresh();
-                    SendMine("挖一块刚才核实的那个矿点的矿石。", TileID.Cobalt, ItemID.CobaltOre);
+                    const string changedOre = "挖一块刚才核实的那个矿点的矿石。";
+                    SendMine(changedOre, NativeCompanionCommandSemanticsChecks.PlayerMeaning(changedOre, "mine_area", ("amount", 1)),
+                        TileID.Cobalt, ItemID.CobaltOre);
                     Require(chat.Result("mine").IsError && chat.Result("mine").Output.Contains("矿点已变化") &&
                         chat.Task?.TaskId == visited.TaskId && Main.tile[otherX, y].active() && Ore() == beforeOre,
                         "a definite prior reference cannot retarget a different nearby Cobalt tile after the visited one disappears: " + chat.Result("mine").Output);
                     Main.tile[x, y] = OreTile();
                     Main.tile[copperX, y] = OreTile(TileID.Copper); Refresh();
                     int beforeCopper = Ore(ItemID.CopperOre);
-                    SendMine("挖一块铜矿（Copper Ore）。", TileID.Copper, ItemID.CopperOre);
+                    const string copperOrder = "挖一块铜矿（Copper Ore）。";
+                    SendMine(copperOrder, NativeCompanionCommandSemanticsChecks.PlayerMeaning(copperOrder, "mine_area",
+                        ("tile_type", (int)TileID.Copper), ("amount", 1)), TileID.Copper, ItemID.CopperOre);
                     Require(!chat.Result("mine").IsError && chat.Task?.State == "accepted", "a fresh material name supplies its own ordinary command");
                     chat.Close();
                     var copper = Finish(chat, WorldTick, 620);
@@ -528,7 +545,8 @@ namespace NativeWorldTextProbe
                         "fresh explicit Copper works without following the older Cobalt binding: " + Details(copper));
 
                     RecheckCobalt();
-                    SendMine(mine, TileID.Cobalt, ItemID.CobaltOre, returnToOwner: true);
+                    SendMine(mine, NativeCompanionChatChecks.SemanticGrant(mine, "mine_area", "move_to"),
+                        TileID.Cobalt, ItemID.CobaltOre, returnToOwner: true);
                     Require(!chat.Result("mine").IsError && chat.Task?.State == "accepted", "the live checked Cobalt order is admitted: " + chat.Text);
                     chat.Close();
                     Main.tile[x, y] = OreTile(TileID.Copper); Refresh();
@@ -542,7 +560,8 @@ namespace NativeWorldTextProbe
                         Main.tile[x, y] = OreTile();
                         RecheckCobalt();
                         var checkedId = chat.Task.TaskId;
-                        SendMine(mine, TileID.Cobalt, ItemID.CobaltOre, returnToOwner: true);
+                        SendMine(mine, NativeCompanionChatChecks.SemanticGrant(mine, "mine_area", "move_to"),
+                            TileID.Cobalt, ItemID.CobaltOre, returnToOwner: true);
                         Require(!chat.Result("mine").IsError && chat.Task?.State == "accepted" && chat.Task.TaskId != checkedId,
                             "the explicit mining order is admitted after the fresh visit: " + chat.Result("mine").Output);
                         chat.Close();
@@ -639,6 +658,7 @@ namespace NativeWorldTextProbe
             private readonly (NativeCompanionChatChecks.Transport Remote, NativeCompanionChatChecks.Store Store, Action Restore) fixture;
             private readonly Vector2 screen = new Vector2(960, 640);
             private readonly List<LlmToolResult> results = new List<LlmToolResult>();
+            // The transport separates semantic interpretation from the gameplay exchanges inspected below.
             internal readonly List<LlmRequest> Requests = new List<LlmRequest>();
             internal CompanionProfile Profile { get; }
 
@@ -695,9 +715,15 @@ namespace NativeWorldTextProbe
                 owner.SaveAsync(draft).GetAwaiter().GetResult();
             }
 
-            internal void Send(string raw, Func<LlmRequest, int, LlmTurn> replay)
+            internal void Send(string raw, Func<LlmRequest, int, LlmTurn> replay) => Send(raw, (LlmTurn)null, replay);
+            internal void Send(string raw, string effect, Func<LlmRequest, int, LlmTurn> replay) =>
+                Send(raw, NativeCompanionChatChecks.SemanticGrant(raw, effect), replay);
+
+            internal void Send(string raw, LlmTurn meaning, Func<LlmRequest, int, LlmTurn> replay)
             {
                 results.Clear(); Requests.Clear();
+                fixture.Remote.FixturePlayerText = raw;
+                fixture.Remote.FixtureMeaning = meaning ?? NativeCompanionChatChecks.SemanticGrant(raw);
                 int planningRequests = 0;
                 var observed = new HashSet<LlmToolResult>();
                 fixture.Remote.Reply = request =>

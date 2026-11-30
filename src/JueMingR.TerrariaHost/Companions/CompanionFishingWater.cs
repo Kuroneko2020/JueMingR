@@ -142,6 +142,7 @@ namespace JueMingR.TerrariaHost.Companions
         private Dictionary<Point, Queue<Point>> missingSections;
         private int sorted;
         internal IReadOnlyList<Entry> Entries => entries;
+        internal int PublishedCount => sorted;
         internal bool HasGaps => missingSections?.Count > 0;
         internal Vector2 Center { get; }
 

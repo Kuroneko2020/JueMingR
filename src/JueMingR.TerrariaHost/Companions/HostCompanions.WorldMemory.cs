@@ -221,6 +221,9 @@ namespace JueMingR.TerrariaHost.Companions
                     break;
             }
             if (outcome == null) { RejectChatTool(command, "世界文档参数不完整。"); return; }
+            if ((name == "write_world_memory" || name == "query_world_materials" && args.TryGetValue("report", out var write) && Equals(write, true)) &&
+                (outcome.State == "succeeded" || outcome.State == "waiting" && outcome.Value != null))
+                MarkChatEffectAccepted(command.Run);
             if (outcome.State == "waiting" && outcome.Value != null && SharedWorldMemory.WaitForPlace(outcome.Value, outcome.Completed, Finish)) return;
             Finish(outcome);
 

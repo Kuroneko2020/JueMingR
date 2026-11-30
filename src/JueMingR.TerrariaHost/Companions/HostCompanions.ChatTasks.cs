@@ -118,17 +118,20 @@ namespace JueMingR.TerrariaHost.Companions
                     else
                     {
                         if (!run.Authority.Stop) { RejectChatTool(command, ChatAuthority.Denied); return true; }
+                        bool cancelledPending = run.Conversation.PendingGoal?.Cancelled == false;
                         CancelUnstartedGoal(run.Conversation, "玩家已停止这次委托，队友还没出发。");
                         if (!taskId.HasValue && run.Proposal != null && run.Authority.DeclinesDeparture)
                         {
                             run.Proposal.DepartureDeclined = true;
                             const string cancelled = "这次调查已取消，队友还没出发。";
+                            MarkChatEffectAccepted(run);
                             Volatile.Write(ref run.OfficialProgress, cancelled);
                             CompleteChatQuery(command, cancelled);
                             return true;
                         }
                         var stopped = StopTask(run.Boundary.Owner, run.Boundary.Profile, taskId);
                         if (stopped != null && stopped.State != "rejected") run.Conversation.ControlEpoch++;
+                        if (cancelledPending || stopped != null && stopped.State != "rejected") MarkChatEffectAccepted(run);
                         CompleteChatQuery(command, FormatTask(stopped), FormatTaskPublic(stopped), error: stopped == null || stopped.State == "rejected");
                     }
                     return true;
@@ -164,10 +167,11 @@ namespace JueMingR.TerrariaHost.Companions
                     if (run.SubmittedPlans.TryGetValue(appendKey, out _))
                     {
                         var saved = GetTask(run.Boundary.Owner, run.Boundary.Profile, existing);
-                        CompleteChatQuery(command, FormatTask(saved), FormatTaskPublic(saved), show: false);
+                        CompleteChatQuery(command, FormatTask(saved), FormatTaskPublic(saved), show: false, readback: true);
                     }
                     else
                     {
+                        if (RejectRepeatedChatWrite(command)) return true;
                         if (!AuthorizeChatPlan(run, extra, out var cost, out var authorizedAnchor)) { RejectChatTool(command, cost.Denial); return true; }
                         var updated = command.Call.Name == "append_task" ? AppendTask(identity, existing.Value, extra, authorizedAnchor)
                             : ReplaceTaskTail(identity, existing.Value, extra, authorizedAnchor);
@@ -175,6 +179,7 @@ namespace JueMingR.TerrariaHost.Companions
                         {
                             run.SubmittedPlans.Add(appendKey, existing.Value);
                             run.Authority.Commit(cost);
+                            MarkChatEffectAccepted(run);
                         }
                         CompleteChatQuery(command, FormatTask(updated), FormatTaskPublic(updated), error: updated == null || updated.State == "rejected");
                     }
@@ -184,6 +189,7 @@ namespace JueMingR.TerrariaHost.Companions
                         !ChatBool(args, "paused", out bool? paused) || !paused.HasValue) break;
                     if (!run.Authority.Pause(paused.Value)) { RejectChatTool(command, ChatAuthority.Denied); return true; }
                     bool changed = SetChatTaskPaused(run.Boundary.Owner, run.Boundary.Profile, pauseId.Value, paused.Value);
+                    if (changed) MarkChatEffectAccepted(run);
                     var state = CurrentGoalTask(run.Conversation, GetTask(run.Boundary.Owner, run.Boundary.Profile, pauseId));
                     CompleteChatQuery(command, FormatTask(state), FormatTaskPublic(state), error: !changed);
                     return true;
@@ -242,7 +248,8 @@ namespace JueMingR.TerrariaHost.Companions
             steps = bound;
             if (!ValidateTaskSteps(steps, 0, out var invalid))
             { RejectChatTool(command, invalid); return; }
-            bool omittedFishing = run.ResumeGoal == null && run.Authority.MayCommissionFishing &&
+            bool omittedFishing = run.ResumeGoal == null && run.Goal?.Stages == null &&
+                (run.Semantics?.FishingEffect == true || run.Authority.MayCommissionFishing) &&
                 !steps.Any(step => step.Operation == "fish_at" || step.Operation == "investigate_site" && StepText(step.Arguments, "finish") == "fish");
             // A sealed fishing request with an explicit search boundary cannot
             // be replaced by travel. Preserve its range feedback before the
@@ -281,7 +288,7 @@ namespace JueMingR.TerrariaHost.Companions
                     return;
                 }
                 var existing = GetTask(chat.Owner, chat.Profile, priorAdmission);
-                CompleteChatQuery(command, FormatTask(existing), FormatTaskPublic(existing), show: false);
+                CompleteChatQuery(command, FormatTask(existing), FormatTaskPublic(existing), show: false, readback: true);
                 return;
             }
             if (run.ResumeGoal != null)
@@ -289,6 +296,7 @@ namespace JueMingR.TerrariaHost.Companions
                 SubmitReplannedGoal(command, identity, steps);
                 return;
             }
+            if (RejectRepeatedChatWrite(command)) return;
 
             var goal = siteGoal ?? run.Goal;
             if (run.Semantics?.Act == "revise" && goal == null)
@@ -314,7 +322,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else
             {
-                if (!CoversPlayerEffects(run, steps))
+                if (!PlayerAllowsPlan(run, steps, complete: true))
                 { RejectChatTool(command, "任务须保留原话中全部请求的效果及对象。"); return; }
                 // A registered strategy has already reselected its live
                 // recipe and source. Keep the native preparation permission
@@ -328,7 +336,8 @@ namespace JueMingR.TerrariaHost.Companions
                 goal = new ChatGoal
                 {
                     Boundary = run.Boundary, Anchor = anchor, Subject = title, RawEvidence = run.PlayerText,
-                    MessageId = run.Id, Permission = run.Authority, ForbidWormhole = run.Authority.ForbidsWormhole
+                    MessageId = run.Id, Permission = run.Authority, PlayerPermission = run.Semantics,
+                    ForbidWormhole = run.Authority.ForbidsWormhole
                 };
             }
             goal.ForbidWormhole |= run.Semantics?.WormholePermission == "forbid";
@@ -343,7 +352,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (OverlapsUnsettledResource(previousJob, steps))
                 { RejectChatTool(command, "上一项资源操作尚未核对结果，等待原版回执后才能提交新操作。"); return; }
-                if (SameFishingOrigin(previousJob, steps, anchor) &&
+                if (goal.RevisionTaskId == Guid.Empty && SameFishingOrigin(previousJob, steps, anchor) &&
                     (previousJob.Active && prior.RawEvidence == run.PlayerText && PlanFingerprint(previousJob.Steps) == key ||
                     actors.TryGetValue(run.Boundary.Profile, out var activeActor) &&
                     ContinuousFishingMatches(activeActor, prior, goal, previousJob, steps)))
@@ -359,27 +368,46 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             goal.Requirements = steps.ToArray();
-            if (run.Semantics?.Travel is CompanionTravelMethod requestedMethod && run.Semantics.Act == "commission")
+            if (run.Semantics?.Travel is CompanionTravelMethod requestedMethod &&
+                (run.Semantics.Act == "commission" || goal.RevisionTaskId != Guid.Empty && prior?.Id == goal.Id))
             {
                 if (!ResolveNamedGoalPylon(run, run.Semantics.SourcePylonName, null, out var from) ||
                     !ResolveNamedGoalPylon(run, run.Semantics.DestinationPylonName, null, out var to) || from.HasValue && from == to)
                 { RejectChatTool(command, "先用 observe_travel 核实指定的晶塔。"); return; }
                 goal.TravelMethod = requestedMethod;
-                goal.SourcePylon = from;
-                goal.DestinationPylon = to;
+                bool keepsPylons = prior?.Id == goal.Id &&
+                    (requestedMethod == CompanionTravelMethod.RequirePylon || requestedMethod == CompanionTravelMethod.PreferPylon);
+                goal.SourcePylon = from ?? (keepsPylons ? goal.SourcePylon : null);
+                goal.DestinationPylon = to ?? (keepsPylons ? goal.DestinationPylon : null);
+                if (goal.SourcePylon.HasValue && goal.SourcePylon == goal.DestinationPylon)
+                { RejectChatTool(command, "出发与抵达不能使用同一座晶塔。请核实这次指定的晶塔。"); return; }
             }
-            var result = SubmitGoalTask(identity, title.Trim(), steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole, exactItem,
-                chatProcess: run.ProcessId, chatHistoryEpoch: run.HistoryEpoch,
-                requireWorldSpawn: run.Authority.SpawnDestination == "world",
-                preferObservedShore: goal.Action == "fish" && !goal.Nearest && goal.RelativeTo == "companion" ||
-                    steps.Count == 1 && steps[0].Operation == "investigate_site" && RunsSiteFishing(steps[0]) &&
-                    StepText(steps[0].Arguments, "relative_to") == "here",
-                travelMethod: goal.TravelMethod, sourcePylon: goal.SourcePylon, destinationPylon: goal.DestinationPylon,
-                goalOutputMap: outputSlots);
+            bool replacesSameGoal = prior?.Id == goal.Id && goal.RevisionTaskId == prior.TaskId && prior.TaskId != Guid.Empty;
+            CompanionTaskSnapshot result;
+            if (replacesSameGoal) prior.ReplacingTask = prior.TaskId;
+            try
+            {
+                result = SubmitGoalTask(identity, title.Trim(), steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole, exactItem,
+                    chatProcess: run.ProcessId, chatHistoryEpoch: run.HistoryEpoch,
+                    requireWorldSpawn: goal.Permission.SpawnDestination == "world",
+                    preferObservedShore: goal.Action == "fish" && !goal.Nearest && goal.RelativeTo == "companion" ||
+                        steps.Count == 1 && steps[0].Operation == "investigate_site" && RunsSiteFishing(steps[0]) &&
+                        StepText(steps[0].Arguments, "relative_to") == "here",
+                    travelMethod: goal.TravelMethod, sourcePylon: goal.SourcePylon, destinationPylon: goal.DestinationPylon,
+                    goalOutputMap: outputSlots);
+            }
+            finally { if (replacesSameGoal) prior.ReplacingTask = Guid.Empty; }
             if (result.TaskId != Guid.Empty)
             {
                 if (cost != null) run.Authority.Commit(cost);
-                goal.CurrentCost = cost;
+                if (cost != null) goal.CurrentCost = cost;
+                if (replacesSameGoal)
+                {
+                    goal.PreviousTasks.Add(prior.TaskId);
+                    if (prior.TravelMethod == goal.TravelMethod && prior.SourcePylon == goal.SourcePylon &&
+                        prior.DestinationPylon == goal.DestinationPylon && actors.TryGetValue(run.Boundary.Profile, out var sameBody))
+                        sameBody.Behavior.Navigator.CarryPylonReceipt(prior.TaskId, result.TaskId);
+                }
                 goal.TaskId = result.TaskId;
                 goal.AdmittedStages = stageCount;
                 goal.SiteCursor = SharedWorldMemory?.SitePageVersion ?? 0;
@@ -483,7 +511,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (run.Authority.RefersSurveyedOre && run.Authority.WorldSite == null && run.SurveyTaskAtSend == Guid.Empty &&
                 steps.Any(step => step.Operation == "mine_area"))
             { cost = new ChatAuthority.Cost { Denial = SurveyOreUnavailable }; return false; }
-            if (!run.Authority.Plan(steps,out cost,declared,staged,remainingEffect) || !AuthorizeChatWorldSite(run,steps,cost,ref anchor) ||
+            if (!run.Authority.Plan(steps,out cost,declared,staged,remainingEffect,run.ResumeGoal?.PlayerPermission ?? run.Semantics) ||
+                !AuthorizeChatWorldSite(run,steps,cost,ref anchor) ||
                 !AuthorizeFishingPlan(run, steps, anchor, cost)) return false;
             foreach (var step in steps.Where(step=>step.Operation=="shimmer_item"))
             {

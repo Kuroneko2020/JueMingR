@@ -108,6 +108,9 @@ namespace JueMingR.TerrariaHost.Companions
                     call.Name != "use_item_once" && call.Name != "submit_strategy" && call.Name != "submit_task" &&
                     call.Name != "execute_operation" && !AllowsDirectPlayerEffect(run, call.Name, args))
                 { RejectChatTool(command, ChatAuthority.Denied, code: "player_semantics"); return; }
+                if ((call.Name == "stop_task" || call.Name == "set_task_paused" ||
+                    call.Name == "write_world_memory" || call.Name == "query_world_materials" && args.TryGetValue("report", out var report) && Equals(report, true)) &&
+                    RejectRepeatedChatWrite(command)) return;
                 if (run.ResumeGoal != null && call.Name == "interpret_goal")
                 { RejectChatTool(command, "后台规划只能继续已受理目标。"); return; }
                 if ((call.Name == "find_game" || call.Name == "start_local_task" || call.Name == "revise_goal_travel") &&
@@ -157,9 +160,12 @@ namespace JueMingR.TerrariaHost.Companions
                         return;
                     case "start_fishing":
                         if (!ChatFields(args, "notify_no_bait") || !ChatBool(args, "notify_no_bait", out var notify)) break;
-                        if (!run.Authority.FishActivity) { RejectChatTool(command, ChatAuthority.Denied); return; }
-                        if (!TryResolveFishingEffect(run.Authority, 0, null, out int species, out var endWhen, out var fishingDenial) ||
-                            species != 0 || endWhen != null || run.Authority.RequestsQuestReturn || !run.Authority.FishingQuantity(0))
+                        if (run.Authority.ForbidsFishing || run.Authority.LocalSearchRadius.HasValue ||
+                            run.Semantics?.FishingEffect != true && !run.Authority.FishActivity)
+                        { RejectChatTool(command, ChatAuthority.Denied); return; }
+                        if (!TryResolveFishingEffect(run.Authority, 0, null, out int species, out var endWhen, out var fishingDenial, run.Semantics) ||
+                            species != 0 || endWhen != null || run.Authority.RequestsQuestReturn ||
+                            !run.Authority.FishingQuantity(0, run.Semantics))
                         { RejectChatTool(command, fishingDenial ?? "请登记这项钓鱼委托，以保留鱼种、数量和收竿安排。", code: "fishing_effect"); return; }
                         string localBiome = null, localLiquid = null;
                         if (!ResolvePlayerSiteConditions(run, ref localBiome, ref localLiquid, out string scopeReason) ||
@@ -245,10 +251,10 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private void CompleteChatQuery(ChatCommand command, string text, string publicText = null, bool error = false, bool show = true,
-            string privateFact = null, bool evidenceChanged = false)
+            string privateFact = null, bool evidenceChanged = false, bool readback = false)
         {
             string fact = publicText ?? PlayerChatFact(text);
-            bool repeated = show && !command.Run.QueryFacts.Add(command.Call.Name + "\n" + fact);
+            bool repeated = readback || show && !command.Run.QueryFacts.Add(command.Call.Name + "\n" + fact);
             var run = command.Run;
             if (show && !repeated && (run.ResumeGoal == null || !error))
                 AddChatEntry(run.Conversation, "query", fact, factOwner: run, processId: run.ProcessId,
@@ -289,7 +295,14 @@ namespace JueMingR.TerrariaHost.Companions
         // A result card is visible at admission and replaced in-place on
         // settlement. Cancellation may retire the requesting model and still
         // leave this callback owned by the original conversation.
-        private ChatResult NewChatAction(ChatCommand command, string text, string dedup = null)
+        private bool RejectRepeatedChatWrite(ChatCommand command)
+        {
+            if (command.Run.AcceptedEffect == 0) return false;
+            RejectChatTool(command, "本条消息的游戏操作已经受理，请查进度。", repeated: true, code: "effect_admitted");
+            return true;
+        }
+
+        private ChatResult NewChatAction(ChatCommand command, string text, string dedup = null, bool markAccepted = true)
         {
             var run = command.Run;
             if (dedup != null && run.Consumed.TryGetValue(dedup, out var previous))
@@ -298,13 +311,14 @@ namespace JueMingR.TerrariaHost.Companions
                     recoveryFact:previous.Label(),repeated:true));
                 return null;
             }
+            if (RejectRepeatedChatWrite(command)) return null;
             var result = new ChatResult { Id = OperationId(command), State = "accepted", Title = text };
             var chat = run.Conversation;
             if (chat.ActionOrder.Count >= 64) chat.Actions.Remove(chat.ActionOrder.Dequeue());
             chat.Actions[result.Id] = result;
             chat.ActionOrder.Enqueue(result.Id);
             chat.PendingActions++;
-            MarkChatEffectAccepted(run);
+            if (markAccepted) MarkChatEffectAccepted(run);
             AddChatEntry(chat, "action", result.Label(), Guid.ParseExact(result.Id, "N"),
                 presentation: LlmHistoryPresentation.Process, processId: run.ProcessId);
             if (dedup != null) run.Consumed.Add(dedup, result);
@@ -345,6 +359,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void ChangeChatBehavior(ChatCommand command, Actor actor, string mode, bool? attack, bool stop)
         {
             var action = NewChatAction(command, "切换活动");
+            if (action == null) return;
             command.Run.Conversation.ControlEpoch++;
             if (stop || mode != null) CancelUnstartedGoal(command.Run.Conversation, "玩家已改用其他活动，原委托没有开始。");
             if (stop || mode != null) RetireTaskForActor(actor,"按当前明确指令结束上一个活动。");
@@ -413,7 +428,8 @@ namespace JueMingR.TerrariaHost.Companions
         private void StartChatFishing(ChatCommand command, Actor actor, bool notify)
         {
             var run = command.Run;
-            var action = NewChatAction(command, "开始钓鱼");
+            var action = NewChatAction(command, "开始钓鱼", markAccepted: false);
+            if (action == null) return;
             if (actor.Fishing != null)
             {
                 action.TaskId = actor.Fishing.ChatTaskId;
@@ -429,6 +445,7 @@ namespace JueMingR.TerrariaHost.Companions
             FishingNativeBait(actor.Body, out int bait, out _);
             if (bait <= 0)
             { CompleteChatAction(command, action, "failed", "队友没有可用鱼饵。"); return; }
+            MarkChatEffectAccepted(run);
             run.Conversation.ControlEpoch++;
             action.TaskId = Guid.NewGuid().ToString("N");
             var activity = BeginFishingActivity(actor, run.Anchor);

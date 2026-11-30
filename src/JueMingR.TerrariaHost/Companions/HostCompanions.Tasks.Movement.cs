@@ -61,7 +61,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal sealed class TaskTravel
         {
             internal Vector2 Feet;
-            internal bool FollowOwner, Temporary, Arrived;
+            internal bool FollowOwner, Temporary, Arrived, LocalHold;
             internal string Name;
             internal CompanionTravelMethod Method;
             internal Point? SourcePylon, DestinationPylon;
@@ -667,8 +667,10 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private static bool IsSiteDestination(TaskExecution execution) => execution.Text("destination") == "site" ||
-            execution.Text("destination") == "reference" && execution.Text("reference")?.StartsWith("site:", StringComparison.Ordinal) == true;
+        private static bool IsSiteDestination(TaskExecution execution) => IsSiteDestination(execution.Text("destination"), execution.Text("reference"));
+
+        private static bool IsSiteDestination(string destination, string reference) => destination == "site" ||
+            destination == "reference" && reference?.StartsWith("site:", StringComparison.Ordinal) == true;
 
         private static bool SiteFootingNearWater(Player body, Vector2 feet, Point water, Rectangle? resource, out Point? unknown)
         {
@@ -711,6 +713,7 @@ namespace JueMingR.TerrariaHost.Companions
                 previous.FollowOwner == target.FollowOwner)
             {
                 if (target.Arrived) previous.Arrived = true;
+                previous.LocalHold = target.LocalHold;
                 previous.Name = target.Name;
                 ApplyTaskTravelMethod(actor, actor.TaskWork);
                 return;
@@ -726,9 +729,15 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (actor.TaskTravel is TaskTravel travel && job != null && !job.Paused && actor.TaskControlId == job.Id)
             {
-                travel.Method = job.TravelMethod;
-                travel.SourcePylon = job.SourcePylon;
-                travel.DestinationPylon = job.DestinationPylon;
+                var method = travel.LocalHold ? CompanionTravelMethod.Walk : job.TravelMethod;
+                var from = travel.LocalHold ? null : job.SourcePylon;
+                var to = travel.LocalHold ? null : job.DestinationPylon;
+                if (!travel.LocalHold && method == CompanionTravelMethod.RequirePylon &&
+                    (travel.Method != method || travel.SourcePylon != from || travel.DestinationPylon != to))
+                    travel.Arrived = false;
+                travel.Method = method;
+                travel.SourcePylon = from;
+                travel.DestinationPylon = to;
             }
         }
 
@@ -738,7 +747,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (actor.Fishing != null) EndFishingActivity(actor);
             actor.TaskControlId = execution.Job.Id;
             execution.Job.KeepControl = execution.StepIndex == execution.Job.Steps.Count - 1;
-            SetTaskTravel(actor, new TaskTravel { Feet = CompanionNativeContact.Feet(actor.Body), Arrived = true, Name = "当前位置" });
+            SetTaskTravel(actor, new TaskTravel
+            { Feet = CompanionNativeContact.Feet(actor.Body), Arrived = true, LocalHold = true, Name = "当前位置" });
             return TaskOutcome("succeeded", "已切换为原地待命。");
         }
 

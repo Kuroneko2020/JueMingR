@@ -151,10 +151,15 @@ namespace JueMingR.TerrariaHost.Companions
             var kind = currentOwner != null ? NavigationGoalKind.Follow :
                 fishing != null ? NavigationGoalKind.FishingStand :
                 TaskTravel != null ? NavigationGoalKind.FixedStand : NavigationGoalKind.Standby;
+            // A task-owned fishing activity has already completed the trip.
+            // Any later bank adjustments stay within the local fishing work.
+            bool taskFishing = fishing?.OwnerTaskId != null;
+            var method = taskFishing ? CompanionTravelMethod.Walk :
+                TaskTravel?.Method ?? CompanionTravelMethod.Automatic;
             Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
             var frame = Navigator.Decide(body, mobility, goal, velocity, new NavigationAcceptance(kind, spacing),
-                emergency, escape, followInAir, targetContactKnown, TaskTravel?.Method ?? CompanionTravelMethod.Automatic,
-                TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, TaskTravel != null);
+                emergency, escape, followInAir, targetContactKnown, method,
+                TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, taskFishing || TaskTravel != null);
             frame.TemporaryGoal = Navigator.TemporaryControl;
             return frame;
         }

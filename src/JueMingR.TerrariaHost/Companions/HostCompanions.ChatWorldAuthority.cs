@@ -100,11 +100,14 @@ namespace JueMingR.TerrariaHost.Companions
             step.Operation == "investigate_site" && StepText(step.Arguments, "finish") == "fish";
 
         private bool TryResolveFishingEffect(ChatAuthority authority, int proposedType, bool? proposedStop,
-            out int type, out string condition, out string denial)
+            out int type, out string condition, out string denial, PlayerSemantics player = null)
         {
             var clauses = authority.FishingProductClauses();
             var products = companionFishDirectory.KnownProducts().Where(row => row.Kind == FishKind.Item)
-                .Where(row => NamesProduct(Fishing.FishingCatalog.Name(row)) || NamesProduct(ItemID.Search.GetName(row.Id))).Take(2).ToArray();
+                .Where(row => NamesProduct(Fishing.FishingCatalog.Name(row)) || NamesProduct(ItemID.Search.GetName(row.Id)) ||
+                    player?.UniqueScopeValue("fish_at", "item_type") is int named && named == row.Id &&
+                    (authority.ContainsRaw(Fishing.FishingCatalog.Name(row)) || authority.ContainsRaw(ItemID.Search.GetName(row.Id))))
+                .Take(2).ToArray();
             type = products.Length == 1 ? products[0].Id : 0;
             condition = authority.FishingFinishCondition;
             denial = null;
@@ -166,7 +169,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (requestedType != 0 && requestedType != fishType || requestedStop.HasValue && requestedStop.Value != (condition != null))
                     { denial = "钓鱼步骤须保留当前委托已确定的鱼种和收竿条件。"; return false; }
                 }
-                else if (!TryResolveFishingEffect(run.Authority, requestedType, requestedStop, out fishType, out condition, out denial))
+                else if (!TryResolveFishingEffect(run.Authority, requestedType, requestedStop, out fishType, out condition, out denial,
+                    goal?.PlayerPermission ?? run.Semantics))
                     return false;
                 if (options.TryGetValue("finish_when", out var when) && !Equals(when, condition))
                 { denial = "收竿条件须来自当前委托指定的鱼饵或背包状态。"; return false; }
@@ -254,7 +258,8 @@ namespace JueMingR.TerrariaHost.Companions
             var args = step.Arguments;
             int requestedType = args.TryGetValue("item_type", out var filter) && filter is int item ? item : 0;
             bool requestedStop = args.TryGetValue("finish_if_blocked", out var stop) && Equals(stop, true);
-            if (!TryResolveFishingEffect(run.Authority, requestedType, requestedStop, out int type, out string condition, out denial)) return false;
+            if (!TryResolveFishingEffect(run.Authority, requestedType, requestedStop, out int type, out string condition, out denial,
+                run.ResumeGoal?.PlayerPermission ?? run.Semantics)) return false;
             if (type != requestedType || condition != StepText(args, "finish_when"))
             { denial = "钓鱼步骤须保留本条委托指定的鱼种和收竿条件。"; return false; }
 

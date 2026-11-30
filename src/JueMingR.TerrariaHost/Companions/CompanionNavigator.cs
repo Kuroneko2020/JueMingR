@@ -50,6 +50,8 @@ namespace JueMingR.TerrariaHost.Companions
         private Guid travelJob;
         private Point? sourcePylon, destinationPylon;
         private Point? receiptSource, receiptDestination;
+        private Guid pendingPylonJob;
+        private Point? pendingPylonEntry, pendingPylonExit;
         private bool confirmedPylon, hasTaskTravel;
         internal bool PylonConfirmed => confirmedPylon;
         internal int PylonCandidates { get; private set; }
@@ -206,6 +208,8 @@ namespace JueMingR.TerrariaHost.Companions
             travelMethod = CompanionTravelMethod.Automatic;
             sourcePylon = destinationPylon = null;
             receiptSource = receiptDestination = null;
+            pendingPylonJob = Guid.Empty;
+            pendingPylonEntry = pendingPylonExit = null;
             action.Reset();
             refine.Reset();
             hasOffer = hasTarget = supported = targetChanged = rescuing = rescuePending = false;
@@ -336,7 +340,16 @@ namespace JueMingR.TerrariaHost.Companions
                     (action.Committed || action.AwaitingNativeTool(native)))
                     return DecideCurrent(body, native, target, targetVelocity, acceptance, actionEmergency, 0,
                         targetAirborne, targetContactKnown);
-                if (job != travelJob) receiptSource = receiptDestination = null;
+                if (job != travelJob)
+                {
+                    receiptSource = job != Guid.Empty && pendingPylonJob == job ? pendingPylonEntry : null;
+                    receiptDestination = receiptSource.HasValue ? pendingPylonExit : null;
+                    if (job != Guid.Empty)
+                    {
+                        pendingPylonJob = Guid.Empty;
+                        pendingPylonEntry = pendingPylonExit = null;
+                    }
+                }
                 travelMethod = method;
                 travelJob = job;
                 sourcePylon = source;
@@ -933,6 +946,26 @@ namespace JueMingR.TerrariaHost.Companions
         private bool MatchingPylonReceipt() => receiptSource.HasValue &&
             (!sourcePylon.HasValue || sourcePylon == receiptSource) &&
             (!destinationPylon.HasValue || destinationPylon == receiptDestination);
+
+        internal bool HasTaskPylonReceipt(Guid job, Point? source, Point? destination)
+        {
+            Point? entry = travelJob == job ? receiptSource : pendingPylonJob == job ? pendingPylonEntry : null;
+            Point? exit = travelJob == job ? receiptDestination : pendingPylonJob == job ? pendingPylonExit : null;
+            return entry.HasValue && (!source.HasValue || source == entry) && (!destination.HasValue || destination == exit);
+        }
+
+        internal void CarryPylonReceipt(Guid previousJob, Guid nextJob)
+        {
+            // A same-goal replacement may have to scout before it takes
+            // motion control. Hold the original receipt for that job alone.
+            if (pendingPylonJob == previousJob && pendingPylonEntry.HasValue) pendingPylonJob = nextJob;
+            else if (travelJob == previousJob && MatchingPylonReceipt())
+            {
+                pendingPylonJob = nextJob;
+                pendingPylonEntry = receiptSource;
+                pendingPylonExit = receiptDestination;
+            }
+        }
 
         private void ReattachAfterFacility()
         {

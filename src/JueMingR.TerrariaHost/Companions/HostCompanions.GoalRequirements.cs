@@ -32,8 +32,7 @@ namespace JueMingR.TerrariaHost.Companions
                 evidence != null && !run.Authority.ContainsRaw(evidence) ||
                 !ChatBool(args, "forbid_wormhole", out bool? forbid) ||
                 !ChatString(args, "goal_id", 36, out var goalId) ||
-                !TryReadGoalRequirements(args, run, out var requirements) ||
-                requirements.SelectMany(stage => stage.Options).Any(plan => !PlayerAllowsPlan(run, plan)))
+                !TryReadGoalRequirements(args, run, out var requirements))
             { RejectChatTool(command, "请提供已明确委托的目标，以及有序、已登记的要求和能力参数。"); return; }
             var prior = CurrentChatGoal(run);
             if (revision && (run.Semantics?.Act != "revise" || prior == null || prior.Cancelled ||
@@ -50,7 +49,7 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, "新委托不使用已有目标编号。"); return; }
 
             var basis = requirements.SelectMany(stage => stage.Options[0]).ToArray();
-            if (!CoversPlayerEffects(run, basis))
+            if (!PlayerAllowsPlan(run, basis, complete: true))
             { RejectChatTool(command, "登记内容须保留原话中全部请求的效果及对象。"); return; }
             bool prohibit = forbid == true || run.Authority.ForbidsWormhole;
             if (!CompleteRequestedFinish(run.Authority, basis) ||
@@ -60,11 +59,14 @@ namespace JueMingR.TerrariaHost.Companions
             { RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied); return; }
             if (!run.Authority.CompletesCraftRequirements(basis, cost))
             { RejectChatTool(command, "登记的步骤没有保留要求制作的完整数量。"); return; }
-            foreach (var stage in requirements)
+            for (int index = 0; index < requirements.Count; index++)
             {
-                foreach (var alternative in stage.Options.Skip(1))
+                foreach (var alternative in requirements[index].Options.Skip(1))
                 {
-                    if (!AuthorizeChatPlan(run, alternative, out cost, out _, declared: true, staged: true))
+                    var variant = requirements.SelectMany((stage, slot) => slot == index ? alternative : stage.Options[0]).ToArray();
+                    if (!PlayerAllowsPlan(run, variant, complete: true))
+                    { RejectChatTool(command, "候选方案超出玩家已明确委托的效果或数量。"); return; }
+                    if (!AuthorizeChatPlan(run, variant, out cost, out _, declared: true))
                     { RejectChatTool(command, cost.Denial ?? "候选路线超出原委托的权限。"); return; }
                 }
             }
@@ -72,7 +74,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Boundary = run.Boundary, MessageId = run.Id, Anchor = anchor, Subject = subject.Trim(),
                 RawEvidence = run.PlayerText, Stages = requirements,
-                Permission = run.Authority, ForbidWormhole = prohibit, Progress = "已登记委托要求，游戏尚未受理计划。"
+                Permission = run.Authority, PlayerPermission = run.Semantics, ForbidWormhole = prohibit,
+                Progress = "已登记委托要求，游戏尚未受理计划。"
             };
             var referencedSlots = ReferencedGoalSlots(goal);
             foreach (var stage in requirements)
@@ -107,13 +110,14 @@ namespace JueMingR.TerrariaHost.Companions
                 var original = stages[index].Options[0];
                 bool sameEffect = PreservesStageRequirements(original, option, goal.Permission);
                 if (!sameEffect && !(SimpleFinish(original.Last()) && SimpleFinish(option.Last()) && original.Last().Operation != option.Last().Operation &&
+                      run.Semantics.Allows(option.Last().Operation, option.Last().Arguments) &&
                       run.Authority.GroundsFutureFinish(option.Last().Operation) &&
                       PreservesStageRequirements(original.Take(original.Count - 1).Append(option.Last()).ToArray(), option, goal.Permission)))
                 { RejectChatTool(command, "这项调整丢失了原委托的地点、动作或数量。请保留未明确改变的要求。"); return; }
                 replacesEffect |= !sameEffect;
                 // Unchanged production effects keep the original grant. The revision only
                 // adds read-only prep or explicitly changes a resource-free finish.
-                if (!goal.Permission.Plan(option, out var revisedCost, declared: true))
+                if (!goal.Permission.Plan(option, out var revisedCost, declared: true, staged: true, player: goal.PlayerPermission))
                 { RejectChatTool(command, revisedCost.Denial ?? "此修改超出原委托的地点或资源权限。"); return; }
             }
             proposedStage.FirstSlot = originalStage.FirstSlot;

@@ -166,12 +166,13 @@ namespace JueMingR.TerrariaHost.Companions
                 from = goal.SourcePylon;
                 to = goal.DestinationPylon;
             }
+            if (!restrictionOnly && !HasRemainingTravel(actor, job))
+            { RejectChatTool(command, "当前阶段已无待换的交通路段。\n" + FormatTask(job.View), code: "travel_finished"); return; }
             if (goal.TravelMethod == method && goal.SourcePylon == from && goal.DestinationPylon == to && goal.ForbidWormhole == forbidWormhole)
             { ReplyToGoal(command, "当前目标已采用该交通方案。\n" + FormatTask(job.View), repeated: true); return; }
+            if (RejectRepeatedChatWrite(command)) return;
             if (HasUnsettledResource(job) || job.Paused || actor.TaskWork != null && actor.TaskWork != job)
             { RejectChatTool(command, "当前已受理工作暂不能改法。\n" + FormatTask(job.View), code: "goal_waiting"); return; }
-            if (!restrictionOnly && (job.Cursor >= job.Steps.Count || !CanChangeTravel(job.Steps[job.Cursor])))
-            { RejectChatTool(command, "当前阶段已无待换的交通路段。\n" + FormatTask(job.View)); return; }
             if (!job.Active && !restrictionOnly)
             {
                 if (!RestartExhaustedRoute(run, goal, job, method, from, to, out var snapshot))
@@ -229,6 +230,16 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool CanChangeTravel(JueMingR.Platform.Companions.CompanionTaskStep step) =>
             step.Operation == "move_to" || step.Operation == "investigate_site" || step.Operation == "fish_at" ||
             step.Operation == "mine_area" || step.Operation == "clear_area";
+
+        private static bool HasRemainingTravel(Actor actor, TaskJob job)
+        {
+            if (job.Cursor >= job.Steps.Count || !CanChangeTravel(job.Steps[job.Cursor])) return false;
+            if (actor.TaskControlId != job.Id) return true;
+            if (actor.Fishing?.OwnerTaskId == job.Id) return false;
+            if (job.Current?.State is TaskFish && actor.TaskTravel?.Arrived == true && !actor.TaskTravel.Temporary)
+                return false;
+            return true;
+        }
 
         private void RecallGoalThroughOwner(ChatCommand command, Actor actor)
         {

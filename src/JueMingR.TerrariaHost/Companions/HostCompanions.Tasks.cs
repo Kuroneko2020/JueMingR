@@ -241,7 +241,7 @@ namespace JueMingR.TerrariaHost.Companions
             step.Operation == "use_item" && step.Arguments.TryGetValue("item_type", out var used) && used is int type &&
                 ItemTeleportKind(type) != ChatItemTeleport.None ||
             step.Operation == "investigate_site" && StepText(step.Arguments, "finish") != "observe" ||
-            step.Operation == "fish_at" && StepText(step.Arguments, "destination") == "site" ||
+            step.Operation == "fish_at" ||
             step.Operation == "mine_area" || step.Operation == "clear_area" || step.Operation == "world_use" ||
             step.Operation == "build_projection" || step.Operation == "shimmer_item" || step.Operation == "catch_critter";
 

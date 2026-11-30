@@ -385,7 +385,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (finish == "survey") return SettleSiteSurvey(execution, work, actual.ToTileCoordinates());
                 if (finish == "stay")
                 {
-                    SetTaskTravel(actor, new TaskTravel { Feet = actual, Arrived = true, Name = chosen.Name });
+                    SetTaskTravel(actor, new TaskTravel { Feet = actual, Arrived = true, LocalHold = true, Name = chosen.Name });
                     execution.Job.KeepControl = true;
                 }
                 return TaskOutcome("succeeded", "已到场并确认" + chosen.Name + "的实际落脚点。" +

@@ -15,6 +15,7 @@ namespace JueMingR.TerrariaHost.Companions
             "确实委托新效果用 commission；确实要求更改现目标用 revise，并保留不变的效果。" +
             "委托用 effects 写需要实际完成的效果：站在当前点 stand_by，跟随 follow_owner，移动 move_to，钓鱼 fish_at，勘察 investigate_site，回玩家 recall_to_owner；其他用相应能力 ID。" +
             "各效果的 scope 写玩家指定的对象、数量、地点、来源或收尾等条件，例如 destination、biome、liquid、item_type、quantity、amount、target、finish；不要填你打算采用的步骤、工具结果、配方或站位。" +
+            "数量写该对象和范围下的委托总量。分别委托的对象或范围各列一项。" +
             "若指示交通，travel 表示明确指定的 required_pylon、建议的 preferred_pylon、禁止的 forbidden_pylon、只走陆路 walk，或明确恢复自动 auto。" +
             "原话指定了哪座晶塔时，用 source_pylon_name 或 destination_pylon_name 照录其实际名称。" +
             "玩家明确说禁止虫洞时用 wormhole=forbid，明确撤销原有禁用才用 wormhole=allow。一般执行一次虫洞用 recall_to_owner 效果。" +
@@ -35,6 +36,17 @@ namespace JueMingR.TerrariaHost.Companions
             internal string SourcePylonName { get; }
             internal string DestinationPylonName { get; }
             internal string WormholePermission { get; }
+            internal bool FishingEffect => Effects.Any(grant => grant.Effect == "fish_at");
+            internal int? FishingQuantity
+            {
+                get
+                {
+                    var fishing = Effects.Where(grant => grant.Effect == "fish_at").ToArray();
+                    if (fishing.Length == 0 || fishing.Any(grant => !grant.Scope.TryGetValue("quantity", out var count) ||
+                        !(count is int units) || units < (fishing.Length == 1 ? 0 : 1) || units > 100)) return null;
+                    return fishing.Sum(grant => (int)grant.Scope["quantity"]);
+                }
+            }
 
             internal PlayerSemantics(string act, IReadOnlyList<(string, IReadOnlyDictionary<string, object>)> effects,
                 CompanionTravelMethod? travel, string source, string destination, string wormhole)
@@ -114,7 +126,8 @@ namespace JueMingR.TerrariaHost.Companions
                         { RejectChatTool(command, "委托效果范围无效。"); return; }
                         scope = map;
                     }
-                    effects.Add((effect == "use_item_once" ? "use_item" : effect == "manual_recall" ? "recall_to_owner" : effect, scope));
+                    effects.Add((effect == "use_item_once" ? "use_item" : effect == "manual_recall" ? "recall_to_owner" :
+                        ProposedEffect(effect, scope), scope));
                 }
             }
             if (act == "read" && (effects.Count != 0 || method != null || wormhole != null) ||
@@ -129,45 +142,92 @@ namespace JueMingR.TerrariaHost.Companions
                 "已独立判读玩家本句的效果范围。接下来可以提出执行方案，由游戏核对目标、条件和资源。", show: false);
         }
 
-        private bool PlayerAllowsPlan(ChatRun run, IReadOnlyList<CompanionTaskStep> steps)
+        private bool PlayerAllowsPlan(ChatRun run, IReadOnlyList<CompanionTaskStep> steps, bool complete = false)
         {
             var permission = run.Semantics;
             if (permission == null || permission.Act == "read") return false;
+            var work = new List<(string Operation, IReadOnlyDictionary<string, object> Args, int Repeat)>();
             for (int index = 0; index < steps.Count; index++)
             {
                 var step = steps[index];
                 if (IsGoalObservation(step)) continue;
                 if (step.Operation == "move_to" && step.Repeat == 1 && step.Each.Count == 0 && step.Condition == null &&
                     index + 1 < steps.Count && IsApproachForPhysicalWork(step, steps[index + 1]) &&
-                    AllowsPlayerEffect(permission, steps[index + 1].Operation, steps[index + 1].Arguments)) continue;
-                if (!AllowsPlayerEffect(permission, step.Operation, step.Arguments) ||
-                    step.Each.Any(binding => !AllowsPlayerEffect(permission, step.Operation, MergeTaskArguments(step.Arguments, binding))))
-                    return false;
+                    !permission.Allows(step.Operation, step.Arguments)) continue;
+                if (step.Each.Count == 0)
+                    work.Add((step.Operation, step.Arguments, step.Repeat));
+                else foreach (var binding in step.Each)
+                    work.Add((step.Operation, MergeTaskArguments(step.Arguments, binding), 1));
             }
-            return true;
+
+            if (Match(work)) return true;
+            // A bounded catch can be split at the same site. The cumulative
+            // quantity remains the obligation, even if each native step catches less.
+            var fishing = work.Where(part => ProposedEffect(part.Operation, part.Args) == "fish_at" &&
+                part.Repeat == 1 && part.Args.TryGetValue("quantity", out var count) && count is int quantity && quantity > 0).ToList();
+            if (fishing.Count < 2) return false;
+            foreach (var part in fishing) work.Remove(part);
+            foreach (var group in fishing.GroupBy(part => PlanFingerprint(new[] { new CompanionTaskStep(part.Operation,
+                part.Args.Where(field => field.Key != "quantity").ToDictionary(field => field.Key, field => field.Value)) })))
+            {
+                var first = group.First();
+                long total = group.Sum(part => (long)(int)part.Args["quantity"]);
+                if (total > Int32.MaxValue) return false;
+                var facts = first.Args.ToDictionary(field => field.Key, field => field.Value);
+                facts["quantity"] = (int)total;
+                work.Add((first.Operation, facts, 1));
+            }
+            return Match(work);
+
+            // A seal is spent by one concrete effect, including each expanded
+            // binding. Find a distinct match even if a broad grant overlaps a
+            // more specific grant later in the plan.
+            bool Match(List<(string Operation, IReadOnlyDictionary<string, object> Args, int Repeat)> group)
+            {
+                if (group.Count > permission.Effects.Count || complete && group.Count != permission.Effects.Count) return false;
+                var demands = group.Select(part => MatchingEffectGrants(permission, part.Operation, part.Args, part.Repeat, complete)).ToArray();
+                var assigned = Enumerable.Repeat(-1, permission.Effects.Count).ToArray();
+                for (int demand = 0; demand < demands.Length; demand++)
+                    if (!AssignEffectGrant(demands, demand, assigned, new bool[assigned.Length])) return false;
+                return true;
+            }
+        }
+
+        private static bool AssignEffectGrant(IReadOnlyList<int[]> demands, int demand, int[] assigned, bool[] seen)
+        {
+            foreach (int grant in demands[demand])
+            {
+                if (seen[grant]) continue;
+                seen[grant] = true;
+                if (assigned[grant] != -1 && !AssignEffectGrant(demands, assigned[grant], assigned, seen)) continue;
+                assigned[grant] = demand;
+                return true;
+            }
+            return false;
         }
 
         private static bool IsApproachForPhysicalWork(CompanionTaskStep move, CompanionTaskStep work)
         {
-            // Separate approach and operation are interchangeable only when
-            // they use the exact same observed place. The real capability
-            // still owns candidate validity and native interaction reach.
-            if (work.Operation != "fish_at" && work.Operation != "investigate_site") return false;
-            string site = StepText(move.Arguments, "reference");
-            return StepText(move.Arguments, "destination") == "reference" && site != null &&
-                site == StepText(work.Arguments, work.Operation == "fish_at" ? "reference" : "site");
+            if (work.Each.Count != 0 || work.Repeat != 1 || work.Condition != null) return false;
+            string reference = StepText(move.Arguments, "reference");
+            string moveDestination = StepText(move.Arguments, "destination");
+            if (reference == null) return false;
+            bool siteMove = IsSiteDestination(moveDestination, reference);
+
+            // Only the selector actually consumed by both native operations
+            // can make the approach part of the same effect. A search center
+            // or a reference ignored by a send-point destination cannot.
+            if (work.Operation == "investigate_site") return siteMove && reference == StepText(work.Arguments, "site");
+            if (work.Operation != "fish_at" || reference != StepText(work.Arguments, "reference")) return false;
+            string fishingDestination = StepText(work.Arguments, "destination");
+            return siteMove ? IsSiteDestination(fishingDestination, reference) : moveDestination == fishingDestination &&
+                (moveDestination == "reference" || moveDestination == "marker" || moveDestination == "memory");
         }
 
-        private static bool CoversPlayerEffects(ChatRun run, IReadOnlyList<CompanionTaskStep> steps) =>
-            run.Semantics?.Effects.All(grant => steps.Any(step =>
-                ProposedEffect(step) == grant.Effect && (PlayerSemantics.ScopeMatches(grant.Scope, step.Arguments) ||
-                    step.Each.Count != 0 && step.Each.All(binding =>
-                        PlayerSemantics.ScopeMatches(grant.Scope, MergeTaskArguments(step.Arguments, binding)))))) == true;
-
-        private static string ProposedEffect(CompanionTaskStep step)
+        private static string ProposedEffect(string operation, IReadOnlyDictionary<string, object> arguments)
         {
-            if (step.Operation != "investigate_site") return step.Operation;
-            switch (StepText(step.Arguments, "finish"))
+            if (operation != "investigate_site") return operation;
+            switch (StepText(arguments, "finish"))
             {
                 case "fish": return "fish_at";
                 case "stay": return "stand_by";
@@ -218,12 +278,40 @@ namespace JueMingR.TerrariaHost.Companions
         private static string SiteSemanticEffect(string action) => action == "fish" ? "fish_at" : action == "stay" ? "stand_by" :
             action == "survey" ? "investigate_site" : "move_to";
 
-        private static bool AllowsPlayerEffect(PlayerSemantics permission, string operation, IReadOnlyDictionary<string, object> args)
+        private static int[] MatchingEffectGrants(PlayerSemantics permission, string operation,
+            IReadOnlyDictionary<string, object> args, int repeat, bool complete)
         {
-            if (permission?.Allows(operation, args) == true) return true;
-            if (operation == "investigate_site")
-                return permission?.Allows(ProposedEffect(new CompanionTaskStep(operation, args)), args) == true;
-            return false;
+            if (repeat > 1 && operation != "use_item" && operation != "craft_item" && operation != "transfer_item" &&
+                operation != "buy_item" && operation != "sell_item" && operation != "world_use") return Array.Empty<int>();
+            var facts = args;
+            string effect = ProposedEffect(operation, args);
+            if (repeat > 1 || operation == "use_item" || effect == "fish_at" && operation == "investigate_site")
+            {
+                var totals = args.ToDictionary(field => field.Key, field => field.Value);
+                foreach (string field in new[] { "amount", "quantity", "count" })
+                    if (args.TryGetValue(field, out var count) && count is int units)
+                    {
+                        long total = (long)units * repeat;
+                        if (total > Int32.MaxValue) return Array.Empty<int>();
+                        totals[field] = (int)total;
+                    }
+                if (operation == "use_item") totals["quantity"] = repeat;
+                if (effect == "fish_at" && operation == "investigate_site" && StepText(args, "relative_to") == "here")
+                    totals["destination"] = "here";
+                facts = totals;
+            }
+            return Enumerable.Range(0, permission.Effects.Count).Where(index =>
+            {
+                var grant = permission.Effects[index];
+                if (grant.Effect != effect) return false;
+                if (repeat > 1 && operation == "transfer_item" &&
+                    (!grant.Scope.TryGetValue("amount", out var authorized) || !(authorized is int))) return false;
+                if (effect == "fish_at" && !complete && grant.Scope.TryGetValue("quantity", out var limit) && limit is int cap && cap > 0 &&
+                    facts.TryGetValue("quantity", out var quantity) && quantity is int count && count > 0 && count <= cap)
+                    return grant.Scope.Where(field => field.Key != "quantity").All(field =>
+                        facts.TryGetValue(field.Key, out var actual) && Equals(field.Value, actual));
+                return PlayerSemantics.ScopeMatches(grant.Scope, facts);
+            }).ToArray();
         }
     }
 }
