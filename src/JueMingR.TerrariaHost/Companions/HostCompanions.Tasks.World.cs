@@ -624,7 +624,9 @@ namespace JueMingR.TerrariaHost.Companions
         private void ApproachTaskProduct(Actor actor, TaskWorldHand hand)
         {
             if (hand.Operation != "mine" && hand.Operation != "axe") return;
-            if (unchecked((int)(Main.GameUpdateCount-hand.NextPickupCheck)) < 0) return;
+            // Charge the retry interval only on this body's planning turn.
+            // Otherwise the same interval can repeatedly hit another body's turn.
+            if (unchecked((int)(Main.GameUpdateCount-hand.NextPickupCheck)) < 0 || !TaskSearchTurn(actor)) return;
             hand.NextPickupCheck = Main.GameUpdateCount + 12;
             if (hand.ProductDrop == null && !hand.TracksMiningDrop) FindTaskProduct(actor, hand);
             var drop = hand.ProductDrop;
