@@ -15,7 +15,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static readonly Func<Player, Item, bool, bool> nativeCanUse =
             (Func<Player, Item, bool, bool>)Delegate.CreateDelegate(typeof(Func<Player, Item, bool, bool>),
                 typeof(Player).GetMethod("ItemCheck_CanUse", BindingFlags.Instance | BindingFlags.NonPublic));
-        internal IEnumerable<Actor> ActiveActors {get{return actors.Values;}}
+        internal Dictionary<Guid, Actor>.ValueCollection ActiveActors => actors.Values;
         internal bool HasActors {get{return bodies.Count!=0;}}
         private static void IdleAim(Actor a)
         {

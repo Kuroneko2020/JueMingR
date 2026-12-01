@@ -108,6 +108,7 @@ namespace NativeWorldTextProbe
             var ownership = (ItemOperationOwnership)Get(host, "OwnerOperations");
             try
             {
+                NativeCompanionLootReservationChecks.Run(companion);
                 BankAndBulk(host, id, human, companion);
                 Put(human.inventory, 10, ItemID.Wood, 20); Put(companion.inventory, 12, ItemID.Wood, 3);
                 Require(Gesture(host, id, true, CompanionInventoryArea.Inventory, 10, "Left"), "left takes full source into a projection");

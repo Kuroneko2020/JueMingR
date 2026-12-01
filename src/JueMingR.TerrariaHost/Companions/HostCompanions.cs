@@ -16,6 +16,37 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions : IRuntimeFeature,IDisposable
     {
+        internal struct DropInventorySpace
+        {
+            private Player player;
+            private uint checkedAt;
+            private int emptySlot;
+
+            internal bool CanPull(Player current, WorldItem item)
+            {
+                if (!item.inner.uniqueStack)
+                {
+                    if (!ReferenceEquals(current, player) || checkedAt != Main.GameUpdateCount)
+                    {
+                        player = current;
+                        checkedAt = Main.GameUpdateCount;
+                        emptySlot = -1;
+                        for (int slot = 0; slot < CompanionBehavior.MainInventorySlots; slot++)
+                            if (current.inventory[slot].type == 0) { emptySlot = slot; break; }
+                    }
+                    // The original ItemSpace accepts a normal drop as soon as
+                    // it finds a genuinely empty main-bag slot. Recheck that
+                    // live slot for every drop; an item arriving mid-update
+                    // can fill it. Unique, full and changed bags use vanilla.
+                    if (emptySlot >= 0 && current.inventory[emptySlot].type == 0)
+                        return current.CanPullItem(item, new Player.ItemSpaceStatus(CanTakeItem: true));
+                }
+                return current.CanPullItem(item, current.ItemSpace(item));
+            }
+        }
+
+        internal DropInventorySpace OwnerDropSpace;
+
         internal sealed class Actor
         {
             internal ulong TaskChestResolvedDepositSlots;
@@ -34,6 +65,7 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
             internal readonly CompanionCombatState Combat = new CompanionCombatState();
+            internal DropInventorySpace DropSpace;
             internal readonly CompanionSupplyState Supplies = new CompanionSupplyState();
             internal FishingActivity Fishing;
             internal TaskJob TaskWork;

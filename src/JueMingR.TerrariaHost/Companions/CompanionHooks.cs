@@ -623,17 +623,26 @@ namespace JueMingR.TerrariaHost.Companions
             // Single-player vanilla reserves every drop for its one human.
             // Use the same native nearest/space eligibility for the additional
             // local bodies. No inventory or world stack is copied here.
-            int chosen=Main.myPlayer;float best=Single.MaxValue;
-            var real=Main.LocalPlayer;
-            if(real!=null && real.active && !real.dead && real.CanPullItem(__instance,real.ItemSpace(__instance)))best=Math.Abs(real.Center.X-__instance.Center.X)+Math.Abs(real.Center.Y-__instance.position.Y-__instance.height);
-            foreach(var a in host.ActiveActors)
+            int chosen = Main.myPlayer;
+            float best = Single.MaxValue;
+            float pickupX = __instance.Center.X;
+            var real = Main.LocalPlayer;
+            if (real != null && real.active && !real.dead && host.OwnerDropSpace.CanPull(real, __instance))
+                best = Distance(real);
+            foreach (var actor in host.ActiveActors)
             {
-                var p=a.Body;if(!a.Ready || a.Closing || !p.active || p.dead || __instance.grabDelayTime>0 && __instance.grabDelayPlayer==p.whoAmI)continue;
-                if(!p.CanPullItem(__instance,p.ItemSpace(__instance)))continue;
-                float distance=Math.Abs(p.Center.X-__instance.Center.X)+Math.Abs(p.Center.Y-__instance.position.Y-__instance.height);
-                if(distance<best){best=distance;chosen=p.whoAmI;}
+                var player = actor.Body;
+                if (!actor.Ready || actor.Closing || !player.active || player.dead ||
+                    __instance.grabDelayTime > 0 && __instance.grabDelayPlayer == player.whoAmI) continue;
+                float distance = Distance(player);
+                if (!(distance < best) || !actor.DropSpace.CanPull(player, __instance)) continue;
+                best = distance;
+                chosen = player.whoAmI;
             }
-            __instance.playerIndexTheItemIsReservedFor=chosen;
+            __instance.playerIndexTheItemIsReservedFor = chosen;
+
+            float Distance(Player player) => Math.Abs(player.Center.X - pickupX) +
+                Math.Abs(player.Center.Y - __instance.position.Y - __instance.height);
         }
         private static int OwnerForUse(Player p){return host?.Owned(p)!=null?p.whoAmI:Main.myPlayer;}
         private static void ReplaceOwner(List<CodeInstruction> code,int at)
