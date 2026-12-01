@@ -300,13 +300,19 @@ namespace JueMingR.TerrariaHost.Companions
             job.Current is TaskExecution attempt && attempt.Operation == "move_to" &&
             attempt.State is ArrivalSearch destination && !destination.OwnerTarget;
 
-        private CompanionTaskOutcome TravelTask(TaskExecution execution)
+        private CompanionTaskOutcome TravelTask(TaskExecution execution) => TravelTask(execution, execution);
+
+        private CompanionTaskOutcome TravelTask(TaskExecution execution, TaskExecution ownerAttempt)
         {
             if (IsSiteDestination(execution)) return TaskInvestigateSite(execution);
             var actor = execution.Actor;
+            bool explicitDestination = ReferenceEquals(ownerAttempt, execution);
             if (execution.State == null)
             {
                 if (!TryTaskArrival(execution, out var search, out var error)) return TaskOutcome("failed", error);
+                // Work owns its real approach and target checks. Only a move
+                // order requires standing at the player's explicit destination.
+                if (!explicitDestination) search.StandAnchor = null;
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 SetTaskTravel(actor,null);
                 actor.TaskControlId = execution.Job.Id;
@@ -322,6 +328,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (Math.Abs(latest.X-site.X) > 2 || Math.Abs(latest.Y-site.Y) > 2)
                 {
                     UpdateOwnerDestination(site, owner);
+                    if (!explicitDestination) site.StandAnchor = null;
                     SetTaskTravel(actor,null);
                 }
             }
@@ -334,7 +341,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var actual = site.Npc.Bottom;
                 MoveArrivalCenter(site, actual.ToTileCoordinates());
-                site.StandAnchor = new NavigationStandAnchor(actual, actor.Body.gravDir, null);
+                if (explicitDestination) site.StandAnchor = new NavigationStandAnchor(actual, actor.Body.gravDir, null);
                 SetTaskTravel(actor, null);
             }
             RotateTaskFooting(actor, site);
@@ -358,7 +365,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             var travel = actor.TaskTravel;
             if (travel.Arrived && !travel.Temporary && travel.Control == execution.Job.Id &&
-                ReferenceEquals(travel.Destination, site) && ReferenceEquals(travel.Attempt, execution) &&
+                ReferenceEquals(travel.Destination, site) && ReferenceEquals(travel.Attempt, ownerAttempt) &&
                 TaskPylonRequirementMet(actor, execution.Job))
             {
                 // Route arrival only proves the selected pose. Read the
@@ -367,8 +374,9 @@ namespace JueMingR.TerrariaHost.Companions
                 if (Math.Abs(actor.Body.velocity.X) > .5f || Math.Abs(actor.Body.velocity.Y) > .5f)
                     return TaskTravelProgress(actor, "正在站稳。");
                 var original = site.StandAnchor;
-                if (site.OwnerTarget) original = OwnerStandAnchor(owner);
-                else if (site.Npc != null) original = new NavigationStandAnchor(site.Npc.Bottom, actor.Body.gravDir, null);
+                if (explicitDestination && site.OwnerTarget) original = OwnerStandAnchor(owner);
+                else if (explicitDestination && site.Npc != null)
+                    original = new NavigationStandAnchor(site.Npc.Bottom, actor.Body.gravDir, null);
                 if (original is NavigationStandAnchor anchor && !anchor.Receives(actor.Body, travel.Feet, out var missing))
                 {
                     MoveArrivalCenter(site, anchor.Feet.ToTileCoordinates());
@@ -385,7 +393,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // The final fixed move keeps its actual receiving area as the
                 // task's standby anchor. Otherwise restoring Follow here can
                 // make the body leave as soon as it reports standing there.
-                if (!site.OwnerTarget && EndsTravelCommission(execution))
+                if (explicitDestination && !site.OwnerTarget && EndsTravelCommission(execution))
                 {
                     execution.Job.KeepControl = true;
                     travel.LocalHold = true;

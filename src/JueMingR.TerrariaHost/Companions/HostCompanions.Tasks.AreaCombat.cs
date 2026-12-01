@@ -52,7 +52,7 @@ namespace JueMingR.TerrariaHost.Companions
             { work.Pending+=work.Candidates.Count-work.Cursor; return AreaResult(work); }
             if (!work.Arrived)
             {
-                var arrival=TravelTask(work.Travel);
+                var arrival=TravelTask(work.Travel,execution);
                 if (arrival.State=="failed") { work.Pending+=work.Candidates.Count-work.Cursor; return AreaResult(work); }
                 if (arrival.State!="succeeded") return arrival;
                 work.Arrived=true;

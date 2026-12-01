@@ -121,7 +121,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!work.Located)
             {
-                var journey=TravelTask(work.Travel);
+                var journey=TravelTask(work.Travel,execution);
                 if (journey.State!="succeeded") return journey;
                 var location=(ArrivalSearch)work.Travel.State;
                 work.Center=new Point(location.X,location.Y);
