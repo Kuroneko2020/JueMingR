@@ -23,6 +23,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly Vector2 Feet;
             internal readonly Vector2 BodyCenter;
             internal readonly float Gravity;
+            internal readonly bool? GroundedAtSend;
             internal readonly Point? Seat;
             internal readonly ushort SeatType;
             internal readonly short SeatFrameX, SeatFrameY;
@@ -40,6 +41,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Feet = CompanionNativeContact.Feet(player);
                 BodyCenter = player.Center;
                 Gravity = player.gravDir;
+                GroundedAtSend = null;
                 Seat = seat;
                 SeatType = tile?.type ?? 0;
                 SeatFrameX = tile?.frameX ?? 0;
@@ -50,11 +52,12 @@ namespace JueMingR.TerrariaHost.Companions
                 WorkReference = null; WorkPoint = null; WorkOreType = -1; CompanionPoint = null;
             }
             internal FishingAnchor(Vector2 feet, float gravity)
-            { Feet = BodyCenter = feet; Gravity = gravity; Seat = null; SeatType = 0; SeatFrameX = SeatFrameY = 0; SelectedMarkerId = null; MarkerSession = 0; TalkItemWitness = Guid.Empty;
+            { Feet = BodyCenter = feet; Gravity = gravity; GroundedAtSend = null; Seat = null; SeatType = 0; SeatFrameX = SeatFrameY = 0; SelectedMarkerId = null; MarkerSession = 0; TalkItemWitness = Guid.Empty;
                 WorkReference = null; WorkPoint = null; WorkOreType = -1; CompanionPoint = null; }
             internal FishingAnchor(FishingAnchor spatial, string markerId, long markerSession, Guid talkItemWitness = default(Guid))
             {
                 Feet = spatial.Feet; BodyCenter = spatial.BodyCenter; Gravity = spatial.Gravity; Seat = spatial.Seat; SeatType = spatial.SeatType;
+                GroundedAtSend = spatial.GroundedAtSend;
                 SeatFrameX = spatial.SeatFrameX; SeatFrameY = spatial.SeatFrameY;
                 SelectedMarkerId = markerId; MarkerSession = markerSession;
                 TalkItemWitness = talkItemWitness;
@@ -67,6 +70,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal FishingAnchor(FishingAnchor spatial, Point companionPoint)
                 : this(spatial, spatial.SelectedMarkerId, spatial.MarkerSession, spatial.TalkItemWitness)
             { CompanionPoint = companionPoint; }
+            internal FishingAnchor(FishingAnchor spatial, bool? groundedAtSend)
+                : this(spatial, spatial.SelectedMarkerId, spatial.MarkerSession, spatial.TalkItemWitness)
+            { GroundedAtSend = groundedAtSend; }
         }
 
         internal sealed class FishingActivity
@@ -94,8 +100,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Scanned;
             internal CompanionFishingWater.Pond Measuring, Pond, RecheckingPond;
             internal readonly List<CompanionFishingWater.Pond> Measured = new List<CompanionFishingWater.Pond>();
-            internal readonly Dictionary<Rectangle, (bool Connected, Rectangle Proof, int Revision)> PondLinks =
-                new Dictionary<Rectangle, (bool, Rectangle, int)>();
+            internal readonly Dictionary<Rectangle, CompanionFishingWater.PondLink> PondLinks =
+                new Dictionary<Rectangle, CompanionFishingWater.PondLink>();
             internal readonly HashSet<(Rectangle Row, int Side)> FailedArcs = new HashSet<(Rectangle, int)>();
             internal CompanionFishingWater.PondLink Linking, RecheckLink;
             internal Queue<(int Index, Point? Missing, CompanionFishingWater.Pond Measuring, CompanionFishingWater.Pond Pond,
@@ -106,6 +112,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Vector2 FailedArcOrigin;
             internal CompanionFishingCast Cast;
             internal bool CastConfirmed;
+            internal bool CompareSiteCast;
             internal bool SiteWaterExhausted, SiteBiomeMismatch;
             internal bool WaterTerrainPending;
             internal int RequiredSiteLiquid = -1;
@@ -113,7 +120,6 @@ namespace JueMingR.TerrariaHost.Companions
             internal Point? RequiredSiteWater;
             internal SiteSpec? RequiredSiteScope;
             internal CompanionFishingWater.Pond RequiredPond;
-            internal int RequiredPondRevision;
             internal bool RequiredPondMeasuring;
             internal Rectangle? CastSearchBounds;
             internal readonly FishingThreats Threats = new FishingThreats();
@@ -265,7 +271,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool FishingActive(Actor actor) => actor.Fishing != null;
         private static int FishingLiquid(Actor actor) => actor.Fishing?.Pond?.Liquid ?? -1;
         private bool FishingPagePauses(Actor actor) => fishingPageOwner == actor.Profile.OwnerId && fishingPageId == actor.Profile.Id;
-        private static bool FishingFollowsOwner(Actor actor) => actor.Fishing == null && actor.ContinuousSiteFishing == null &&
+        private static bool FishingFollowsOwner(Actor actor) => !AwaitingFixedDestination(actor) && actor.Fishing == null && actor.ContinuousSiteFishing == null &&
             (actor.TaskTravel?.FollowOwner ?? (actor.TaskWork?.Independent != true && actor.Preferences.Follow));
 
         internal int EffectiveFollow(CompanionProfile profile) => actors.TryGetValue(profile.Id,out var actor) &&
@@ -351,7 +357,6 @@ namespace JueMingR.TerrariaHost.Companions
                     RequiredSiteWater = activity.RequiredSiteWater,
                     RequiredSiteScope = activity.RequiredSiteScope,
                     RequiredPond = activity.RequiredPond,
-                    RequiredPondRevision = activity.RequiredPondRevision,
                     RequiredPondMeasuring = activity.RequiredPondMeasuring
                 };
                 actor.Fishing = replacement;
@@ -578,12 +583,17 @@ namespace JueMingR.TerrariaHost.Companions
             var water = activity.Water;
             uint now = Main.GameUpdateCount;
             if (activity.RequiredPond != null && activity.RequiredSiteWater is Point required &&
-                !activity.RequiredPondMeasuring &&
-                SharedWorldMemory?.SiteTerrainChanged(activity.RequiredPond.ProofBounds, activity.RequiredPondRevision) == true)
+                !PondObservationCurrent(activity.RequiredPond))
             {
                 StopFishingLine(actor);
-                activity.RequiredPond = new CompanionFishingWater.Pond(required);
+                activity.RequiredPond = NewPondObservation(required);
                 activity.RequiredPondMeasuring = true;
+                activity.ResetWater(water.Center);
+                water = activity.Water;
+            }
+            else if (activity.Pond != null && !PondObservationCurrent(activity.Pond))
+            {
+                StopFishingLine(actor);
                 activity.ResetWater(water.Center);
                 water = activity.Water;
             }
@@ -609,13 +619,12 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (activity.RequiredPond.ValidateMinimum(ref budget, activity.ReadWaterTile) != CompanionFishingWater.Result.Ready) return;
                 activity.RequiredPondMeasuring = false;
-                activity.RequiredPondRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
             }
             if (activity.Cast?.Found == true)
             {
                 var definitiveRow = activity.RequiredSiteScope?.ClipWetRow(activity.Pond.SurfaceBounds) ?? activity.Pond.SurfaceBounds;
                 if (activity.PondLinks.TryGetValue(definitiveRow, out var activeLink) &&
-                    SharedWorldMemory?.SiteTerrainChanged(activeLink.Proof, activeLink.Revision) == true ||
+                    !PondLinkCurrent(activeLink, activity.RequiredPond, activity.Pond) ||
                     !RecheckFishingWater(activity, now, ref budget))
                 {
                     // Finish the original native line normally before any
@@ -683,10 +692,10 @@ namespace JueMingR.TerrariaHost.Companions
                         activity.Pond = activity.RequiredPond;
                     if (activity.Pond == null)
                         foreach (var known in activity.Measured)
-                            if (known.Contains(entry.Cell.X, entry.Cell.Y)) { activity.Pond = known; break; }
+                            if (known.Contains(entry.Cell.X, entry.Cell.Y) && PondObservationCurrent(known)) { activity.Pond = known; break; }
                     if (activity.Pond == null)
                     {
-                        var measuring = activity.Measuring ?? (activity.Measuring = new CompanionFishingWater.Pond(entry.Cell));
+                        var measuring = activity.Measuring = ContinuePondObservation(activity.Measuring, entry.Cell);
                         var measured = measuring.ValidateMinimum(ref budget, activity.ReadWaterTile, activity.Duke == null ? 75 : 1001);
                         if (measured == CompanionFishingWater.Result.Pending) return;
                         if (measured == CompanionFishingWater.Result.Unknown) { activity.DeferSurface(); continue; }
@@ -695,12 +704,19 @@ namespace JueMingR.TerrariaHost.Companions
                         activity.Measuring = null;
                     }
                 }
+                else if (!PondObservationCurrent(activity.Pond))
+                {
+                    activity.Measuring = activity.Pond = null;
+                    activity.Linking = null;
+                    activity.Cast = null;
+                    continue;
+                }
                 var target = activity.RequiredSiteScope?.ClipWetRow(activity.Pond.SurfaceBounds) ?? activity.Pond.SurfaceBounds;
                 bool connected = !activity.RequiredSiteWater.HasValue || activity.Pond == activity.RequiredPond;
                 if (!connected && activity.RequiredPond?.Eligible == true && activity.Pond.Eligible)
                 {
                     if (activity.PondLinks.TryGetValue(target, out var priorLink) &&
-                        SharedWorldMemory?.SiteTerrainChanged(priorLink.Proof, priorLink.Revision) != true)
+                        PondLinkCurrent(priorLink, activity.RequiredPond, activity.Pond))
                         connected = priorLink.Connected;
                     else
                     {
@@ -714,7 +730,7 @@ namespace JueMingR.TerrariaHost.Companions
                             continue;
                         }
                         connected = linking.Connected;
-                        activity.PondLinks[target] = (connected, linking.ProofBounds, linking.TerrainRevision);
+                        activity.PondLinks[target] = linking;
                         activity.Linking = null;
                     }
                 }
@@ -779,17 +795,30 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionFishingWater.PondLink CurrentPondLink(CompanionFishingWater.PondLink proof,
             CompanionFishingWater.Pond source, CompanionFishingWater.Pond target)
         {
-            var memory = SharedWorldMemory;
             // A later slice may extend these bounds, but it cannot certify
             // cells read before a relevant edit using the new terrain stamp.
-            int revision = memory?.SiteTerrainStamp ?? 0;
-            if (proof != null && (proof.ProofBounds.IsEmpty ||
-                memory?.SiteTerrainChanged(proof.ProofBounds, proof.TerrainRevision) != true))
-            {
-                proof.TerrainRevision = revision;
-                return proof;
-            }
-            return new CompanionFishingWater.PondLink(source, target) { TerrainRevision = revision };
+            return PondLinkCurrent(proof, source, target) ? proof : new CompanionFishingWater.PondLink(source, target)
+                { TerrainRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0 };
+        }
+
+        private bool PondLinkCurrent(CompanionFishingWater.PondLink proof, CompanionFishingWater.Pond source, CompanionFishingWater.Pond target)
+        {
+            if (proof == null || proof.Source != source || proof.Target != target ||
+                !PondObservationCurrent(source) || !PondObservationCurrent(target) ||
+                SharedWorldMemory?.SiteTerrainChanged(proof.ProofBounds, proof.TerrainRevision) == true) return false;
+            proof.TerrainRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
+            return true;
+        }
+
+        private bool CurrentFishingPondEvidence(FishingActivity activity)
+        {
+            if (!PondObservationCurrent(activity.Pond)) return false;
+            if (!activity.RequiredSiteWater.HasValue) return true;
+            if (activity.RequiredPondMeasuring || !PondObservationCurrent(activity.RequiredPond)) return false;
+            if (activity.Pond == activity.RequiredPond) return true;
+            var row = activity.RequiredSiteScope?.ClipWetRow(activity.Pond.SurfaceBounds) ?? activity.Pond.SurfaceBounds;
+            return activity.PondLinks.TryGetValue(row, out var link) && link.Connected &&
+                PondLinkCurrent(link, activity.RequiredPond, activity.Pond);
         }
 
         private bool RecheckFishingWater(FishingActivity activity, uint now, ref int budget)
@@ -811,7 +840,9 @@ namespace JueMingR.TerrariaHost.Companions
                 if (tile == null) return true;
                 if (!CompanionFishingWater.MeasureTile(tile) || tile.liquidType() != activity.RequiredSiteLiquid) return false;
             }
-            var measuring = activity.RecheckingPond ?? (activity.RecheckingPond = new CompanionFishingWater.Pond(activity.Cast.WetCell));
+            var measuring = ContinuePondObservation(activity.RecheckingPond, activity.Cast.WetCell);
+            if (activity.RecheckingPond != measuring) activity.RecheckLink = null;
+            activity.RecheckingPond = measuring;
             int minimum = activity.Duke == null ? 75 : 1001;
             if (activity.RecheckLink == null &&
                 measuring.ValidateMinimum(ref budget, activity.ReadWaterTile,minimum) != CompanionFishingWater.Result.Ready) return true;
@@ -836,7 +867,7 @@ namespace JueMingR.TerrariaHost.Companions
             var cast = activity?.Cast;
             aim = default;
             if (activity == null || !activity.Hold || activity.SeatPending || activity.AwaitingTile.HasValue || activity.WaterTerrainPending ||
-                activity.RecheckingPond != null || cast?.Found != true) return false;
+                activity.RecheckingPond != null || activity.CompareSiteCast || cast?.Found != true || !CurrentFishingPondEvidence(activity)) return false;
             if (!cast.Matches(actor.Body, rod))
             {
                 activity.Cast = null;
@@ -858,7 +889,8 @@ namespace JueMingR.TerrariaHost.Companions
         private bool FishingEnteredLiquid(Actor actor, Projectile bobber)
         {
             var activity = actor.Fishing;
-            if (activity?.Pond == null || activity.Cast?.Found != true || !bobber.wet || bobber.shimmerWet) return false;
+            if (activity?.Pond == null || activity.Cast?.Found != true || !bobber.wet || bobber.shimmerWet ||
+                !CurrentFishingPondEvidence(activity)) return false;
             var cell = bobber.Center.ToTileCoordinates();
             int row = activity.Pond.Row;
             if (Math.Abs(cell.Y - row) > 1 || !activity.Pond.Contains(cell.X, row)) return false;

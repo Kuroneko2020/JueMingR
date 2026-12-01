@@ -13,14 +13,18 @@ namespace JueMingR.TerrariaHost.Companions
     internal sealed partial class HostCompanions
     {
         private const string GoalTravelModes = "{\"type\":\"string\",\"enum\":[\"auto\",\"required_pylon\",\"preferred_pylon\",\"forbidden_pylon\",\"walk\"]}";
+        private const string GoalTravelFields = "\"mode\":" + GoalTravelModes + "," +
+            "\"source_pylon\":{\"type\":\"string\"},\"destination_pylon\":{\"type\":\"string\"}";
+        private const string GoalRevisionTravelField = "\"travel\":{\"type\":\"object\",\"additionalProperties\":false," +
+            "\"properties\":{" + GoalTravelFields + "},\"required\":[\"mode\"]}";
+
         private static LlmToolDefinition GoalTravelTool => ChatTool("revise_goal_travel",
             "更新已受理目标的交通办法，保留同一 GoalId、阶段、地点、完成量、收尾和原生回执。" +
             "required_pylon 确实必须走晶塔；preferred_pylon 优先比较晶塔；forbidden_pylon 继续用其他合法路线；walk 只走陆路；auto 恢复自动。" +
             "source_pylon 和 destination_pylon 可省略以保留已有指定塔，缺省的塔由游戏选择。指定时先用 find_game 的 observe_travel 核实真实引用。" +
             "如果玩家只修改虫洞禁用状态，照填当前 mode，省略晶塔引用。" +
-            "前台先判读玩家对当前目标的改法，后台使用已有许可与实时事实。",
-            "\"goal_id\":{\"type\":\"string\"},\"mode\":" + GoalTravelModes + "," +
-            "\"source_pylon\":{\"type\":\"string\"},\"destination_pylon\":{\"type\":\"string\"}",
+            "前台只改交通时用此工具。若同一句还需改后续要求，用 interpret_goal 的 revise 一并提交。后台使用已有许可与实时事实。",
+            "\"goal_id\":{\"type\":\"string\"}," + GoalTravelFields,
             ",\"required\":[\"goal_id\",\"mode\"]");
 
         private static LlmToolDefinition GoalWormholeTool => ChatTool("recall_via_owner",
@@ -145,121 +149,300 @@ namespace JueMingR.TerrariaHost.Companions
             run.ObservedPylons.TryGetValue(reference, out int observedAt) &&
             observedAt < (Volatile.Read(ref run.Progress)?.ModelTurns ?? 0);
 
-        private static bool SealsTravelOnlyRevision(PlayerSemantics permission) =>
-            permission?.Act == "revise" && permission.Effects.Count == 0;
+        private static bool SealsTravelRevision(PlayerSemantics permission, ChatGoal goal) =>
+            permission?.Act == "revise" && (permission.Travel.HasValue || permission.ClearSourcePylon ||
+                permission.ClearDestinationPylon || permission.WormholePermission == "allow" ||
+                permission.WormholePermission == "forbid" && !goal.ForbidWormhole);
 
-        private string SealedPylonTravelHint(ChatRun run)
+        private string SealedGoalRevisionHint(ChatRun run)
         {
             var permission = run.Semantics;
-            if (!SealsTravelOnlyRevision(permission) || permission.Travel != CompanionTravelMethod.RequirePylon &&
-                permission.Travel != CompanionTravelMethod.PreferPylon || permission.SourcePylonName == null ||
-                permission.DestinationPylonName == null) return null;
             var chat = run.Conversation;
             var goal = chat.Goal;
-            if (goal == null || goal.Id != run.GoalAtSend || goal.Version != run.GoalVersionAtSend ||
-                goal.TaskId != run.GoalTaskAtSend || chat.ControlEpoch != run.StartingControlEpoch || goal.PlanningPaused ||
-                !HasLiveGoal(chat) || !taskLedger.TryGetValue(goal.TaskId, out var job) || job.View.StepIndex != run.GoalCursorAtSend ||
-                !actors.TryGetValue(run.Boundary.Profile, out var actor) || actor.Generation != job.Identity.Activation ||
-                job.Paused || HasUnsettledResource(job) || TravelChangeUnavailable(actor, job) != null) return null;
+            if (permission?.Act != "revise" || goal == null || goal.Id != run.GoalAtSend ||
+                goal.Version != run.GoalVersionAtSend || goal.TaskId != run.GoalTaskAtSend ||
+                chat.ControlEpoch != run.StartingControlEpoch || goal.PlanningPaused || !HasLiveGoal(chat) ||
+                !taskLedger.TryGetValue(goal.TaskId, out var job) ||
+                !actors.TryGetValue(run.Boundary.Profile, out var actor) || !SameTaskIdentity(job.Identity, TaskIdentity(run.Boundary)))
+                return null;
 
-            return "本条消息已封存两座指定晶塔。先用 find_game 的 kind=observe、operation=observe_travel 核实它们，" +
-                "再用 revise_goal_travel 更新原目标，分别填已核实的 source_pylon 和 destination_pylon。";
+            bool route = SealsTravelRevision(permission, goal);
+            var pending = goal.Stages?.Skip(goal.NextStage + goal.AdmittedStages).ToArray();
+            bool future = pending != null && pending.Length != 0;
+            if (route && (job.View.StepIndex != run.GoalCursorAtSend || job.Paused ||
+                permission.Travel.HasValue && permission.Travel != goal.TravelMethod && TravelChangeUnavailable(actor, job) != null))
+                return null;
+            if (permission.Effects.Count != 0 && (!future || permission.Effects.Any(effect =>
+                effect.Effect != "stand_by" && effect.Effect != "follow_owner"))) return null;
+            bool named = permission.SourcePylonName != null || permission.DestinationPylonName != null;
+            string guidance = goal.Id.ToString("N");
+            if (route && named)
+                guidance += (permission.SourcePylonName != null && permission.DestinationPylonName != null ?
+                    "。本条消息已封存两座指定晶塔。" : "。本条消息已封存一座指定晶塔。") +
+                    "先用 find_game 的 kind=observe、operation=observe_travel 核实，再使用已核实的 source_pylon 和 destination_pylon";
+            if (route && permission.Effects.Count == 0)
+                return "当前目标 " + guidance + "。用 revise_goal_travel 更新原目标。";
+            if (!future) return null;
+            return "当前目标 " + guidance + "。使用 interpret_goal，intent=revise 和同一 goal_id" +
+                (route ? "，须在同一次提案提供 travel 和 requirements" : "，在 requirements 中给要改的阶段") +
+                "。尚未受理的要求 ID：" + String.Join("、", pending.Select(stage => stage.Id)) + "。";
+        }
+
+        private sealed class GoalTravelProposal
+        {
+            internal CompanionTravelMethod Method;
+            internal string Source, Destination;
+        }
+
+        private sealed class GoalRouteRevision
+        {
+            internal CompanionTravelMethod Method;
+            internal Point? Source, Destination;
+            internal bool ForbidWormhole, ChangesMethod, ChangesRestriction;
+            internal bool Changed => ChangesMethod || ChangesRestriction;
+            internal GoalRouteRestart Restart;
+        }
+
+        private sealed class GoalRouteRestart
+        {
+            internal IReadOnlyList<CompanionTaskStep> Steps;
+            internal int Offset;
+            internal IReadOnlyList<int?> OutputSlots;
+            internal IReadOnlyDictionary<int, CompanionTaskAttempt> PriorReceipts;
+            internal CompanionTaskAttempt PriorAdjacent;
+            internal HashSet<string> FixedSites;
+        }
+
+        private static bool TryReadGoalTravelProposal(IReadOnlyDictionary<string, object> args, out GoalTravelProposal proposal)
+        {
+            proposal = null;
+            if (!ChatString(args, "mode", 24, out var mode) || mode == null || !TryGoalTravelMethod(mode, out var method) ||
+                !ChatString(args, "source_pylon", 64, out var source) || !ChatString(args, "destination_pylon", 64, out var destination))
+                return false;
+            proposal = new GoalTravelProposal { Method = method, Source = source, Destination = destination };
+            return true;
         }
 
         private void ReviseGoalTravel(ChatCommand command, Actor actor)
         {
+            if (ReplyToRepeatedGoalRevision(command)) return;
+            var args = command.Call.Arguments;
+            if (!ChatFields(args, "goal_id", "mode", "source_pylon", "destination_pylon") ||
+                !ChatString(args, "goal_id", 36, out var id) || !TryReadGoalTravelProposal(args, out var proposal))
+            { RejectChatTool(command, "请提供当前目标编号和交通方法。"); return; }
+            ReviseGoalTransaction(command, actor, id, proposal, null, null);
+        }
+
+        private bool ReplyToRepeatedGoalRevision(ChatCommand command)
+        {
+            var run = command.Run;
+            if (run.AcceptedEffect == 0) return false;
+            if (run.AcceptedGoalRevision == ObservationEvidence(command.Call.Name, command.Call.Arguments))
+                ReplyToGoal(command, run.GoalRevisionReceipt + "\n" + ExplainChatGoal(run, run.Goal), official: true, repeated: true);
+            else RejectRepeatedChatWrite(command);
+            return true;
+        }
+
+        private void ReviseGoalTransaction(ChatCommand command, Actor actor, string id, GoalTravelProposal proposal,
+            IReadOnlyList<GoalRequirement> requirements, bool? declaredForbid)
+        {
             var run = command.Run;
             var chat = run.Conversation;
-            var args = command.Call.Arguments;
             var goal = chat.Goal;
-            if (!ChatFields(args, "goal_id", "mode", "source_pylon", "destination_pylon") ||
-                !ChatString(args, "goal_id", 36, out var id) || !Guid.TryParse(id, out var target) ||
-                !ChatString(args, "mode", 24, out var mode) || mode == null || !TryGoalTravelMethod(mode, out var method) ||
-                !ChatString(args, "source_pylon", 64, out var entry) || !ChatString(args, "destination_pylon", 64, out var exit))
-            { RejectChatTool(command, "请提供当前目标编号和交通方法。"); return; }
-            if (goal == null || goal.Id != target || !HasLiveGoal(chat) || goal.PlanningPaused ||
+            var permission = run.Semantics;
+            if (!Guid.TryParse(id, out var target) || goal == null || goal.Id != target ||
+                !SameGoalWorld(goal.Boundary, run.Boundary) || !HasLiveGoal(chat) || goal.AwaitingBody || goal.PlanningPaused ||
                 run.StartingControlEpoch != chat.ControlEpoch ||
-                (run.ResumeGoal == null ? run.GoalAtSend != goal.Id || run.GoalVersionAtSend != goal.Version :
-                    !GoalPlanCurrent(run)) ||
-                !taskLedger.TryGetValue(goal.TaskId, out var job) || actor.Generation != job.Identity.Activation)
-            { RejectChatTool(command, "当前目标或身体控制已变化。请查询当前任务后再比较方法。", code: "goal_stale"); return; }
-            if (run.ResumeGoal == null && (run.GoalTaskAtSend != job.Id || run.GoalCursorAtSend != job.View.StepIndex))
-            { RejectChatTool(command, "实际工作阶段已变化。\n" + FormatTask(job.View), code: "goal_stale"); return; }
+                (run.ResumeGoal == null ? permission?.Act != "revise" || run.GoalAtSend != goal.Id || run.GoalVersionAtSend != goal.Version :
+                    requirements != null || !GoalPlanCurrent(run)) ||
+                !taskLedger.TryGetValue(goal.TaskId, out var job) || !SameTaskIdentity(job.Identity, TaskIdentity(run.Boundary)) ||
+                run.ResumeGoal == null && (run.GoalTaskAtSend != job.Id || proposal != null && run.GoalCursorAtSend != job.View.StepIndex))
+            {
+                RejectChatTool(command, "当前目标、阶段或身体控制已变化，原有任务继续。请先查询当前进度。", code: "goal_stale");
+                return;
+            }
+            if (run.ResumeGoal == null && (SealsTravelRevision(permission, goal) && proposal == null ||
+                permission.Effects.Count != 0 && requirements == null))
+            {
+                RejectChatTool(command, "本条改令须一并提交已明确修改的交通和后续要求。原有任务继续。", code: "mixed_goal_revision");
+                return;
+            }
+            if (job.Paused || actor.TaskWork != null && actor.TaskWork != job)
+            {
+                RejectChatTool(command, "当前已受理工作暂不能改法。\n" + FormatTask(job.View), code: "goal_waiting");
+                return;
+            }
+
+            if (!TryPrepareGoalRoute(run, actor, goal, job, proposal, out var route, out var denial, out var code))
+            {
+                RejectChatTool(command, denial, code: code, publicReason: code == "travel_reference"
+                    ? "尚未核实这趟可用的指定晶塔，原有任务继续。" : PlayerChatFact(denial));
+                return;
+            }
+            FutureRequirementsRevision future = null;
+            if (requirements != null && !TryPrepareFutureRequirements(run, goal, requirements, out future, out denial))
+            { RejectChatTool(command, denial); return; }
+            if (declaredForbid == true && !route.ForbidWormhole)
+            { RejectChatTool(command, "当前改令没有这一虫洞限制。原有任务继续。"); return; }
+            if (route.ForbidWormhole && (job.Active && job.Steps.Skip(job.Cursor).Any(WormholeStep) ||
+                route.Restart?.Steps.Any(WormholeStep) == true ||
+                (future?.Stages ?? goal.Stages)?.Skip(goal.NextStage + goal.AdmittedStages)
+                    .SelectMany(stage => stage.Options).SelectMany(option => option).Any(WormholeStep) == true))
+            { RejectChatTool(command, "尚未执行的要求仍有虫洞操作。请明确修改相应要求。"); return; }
+            if (future?.Changed == true && OverlapsUnsettledResource(job, future.ChangedEffects))
+            { RejectChatTool(command, "上一项相同操作还在等待原版回执，原有任务继续。", code: "goal_waiting"); return; }
+            if (!route.Changed && future?.Changed != true)
+            {
+                if (requirements == null)
+                    ReplyToGoal(command, "当前目标已采用该交通方案。\n" + FormatTask(job.View), repeated: true);
+                else RejectChatTool(command, "方案没有改变已登记的后续要求；原有任务继续。");
+                return;
+            }
+
+            // No live state is changed by either preflight. A replacement
+            // installs the same goal and its receipts before the first publish.
+            string receipt = (route.Changed ? "已受理当前目标的交通改法。原版使用与抵达将按实际回执更新。" : "") +
+                (future?.Changed == true ? "已更新后续要求「" + String.Join("、", future.Ids) + "」。" : "");
+            string fingerprint = ObservationEvidence(command.Call.Name, command.Call.Arguments);
+            CompanionTaskSnapshot snapshot;
+            if (route.Restart is GoalRouteRestart restart)
+            {
+                snapshot = SubmitGoalTaskCore(TaskIdentity(run.Boundary), job.Title, restart.Steps, job.StepAnchors[job.Cursor],
+                    Guid.NewGuid(), goal.Id, route.ForbidWormhole, job.Cursor == 0 ? job.ExactFirstItem : null,
+                    restart.PriorAdjacent, restart.Offset, restart.PriorReceipts, run.ProcessId, run.HistoryEpoch,
+                    job.RequireWorldSpawn, job.PreferObservedShore, route.Method, route.Source, route.Destination,
+                    restart.OutputSlots, replacement =>
+                    {
+                        replacement.FixedSiteReferences = restart.FixedSites;
+                        CarryGoalFishingProgress(job, replacement.Id);
+                        var navigator = actor.Behavior.Navigator;
+                        if (navigator.HasTaskPylonReceipt(job.Id, route.Source, route.Destination))
+                            navigator.CarryPylonReceipt(job.Id, replacement.Id);
+                        goal.PreviousTasks.Add(job.Id);
+                        goal.TaskId = replacement.Id;
+                        goal.Progress = replacement.Detail;
+                        goal.PlanningProblem = null;
+                        goal.PlanPending = false;
+                        Install(replacement);
+                        MarkChatEffectAccepted(run);
+                    });
+                if (snapshot.TaskId == Guid.Empty)
+                { RejectChatTool(command, FormatTaskPublic(snapshot)); return; }
+                goal.Progress = FormatTaskPublic(snapshot);
+            }
+            else
+            {
+                Install(job);
+                if (route.ChangesMethod) ApplyTaskTravelMethod(actor, job);
+                MarkChatEffectAccepted(run);
+                PublishTask(job, false);
+                snapshot = job.View;
+            }
+            AddChatEntry(chat, "action", receipt, recover: true,
+                presentation: LlmHistoryPresentation.Result, processId: run.ProcessId);
+            ReplyToGoal(command, receipt + "\n" + FormatTask(snapshot), official: true);
+
+            void Install(TaskJob installed)
+            {
+                goal.TravelMethod = installed.TravelMethod = route.Method;
+                goal.SourcePylon = installed.SourcePylon = route.Source;
+                goal.DestinationPylon = installed.DestinationPylon = route.Destination;
+                goal.ForbidWormhole = installed.ForbidWormhole = route.ForbidWormhole;
+                if (future?.Changed == true)
+                {
+                    goal.Stages = future.Stages;
+                    goal.PlanPending = true;
+                }
+                ++goal.Version;
+                ++chat.ControlEpoch;
+                if (run.ResumeGoal == null)
+                {
+                    goal.PlanOrigins.Add((run.Id, run.PlayerText));
+                    goal.DiagnosticPlanningCount = 0;
+                }
+                run.RevisedGoal = true;
+                run.Intent = GoalIntent.Revise;
+                run.Goal = goal;
+                run.AcceptedGoalRevision = fingerprint;
+                run.GoalRevisionReceipt = receipt;
+            }
+        }
+
+        private bool TryPrepareGoalRoute(ChatRun run, Actor actor, ChatGoal goal, TaskJob job, GoalTravelProposal proposed,
+            out GoalRouteRevision route, out string denial, out string code)
+        {
+            route = new GoalRouteRevision { Method = goal.TravelMethod, Source = goal.SourcePylon,
+                Destination = goal.DestinationPylon, ForbidWormhole = goal.ForbidWormhole };
+            denial = null;
+            code = "tool_rejected";
+            if (proposed == null) return true;
+
             var permission = run.Semantics;
             string wormhole = permission?.WormholePermission;
             bool clearsPylon = permission?.ClearSourcePylon == true || permission?.ClearDestinationPylon == true;
             bool restrictionOnly = run.ResumeGoal == null && wormhole != null && permission.Travel == null &&
-                !clearsPylon && method == goal.TravelMethod && entry == null && exit == null;
-            bool forbidWormhole = wormhole == null ? goal.ForbidWormhole : wormhole == "forbid" || run.Authority.ForbidsWormhole;
+                !clearsPylon && proposed.Method == goal.TravelMethod && proposed.Source == null && proposed.Destination == null;
             bool fixedTravel = goal.TravelMethod == CompanionTravelMethod.RequirePylon ||
                 goal.TravelMethod == CompanionTravelMethod.ForbidPylon || goal.TravelMethod == CompanionTravelMethod.Walk;
-            bool authorized = run.ResumeGoal == null ? SealsTravelOnlyRevision(permission) &&
-                (permission.Travel == method || restrictionOnly || clearsPylon && permission.Travel == null && method == goal.TravelMethod) : !fixedTravel ||
-                goal.TravelMethod == method && entry == null && exit == null;
+            bool authorized = run.ResumeGoal == null ? permission.Travel == proposed.Method || restrictionOnly ||
+                clearsPylon && permission.Travel == null && proposed.Method == goal.TravelMethod : !fixedTravel ||
+                goal.TravelMethod == proposed.Method && proposed.Source == null && proposed.Destination == null;
             if (!authorized)
-            { RejectChatTool(command, "这项改法超出该目标现有的交通许可。原有任务继续。"); return; }
-            bool usingPylon = method == CompanionTravelMethod.RequirePylon || method == CompanionTravelMethod.PreferPylon;
-            if ((!usingPylon && (entry != null || exit != null)) ||
-                permission?.ClearSourcePylon == true && entry != null || permission?.ClearDestinationPylon == true && exit != null ||
-                !ResolveNamedGoalPylon(run, run.Semantics?.SourcePylonName, entry, out var from) ||
-                !ResolveNamedGoalPylon(run, run.Semantics?.DestinationPylonName, exit, out var to))
-            { RejectChatTool(command, "该晶塔引用尚未由本轮现场观察核实，或已经失效。请先查 observe_travel；原有任务继续。", code: "travel_reference"); return; }
+            { denial = "这项改法超出该目标现有的交通许可。原有任务继续。"; return false; }
+            bool usingPylon = proposed.Method == CompanionTravelMethod.RequirePylon || proposed.Method == CompanionTravelMethod.PreferPylon;
+            if ((!usingPylon && (proposed.Source != null || proposed.Destination != null)) ||
+                permission?.ClearSourcePylon == true && proposed.Source != null ||
+                permission?.ClearDestinationPylon == true && proposed.Destination != null ||
+                !ResolveNamedGoalPylon(run, permission?.SourcePylonName, proposed.Source, out var from) ||
+                !ResolveNamedGoalPylon(run, permission?.DestinationPylonName, proposed.Destination, out var to))
+            { denial = "该晶塔引用尚未由本轮现场观察核实，或已经失效。请先查 observe_travel；原有任务继续。"; code = "travel_reference"; return false; }
             if (goal.SourcePylon.HasValue && from.HasValue && from != goal.SourcePylon && permission?.SourcePylonName == null ||
                 goal.DestinationPylon.HasValue && to.HasValue && to != goal.DestinationPylon && permission?.DestinationPylonName == null)
-            { RejectChatTool(command, "须保留还未撤回的出发或到达晶塔。原有任务继续。", code: "travel_restriction"); return; }
-            from = permission?.ClearSourcePylon == true ? null : from ?? goal.SourcePylon;
-            to = permission?.ClearDestinationPylon == true ? null : to ?? goal.DestinationPylon;
-            if (from.HasValue && from == to)
-            { RejectChatTool(command, "出发与抵达不能使用同一座晶塔。请先核实指定的晶塔。", code: "travel_reference"); return; }
-            string travelUnavailable = restrictionOnly ? null : TravelChangeUnavailable(actor, job);
-            if (travelUnavailable != null)
-            { RejectChatTool(command, travelUnavailable + "\n" + FormatTask(job.View), code: "travel_finished"); return; }
+            { denial = "须保留还未撤回的出发或到达晶塔。原有任务继续。"; code = "travel_restriction"; return false; }
+            route.Method = proposed.Method;
+            route.Source = permission?.ClearSourcePylon == true ? null : from ?? goal.SourcePylon;
+            route.Destination = permission?.ClearDestinationPylon == true ? null : to ?? goal.DestinationPylon;
+            route.ForbidWormhole = wormhole == null ? goal.ForbidWormhole : wormhole == "forbid" || run.Authority.ForbidsWormhole;
+            if (route.Source.HasValue && route.Source == route.Destination)
+            { denial = "出发与抵达不能使用同一座晶塔。请先核实指定的晶塔。"; code = "travel_reference"; return false; }
+            route.ChangesRestriction = route.ForbidWormhole != goal.ForbidWormhole;
+            route.ChangesMethod = route.Method != goal.TravelMethod || route.Source != goal.SourcePylon || route.Destination != goal.DestinationPylon;
+            if (!route.Changed) return true;
+            if (job.GoalWormholePending || route.ChangesMethod && HasUnsettledResource(job))
+            { denial = "当前原版操作还在结算，原有任务继续。"; code = "goal_waiting"; return false; }
+            if (!route.ChangesMethod) return true;
+            string unavailable = TravelChangeUnavailable(actor, job);
+            if (unavailable != null)
+            { denial = unavailable + "\n" + FormatTask(job.View); code = "travel_finished"; return false; }
             var navigator = actor.Behavior.Navigator;
-            if (!restrictionOnly && method == CompanionTravelMethod.RequirePylon &&
-                navigator.HasTaskPylonReceipt(job.Id, null, null) && !navigator.HasTaskPylonReceipt(job.Id, from, to))
-            { RejectChatTool(command, "当前路段已完成一次原版晶塔传送，原来的抵达记录与后续接驳继续。", code: "travel_finished"); return; }
-            if (goal.TravelMethod == method && goal.SourcePylon == from && goal.DestinationPylon == to && goal.ForbidWormhole == forbidWormhole)
-            { ReplyToGoal(command, "当前目标已采用该交通方案。\n" + FormatTask(job.View), repeated: true); return; }
-            if (RejectRepeatedChatWrite(command)) return;
-            if (HasUnsettledResource(job) || job.Paused || actor.TaskWork != null && actor.TaskWork != job)
-            { RejectChatTool(command, "当前已受理工作暂不能改法。\n" + FormatTask(job.View), code: "goal_waiting"); return; }
-            if (!job.Active && !restrictionOnly)
+            if (navigator.HasTaskPylonPending(job.Id, actor.Mobility))
             {
-                if (!RestartExhaustedRoute(run, goal, job, method, from, to, out var snapshot))
-                { RejectChatTool(command, "当前未留下可以继续的路线与作业条件。\n" + FormatTask(job.View)); return; }
-                job = taskLedger[snapshot.TaskId];
+                denial = "当前原版晶塔传送还在结算，原有任务继续。";
+                code = "goal_waiting";
+                return false;
             }
-
-            // Mutate the live method only after validation. The native job,
-            // existing control and all accumulated outcomes retain identity.
-            goal.TravelMethod = job.TravelMethod = method;
-            goal.SourcePylon = job.SourcePylon = from;
-            goal.DestinationPylon = job.DestinationPylon = to;
-            goal.ForbidWormhole = job.ForbidWormhole = forbidWormhole;
-            ++goal.Version;
-            ++chat.ControlEpoch;
-            if (run.ResumeGoal == null)
+            bool constrainsPylons = route.Method == CompanionTravelMethod.RequirePylon || usingPylon &&
+                (route.Source.HasValue || route.Destination.HasValue);
+            if (constrainsPylons && navigator.HasTaskPylonReceipt(job.Id, null, null) &&
+                !navigator.HasTaskPylonReceipt(job.Id, route.Source, route.Destination))
             {
-                goal.PlanOrigins.Add((run.Id, run.PlayerText));
-                goal.DiagnosticPlanningCount = 0;
+                denial = "当前路段已完成一次原版晶塔传送，原来的抵达记录与后续接驳继续。";
+                code = "travel_finished";
+                return false;
             }
-            if (!restrictionOnly) ApplyTaskTravelMethod(actor, job);
-            run.RevisedGoal = true;
-            MarkChatEffectAccepted(run);
-            ReplyToGoal(command, "已受理当前目标的交通改法。是否能接驳、使用晶塔和抵达，将按游戏实际回执更新。\n" +
-                FormatTask(job.View), official: true);
+            if (!job.Active && !TryPrepareExhaustedRoute(run, actor, goal, job, out route.Restart))
+            { denial = "当前未留下可以继续的路线与作业条件。\n" + FormatTask(job.View); return false; }
+            return true;
         }
 
-        private bool RestartExhaustedRoute(ChatRun run, ChatGoal goal, TaskJob job, CompanionTravelMethod method,
-            Point? source, Point? destination, out CompanionTaskSnapshot snapshot)
+        private bool TryPrepareExhaustedRoute(ChatRun run, Actor actor, ChatGoal goal, TaskJob job, out GoalRouteRestart restart)
         {
-            snapshot = null;
+            restart = null;
             if (!BlocksGoal(job) || HasFutureStage(goal, job)) return false;
             var remaining = RemainingGoalPlan(job, goal);
-            if (remaining == null || remaining.Count == 0 || !CanChangeTravel(remaining[0])) return false;
+            if (remaining == null || remaining.Count == 0 || !CanChangeTravel(remaining[0]) ||
+                !ValidateTaskSteps(remaining, 0, out _)) return false;
 
-            // The proposal only changes travel. Resume the host-computed
-            // remainder with the original account, stages and output slots.
             var priorReceipts = GoalOutputSlots(job, job.Cursor);
             var priorAdjacent = PreviousGoalReceipt(job, job.Cursor);
             var outputSlots = job.GoalOutputMap == null ? null : MapRemainingGoalOutputs(goal, job, remaining, remaining);
@@ -267,20 +450,10 @@ namespace JueMingR.TerrariaHost.Companions
             if ((job.GoalOutputMap != null && outputSlots == null) ||
                 !ReferencesEarlierGoalSteps(remaining, offset, outputSlots, priorReceipts, UsableGoalOutput(priorAdjacent))) return false;
             var fixedSites = FixedGoalSiteReferences(goal, remaining);
-            if (fixedSites != null && (!actors.TryGetValue(run.Boundary.Profile, out var actor) ||
-                fixedSites.Any(site => !HasCurrentFixedSite(actor, site)))) return false;
-            snapshot = SubmitGoalTask(TaskIdentity(run.Boundary), job.Title, remaining, job.StepAnchors[job.Cursor],
-                Guid.NewGuid(), goal.Id, goal.ForbidWormhole, job.Cursor == 0 ? job.ExactFirstItem : null,
-                priorAdjacent, offset, priorReceipts, run.ProcessId, run.HistoryEpoch,
-                job.RequireWorldSpawn, job.PreferObservedShore, method, source, destination, outputSlots);
-            if (snapshot.TaskId == Guid.Empty) return false;
-            taskLedger[snapshot.TaskId].FixedSiteReferences = fixedSites;
-            CarryGoalFishingProgress(job, snapshot.TaskId);
-            goal.PreviousTasks.Add(job.Id);
-            goal.TaskId = snapshot.TaskId;
-            goal.Progress = FormatTaskPublic(snapshot);
-            goal.PlanningProblem = null;
-            goal.PlanPending = false;
+            if (fixedSites != null && fixedSites.Any(site => !HasCurrentFixedSite(actor, site))) return false;
+            if (!TaskActor(TaskIdentity(run.Boundary), out var current) || current != actor) return false;
+            restart = new GoalRouteRestart { Steps = remaining, Offset = offset, OutputSlots = outputSlots,
+                PriorReceipts = priorReceipts, PriorAdjacent = priorAdjacent, FixedSites = fixedSites };
             return true;
         }
 

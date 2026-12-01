@@ -130,15 +130,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (work.Result!=null)
             {
                 var result=work.Result;
-                bool fell = work.ReleasedSlush?.Remove(work.Work.Point) == true;
-                if (!fell && work.Work.Hand.EffectConfirmed)
-                {
-                    work.Broken++;
-                    work.Targets?.Remove(work.Work.Point);
-                }
-                if (collect && result.State=="succeeded") work.Obtained+=result.Completed;
                 work.Work=null; work.Result=null;
-                if (!fell && result.State!="succeeded") return MineProgress(work,result.State=="unconfirmed" ? "unconfirmed" :
+                if (result.State!="succeeded") return MineProgress(work,result.State=="unconfirmed" ? "unconfirmed" :
                     work.Broken>0 ? "partial" : "failed",result.Detail,collect);
             }
             if (!all && (work.Broken>=quota || collect && work.Obtained>=quota))
@@ -373,13 +366,19 @@ namespace JueMingR.TerrariaHost.Companions
             if (hand!=null && hand.Completed==null)
                 hand.Completed=actual=>
                 {
-                    if (ReferenceEquals(execution.Job.Current,execution)) work.Result=actual;
-                    else
+                    bool fell = work.ReleasedSlush?.Remove(hand.Point) == true;
+                    if (!fell && hand.EffectConfirmed)
                     {
-                        if (hand.EffectConfirmed) work.Broken++;
-                        if (product>0 && actual.State=="succeeded") work.Obtained+=actual.Completed;
-                        execution.Settle(MineProgress(work,actual.State,"停止后的原版回执。",product>0));
+                        work.Broken++;
+                        work.Targets?.Remove(hand.Point);
                     }
+                    if (product > 0 && actual.State == "succeeded") work.Obtained += actual.Completed;
+                    if (ReferenceEquals(execution.Job.Current, execution))
+                    {
+                        work.Result = fell ? TaskOutcome("succeeded", "目标移至落块位置。") : actual;
+                        execution.Settle(MineProgress(work, "running", actual.Detail, product > 0));
+                    }
+                    else execution.Settle(MineProgress(work, actual.State, "收到原来这次作业的结果。", product > 0));
                 };
             return MineProgress(work,outcome.State,outcome.Detail,product>0);
         }

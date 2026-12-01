@@ -46,6 +46,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Point? Footing;
             internal bool Surface, Clue, BiomeClue;
             internal long ObservedAt;
+            internal long? ProvenCastDistance;
             internal string Name, Evidence;
             internal string Memory;
         }
@@ -395,8 +396,10 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
+        private static long SiteRank(SiteSpec spec, SiteCandidate site) => site.ProvenCastDistance ?? SiteDistance(spec.Center, site.Point);
+
         private static IOrderedEnumerable<SiteCandidate> RankSiteCandidates(IEnumerable<SiteCandidate> candidates, SiteSpec spec) =>
-            candidates.OrderBy(site => site.Clue).ThenBy(site => SiteDistance(spec.Center, site.Point))
+            candidates.OrderBy(site => site.Clue).ThenBy(site => SiteRank(spec, site))
                 .ThenBy(site => !site.BiomeClue).ThenBy(site => site.Point.Y).ThenBy(site => site.Point.X);
 
         private static long SiteDistance(Point a, Point b)

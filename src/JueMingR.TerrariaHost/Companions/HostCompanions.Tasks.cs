@@ -94,6 +94,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskTravel PausedTravel;
             internal TaskCombat PausedCombat;
             internal TaskExecution Current;
+            internal TaskExecution RetiredExecution;
+            internal ExtractionContinuation ExtractionResume;
             internal TaskExecution ArrivalStandby;
             internal List<CompanionTaskStep> Steps;
             internal List<FishingAnchor> StepAnchors;
@@ -116,6 +118,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool CaptureObservationEvidence;
             internal bool FishingBaitNotice;
             internal bool ArrivalStandbyRevoked, WorksiteReached;
+            internal bool NativeWorkTrip;
             internal long? CopperNeeded;
             internal uint StartedAt;
             internal IReadOnlyDictionary<string, object> Arguments;
@@ -222,7 +225,19 @@ namespace JueMingR.TerrariaHost.Companions
             int goalStepOffset = 0, IReadOnlyDictionary<int, CompanionTaskAttempt> priorGoalReceipts = null,
             Guid? chatProcess = null, long chatHistoryEpoch = 0, bool requireWorldSpawn = false, bool preferObservedShore = false,
             CompanionTravelMethod travelMethod = CompanionTravelMethod.Automatic, Microsoft.Xna.Framework.Point? sourcePylon = null,
-            Microsoft.Xna.Framework.Point? destinationPylon = null, IReadOnlyList<int?> goalOutputMap = null)
+            Microsoft.Xna.Framework.Point? destinationPylon = null, IReadOnlyList<int?> goalOutputMap = null) =>
+            SubmitGoalTaskCore(identity, title, steps, sendAnchor, commandId, goalId, forbidWormhole, exactFirstItem, priorStageReceipt,
+                goalStepOffset, priorGoalReceipts, chatProcess, chatHistoryEpoch, requireWorldSpawn, preferObservedShore,
+                travelMethod, sourcePylon, destinationPylon, goalOutputMap);
+
+        private CompanionTaskSnapshot SubmitGoalTaskCore(CompanionTaskIdentity identity, string title,
+            IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, Guid commandId,
+            Guid goalId, bool forbidWormhole, ChatSource? exactFirstItem = null, CompanionTaskAttempt priorStageReceipt = null,
+            int goalStepOffset = 0, IReadOnlyDictionary<int, CompanionTaskAttempt> priorGoalReceipts = null,
+            Guid? chatProcess = null, long chatHistoryEpoch = 0, bool requireWorldSpawn = false, bool preferObservedShore = false,
+            CompanionTravelMethod travelMethod = CompanionTravelMethod.Automatic, Microsoft.Xna.Framework.Point? sourcePylon = null,
+            Microsoft.Xna.Framework.Point? destinationPylon = null, IReadOnlyList<int?> goalOutputMap = null,
+            Action<TaskJob> installGoalAdmission = null)
         {
             if (!TaskActor(identity, out var actor)) return TaskRejected(title, "队友未加入、世界已退出或身体已更换。");
             if (commandId == Guid.Empty) return TaskRejected(title, "缺少玩家指令身份。");
@@ -262,6 +277,8 @@ namespace JueMingR.TerrariaHost.Companions
             taskLedger.Add(job.Id, job);
             taskOrder.Enqueue(job.Id);
             taskLatest[(identity.OwnerId, identity.ProfileId)] = job.Id;
+            // The first observation must see the goal's already validated association and stage.
+            installGoalAdmission?.Invoke(job);
             TrimTaskLedger();
             PublishTask(job, true);
             return job.View;
@@ -272,7 +289,7 @@ namespace JueMingR.TerrariaHost.Companions
                 ItemTeleportKind(type) != ChatItemTeleport.None ||
             step.Operation == "investigate_site" && StepText(step.Arguments, "finish") != "observe" ||
             step.Operation == "fish_at" ||
-            step.Operation == "mine_area" || step.Operation == "clear_area" || step.Operation == "world_use" ||
+            step.Operation == "mine_area" || step.Operation == "clear_area" || step.Operation == "world_use" || step.Operation == "extract_item" ||
             step.Operation == "build_projection" || step.Operation == "shimmer_item" || step.Operation == "catch_critter";
 
         internal CompanionTaskSnapshot AppendTask(CompanionTaskIdentity identity, Guid taskId,
@@ -407,7 +424,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Guid id = taskOrder.Dequeue();
                 var job = taskLedger[id];
-                if (job.Active || job.FishingPullPending || actors.TryGetValue(job.Identity.ProfileId,out var actor) && actor.TaskControlId == id ||
+                if (job.Active || TaskNativePending(job) || extractionDrops.Values.Any(drop => drop.Owner.Job == job && ExtractionDropCurrent(drop)) ||
+                    actors.TryGetValue(job.Identity.ProfileId,out var actor) && actor.TaskControlId == id ||
                     PreserveGoalReceipt(job)) taskOrder.Enqueue(id);
                 else
                 {
@@ -649,7 +667,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (execution.ReceiptIndex < 0 && !current) return;
             var old = execution.ReceiptIndex < 0 ? null : job.Receipts[execution.ReceiptIndex];
             if (current) SaveSiteFailureEvidence(execution, outcome.State);
-            outcome = RetainFishingEffect(execution, outcome);
+            outcome = RetainFishingEffect(execution, RetainExtractionDebit(execution, outcome));
             if (current) job.CopperNeeded = execution.CopperNeeded;
             long copperSpent = execution.State is ServiceVisit visit ? visit.Spent : 0;
             if (old != null && old.State == outcome.State && old.Detail == outcome.Detail &&
@@ -777,6 +795,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void EndTask(Actor actor, TaskJob job, string state, string detail)
         {
             var step = job.Current;
+            if (step != null) job.RetiredExecution = step;
             job.Current = null;
             if (state == "cancelled" && job.ArrivalStandby is TaskExecution arrival)
                 arrival.ArrivalStandbyRevoked = true;
@@ -789,14 +808,43 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 try { taskOperations[step.Operation].Cancel?.Invoke(step); }
                 catch (Exception) { /* The owner's native completion remains authoritative. */ }
-                if (step.ReceiptIndex >= 0 && !step.Issued && state == "cancelled")
-                    job.Receipts[step.ReceiptIndex] = new CompanionTaskAttempt(step.AttemptId, step.StepIndex, step.Iteration,
-                        step.Operation, RetainFishingEffect(step, TaskOutcome("cancelled",
-                            RunsFishingCatch(step) ? detail : "未开始的动作已撤回。")));
+                if (state == "cancelled" && !TaskNativePending(step)) CloseRetiredTaskAttempt(step, detail);
             }
             if ((state != "succeeded" || job.Independent && !job.KeepControl) && actor.TaskControlId == job.Id)
                 ClearTaskControl(actor);
             PublishTask(job, true);
+        }
+
+        private void CloseRetiredTaskAttempt(TaskExecution step, string detail)
+        {
+            var job = step.Job;
+            if (step.ReceiptIndex < 0) return;
+            var prior = job.Receipts[step.ReceiptIndex];
+            if (prior.State != "running" && prior.State != "waiting" && prior.State != "blocked") return;
+            var result = RetainFishingEffect(step, RetainExtractionDebit(step, TaskOutcome(
+                prior.Completed > 0 ? "partial" : "cancelled", step.Issued || RunsFishingCatch(step) ? detail : "未开始的动作已撤回。",
+                prior.Completed, prior.Value)));
+            if (step.State is TaskExtraction extraction && extraction.Processed > 0)
+                result = TaskOutcome(extraction.Processed >= step.Number("amount") ? "succeeded" : "partial",
+                    ExtractionReceipt(step, extraction), result.Completed);
+            job.Receipts[step.ReceiptIndex] = new CompanionTaskAttempt(step.AttemptId, step.StepIndex, step.Iteration,
+                step.Operation, result, step.Issued, prior.CopperSpent);
+        }
+
+        private bool TaskNativePending(TaskJob job) => job.GoalWormholePending || job.FishingPullPending ||
+            TaskNativePending(job.Current) || TaskNativePending(job.RetiredExecution);
+
+        // Submission is historical. Only the matching native owner can still
+        // produce an acknowledgement, and each owner closes its own window.
+        private bool TaskNativePending(TaskExecution step)
+        {
+            if (step?.Issued != true) return false;
+            var actor = step.Actor;
+            return actor.TaskWorldHand is TaskWorldHand hand && hand.Execution == step && hand.Submitted ||
+                taskChestTransfers.TryGetValue(actor, out var chest) && chest.Execution == step && chest.Sent ||
+                taskShimmerDrops.TryGetValue(actor, out var drop) && drop.Execution == step && drop.Submitted ||
+                actor.Supplies.ChatTeleportPending?.Task == step || actor.Supplies.ChatFinishingOnce?.Task == step ||
+                actor.FishingLine.PullAttempt == step;
         }
 
         private void ChangeTask(TaskJob job, string state, string text, bool announce)

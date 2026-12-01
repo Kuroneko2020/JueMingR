@@ -104,6 +104,34 @@ namespace JueMingR.TerrariaHost.Companions
         private object world;private Player owner;private long session;private int planningTurn;private uint planningStep=UInt32.MaxValue,aimStep;
         private CompanionOwnerTrail ownerTrail;
         private Actor planningActor;
+        private long planningSession;
+        private long navigationPlanningSession;
+        private uint navigationPlanningStep = UInt32.MaxValue;
+        private Actor tacticalPlanningActor;
+        private uint tacticalPlanningTurn;
+
+        // An initialized frame may grant no actor. Explicitly require the
+        // current session and qualified owner even if an actor retired or
+        // became incapacitated after the grant. Native receipts still pump.
+        private bool HasTaskSearchGrant(Actor actor) => planningSession == session && planningStep == Main.GameUpdateCount &&
+            ReferenceEquals(planningActor, actor) && PlanningEligible(actor);
+
+        private static bool PlanningEligible(Actor actor) => actor != null && actor.Ready && !actor.Closing &&
+            !actor.Faulted && actor.Body.active && !actor.Body.dead && !actor.Body.CCed;
+
+        private void EnsureTaskSearchFrame()
+        {
+            if (planningSession == session && planningStep == Main.GameUpdateCount) return;
+            planningStep = Main.GameUpdateCount;
+            planningSession = session;
+            // Body control precedes Main.Update's postfix in the real game.
+            // Whichever stage enters first shares this one grant with the other.
+            planningActors.Clear();
+            foreach (var actor in actors.Values)
+                if (PlanningEligible(actor)) planningActors.Add(actor);
+            planningActor = planningActors.Count == 0 ? null : planningActors[(int)((uint)planningTurn++ % (uint)planningActors.Count)];
+            planningActors.Clear();
+        }
         private readonly List<Actor> planningActors = new List<Actor>();
         private readonly NavigationWorld navigationWorld = new NavigationWorld();
         private readonly NavigationBudget navigationBudget = new NavigationBudget(2600, 96, 48);
@@ -276,6 +304,7 @@ namespace JueMingR.TerrariaHost.Companions
             CancelCompanionItemOnce(a);
             CancelItemGestureForActor(a);
             if(ReferenceEquals(planningActor,a))planningActor=null;
+            if(ReferenceEquals(tacticalPlanningActor,a))tacticalPlanningActor=null;
             if(ReferenceEquals(aimSelected,a)){aimSelected=null;aimSelectionStep=UInt32.MaxValue;}
             a.Minions.Clear();
             a.PersonalItems.Clear();
@@ -407,6 +436,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (chatSettingWrites.Count!=0) PumpChatSettingWrites();
             if(savingCreation!=Guid.Empty && profiles.IsSaved(savingCreation)){savingCreation=Guid.Empty;if(Feedback=="正在保存新人物。")Feedback="";}
             PumpTaskChestReceipts();
+            TrimExtractionDrops();
             foreach(var closing in actors.Values.Where(a=>a.Closing && a.CloseCaptured).ToArray())
                 if(!WaitingForTaskChestActor(closing) && profiles.IsSaved(closing.Profile.Id))Release(closing,true);
             if(failed)return;
@@ -424,15 +454,17 @@ namespace JueMingR.TerrariaHost.Companions
                 ownerTrail=null;
                 return;
             }
-            if(planningStep!=Main.GameUpdateCount)
+            EnsureTaskSearchFrame();
+            if(navigationPlanningSession!=session || navigationPlanningStep!=Main.GameUpdateCount)
             {
-                planningStep=Main.GameUpdateCount;
+                navigationPlanningStep=Main.GameUpdateCount;
+                navigationPlanningSession=session;
                 planningActors.Clear();
                 bool observedOwner=false;
                 foreach (var a in actors.Values)
                     if (a.Ready && !a.Closing && !a.Faulted && a.Body.active && !a.Body.dead)
                     {
-                        if (!a.Body.CCed) planningActors.Add(a);
+                        if (PlanningEligible(a)) planningActors.Add(a);
                         if (FishingFollowsOwner(a))
                         {
                             if (!observedOwner)
@@ -448,7 +480,8 @@ namespace JueMingR.TerrariaHost.Companions
                 { ownerTrail.BreakSegment(); ownerTrail=null; }
                 // The combat/source-refresh cadence stays separate. Every
                 // body still stages its own controls before its one update.
-                planningActor=planningActors.Count==0?null:planningActors[(int)((uint)planningTurn++%(uint)planningActors.Count)];
+                tacticalPlanningActor = planningActors.Count == 0 ? null : planningActors[(int)(tacticalPlanningTurn++ %
+                    (uint)planningActors.Count)];
                 if(planningActors.Count!=0)
                 {
                     navigationActive=true;

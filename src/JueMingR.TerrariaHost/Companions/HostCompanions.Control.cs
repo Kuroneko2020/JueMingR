@@ -39,7 +39,8 @@ namespace JueMingR.TerrariaHost.Companions
             combat.Armed = default;
             var fishing = a.Fishing;
             if (fishing != null) a.Behavior.RefreshFishingThreats(p, fishing.Threats);
-            bool planning=ReferenceEquals(a,planningActor) || planningActor==null && actors.Count<=1;
+            EnsureTaskSearchFrame();
+            bool planning = PlanningEligible(a) && (ReferenceEquals(a, tacticalPlanningActor) || actors.Count == 1);
 
             // Native recovery can coexist with movement and an active hand.
             // Read its result before selecting the next actual item action.
@@ -129,7 +130,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             bool preemptFishing = occupiedHand || fishing?.Defending == true || attackAfterExit || frame.TemporaryGoal || taskPaused;
             bool fishingReady = a.Fishing?.Hold == true && !a.Fishing.SeatPending && !handless;
-            if (planning && fishingReady && !preemptFishing) AdvanceFishingSearch(a);
+            if (HasTaskSearchGrant(a) && fishingReady && !preemptFishing) AdvanceFishingSearch(a);
             bool fishingHand = TickFishingLine(a, fishingReady, FishingPagePauses(a), preemptFishing);
             bool attackHand = valid && (fishing == null || fishing.Defending && !a.FishingLine.Gear.Active && !a.TileReachPending && !occupiedHand);
 

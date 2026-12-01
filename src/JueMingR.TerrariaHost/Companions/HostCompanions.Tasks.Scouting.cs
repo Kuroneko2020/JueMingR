@@ -76,7 +76,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Spec = spec;
                 Observed = new SortedSet<SiteCandidate>(Comparer<SiteCandidate>.Create((left, right) =>
                 {
-                    int distance = SiteDistance(spec.Center, left.Point).CompareTo(SiteDistance(spec.Center, right.Point));
+                    int distance = SiteRank(spec, left).CompareTo(SiteRank(spec, right));
                     if (distance != 0) return distance;
                     int biome = right.BiomeClue.CompareTo(left.BiomeClue);
                     if (biome != 0) return biome;
@@ -137,8 +137,6 @@ namespace JueMingR.TerrariaHost.Companions
                         execution.Job.FixedSiteReferences?.Contains(reference) == true),
                     Suggested = witness?.Candidate, LocalWaterTried = !execution.Job.PreferObservedShore };
                 if (work.FixedOption) work.Add(witness.Candidate);
-                else if (finish != "fish")
-                    SeedSiteSearch(actor, work, witness?.Candidate);
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 SetTaskTravel(actor, null);
                 actor.TaskControlId = execution.Job.Id;
@@ -301,7 +299,16 @@ namespace JueMingR.TerrariaHost.Companions
             Rectangle? pondSurface = null;
             if (work.Spec.Liquid >= 0 && !chosen.Clue)
             {
-                work.Pond = work.Pond ?? new CompanionFishingWater.Pond(chosen.Point);
+                if (!PondObservationCurrent(work.Pond))
+                {
+                    if (work.PondMeasured)
+                    {
+                        work.Arrival = null;
+                        SetTaskTravel(actor, null);
+                    }
+                    work.Pond = NewPondObservation(chosen.Point);
+                    work.PondMeasured = false;
+                }
                 if (!work.PondMeasured)
                 {
                     int budget = CompanionFishingWater.ScanBudget;
@@ -442,8 +449,7 @@ namespace JueMingR.TerrariaHost.Companions
             work.Fish.Activity.RequiredSiteWater = chosen.Point;
             work.Fish.Activity.RequiredSiteScope = work.Spec;
             work.Fish.Activity.RequiredPond = work.Pond;
-            if (work.Pond != null)
-                work.Fish.Activity.RequiredPondRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
+            work.Fish.Activity.CompareSiteCast = !work.FixedOption && !execution.Job.PreferObservedShore;
             SetTaskTravel(actor, null);
             return TaskOutcome("running", "已核实池边，正在使用队友自己的钓具。");
         }
@@ -482,7 +488,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool NeedsCloserSitePages(SiteWork work, SiteCandidate candidate) => !work.FixedOption && work.Spec.NeedsResource &&
             (candidate == null || !candidate.Clue) &&
             SharedWorldMemory?.UnreadSitePagesMayBeCloser(work.Index, work.Spec.Center, work.Spec.Radius,
-                candidate == null || candidate.Clue ? Int64.MaxValue : SiteDistance(work.Spec.Center, candidate.Point)) == true;
+                candidate == null || candidate.Clue ? Int64.MaxValue : SiteRank(work.Spec, candidate)) == true;
 
         private void SeedSiteSearch(Actor actor, SiteWork work, SiteCandidate suggestion)
         {
@@ -840,6 +846,40 @@ namespace JueMingR.TerrariaHost.Companions
                 return SiteFishingBlocked(execution, reason, noBait, caught);
             }
             execution.FishingBaitNotice = false;
+            if (activity.CompareSiteCast && activity.Cast?.Found == true && !activity.CastConfirmed)
+            {
+                if (!TaskSearchTurn(actor)) return TaskOutcome("running", "正在核对可用入水点与地点范围。", caught, reason: "search_budget");
+                long upper = SiteDistance(work.Spec.Center, activity.Cast.WetCell);
+                if (SharedWorldMemory?.HasSiteSearchWork(work.Index) == true &&
+                    SharedWorldMemory.UnreadSitePagesMayBeCloser(work.Index, work.Spec.Center, work.Spec.Radius, upper))
+                {
+                    foreach (var candidate in ReadSiteCandidates(actor, work.Spec, work.Index, local: false)) work.Add(candidate);
+                    return TaskOutcome("running", "正在比较更近的候选水面。", caught, reason: "search_budget");
+                }
+                if (work.Observed.Any(candidate => SiteRank(work.Spec, candidate) < upper &&
+                    !work.Pond.Contains(candidate.Point.X, candidate.Point.Y) &&
+                    !work.CandidateVersions.ContainsKey((candidate.Point, false)) &&
+                    !work.RecheckCandidates.ContainsKey((candidate.Point, false)) && !SitePoolRejected(work, candidate.Point)))
+                {
+                    // This shore has an executable arc, independently of the
+                    // seed used to find it. Keep it as an upper bound while a
+                    // different, potentially closer candidate is checked.
+                    var choice = work.Chosen;
+                    choice.ProvenCastDistance = upper;
+                    choice.Footing = activity.FeetGoal.ToTileCoordinates();
+                    work.CandidateVersions.Remove((choice.Point, false));
+                    work.Add(choice);
+                    work.Caught = caught;
+                    EndFishingActivity(actor, movingFishingTask: true);
+                    work.Fish = null;
+                    work.Chosen = null;
+                    work.Pond = null;
+                    work.PondMeasured = false;
+                    work.Arrival = null;
+                    return TaskOutcome("running", "这处可以下竿，正在核对另一个可能更近的水面。", caught, reason: "search_budget");
+                }
+                activity.CompareSiteCast = false;
+            }
             if (!work.ContinuousStarted && activity.CastConfirmed && work.Fish.Quantity == 0 && !work.Fish.FinishIfBlocked)
             {
                 actor.TaskLastFeet = activity.FeetGoal;

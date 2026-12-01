@@ -78,6 +78,10 @@ namespace NativeWorldTextProbe
                 };
                 var routeRecovery = new Action<object, object, Player>[]
                 {
+                    (h, p, owner) => R6NarrowMoveTo(context, h, p, owner, sealedRoom: true, mirror: false),
+                    (h, p, owner) => R6NarrowMoveTo(context, h, p, owner, sealedRoom: false, mirror: false),
+                    (h, p, owner) => R6NarrowMoveTo(context, h, p, owner, sealedRoom: false, mirror: true),
+                    (h, p, owner) => R6RestoreBlockedInlet(context, h, p, owner),
                     (h, p, owner) => R5UTrap(context, h, p, owner, 1),
                     (h, p, owner) => R5UTrap(context, h, p, owner, -1),
                     (h, p, owner) => R5ReverseWall(context, h, p, owner, fixedGoal: false, sealedPassage: false),
@@ -213,7 +217,7 @@ namespace NativeWorldTextProbe
                     }
                 }
                 firstFailure?.Throw();
-                Console.WriteLine("PASS production Follow: observed native exits, search handoff and continuous motion.");
+                Console.WriteLine("PASS executed production navigation scenarios. Original crop coverage is reported separately.");
             }
             finally
             {

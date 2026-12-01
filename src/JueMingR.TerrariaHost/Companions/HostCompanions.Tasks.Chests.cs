@@ -140,7 +140,7 @@ namespace JueMingR.TerrariaHost.Companions
             var actor = pending.Execution.Actor;
             var chest = pending.Chest;
             int slot = pending.Slot;
-            if (!TaskChestCurrent(pending) || !TaskChestReachable(actor, chest) || actor.Body.chest != chest.index ||
+            if (!TaskChestCurrent(pending) || !WorldWorkTravelReady(pending.Execution) || !TaskChestReachable(actor, chest) || actor.Body.chest != chest.index ||
                 slot >= chest.item.Length || !TaskChestBackpackCurrent(pending))
                 return TaskOutcome("failed", "发送前，箱子或队友背包槽位已变化。", pending.Completed);
             if (pending.Deposit && !profiles.IsSaved(actor.Profile.Id))

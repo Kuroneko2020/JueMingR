@@ -34,7 +34,7 @@ namespace JueMingR.TerrariaHost.World
             internal Dictionary<int, Point> Samples = new Dictionary<int, Point>();
             // Live-only evidence. Disk versions retain their established
             // summary format and demand a recapture when a task needs detail.
-            internal Dictionary<int, List<Point>> SiteParts;
+            internal Dictionary<int, List<SitePart>> SiteParts;
             internal Point? Temple, Biome;
         }
 
@@ -288,9 +288,17 @@ namespace JueMingR.TerrariaHost.World
             return page;
         }
 
-        private static Dictionary<int, List<Point>> CollectSiteParts(CapturePage read)
+        internal readonly struct SitePart : IEquatable<SitePart>
         {
-            var candidates = new Dictionary<int, List<Point>>();
+            internal readonly Point First;
+            internal readonly int Width;
+            internal SitePart(Point first, int width) { First = first; Width = width; }
+            public bool Equals(SitePart other) => First == other.First && Width == other.Width;
+        }
+
+        private static Dictionary<int, List<SitePart>> CollectSiteParts(CapturePage read)
+        {
+            var candidates = new Dictionary<int, List<SitePart>>();
             var observed = new byte[read.Cells.Length];
             var open = new int[read.Cells.Length];
             for (int i = 0; i < read.Cells.Length; i++)
@@ -315,24 +323,27 @@ namespace JueMingR.TerrariaHost.World
                     if (cell + read.W < read.Cells.Length) Visit(cell + read.W);
                 }
                 if (!candidates.TryGetValue(material, out var locations))
-                    candidates.Add(material, locations = new List<Point>());
+                    candidates.Add(material, locations = new List<SitePart>());
                 int first = locations.Count;
                 if (bit == 1)
                 {
                     // An indexed component can have several disjoint exposed
-                    // rows or two openings on one row. Keep each opening as a
-                    // search seed; the native pond/arc checks still decide use.
+                    // rows or two openings on one row. Keep the bounds of each
+                    // opening so the search can rank its nearest authorized cell.
                     for (int cursor = 0; cursor < size; cursor++)
                     {
                         int cell = open[cursor];
-                        if (Surface(cell) && (cell % read.W == 0 ||
-                            read.Cells[cell - 1].SiteLiquid != material - LiquidBase || !Surface(cell - 1))) Add(cell);
+                        if (!Surface(cell) || cell % read.W != 0 &&
+                            read.Cells[cell - 1].SiteLiquid == material - LiquidBase && Surface(cell - 1)) continue;
+                        int end = cell + 1, rowEnd = (cell / read.W + 1) * read.W;
+                        while (end < rowEnd && read.Cells[end].SiteLiquid == material - LiquidBase && Surface(end)) end++;
+                        Add(cell, end - cell);
                     }
                 }
-                if (locations.Count == first) Add(start);
+                if (locations.Count == first) Add(start, 0);
 
                 bool Surface(int cell) => cell < read.W || read.Cells[cell - read.W].SiteLiquid < 0;
-                void Add(int cell) => locations.Add(new Point(read.X + cell % read.W, read.Y + cell / read.W));
+                void Add(int cell, int width) => locations.Add(new SitePart(new Point(read.X + cell % read.W, read.Y + cell / read.W), width));
 
                 void Visit(int index)
                 {

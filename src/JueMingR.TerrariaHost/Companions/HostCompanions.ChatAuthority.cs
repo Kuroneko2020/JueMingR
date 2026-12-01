@@ -82,8 +82,10 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex RevisionEffect = new Regex(
                 @"^(?:改[成为到]|换[成到]|(?:改|换|调整)\s*(?:范围|距离|半径|参照|目标)|(?:把(?:范围|距离|半径|参照|目标)\s*)?(?:改[成为到]|调[到成]|限[在于]|锁在|缩[小短]|扩大|拉近|挪到|移到)|(?:change|switch|adjust|move|narrow|expand|use instead)\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-            private static readonly Regex FinishRevision = new Regex(
-                @"^(?:(?:完成|结束|到达)后\s*)?(?:(?:把|将)?(?:最后(?:一步|的动作)?|收尾|后续(?:动作)?|原地待命|跟随(?:我|主人))\s*)?(?:改[成为]|换成|switch to\b|change to\b)\s*(?<action>.*)$",
+            private static readonly string[] AttackDirectives =
+                { "攻击", "打", "战斗", "守", "保卫", "attack", "fight", "guard", "defend" };
+            private static readonly Regex CeaseFireProhibition = new Regex(
+                @"^(?:别|不要|不许|do not\b|don't\b)\s*(?:再\s*)?(?<action>.*)$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly string[] FollowDirectives = { "跟我", "跟着我", "跟随我", "跟随主人", "跟上", "follow", "come with me" };
             private static readonly Regex FishingVerb = new Regex(@"钓(?!竿|位|点|场|具)|\b(?:fish(?:ing)?|cast)\b",
@@ -445,6 +447,35 @@ namespace JueMingR.TerrariaHost.Companions
                 return position >= 0 && !IsQuoted(position) && !IsTextObject(position);
             }
 
+            internal bool GroundsPlayerEffectSource(string evidence)
+            {
+                if (String.IsNullOrWhiteSpace(evidence) || !GroundGoalSource(evidence)) return false;
+                // One occurrence in one authored clause preserves the clause's
+                // role. A broad span cannot borrow a different clause's action.
+                int start = raw.IndexOf(evidence, StringComparison.Ordinal);
+                if (start < 0 || raw.IndexOf(evidence, start + 1, StringComparison.Ordinal) >= 0 ||
+                    IsQuoted(start) || IsTextObject(start)) return false;
+                int end = start + evidence.Length;
+                foreach (Match statement in Sentence.Matches(raw))
+                {
+                    if (statement.Index > start || statement.Index + statement.Length < end) continue;
+                    string sentence = statement.Value.Trim();
+                    if (sentence.EndsWith("?", StringComparison.Ordinal) || sentence.EndsWith("？", StringComparison.Ordinal) ||
+                        sentence.EndsWith("吗", StringComparison.Ordinal) || sentence.EndsWith("吗。", StringComparison.Ordinal) ||
+                        Hypothesis.IsMatch(Prefix.Replace(sentence, ""))) return false;
+                    foreach (Match clause in ClauseText.Matches(statement.Value))
+                    {
+                        int position = statement.Index + clause.Index;
+                        if (position > start || position + clause.Length < end) continue;
+                        string text = Prefix.Replace(clause.Value.Trim(), "");
+                        return !ReadOnly.IsMatch(text) && !Question.IsMatch(text) && !Negative.IsMatch(text) &&
+                            !Advisory.IsMatch(text) && !Narration.IsMatch(text) && !IsTextClause(text) &&
+                            (!QuotedClause.IsMatch(text) || IsDirectedQuotedObject(text));
+                    }
+                }
+                return false;
+            }
+
             // These are player-message facts. Model labels and optional display
             // evidence cannot contribute new native entities or permissions.
             internal IEnumerable<string> SiteSources(bool fishing = false)
@@ -691,7 +722,21 @@ namespace JueMingR.TerrariaHost.Companions
             private bool Follow => Starts(FollowDirectives) || ReturnsToOwner;
             private bool Wait => Starts("等", "待命", "留在", "站着", "wait", "stay", "stand by") || CoastAction("等") || CoastAction("待命") ||
                 Contains("在这里等", "在那里等", "位置等我", "到达后等", "到达后待命", "回来等我");
-            private bool Attack => Starts("攻击", "打", "战斗", "守", "保卫", "attack", "fight", "guard", "defend");
+            private bool Attack => Starts(AttackDirectives);
+            internal bool ExplicitCeaseFire => Starts("停火", "cease fire", "hold fire") ||
+                Sentence.Matches(gameRequestText).Cast<Match>().Any(statement =>
+                {
+                    string sentence = statement.Value.Trim();
+                    if (sentence.EndsWith("?", StringComparison.Ordinal) || sentence.EndsWith("？", StringComparison.Ordinal) ||
+                        Hypothesis.IsMatch(Prefix.Replace(sentence, ""))) return false;
+                    return ClauseText.Matches(sentence).Cast<Match>().Any(clause =>
+                    {
+                        string directive = Prefix.Replace(clause.Value.Trim(), "");
+                        if (Question.IsMatch(directive) || QuotedClause.IsMatch(directive)) return false;
+                        var prohibit = CeaseFireProhibition.Match(directive);
+                        return prohibit.Success && AttackDirectives.Any(word => StartsWith(prohibit.Groups["action"].Value, word));
+                    });
+                });
             private bool ClearArea => Contains("清场","clear out") || Contains("怪","敌人","生物") &&
                 Contains("清掉","清理","杀了","杀掉","打掉");
             private bool IncludeFriendly => Contains("包括友好","连同友好","连友好","也打友好","including friendly");
@@ -790,18 +835,8 @@ namespace JueMingR.TerrariaHost.Companions
                 movement == "stay" && Wait) && (!attack.HasValue ||
                 (attack.Value ? Attack : Stop || Starts("停火", "cease fire", "hold fire")));
 
-            internal bool GroundsFutureFinish(string operation, bool revision = false)
-            {
-                if (!revision) return operation == "follow_owner" ? Follow :
-                    operation == "stand_by" && (Wait || clauses.Any(WaitEffect.IsMatch));
-                return clauses.Any(clause =>
-                {
-                    var replacement = FinishRevision.Match(clause);
-                    string action = replacement.Success ? replacement.Groups["action"].Value : clause;
-                    return operation == "follow_owner" ? FollowDirectives.Any(word => StartsWith(action, word)) :
-                        operation == "stand_by" && WaitEffect.IsMatch(action);
-                });
-            }
+            internal bool GroundsFutureFinish(string operation) => operation == "follow_owner" ? Follow :
+                operation == "stand_by" && (Wait || clauses.Any(WaitEffect.IsMatch));
 
             internal bool Item(int type)
             {
@@ -1022,7 +1057,7 @@ namespace JueMingR.TerrariaHost.Companions
                     case "clear_area":
                         return ClearArea && repeats==1 && RadiusWithin(args,"radius",require:true) &&
                             Flag(args,"include_friendly")==IncludeFriendly && Reserve(cost,"area clear",0,1,1);
-                    case "cease_fire": return Stop || Starts("停火", "cease fire", "hold fire");
+                    case "cease_fire": return Stop || ExplicitCeaseFire;
                     case "recall_to_owner": return SpawnDestination == null && !ForbidsWormhole && Recall && Reserve(cost, "recall", 0, repeats, 1);
                     case "return_to_spawn":
                         return SpawnDestination != null && StepText(args, "destination") == SpawnDestination &&

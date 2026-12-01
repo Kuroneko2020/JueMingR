@@ -32,6 +32,8 @@ namespace JueMingR.TerrariaHost.Companions
             private int count;
             internal readonly int Row;
             internal readonly Point Start;
+            internal long MemoryEpoch;
+            internal int TerrainRevision;
             internal bool Eligible => Count >= 75;
             internal int Count => honey ? (int)(count * 1.5) : count;
             internal int Liquid => lava ? 1 : honey ? 2 : 0;
@@ -112,15 +114,18 @@ namespace JueMingR.TerrariaHost.Companions
             internal Point? Missing => deferred?.Count > 0 ? deferred[0] : (Point?)null;
             internal Rectangle ProofBounds { get; private set; }
             internal int TerrainRevision;
+            internal readonly Pond Source, Target;
 
             internal PondLink(Pond from, Pond to)
             {
+                Source = from;
+                Target = to;
+                ProofBounds = Rectangle.Union(from.ProofBounds, to.ProofBounds);
                 liquid = from.Liquid;
                 if (liquid != to.Liquid) return;
                 var source = from.SurfaceBounds;
                 destination = to.SurfaceBounds;
-                Connected = source.Intersects(destination);
-                if (Connected) return;
+                if (source.IsEmpty || destination.IsEmpty) return;
 
                 // Only candidates in the local cast search use the link.
                 // Leave a local detour in all directions, without walking a

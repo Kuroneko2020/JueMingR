@@ -566,7 +566,14 @@ namespace NativeWorldTextProbe
                         // Keep the original local body lease and invoke the
                         // admitted site's actual consumer with client flags.
                         // The original section manager still owns visibility.
-                        NativeQuickItemChecks.BeginWorldStep();
+                        bool granted = false;
+                        for (int frame = 0; frame < 3 && !granted; frame++)
+                        {
+                            NativeQuickItemChecks.BeginWorldStep();
+                            Call(host, "EnsureTaskSearchFrame");
+                            granted = (bool)Call(host, "TaskSearchTurn", actor);
+                        }
+                        Require(granted, "the ordinary frame scheduler granted this isolated native site consumer a real slice");
                         Call(host, "TaskInvestigateSite", sceneExecution);
                     }
                     object SiteState() => Get(sceneExecution, "State");
@@ -593,7 +600,10 @@ namespace NativeWorldTextProbe
                 Index();
                 var terraceRef = TokenAt(Read(desert), coveredSurface.Left, coveredSurface.Right - 1);
                 Require(terraceRef != null, "the upper connected surface is independently observed as the original site reference");
-                var terrace = Finish(Start("到同一个池较低的露天水面钓鱼", desert, "fish", terraceRef), 1500);
+                var terraceTask = new CompanionTaskStep("fish_at", new Dictionary<string, object>
+                    { ["destination"] = "site", ["reference"] = terraceRef });
+                var terrace = Finish((CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "到同一个池较低的露天水面钓鱼",
+                    new[] { terraceTask }, Anchor(), Guid.NewGuid()), 1500);
                 var terraceFishing = GetOptional(actor, "Fishing");
                 Require(terrace.State == "succeeded" && body.ZoneDesert && WetAt(lowerSurface) && terraceFishing != null &&
                     (int)Get(Get(terraceFishing, "RequiredPond"), "Row") == coveredSurface.Top &&
@@ -659,12 +669,8 @@ namespace NativeWorldTextProbe
 
                 void CheckSlicedBridge()
                 {
-                    const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic |
-                        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
-                    var water = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionFishingWater");
-                    var pond = water.GetNestedType("Pond", flags);
-                    var source = Activator.CreateInstance(pond, flags, null, new object[] { connectedA.Location }, null);
-                    var target = Activator.CreateInstance(pond, flags, null, new object[] { connectedB.Location }, null);
+                    var source = Call(host, "NewPondObservation", connectedA.Location);
+                    var target = Call(host, "NewPondObservation", connectedB.Location);
                     bool bridgeRead = false;
                     var bridge = new Point(371, 121);
                     Func<int, int, Tile> read = (x, y) =>
@@ -882,6 +888,18 @@ namespace NativeWorldTextProbe
                     Fill(teamPool, 0);
                     Call(memory, "Mark", teamPool, true);
                     Index();
+                    try
+                    {
+                        body.frozen = sibling.frozen = true;
+                        Require(body.CCed && sibling.CCed, "both actual moving work bodies currently lose the original search qualification");
+                        NativeQuickItemChecks.BeginWorldStep();
+                        Call(host, "Update", (ulong)Main.GameUpdateCount);
+                        Require(GetOptional(host, "planningActor") == null && firstCursor == SiteCursor(actor) &&
+                            secondCursor == SiteCursor(other) && InTransit(actor) && InTransit(other),
+                            "zero grants consume zero newly published site pages while both original travels remain live");
+                        Console.WriteLine("R6 BUDGET in-transit=2 cc=2 new-sites=0 original-control=2");
+                    }
+                    finally { body.frozen = sibling.frozen = false; }
                     bool firstRead = false, secondRead = false;
                     for (int frame = 0; frame < 30 && (!firstRead || !secondRead); frame++)
                     {

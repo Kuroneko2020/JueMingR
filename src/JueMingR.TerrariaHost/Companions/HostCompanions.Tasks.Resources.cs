@@ -205,7 +205,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (backpack.Owner || backpack.Area != CompanionInventoryArea.Inventory)
                     return TaskOutcome("failed", "联机世界箱请用队友背包中转，再按已确认数量移动到主人或个人储存。");
             }
-            execution.WorksiteReached = chest == null || TaskChestReachable(actor, chest);
+            if (chest != null && RequiredWorldWorkTrip(execution) is CompanionTaskOutcome trip) return trip;
+            execution.WorksiteReached = chest == null || WorldWorkTravelReady(execution) && TaskChestReachable(actor, chest);
             if (!execution.WorksiteReached) return ApproachTaskChest(execution, chest);
             if (Main.netMode == 1 && chest != null)
                 return BeginTaskChestTransfer(execution, source, destination);

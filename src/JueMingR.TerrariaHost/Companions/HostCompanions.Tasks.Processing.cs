@@ -24,10 +24,21 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal TargetTile Target;
             internal WorldUse Work;
-            internal CompanionTaskOutcome Last;
-            internal Dictionary<int, int> Before;
+            internal CompanionTaskOutcome Failure;
             internal int Processed;
             internal uint ObservationsUntil;
+            internal readonly Dictionary<int, int> PickedUp = new Dictionary<int, int>();
+        }
+
+        private readonly Dictionary<int, (TaskExecution Owner, WorldItem Item, int Type, int Remaining)> extractionDrops =
+            new Dictionary<int, (TaskExecution, WorldItem, int, int)>();
+
+        internal sealed class ExtractionContinuation
+        {
+            internal string Reference;
+            internal TargetTile Target;
+            internal int SettledBefore;
+            internal Dictionary<int, int> SettledProducts;
         }
 
         partial void RegisterTaskProcessing()
@@ -35,7 +46,7 @@ namespace JueMingR.TerrariaHost.Companions
             RegisterTaskOperation("open_container", "沿原版打开队友背包中的袋、匣或钓鱼箱，按实际数量停止。金锁盒消耗钥匙须明确 allow_key。",
                 OpenTaskContainer, null, new TaskField("item_type", "integer", true, 1, ItemID.Count - 1),
                 new TaskField("amount", "integer", true, 1, 99999), new TaskField("allow_key", "boolean"));
-            RegisterTravelTaskOperation("extract_item", "走到 observe_tiles 返回的原版提炼机，用指定材料提炼，并报告实际已入包的产物。",
+            RegisterTravelTaskOperation("extract_item", "走到 observe_tiles 返回的原版提炼机，用指定材料提炼，报告确认的耗料与实际匹配的入包产物。",
                 ExtractTaskItems, CancelWorldUse, new TaskField("target", required: true, min: 1, max: 64),
                 new TaskField("item_type", "integer", true, 1, ItemID.Count - 1), new TaskField("amount", "integer", true, 1, 99999));
             RegisterTaskShimmer();
@@ -47,42 +58,210 @@ namespace JueMingR.TerrariaHost.Companions
             int type = execution.Number("item_type"), amount = execution.Number("amount");
             if (!(execution.State is TaskExtraction work))
             {
-                if (ItemID.Sets.ExtractinatorMode[type] < 0 || actor.TaskTiles == null ||
-                    !actor.TaskTiles.TryGetValue(execution.Text("target"), out var target) || !target.Fact.Active ||
+                string reference = execution.Text("target");
+                TargetTile target;
+                var resume = execution.StepIndex == 0 && execution.Job.ExtractionResume?.Reference == reference ?
+                    execution.Job.ExtractionResume : null;
+                if (resume != null)
+                    target = resume.Target;
+                else if (actor.TaskTiles == null || !actor.TaskTiles.TryGetValue(reference, out target))
+                    return TaskOutcome("failed", "指定提炼机的原版位置已无法核对。");
+                if (ItemID.Sets.ExtractinatorMode[type] < 0 || !target.Fact.Active ||
                     target.Fact.Type != TileID.Extractinator && target.Fact.Type != TileID.ChlorophyteExtractinator)
                     return TaskOutcome("failed", "指定材料或已观察到的提炼机不符合原版条件。");
                 if (actor.Fishing != null) EndFishingActivity(actor);
-                execution.State = work = new TaskExtraction { Target = target, Before = TaskBagAmounts(actor.Body) };
+                execution.State = work = new TaskExtraction { Target = target };
+                if (resume?.SettledProducts != null)
+                    foreach (var entry in resume.SettledProducts) work.PickedUp.Add(entry.Key, entry.Value);
             }
-            if (work.Last != null)
+            if (work.Failure is CompanionTaskOutcome failure)
             {
-                var result = work.Last;
-                work.Last = null;
-                work.Work = null;
-                if (result.State != "succeeded") return TaskOutcome(work.Processed > 0 && result.State == "failed" ? "partial" : result.State,
-                    result.Detail, work.Processed);
-                work.Processed += result.Completed;
-                if (work.Processed >= amount) work.ObservationsUntil = Main.GameUpdateCount + 45;
+                return TaskOutcome(work.Processed > 0 && failure.State == "failed" ? "partial" : failure.State,
+                    failure.Detail, work.Processed);
             }
             if (work.Processed >= amount)
             {
                 if (Main.GameUpdateCount < work.ObservationsUntil) return TaskOutcome("waiting", "已处理指定数量，正在观察实际拾取。", work.Processed);
-                var products = TaskBagAmounts(actor.Body).Where(entry => entry.Key != type &&
-                    (!work.Before.TryGetValue(entry.Key, out int before) || entry.Value > before)).Take(12)
-                    .Select(entry => { work.Before.TryGetValue(entry.Key, out int prior); return Lang.GetItemNameValue(entry.Key) + "×" + (entry.Value - prior); }).ToArray();
-                return TaskOutcome("succeeded", "原版实际处理 " + work.Processed + " 份材料。" +
-                    (products.Length == 0 ? "观察期没有确认入包产物。" : "观察到入包 " + String.Join("、", products) + "。"), work.Processed);
+                return TaskOutcome("succeeded", ExtractionReceipt(execution, work), work.Processed);
             }
             if (work.Work == null) work.Work = new WorldUse { Point = work.Target.Point, Before = work.Target.Fact, Operation = "extract" };
             var step = AdvanceWorldUse(execution, work.Work, type, 0);
-            if (work.Work.Hand != null) work.Work.Hand.Completed = result =>
-            {
-                if (!ReferenceEquals(execution.Job.Current, execution))
-                    execution.Settle(TaskOutcome("partial", "停止前实际处理 " + (work.Processed + result.Completed) + " 份材料。",
-                        work.Processed + result.Completed));
-                else work.Last = result;
-            };
+            if (work.Work.Hand is TaskWorldHand hand && hand.Completed == null)
+                hand.Completed = result => RecordExtractionDebit(execution, work, result, amount);
             return work.Processed > 0 && step.State == "failed" ? TaskOutcome("partial", step.Detail, work.Processed) : step;
+        }
+
+        private static string ExtractionDebited(int count) => "已确认原版提炼消耗 " + count + " 份材料。";
+
+        private static int ConfirmedExtraction(TaskExecution execution, TaskExtraction work) =>
+            work.Processed + (execution.StepIndex == 0 ? execution.Job.ExtractionResume?.SettledBefore ?? 0 : 0);
+
+        private static string ExtractionReceipt(TaskExecution execution, TaskExtraction work) =>
+            ExtractionDebited(ConfirmedExtraction(execution, work)) + (work.PickedUp.Count == 0 ? "" :
+                "确认入包：" + String.Join("、", work.PickedUp.Select(entry => Lang.GetItemNameValue(entry.Key) + "×" + entry.Value)) + "。");
+
+        private static CompanionTaskOutcome RetainExtractionDebit(TaskExecution execution, CompanionTaskOutcome result)
+        {
+            int count = execution.State is TaskExtraction work ? ConfirmedExtraction(execution, work) : 0;
+            return count > result.Completed ? TaskOutcome(result.State, result.Detail, count, result.Value, result.Reason) : result;
+        }
+
+        private void RecordExtractionDebit(TaskExecution execution, TaskExtraction work, CompanionTaskOutcome result, int amount)
+        {
+            // Close this unit in the original attempt before another tick
+            // can retire the body or reserve the next input. The observation
+            // tail holds no unacknowledged debit and never infers a reward
+            // from unrelated inventory growth.
+            work.Work = null;
+            bool active = ReferenceEquals(execution.Job.Current, execution);
+            if (result.State == "succeeded")
+            {
+                work.Processed += result.Completed;
+                if (work.Processed >= amount) work.ObservationsUntil = Main.GameUpdateCount + 45;
+                execution.Settle(TaskOutcome(active ? "running" : work.Processed >= amount ? "succeeded" : "partial",
+                    ExtractionReceipt(execution, work), work.Processed));
+            }
+            else
+            {
+                work.Failure = result;
+                if (!active || result.State == "unconfirmed") execution.Settle(RetainExtractionDebit(execution, result));
+            }
+        }
+
+        internal TaskExecution TaskExtractionProductOwner(Player body)
+        {
+            var actor = Owned(body);
+            var hand = actor?.TaskWorldHand;
+            return hand?.Operation == "extract" && hand.Submitted && hand.Execution.State is TaskExtraction &&
+                hand.NativeAt == Main.GameUpdateCount ? hand.Execution : null;
+        }
+
+        internal void ObserveExtractionProductBirth(TaskExecution owner, WorldItem item)
+        {
+            if (item?.active == true) extractionDrops[item.whoAmI] = (owner, item, item.type, item.stack);
+        }
+
+        internal int ObservedExtractionStack(WorldItem item) => extractionDrops.Count != 0 &&
+            extractionDrops.TryGetValue(item.whoAmI, out var drop) && ReferenceEquals(drop.Item, item) ? item.stack : 0;
+
+        internal void DiscardExtractionAttribution(WorldItem item) => extractionDrops.Remove(item.whoAmI);
+
+        private void TrimExtractionDrops()
+        {
+            if (extractionDrops.Count == 0 || (Main.GameUpdateCount & 127) != 0) return;
+            foreach (var slot in extractionDrops.Where(entry => !ExtractionDropCurrent(entry.Value)).Select(entry => entry.Key).ToArray())
+                extractionDrops.Remove(slot);
+        }
+
+        private bool ExtractionDropCurrent((TaskExecution Owner, WorldItem Item, int Type, int Remaining) drop) => drop.Item.active &&
+            drop.Item.type == drop.Type && drop.Item.stack == drop.Remaining && ReferenceEquals(Main.item[drop.Item.whoAmI], drop.Item) &&
+            drop.Owner.Job.Identity.WorldSession == session;
+
+        private TaskExecution ExtractionDropOwner(Actor actor, WorldItem item, out int type)
+        {
+            type = 0;
+            if (actor == null || !extractionDrops.TryGetValue(item.whoAmI, out var drop) || drop.Item != item ||
+                drop.Owner.Actor != actor || !SameTaskIdentity(drop.Owner.Job.Identity,
+                    new CompanionTaskIdentity(actor.Profile.OwnerId, actor.Profile.Id, session, actor.Generation, actor.Profile.DataEpoch))) return null;
+            type = drop.Type;
+            return drop.Owner;
+        }
+
+        private void ObserveExtractionPickup(Actor actor, WorldItem item, int before)
+        {
+            var owner = ExtractionDropOwner(actor, item, out int type);
+            if (!(owner?.State is TaskExtraction work)) return;
+            var drop = extractionDrops[item.whoAmI];
+            int remaining = item.active && !item.IsAir && item.type == drop.Type ? item.stack : 0;
+            // A legitimate pickup can consume part of one still pure stack.
+            // Cap by the actual original quantity removed from this entity.
+            int picked = Math.Min(Math.Max(0, drop.Remaining - remaining), Math.Max(0, CountExtractionInventory(actor, type) - before));
+            if (remaining <= 0) extractionDrops.Remove(item.whoAmI);
+            else extractionDrops[item.whoAmI] = (owner, item, type, remaining);
+            if (picked == 0) return;
+            work.PickedUp.TryGetValue(type, out int total);
+            work.PickedUp[type] = total + picked;
+            if (owner.ReceiptIndex < 0 || work.Processed == 0) return;
+            var receipt = owner.Job.Receipts[owner.ReceiptIndex];
+            owner.Settle(TaskOutcome(receipt.State, ExtractionReceipt(owner, work), receipt.Completed, receipt.Value, receipt.Reason));
+        }
+
+        private bool TryReadExtractionPickup(Actor actor, WorldItem item, out int countBefore)
+        {
+            countBefore = 0;
+            if (ExtractionDropOwner(actor, item, out int type) == null) return false;
+            if (!ExtractionDropCurrent(extractionDrops[item.whoAmI]))
+            {
+                DiscardExtractionAttribution(item);
+                return false;
+            }
+            countBefore = CountExtractionInventory(actor, type);
+            return true;
+        }
+
+        private static int CountExtractionInventory(Actor actor, int type)
+        {
+            int count = 0;
+            // The native pickup may use the four coin slots as well as the
+            // ordinary bag. A denomination conversion remains uncredited.
+            for (int slot = 0; slot < 54; slot++)
+                if (actor.Body.inventory[slot]?.type == type) count += actor.Body.inventory[slot].stack;
+            return count;
+        }
+
+        private bool ResumeBoundExtractionGoal(ChatSession chat, ChatGoal goal, TaskJob job, Actor actor, ChatBoundary current)
+        {
+            var retired = job.RetiredExecution;
+            if (goal.Cancelled || !goal.AwaitingBody || !goal.PlanPending || chat.Current != null || actor.TaskWork != null ||
+                actor.TaskControlId != Guid.Empty || job.State != "cancelled" || retired?.StepIndex != job.Cursor ||
+                !(retired.State is TaskExtraction work) || work.Failure?.State == "unconfirmed" ||
+                TaskNativePending(job) || retired.ReceiptIndex >= 0 && job.Receipts[retired.ReceiptIndex].State == "unconfirmed") return false;
+
+            var first = job.Steps[job.Cursor];
+            // Complex repeated/conditional plans still use the ordinary
+            // replanner with this attempt's quantity and stable output slots.
+            if (first.Repeat != 1 || first.Each.Count != 0 || first.Condition != null) return false;
+            int amount = retired.Number("amount");
+            bool finished = work.Processed >= amount;
+            int start = job.Cursor + (finished ? 1 : 0);
+            var remaining = job.Steps.Skip(start).ToArray();
+            if (!finished)
+            {
+                var args = retired.Arguments.ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
+                args["amount"] = amount - work.Processed;
+                remaining[0] = new CompanionTaskStep(first.Operation, args);
+            }
+            if (remaining.Length == 0)
+            {
+                goal.AwaitingBody = goal.PlanPending = false;
+                goal.Boundary = current;
+                job.Cursor = start;
+                chat.ControlEpoch++;
+                ChangeTask(job, "succeeded", ExtractionDebited(ConfirmedExtraction(retired, work)), true);
+                return true;
+            }
+
+            var continued = SubmitGoalTaskCore(TaskIdentity(current), job.Title, remaining, job.StepAnchors[start], Guid.NewGuid(), goal.Id,
+                job.ForbidWormhole, priorStageReceipt: PreviousGoalReceipt(job, start), goalStepOffset: job.GoalStepOffset + start,
+                priorGoalReceipts: GoalOutputSlots(job, start), chatProcess: job.ChatProcess, chatHistoryEpoch: job.ChatHistoryEpoch,
+                requireWorldSpawn: job.RequireWorldSpawn, preferObservedShore: job.PreferObservedShore, travelMethod: job.TravelMethod,
+                sourcePylon: job.SourcePylon, destinationPylon: job.DestinationPylon, goalOutputMap: job.GoalOutputMap?.Skip(start).ToArray(),
+                installGoalAdmission: next =>
+                {
+                    next.StepAnchors = job.StepAnchors.Skip(start).ToList();
+                    if (!finished) next.ExtractionResume = new ExtractionContinuation
+                    {
+                        Reference = retired.Text("target"), Target = work.Target, SettledBefore = ConfirmedExtraction(retired, work),
+                        SettledProducts = new Dictionary<int, int>(work.PickedUp)
+                    };
+                    actor.Behavior.Navigator.CarryPylonReceipt(job.Id, next.Id);
+                    goal.PreviousTasks.Add(job.Id);
+                    goal.TaskId = next.Id;
+                    goal.Boundary = current;
+                    goal.AwaitingBody = goal.PlanPending = false;
+                    chat.ControlEpoch++;
+                });
+            return continued.TaskId != Guid.Empty;
         }
 
         private CompanionTaskOutcome OpenTaskContainer(TaskExecution execution)

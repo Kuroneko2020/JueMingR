@@ -22,6 +22,7 @@ namespace JueMingR.TerrariaHost.Companions
         [ThreadStatic] internal static Player Spawning;
         [ThreadStatic] private static Scope current;
         [ThreadStatic] private static PlayerStep playerStep;
+        [ThreadStatic] private static HostCompanions.TaskExecution extractionProductOwner;
         internal static HostCompanions.Actor CurrentActor => current?.Actor;
         internal static HostCompanions.Actor SupplyActor(Player player) => host?.Owned(player);
         private static readonly MethodInfo enemyDamage=AccessTools.Method(typeof(Projectile),"Damage_EVP");
@@ -66,8 +67,11 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Player),"GetItem_FillEmptyInventorySlot",nameof(TaskChestPickupSlot));
             Patch(typeof(Player),"PurgeDD2EnergyCrystals",transpiler:nameof(TrackEnergyPurge));
             Patch(typeof(WorldItem),"UpdateItem",postfix:nameof(ItemOwner));
+            Patch(typeof(WorldItem), nameof(WorldItem.TryCombiningIntoNearbyItems), nameof(BeforeExtractionMerge), nameof(AfterExtractionMerge));
             Patch(typeof(Item), nameof(Item.NewItem), postfix: nameof(WorldProductBirth), args: new[] { typeof(IEntitySource), typeof(Vector2),
                 typeof(int), typeof(int), typeof(int), typeof(NewItemOwnership), typeof(Vector2?), typeof(Item.NewItemModifier), typeof(bool) });
+            Patch(typeof(Player), "DropItemFromExtractinator", nameof(BeginExtractionProduct), finalizer: nameof(EndExtractionProduct),
+                args: new[] { typeof(int), typeof(int) });
             Patch(typeof(Projectile),"AI",nameof(ProjectileBefore),finalizer:nameof(ScopeFinal),transpiler:nameof(DeferSharedProjectileHeal));
             Patch(typeof(Projectile), nameof(Projectile.NewProjectile), postfix: nameof(FishingProjectileSource), args: new[] {
                 typeof(IEntitySource), typeof(float), typeof(float), typeof(float), typeof(float), typeof(int), typeof(int),
@@ -131,9 +135,30 @@ namespace JueMingR.TerrariaHost.Companions
         internal static bool ProjectileCanDealDamage(Projectile projectile) => canDamage(projectile);
         private static void WorldProductBirth(IEntitySource __0, int __result)
         {
-            if (Main.netMode == 0 && current?.Actor is HostCompanions.Actor actor && __0 is EntitySource_TileBreak source &&
-                (uint)__result < (uint)Main.maxItems)
+            if (Main.netMode != 0 || (uint)__result >= (uint)Main.maxItems) return;
+            if (extractionProductOwner != null) host?.ObserveExtractionProductBirth(extractionProductOwner, Main.item[__result]);
+            if (current?.Actor is HostCompanions.Actor actor && __0 is EntitySource_TileBreak source)
                 host?.ObserveWorldProductBirth(actor, source.TileCoords, Main.item[__result]);
+        }
+
+        private static void BeginExtractionProduct(Player __instance, out HostCompanions.TaskExecution __state)
+        {
+            __state = extractionProductOwner;
+            extractionProductOwner = host?.TaskExtractionProductOwner(__instance);
+        }
+
+        private static Exception EndExtractionProduct(HostCompanions.TaskExecution __state, Exception __exception)
+        {
+            extractionProductOwner = __state;
+            return __exception;
+        }
+
+        private static void BeforeExtractionMerge(WorldItem __instance, out int __state) =>
+            __state = host?.ObservedExtractionStack(__instance) ?? 0;
+
+        private static void AfterExtractionMerge(WorldItem __instance, int __state)
+        {
+            if (__state > 0 && __instance.stack != __state) host?.DiscardExtractionAttribution(__instance);
         }
 
         private static class WorldProductPickup

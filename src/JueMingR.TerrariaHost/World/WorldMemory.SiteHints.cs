@@ -138,8 +138,8 @@ namespace JueMingR.TerrariaHost.World
             internal IEnumerator<Place> Catalog;
             internal readonly Dictionary<int, long> ReadVersions = new Dictionary<int, long>();
             internal readonly HashSet<int> Unverified = new HashSet<int>();
-            internal readonly Queue<(int Id, long Version, IEnumerator<Point> Parts)> PageParts =
-                new Queue<(int, long, IEnumerator<Point>)>();
+            internal readonly Queue<(int Id, long Version, IEnumerator<SitePart> Parts)> PageParts =
+                new Queue<(int, long, IEnumerator<SitePart>)>();
             internal long ChangeSequence, CatalogSequence = -1;
             internal bool Started, Scanning, WaitingForIndex;
         }
@@ -294,14 +294,19 @@ namespace JueMingR.TerrariaHost.World
             cursor.WaitingForIndex = cursor.Unverified.Count != 0;
             return seeds;
 
-            void AddPart(Point sample, Rectangle bounds, MaterialPage page)
+            void AddPart(SitePart part, Rectangle bounds, MaterialPage page)
             {
+                // The exposed row is already within this verified page. Its
+                // closest cell is also the circle/radius lower bound; a left
+                // endpoint outside the circle cannot hide a wet cell inside.
+                Point sample = part.Width == 0 ? part.First : new Point(
+                    Math.Max(part.First.X, Math.Min(part.First.X + part.Width - 1, origin.X)), part.First.Y);
                 bool within = DistanceSquared(sample, origin) <= maxDistance;
                 seeds.Add(new SiteSeed(within ? sample : NearestInside(origin, bounds), bounds, page.ConfirmedUtc,
                     true, within, IndexSuggestsBiome(page, biome)));
             }
 
-            IEnumerable<Point> Parts(MaterialPage page)
+            IEnumerable<SitePart> Parts(MaterialPage page)
             {
                 foreach (var entry in page.SiteParts)
                 {

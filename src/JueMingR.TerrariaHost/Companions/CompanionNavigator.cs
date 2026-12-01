@@ -990,6 +990,10 @@ namespace JueMingR.TerrariaHost.Companions
 #if DEBUG
                 RejectedActions++;
 #endif
+                if (!rescuing && result == CompanionActionOutcome.Blocked && route != null &&
+                    action.TryObserveBlockedInlet(body, supported, out int blockedDirection, out float blockedAt))
+                    route.ObserveBlockedInlet(CompanionNativeContact.Feet(body), blockedDirection, blockedAt, body.stairFall,
+                        CompanionMotionProfile.Read(body, state, supported));
                 if (!action.Direct && !rescuing && route?.TryShortenFlight(action.Edge) != true)
                 {
                     Vector2 feet = CompanionNativeContact.Feet(body);
@@ -1050,6 +1054,12 @@ namespace JueMingR.TerrariaHost.Companions
             Point? exit = travelJob == job ? receiptDestination : pendingPylonJob == job ? pendingPylonExit : null;
             return entry.HasValue && (!source.HasValue || source == entry) && (!destination.HasValue || destination == exit);
         }
+
+        // A submitted facility owns its original route until native
+        // observation accounts for the receipt, even in the arrival frame.
+        internal bool HasTaskPylonPending(Guid job, CompanionMobilityState native) =>
+            job != Guid.Empty && persistentPylonAction && (pylonActionJob == job || pylonCarryJob == job) &&
+            (action.AwaitingNativeTool(native) || action.CompletedFacilityReceipt(native));
 
         internal void CarryPylonReceipt(Guid previousJob, Guid nextJob)
         {
@@ -1123,6 +1133,8 @@ namespace JueMingR.TerrariaHost.Companions
             var state = native.Observed;
             if (TryPrepareRescue(body, native, feet, budget)) return;
             if (RetiringIntent || !targetContactKnown) return;
+            if (route.HasBlockedPhysicalInlet)
+                route.VerifyBlockedPhysicalInlet(body, feet, CompanionMotionProfile.Read(body, state, supported), budget);
             if (state.DashReady && !native.AwaitingEquipmentObservation &&
                 Math.Abs(target.X - feet.X) > 48f && unchecked((int)(Main.GameUpdateCount - nextDashCheck)) >= 0)
             {
@@ -1681,6 +1693,11 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool DirectReady(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, DirectKind kind, bool emergency)
         {
+            if (!emergency && route != null && (kind == DirectKind.Walk || kind == DirectKind.Dash ||
+                !supported && (kind == DirectKind.Flight || kind == DirectKind.FlightDash)) &&
+                route.HasBlockedPhysicalInlet && route.BlockedPhysicalInlet(new NavigationTransition(
+                    kind == DirectKind.Walk || kind == DirectKind.Dash ? NavigationAction.Walk : NavigationAction.Flight,
+                    feet, goal), CompanionMotionProfile.Read(body, state, supported))) return false;
             // Retry only the failed input at this local contact. A stalled
             // launch must never occupy the next known horizontal stride.
             var failure = directFailures[(int)kind];

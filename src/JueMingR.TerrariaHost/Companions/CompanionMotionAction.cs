@@ -99,6 +99,34 @@ namespace JueMingR.TerrariaHost.Companions
             hasDelivery = true;
         }
 
+        internal bool TryObserveBlockedInlet(Player body, bool supported, out int direction, out float limit)
+        {
+            var feet = CompanionNativeContact.Feet(body);
+            direction = Math.Sign(ProgressTarget.X - feet.X);
+            limit = feet.X;
+            if (direction == 0 || Math.Abs(ProgressTarget.X - feet.X) <= 3f ||
+                delivered.ActionId != Id || delivered.InputsDeferred || delivered.Deferral != CompanionMovementDeferral.None ||
+                delivered.Activation != CompanionMovementActivation.None || delivered.NativeShapeExit ||
+                delivered.Move != 0 && delivered.Move != direction || Math.Abs(body.position.X - delivered.Position.X) > 1f ||
+                Math.Abs(body.velocity.X) > .8f || Math.Abs(body.position.Y - delivered.Position.Y) > .5f) return false;
+            bool ground = supported && (Edge.Kind == NavigationAction.Walk || Edge.Kind == NavigationAction.Dash);
+            bool air = !supported && Edge.Kind == NavigationAction.Flight && !delivered.Jump && delivered.Vertical == 0;
+            if (!(ground || air)) return false;
+            return TryHorizontalInlet(body, feet, direction, ground, delivered.StairFall, out limit, out _);
+        }
+
+        internal static bool TryHorizontalInlet(Player body, Vector2 feet, int direction, bool ground, bool stairFall,
+            out float limit, out bool known)
+        {
+            var position = CompanionNativeContact.TopLeft(body, feet);
+            var platforms = CompanionNativeContact.PlatformContact.Native(body, false, stairFall);
+            var sweep = new Vector2(direction * 7f, ground ? Math.Max(.05f, body.gravity) * body.gravDir : 0f);
+            bool clear = CompanionNativeContact.TryMove(body, position, sweep, platforms, ground, out var exit);
+            known = exit.Known;
+            limit = exit.Position.X + body.width * .5f;
+            return known && (exit.Wall || !clear && Math.Abs(exit.Position.X - position.X) < 2f);
+        }
+
         // A shared-world warp can complete between body updates. Its own
         // facility activation identifies that result even without a delivery
         // this update. Releasing a hook is only an approach to the facility.

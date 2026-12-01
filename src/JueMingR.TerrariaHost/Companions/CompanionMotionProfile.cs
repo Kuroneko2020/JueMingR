@@ -158,9 +158,26 @@ namespace JueMingR.TerrariaHost.Companions
         internal static int DropSteering(Player body, CompanionMobilitySnapshot state, float feetX, float velocityX,
             float inlet, float outlet, float lip, bool platform, bool groundedInlet, bool airborne, float depth)
         {
-            if (!platform && groundedInlet && depth <= 6f) return Math.Sign(lip - inlet);
+            if (!platform && groundedInlet && !airborne && depth <= 6f)
+            {
+                int release = Math.Sign(lip - inlet);
+                // Stepping beyond support and clearing the body are separate
+                // events. A nearby landing leaves only a short brake distance
+                // once the trailing foot actually leaves that support.
+                if (Math.Abs(outlet - lip) <= body.width && velocityX * release > 1f) return 0;
+                return release;
+            }
             bool align = platform && depth <= 6f;
             float tolerance = align ? 2f : airborne ? .25f : 1.5f;
+            if (!platform && airborne && groundedInlet && Math.Abs(outlet - lip) <= body.width)
+            {
+                float offset = outlet - feetX;
+                int moving = Math.Sign(velocityX);
+                float acceleration = HorizontalAcceleration(body, state, true, false);
+                float brakeDistance = velocityX * velocityX / (2f * acceleration);
+                if (Math.Abs(velocityX) > acceleration && offset * moving <= brakeDistance)
+                    return -moving;
+            }
             return Steer(body, state, (align ? inlet : outlet) - feetX, velocityX, 0f, tolerance, airborne, false);
         }
     }

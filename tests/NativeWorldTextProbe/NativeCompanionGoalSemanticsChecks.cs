@@ -26,6 +26,8 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionGoalSemanticsChecks
     {
+        private const string ProviderUnavailable = "[fixture HTTP 503]";
+
         internal static void Run(object context)
         {
             PrepareWorld();
@@ -364,6 +366,143 @@ namespace NativeWorldTextProbe
                     }
                     CheckSiteStayEquivalence();
                     if (compareOldSiteStay) return;
+                    CheckCompositeSiteStay();
+                    player.Bottom = resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
+                    player.velocity = resident.velocity = Vector2.Zero;
+                    Call(Get(scene.Actor, "Behavior"), "PositionChanged", resident);
+
+                    void CheckCompositeSiteStay()
+                    {
+                        var stop = Fields(("operation", "cease_fire"));
+                        var hold = Fields(("operation", "stand_by"));
+                        string Site(string wire)
+                        {
+                            string result = ToolReceipt(wire, "r6-stand-site");
+                            var site = Regex.Match(result, @"地点凭据：(site:[0-9a-f]{32})");
+                            Require(site.Success && ActualPoolSeen(result), "the composite query actually observes the Shimmer pool");
+                            return site.Groups[1].Value;
+                        }
+                        object Move(string reference) => Fields(("operation", "move_to"),
+                            ("arguments", Fields(("destination", "site"), ("reference", reference))));
+                        object Inspect(string reference) => Fields(("operation", "investigate_site"),
+                            ("arguments", Fields(("site", reference), ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay"))));
+                        bool HoldingFire() => GetOptional(scene.Actor, "TaskCombat") is object combat && (bool)Get(combat, "HoldFire");
+                        bool Preference() => (bool)Get(Get(scene.Actor, "Preferences"), "AttackEnabled");
+
+                        for (int form = 0; form < 2; form++)
+                        {
+                            bool combined = form == 0;
+                            string text = combined ? "先停火，然后到微光池等我。" : "先别再攻击，到了微光池就留在那里等我。";
+                            string stopWords = combined ? "先停火" : "先别再攻击";
+                            string shoreWords = combined ? "到微光池等我" : "到了微光池就留在那里等我";
+                            player.Bottom = resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
+                            player.velocity = resident.velocity = Vector2.Zero;
+                            Call(Get(scene.Actor, "Behavior"), "PositionChanged", resident);
+                            int jobs = ledger.Count;
+                            bool beforePreference = Preference();
+                            Vector2 departure = resident.Bottom;
+                            string reference = null;
+                            var grants = combined
+                                ? new[] { Fields(("effect", "cease_fire"), ("evidence", stopWords)),
+                                    Fields(("effect", "move_to"), ("evidence", shoreWords),
+                                        ("scope", Fields(("destination", "site"), ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay")))) }
+                                : new[] { Fields(("effect", "cease_fire"), ("evidence", stopWords)),
+                                    Fields(("effect", "move_to"), ("evidence", shoreWords),
+                                        ("scope", Fields(("destination", "site"), ("liquid", "shimmer"), ("purpose", "stand")))),
+                                    Fields(("effect", "stand_by"), ("evidence", shoreWords), ("scope", Fields(("destination", "site")))) };
+                            Dictionary<string, object> Stage(string id, params object[] steps) => Fields(("id", id), ("steps", steps));
+                            if (combined)
+                            {
+                                Send(text,
+                                    wire =>
+                                    {
+                                        Require(wire.Contains("用 cease_fire"), "the first actual model schema explains the independent stop effect");
+                                        return Meaning(text, grants.Skip(1).ToArray());
+                                    },
+                                    wire =>
+                                    {
+                                        Require(ToolReceipt(wire, "scoped-meaning").Contains("semantic_cease_fire") && ledger.Count == jobs,
+                                            "an incomplete real commission scope receives actionable correction before sealing: " + wire);
+                                        return Turn(Use("cease-meaning-corrected", "interpret_player_request",
+                                            Fields(("act", "commission"), ("evidence", text), ("effects", grants))));
+                                    },
+                                    _ => Turn(Task("r6-stand-not-yet", stop, Inspect("site:ffffffffffffffffffffffffffffffff"))),
+                                    body =>
+                                    {
+                                        Require(ToolReceipt(body, "r6-stand-not-yet").Contains("site_witness") && ledger.Count == jobs,
+                                            "unwitnessed site refuses before admitting cease-fire");
+                                        return Turn(FindInitial("r6-stand-site", ("liquid", "shimmer"), ("purpose", "stand")));
+                                    },
+                                    wire =>
+                                    {
+                                        reference = Site(wire);
+                                        return Turn(Task("r6-stand-no-fire", Inspect(reference)), Task("r6-stand-no-hold", stop, Move(reference)),
+                                            Task("r6-stand-wrong-order", Inspect(reference), stop),
+                                            Task("r6-stand-stop-alias", Fields(("operation", "stop_activity")), Move(reference), hold));
+                                    },
+                                    wire =>
+                                    {
+                                        foreach (string id in new[] { "r6-stand-no-fire", "r6-stand-no-hold", "r6-stand-wrong-order" })
+                                            Require(ToolReceipt(wire, id).Contains("rejected"), "each incomplete or reordered plan refuses " + id);
+                                        Require(ToolReceipt(wire, "r6-stand-stop-alias").Contains("cease_fire_arguments"),
+                                            "the observed wrong provider variant identifies the original native cease-fire operation");
+                                        Require(ledger.Count == jobs && resident.Bottom == departure, "nothing moves during the three incomplete proposals");
+                                        return Turn(Task("r6-stand-admit", stop, Inspect(reference)));
+                                    },
+                                    wire => Text("依据真实受理回执等候。"));
+                            }
+                            else
+                            {
+                                Send(text, _ => Meaning(text, grants),
+                                    _ => Turn(FindInitial("r6-stand-site", ("liquid", "shimmer"), ("purpose", "stand"))),
+                                    wire =>
+                                    {
+                                        reference = Site(wire);
+                                        var stay = Stage("pool-stand", Inspect(reference));
+                                        stay["alternatives"] = new object[]
+                                            { new[] { Move(reference), Fields(("operation", "observe_settings")), hold } };
+                                        return Turn(Use("r6-stand-register", "interpret_goal", Fields(("intent", "plan"),
+                                            ("subject", "停止攻击并到微光池等候"), ("requirements", new[] { Stage("hold-fire", stop), stay }))),
+                                            Task("r6-stand-only-first-stage", stop));
+                                    },
+                                    wire =>
+                                    {
+                                        Require(ToolReceipt(wire, "r6-stand-register").Contains("pool-stand") &&
+                                            ToolReceipt(wire, "r6-stand-only-first-stage").Contains("rejected") && ledger.Count == jobs,
+                                            "a complete staged plan can use either witnessed method, but cannot admit cease-fire on its own");
+                                        return Turn(Task("r6-stand-admit", stop, Move(reference),
+                                            Fields(("operation", "observe_settings")), hold));
+                                    },
+                                    _ => Text("正在前往现场。"));
+                            }
+                            var admittedStay = TaskView();
+                            Require(admittedStay?.State == "accepted" && admittedStay.TaskId != Guid.Empty && ledger.Count == jobs + 1,
+                                "the whole ordered commitment creates one native job");
+                            bool stoppedBeforeMovement = false, travelledUnderHold = false;
+                            for (int tick = 0; tick < 1100 && TaskView().IsActive; tick++)
+                            {
+                                Call(siteMemory, "Update", (ulong)Main.GameUpdateCount + 1);
+                                scene.StepOwner(Vector2.Zero);
+                                if (HoldingFire() && Vector2.DistanceSquared(departure, resident.Bottom) < 4 * 4)
+                                    stoppedBeforeMovement = true;
+                                if (HoldingFire() && Vector2.DistanceSquared(departure, resident.Bottom) > 55 * 55)
+                                    travelledUnderHold = true;
+                            }
+                            var end = TaskView();
+                            var effects = end.Attempts.Where(row => row.State == "succeeded").Select(row => row.Operation).ToArray();
+                            Require(end.TaskId == admittedStay.TaskId && end.State == "succeeded" &&
+                                effects.SequenceEqual(combined ? new[] { "cease_fire", "investigate_site" } :
+                                    new[] { "cease_fire", "move_to", "observe_settings", "stand_by" }) &&
+                                stoppedBeforeMovement && travelledUnderHold && HoldingFire() && Preference() == beforePreference &&
+                                !(bool)Call(host, "TaskAttackEnabled", scene.Actor) && !resident.wet &&
+                                Math.Abs(resident.Center.X / 16 - pool) < 8 &&
+                                GetOptional(scene.Actor, "TaskTravel") is object waiting && (bool)Get(waiting, "LocalHold"),
+                                "actual dry shore, combat suppression and ordered same-job game receipts for " + text + " " + end.Detail);
+                            Console.WriteLine("PASS R6 composed native " + (combined ? "investigate_site stay" : "move_to + observation + stand_by") +
+                                ": cease-fire first, movement protected, dry local hold and preference unchanged.");
+                        }
+                    }
+
 
                     void CheckSealedFutureRevision()
                     {
@@ -409,19 +548,21 @@ namespace NativeWorldTextProbe
                                 "rejected proposals preserve the goal version, admitted job and both future stages");
                         }
 
-                        const string first = "原地待命改成跟随我";
+                        const string first = "把收尾换成一直跟着我";
                         string mixedEntry = Lang.GetItemNameValue(ItemID.TeleportationPylonVictory);
                         string mixedExit = Lang.GetItemNameValue(ItemID.TeleportationPylonUnderground);
                         string mixed = first + "，当前这趟必须从" + mixedEntry + "传到" + mixedExit + "，别用虫洞药水。";
                         Send(mixed,
                             _ => Turn(Use("seal-both-revision-kinds", "interpret_player_request", Fields(("act", "revise"),
-                                ("evidence", mixed), ("effects", new[] { Grant("follow_owner") }), ("travel", "required_pylon"),
+                                ("evidence", mixed), ("effects", new[] { Fields(("effect", "follow_owner"), ("evidence", first)) }),
+                                ("travel", "required_pylon"),
                                 ("source_pylon_name", mixedEntry), ("destination_pylon_name", mixedExit), ("wormhole", "forbid")))),
                             wire =>
                             {
                                 var seal = ToolReceipt(wire, "seal-both-revision-kinds");
-                                Require(seal.Contains("已独立判读") && !seal.Contains("已封存两座指定晶塔"),
-                                    "both kinds of revision were genuinely sealed, without a travel-only handoff");
+                                Require(seal.Contains("已独立判读") && seal.Contains("travel 和 requirements") &&
+                                    seal.Contains("first-finish") && !seal.Contains("revise_goal_travel"),
+                                    "the mixed seal privately identifies the admitted goal and the unified next proposal");
                                 return Turn(Revise(originalTask.GoalId, Stage("first-finish", followOwner)));
                             },
                             wire =>
@@ -448,6 +589,101 @@ namespace NativeWorldTextProbe
                             wire => { Require(wire.Contains("明确改变的全部效果"), "only one of two sealed effects cannot partially alter the goal: " + wire); return Text("两个改动一起处理。"); });
                         StillSame();
 
+                        const string said = "把最后一步换成“跟着我”的另一种说法，原任务继续。";
+                        const string denied = "别把收尾换成一直跟着我，原任务继续。";
+                        foreach (string invalid in new[] { said, denied })
+                        {
+                            Send(invalid,
+                                _ => Revision(invalid, Fields(("effect", "follow_owner"), ("evidence", "跟着我"))),
+                                _ => Turn(Revise(originalTask.GoalId, Stage("first-finish", followOwner))),
+                                wire =>
+                                {
+                                    Require(ToolReceipt(wire, "revise-future-native").Contains("明确改变的全部效果"),
+                                        "a fragment of a quotation or prohibited effect cannot create authority: " + wire);
+                                    return Text("原要求继续。");
+                                });
+                            StillSame();
+                        }
+
+                        const string overbroadSeal = "按原路线继续走。不要把收尾换成跟随我。";
+                        Send(overbroadSeal,
+                            _ => Revision(overbroadSeal, Fields(("effect", "follow_owner"), ("evidence", overbroadSeal))),
+                            wire =>
+                            {
+                                Require(ToolReceipt(wire, "seal-future").Contains("已独立判读"),
+                                    "the provider can submit a syntactically real but overbroad interpretation");
+                                return Turn(Revise(originalTask.GoalId, Stage("first-finish", followOwner)));
+                            },
+                            wire =>
+                            {
+                                Require(ToolReceipt(wire, "revise-future-native").Contains("明确改变的全部效果"),
+                                    "a broad source cannot borrow a valid travel clause to reverse a later negated finish");
+                                return Text("保持原有收尾。");
+                            });
+                        StillSame();
+
+                        void ReadWithoutWrite(string words, bool readFirst, bool malformedReply, bool serviceUnavailable = false)
+                        {
+                            object Status(string id) => Use(id, "interpret_goal", Fields(("intent", "status")));
+                            var seal = Use("attempt-seal", "interpret_player_request", Fields(("act", "revise"),
+                                ("evidence", words), ("effects", new[] { Fields(("effect", "follow_owner"),
+                                    ("evidence", "把收尾换成一直跟着我")) })));
+                            var exchanges = new List<Func<string, string>> {
+                                _ => readFirst ? Turn(Status("attempt-status"), seal) : Turn(seal, Status("attempt-status")),
+                                body =>
+                                {
+                                    Require(ToolReceipt(body, "attempt-status").Contains(originalTask.Title),
+                                        "original task information reaches the model in either ordering");
+                                    return serviceUnavailable ? ProviderUnavailable : malformedReply ? "{broken" : Text("收尾已经改成跟随。");
+                                } };
+                            if (!serviceUnavailable) exchanges.Add(_ => malformedReply ? "{broken" : Text("收尾已经改成跟随。"));
+                            Send(words, exchanges.ToArray());
+                            var attempt = Get(revisionChat, "LastAttempt");
+                            Guid lastPlayer = (Guid)Get(revisionChat, "LatestPlayerRun");
+                            string explanation = (string)Get(attempt, "Reason");
+                            var recent = ((IEnumerable<LlmHistoryEntry>)Get(View(), "Entries")).Reverse().TakeWhile(entry => entry.Kind != "user").ToArray();
+                            Require((Guid)Get(attempt, "GoalId") == originalTask.GoalId && (Guid)Get(attempt, "MessageId") == lastPlayer &&
+                                explanation.Contains("改法未受理") && !explanation.Contains(originalTask.Title) &&
+                                recent.Any(entry => entry.Kind == "assistant" && entry.Text.Contains(originalTask.Title)) &&
+                                recent.Any(entry => entry.Kind == "status" && entry.Text.Contains("改法未受理")) &&
+                                (!serviceUnavailable || Equals(Get(attempt, "Code"), "transport")) &&
+                                recent.All(entry => !entry.Text.Contains("收尾已经改成跟随")),
+                                "true status, failure and request identity survive independently: " + explanation);
+                            StillSame();
+                        }
+                        ReadWithoutWrite("先报进度，把收尾换成一直跟着我。", true, false);
+                        ReadWithoutWrite("把收尾换成一直跟着我。顺便报进度。", false, true);
+                        ReadWithoutWrite("报一下进度。把收尾换成一直跟着我。", true, false, serviceUnavailable: true);
+
+                        const string rejectedAndRead = "把收尾换成一直跟着我，再告诉我进度。";
+                        Send(rejectedAndRead,
+                            wire =>
+                            {
+                                Require(wire.Contains("实际原因：改法未受理") && wire.Contains(originalTask.GoalId.ToString("N")),
+                                    "the next actual model exchange receives the preceding request's real failure and goal identity");
+                                return Revision(rejectedAndRead, Fields(("effect", "follow_owner"),
+                                    ("evidence", "把收尾换成一直跟着我")));
+                            },
+                            _ => Turn(Revise(originalTask.GoalId, Stage("does-not-exist", followOwner)),
+                                Use("unrelated-bad-status", "interpret_goal", Fields(("intent", "status"), ("subject", "别处")))),
+                            wire =>
+                            {
+                                Require(ToolReceipt(wire, "unrelated-bad-status").Contains("status_arguments") &&
+                                    ToolReceipt(wire, "revise-future-native").Contains("已经受理或不存在"),
+                                    "the same batch gets independent read and write failures");
+                                return Turn(Use("corrected-status", "interpret_goal", Fields(("intent", "status"))));
+                            },
+                            wire =>
+                            {
+                                Require(ToolReceipt(wire, "corrected-status").Contains(originalTask.Title),
+                                    "one real read correction still succeeds after the write rejection");
+                                return Text("保留原任务。");
+                            });
+                        Require(((string)Get(Get(revisionChat, "LastAttempt"), "Reason")).Contains("已经受理或不存在"),
+                            "fixing the late read leaves the earlier action rejection intact");
+                        StillSame();
+                        Console.WriteLine("PASS R6 factual status and this attempt: normal no-submit, malformed-provider endpoint, HTTP transport fault, corrective read after rejection, next real wire and original goal identity.");
+
                         const string methodWords = "按原要求，先核对设置再原地待命。";
                         Send(methodWords,
                             _ => Revision(methodWords),
@@ -458,7 +694,7 @@ namespace NativeWorldTextProbe
                             "method-only change preserves effects, stable slots and original task identity");
 
                         Send(reviseBoth,
-                            _ => Revision(reviseBoth, Fields(("effect", "follow_owner"), ("evidence", first)),
+                            _ => Revision(reviseBoth, Fields(("effect", "follow_owner"), ("evidence", "一直跟着我")),
                                 Fields(("effect", "stand_by"), ("evidence", last))),
                             _ => Turn(Revise(originalTask.GoalId, Stage("first-finish", followOwner), Stage("last-finish", idle))),
                             wire => { Require(wire.Contains("已更新后续要求"), "both future replacements are accepted together: " + wire); return Text("两个后续动作已调整。"); });
@@ -879,13 +1115,21 @@ namespace NativeWorldTextProbe
                         Require(ledger.Count == closedWithoutWrite, "read-only details leave travel-only request unsubmitted");
                         Console.WriteLine("PASS native site argument correction sends exact delivery fields only to the model; the held-out real wording still lands on a dry bank.");
 
-                        void Refuse(string name, object[] grants, Func<string, object> proposal)
+                        void Refuse(string name, object[] grants, Func<string, object> proposal, bool correction = false)
                         {
                             int before = ledger.Count;
-                            Send(words, _ => Meaning(words, grants),
+                            var exchanges = new List<Func<string, string>> { _ => Meaning(words, grants),
                                 _ => Turn(FindInitial("same-site-read", ("liquid", "shimmer"), ("purpose", "stand"))),
                                 wire => Turn(proposal(SiteFromResult(wire))),
-                                _ => Text("没有接单。"));
+                                wire =>
+                                {
+                                    string receipt = LastToolResult(wire, "site-effect");
+                                    Require(receipt.Contains("rejected") && (!correction || receipt.Contains("site_witness")),
+                                        "the host refuses this particular site shape: " + receipt);
+                                    return Text("没有接单。");
+                                } };
+                            if (correction) exchanges.Add(_ => Text("没有接单。"));
+                            Send(words, exchanges.ToArray());
                             Require(ledger.Count == before, "native admission refuses " + name);
                         }
                         Refuse("travel without authorized stay", new[] { Grant("move_to", ("liquid", "shimmer"), ("purpose", "stand")) },
@@ -893,10 +1137,10 @@ namespace NativeWorldTextProbe
                         Refuse("an unrelated authorized here hold", new[] { PositionGrant(), Grant("stand_by", ("destination", "here")) },
                             site => Task("site-effect", MoveAt(site), Stay()));
                         Refuse("an invented destination receipt", new[] { PositionGrant() },
-                            _ => Task("site-effect", MoveAt("site:" + Guid.NewGuid().ToString("N")), Stay()));
+                            _ => Task("site-effect", MoveAt("site:" + Guid.NewGuid().ToString("N")), Stay()), correction: true);
                         Refuse("a substituted liquid in the work step", new[] { PositionGrant() }, site =>
                             Task("site-effect", Fields(("operation", "investigate_site"), ("arguments",
-                                Fields(("site", site), ("liquid", "honey"), ("purpose", "stand"), ("finish", "stay"))))));
+                                Fields(("site", site), ("liquid", "honey"), ("purpose", "stand"), ("finish", "stay"))))), correction: true);
                         Refuse("two separate holds from one commission", new[] { PositionGrant() }, site => Task("site-effect", MoveAt(site), Stay(), Stay()));
                         int beforeOtherWitness = ledger.Count;
                         Send(words, _ => Meaning(words, Grant("move_to", ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay"),
@@ -1029,7 +1273,7 @@ namespace NativeWorldTextProbe
                     var job = ledger[admitted.TaskId];
                     var navigation = Get(Get(scene.Actor, "Behavior"), "Navigator");
                     for (int i = 0; i < 3; i++) scene.StepOwner(Vector2.Zero);
-                    Require(Get(job, "TravelMethod").ToString() == "Automatic" && !(bool)Get(navigation, "PylonConfirmed"),
+                    Require(TaskView().IsActive && Get(job, "TravelMethod").ToString() == "Automatic" && !(bool)Get(navigation, "PylonConfirmed"),
                         "ongoing original route begins in automatic mode before the player asks for a mandatory pylon");
                     NativeCompanionFacilityFollowChecks.PlacePylon(source, pylonRow, TeleportPylonType.Victory);
                     NativeCompanionFacilityFollowChecks.PlacePylon(exit, pylonRow, TeleportPylonType.Underground);
@@ -1082,8 +1326,9 @@ namespace NativeWorldTextProbe
                         },
                         body =>
                         {
-                            Require(ToolReceipt(body, "mixed-route-denied").Contains("超出该目标现有的交通许可") &&
-                                Get(job, "TravelMethod").ToString() == "Automatic", "mixed effects still cannot apply the travel-only operation");
+                            string rejection = ToolReceipt(body, "mixed-route-denied");
+                            Require(rejection.Contains("mixed_goal_revision") && Get(job, "TravelMethod").ToString() == "Automatic",
+                                "mixed effects still cannot apply the travel-only operation: " + rejection);
                             return Text("原任务继续。");
                         });
 
@@ -1241,6 +1486,150 @@ namespace NativeWorldTextProbe
                     for (int tick = 0; tick < 16; tick++) scene.StepOwner(Vector2.Zero);
                     Require(!resident.wet && Vector2.DistanceSquared(stable, resident.Bottom) < 16 * 16, "native standby remains on the dry Shimmer shore");
                     Console.WriteLine("PASS same-body complete chain from player chat through required native pylon, onward walk and original Shimmer standby.");
+
+                    CheckNativeMixedRevision();
+
+                    void CheckNativeMixedRevision()
+                    {
+                        player.Bottom = resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
+                        player.velocity = resident.velocity = Vector2.Zero;
+                        Call(Get(scene.Actor, "Behavior"), "PositionChanged", resident);
+                        const string request = "先去微光池边实查落脚处。收尾：原地待命。";
+                        var reach = Fields(("operation", "investigate_site"),
+                            ("arguments", Fields(("liquid", "shimmer"), ("purpose", "stand"), ("finish", "arrive"))));
+                        var wait = Fields(("operation", "stand_by"));
+                        var followStep = Fields(("operation", "follow_owner"));
+                        object Stage(string id, params object[] steps) => Fields(("id", id), ("steps", steps));
+                        Send(request, _ => Meaning(request, Grant("move_to", ("destination", "site"), ("liquid", "shimmer"),
+                                ("purpose", "stand"), ("finish", "arrive")), Grant("stand_by")),
+                            _ => Turn(Use("mixed-native-plan", "interpret_goal", Fields(("intent", "plan"), ("subject", "微光岸后收尾"),
+                                ("requirements", new[] { Stage("shore", reach), Stage("finish", wait) }))), Task("mixed-native-start", reach)),
+                            body =>
+                            {
+                                Require(ToolReceipt(body, "mixed-native-start").Contains(" · accepted · "),
+                                    "the production plan admits only the genuine in-transit first stage: " + body);
+                                return Text("已出发寻找微光岸。");
+                            });
+                        var before = TaskView();
+                        var mixedGoal = Get(chat, "Goal");
+                        var mixedJob = ledger[before.TaskId];
+                        for (int tick = 0; tick < 3; tick++) scene.StepOwner(Vector2.Zero);
+                        int version = (int)Get(mixedGoal, "Version");
+                        long epoch = (long)Get(chat, "ControlEpoch");
+                        int count = ledger.Count, cursor = TaskView().StepIndex;
+                        int potions = resident.inventory[0].stack;
+                        var stages = Get(mixedGoal, "Stages");
+                        var originReceipts = TaskView().Attempts.ToArray();
+                        const string tailText = "把收尾换成一直跟着我";
+                        string words = "到哪儿了？当前这趟必须从" + entryPylon + "传到" + exitPylon +
+                            "，别用虫洞药水。" + tailText + "。";
+                        object Mixed(string id, string stage, string from, object finish = null) =>
+                            Use(id, "interpret_goal", Fields(("intent", "revise"), ("goal_id", before.GoalId.ToString("N")),
+                                ("travel", Fields(("mode", "required_pylon"), ("source_pylon", from), ("destination_pylon", exitRef))),
+                                ("requirements", new[] { Stage(stage, finish ?? followStep) })));
+                        void NoHalf()
+                        {
+                            Require(ReferenceEquals(Get(chat, "Goal"), mixedGoal) && ReferenceEquals(Get(mixedGoal, "Stages"), stages) &&
+                                (int)Get(mixedGoal, "Version") == version && (long)Get(chat, "ControlEpoch") == epoch &&
+                                ledger.Count == count && TaskView().TaskId == before.TaskId && TaskView().StepIndex == cursor &&
+                                Get(mixedJob, "TravelMethod").ToString() == "Automatic" && !(bool)Get(mixedJob, "ForbidWormhole") &&
+                                resident.inventory[0].stack == potions,
+                                "an invalid route or stage has neither half write nor original spending");
+                        }
+
+                        Send(words,
+                            _ => Turn(ReadStatus("r6-mix-status"), SealRoute("r6-mix-seal", words,
+                                Fields(("effect", "follow_owner"), ("evidence", tailText)))),
+                            body =>
+                            {
+                                string seal = ToolReceipt(body, "r6-mix-seal");
+                                Require(seal.Contains("observe_travel") && seal.Contains("travel 和 requirements") &&
+                                    seal.Contains("finish") && !seal.Contains("revise_goal_travel") &&
+                                    ToolReceipt(body, "r6-mix-status").Contains(before.Title), "the genuine composite gets one actionable unified handoff");
+                                NoHalf();
+                                return Turn(ObserveTowers("r6-mix-observe"), Mixed("r6-mix-premature", "finish", entranceRef));
+                            },
+                            body =>
+                            {
+                                Require(ToolReceipt(body, "r6-mix-premature").Contains("travel_reference") &&
+                                    ToolReceipt(body, "r6-mix-observe").Contains(entranceRef), "same-group tower result is too early for a write");
+                                NoHalf();
+                                return Turn(Mixed("r6-mix-bad-stage", "shore", entranceRef));
+                            },
+                            body =>
+                            {
+                                Require(ToolReceipt(body, "r6-mix-bad-stage").Contains("已经受理或不存在"),
+                                    "valid tower pair cannot consume the already-admitted stage");
+                                NoHalf();
+                                return Turn(Mixed("r6-mix-accept", "finish", entranceRef));
+                            },
+                            body =>
+                            {
+                                string result = ToolReceipt(body, "r6-mix-accept");
+                                Require(result.Contains("已受理当前目标的交通改法") && result.Contains("已更新后续要求「finish」") &&
+                                    ReferenceEquals(Get(chat, "Goal"), mixedGoal) && ledger.Count == count &&
+                                    TaskView().TaskId == before.TaskId && TaskView().StepIndex == cursor &&
+                                    (int)Get(mixedGoal, "Version") == version + 1 && (long)Get(chat, "ControlEpoch") == epoch + 1 &&
+                                    TaskView().Attempts.Select(entry => entry.AttemptId).SequenceEqual(originReceipts.Select(entry => entry.AttemptId)) &&
+                                    Get(mixedJob, "TravelMethod").ToString() == "RequirePylon" && (bool)Get(mixedJob, "ForbidWormhole"),
+                                    "one proposal commits both changes over the same native job, receipts, cursor and goal: " + result);
+                                return Turn(Mixed("r6-mix-replay", "finish", entranceRef), Mixed("r6-mix-other", "finish", entranceRef, wait));
+                            },
+                            body =>
+                            {
+                                Require(ToolReceipt(body, "r6-mix-replay").Contains("已更新后续要求「finish」") &&
+                                    ToolReceipt(body, "r6-mix-other").Contains("effect_admitted") &&
+                                    (int)Get(mixedGoal, "Version") == version + 1 && (long)Get(chat, "ControlEpoch") == epoch + 1,
+                                    "only identical work gets readback and another proposal cannot consume the token");
+                                return Text("交通和收尾已一起受理。");
+                            });
+
+                        lock (response)
+                        {
+                            response.Enqueue(body =>
+                            {
+                                Require(body.Contains("follow_owner") && body.Contains(before.GoalId.ToString("N")),
+                                    "the real next-stage scheduler receives the revised future effect under the original goal ID");
+                                return Turn(Task("r6-mix-native-tail", followStep));
+                            });
+                            response.Enqueue(body =>
+                            {
+                                Require(ToolReceipt(body, "r6-mix-native-tail").Contains(" · accepted · "),
+                                    "the new native follow stage is accepted after real shore arrival");
+                                return Text("已开始跟随。");
+                            });
+                        }
+
+                        int jumpCount = 0;
+                        Vector2 facilityExit = default;
+                        for (int tick = 0; tick < 1300 && (TaskView().TaskId == before.TaskId || TaskView().IsActive); tick++)
+                        {
+                            Vector2 earlier = resident.Bottom;
+                            scene.StepOwner(Vector2.Zero);
+                            if (Vector2.DistanceSquared(earlier, resident.Bottom) > 100 * 100)
+                            {
+                                jumpCount++;
+                                facilityExit = resident.Bottom;
+                            }
+                            Call(host, "PumpChat");
+                            if (tick % 6 == 0) Thread.Sleep(1);
+                        }
+                        PumpUntil(() => GetOptional(chat, "Planner") == null);
+                        var finished = TaskView();
+                        var originalView = (CompanionTaskSnapshot)Get(mixedJob, "View");
+                        Require(finished.GoalId == before.GoalId && finished.TaskId != before.TaskId && finished.State == "succeeded" &&
+                            finished.Attempts.Any(entry => entry.Operation == "follow_owner" && entry.State == "succeeded") &&
+                            originalView.Attempts.Any(entry => entry.Operation == "investigate_site" && entry.State == "succeeded") &&
+                            jumpCount == 1 && Math.Abs(facilityExit.X - (exit * 16 + 18)) <= 3f &&
+                            resident.inventory[0].stack == potions &&
+                            (bool)Get(Get(scene.Actor, "TaskTravel"), "FollowOwner"),
+                            "one original pylon transfer, a real shore arrival and the new body follow settle under the same goal: " + finished.Detail);
+                        lock (response)
+                        {
+                            Require(fixtureFailure == null && response.Count == 0, "mixed native follow-up fully returns from the fixture");
+                        }
+                        Console.WriteLine("PASS R6 mixed: real tower references, both halves preflight and no-half controls, same identity and one epoch, exact replay, one native tower arrival then shore and FollowOwner. Explicit prohibition preserved two-phase budget.");
+                    }
 
                     void CheckColloquialFishing()
                     {
@@ -1534,7 +1923,9 @@ namespace NativeWorldTextProbe
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
             {
                 string body = await request.Content.ReadAsStringAsync().ConfigureAwait(false);
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reply(body), Encoding.UTF8, "application/json") };
+                string result = reply(body);
+                return result == ProviderUnavailable ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) :
+                    new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(result, Encoding.UTF8, "application/json") };
             }
         }
     }

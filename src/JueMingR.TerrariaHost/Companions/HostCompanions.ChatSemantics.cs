@@ -37,12 +37,13 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static LlmToolDefinition PlayerSemanticsTool => ChatTool("interpret_player_request",
             "只判读最新真实玩家消息及它所指的当前目标，不执行、登记或提出方案。说明、引述、否定假想行为、纯查询和不确定请求用 read。" +
-            "明确让队友停止当前实际任务或活动是动作，分别使用 stop_task 或 stop_activity。" +
+            "让队友停火或停止主动出手用 cease_fire，可放在前往、等候及其他效果之前，不改变保存的战斗偏好。" +
+            "明确要求结束当前实际任务或活动才用 stop_task 或 stop_activity。" +
             "确实委托新效果用 commission；修改现目标用 revise，effects 只列玩家明确调整的效果，未调整的效果自动保留。只改后续做法并保留相同效果时，提交 effects=[]。" +
             "commission 和 revise 必须提供 evidence，逐字复制本条玩家消息中一段连续原文或整条原文。不要转述、拼接、补引号或使用前文。read 可省略 evidence。" +
             "委托用 effects 写需要实际完成的效果：站在当前点 stand_by，跟随 follow_owner，移动 move_to，钓鱼 fish_at，勘察 investigate_site。走回玩家用 move_to 和 destination=owner。明确用虫洞才用 recall_to_owner。" +
             "各效果的 scope 写玩家指定的对象、数量、地点、来源或收尾等条件，例如 biome、liquid、item_type、quantity、amount、target、finish；不要填你打算采用的步骤、工具结果、配方或站位。" +
-            "按玩家要求的实际先后填写 effects。多地点或多物品时，每项的 evidence 逐字引用对应原话。返回或留守是另一个效果，或在地点效果的 finish 中明确给出。只有玩家确实说有条件才填写 condition，写对应的原版布尔观察。" +
+            "按玩家要求的实际先后填写 effects。多地点或多物品时，每项的 evidence 逐字引用对应原话。同句还有进度、交通或其他要求时，修改收尾的效果单独引用原话中的改令分句。返回或留守是另一个效果，或在地点效果的 finish 中明确给出。只有玩家确实说有条件才填写 condition，写对应的原版布尔观察。" +
             "地点类效果的 destination 是游戏选择器。自然地名或描述用 subject 逐字引用原话；群系和液体用相应字段。选择器尚不明确时可省略 destination，后续用 find_game 查证。不要填写占位词或把自然地名当 destination。" +
             "数量写该对象和范围下的委托总量。分别委托的对象或范围各列一项。" +
             "若指示交通，travel 表示明确指定的 required_pylon、建议的 preferred_pylon、禁止的 forbidden_pylon、只走陆路 walk，或明确恢复自动 auto。" +
@@ -106,10 +107,13 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
 
-            internal PlayerSemantics(string act, IReadOnlyList<PlayerEffect> effects,
+            internal string Evidence { get; }
+
+            internal PlayerSemantics(string act, string evidence, IReadOnlyList<PlayerEffect> effects,
                 CompanionTravelMethod? travel, string source, string destination, string wormhole, bool clearSource, bool clearDestination)
             {
                 Act = act;
+                Evidence = evidence;
                 Effects = effects;
                 Travel = travel;
                 SourcePylonName = source;
@@ -222,6 +226,13 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     string effectId = effect == "use_item_once" ? "use_item" : effect == "manual_recall" ? "recall_to_owner" :
                         ProposedEffect(effect, scope);
+                    if (stagedMethod && (effectId == "follow_owner" || effectId == "stand_by") && effectSource == null &&
+                        !run.Authority.GroundsPlayerEffectSource(evidence))
+                    {
+                        RejectMeaning(command, "semantic_effect_source",
+                            "请在该项后续效果中提供 evidence，逐字引用这条消息中直接修改该后续要求的一个原话分句。");
+                        return;
+                    }
                     var localAuthority = effectSource == null ? null : new ChatAuthority(effectSource);
                     if (effectId == "fish_at" && localAuthority != null)
                     {
@@ -242,17 +253,23 @@ namespace JueMingR.TerrariaHost.Companions
                 act == "commission" && effects.Count == 0 || act == "revise" && effects.Count == 0 && !stagedMethod && method == null && wormhole == null &&
                     clearSource != true && clearDestination != true)
             { RejectMeaning(command, "semantic_effect", "read 不附带委托。commission 要写实际效果；revise 写明确变化，只改做法时可提交 effects=[]。"); return; }
+            if (act == "commission" && run.Authority.ExplicitCeaseFire && effects.All(effect => effect.Effect != "cease_fire"))
+            {
+                RejectMeaning(command, "semantic_cease_fire",
+                    "本条还有明确的停火效果。用 cease_fire 让队友停止主动出手，并按玩家要求与其他效果一起排序。结束已有任务或活动才用 stop_task 或 stop_activity。");
+                return;
+            }
 
             // The source is this already-bound game-thread message. Tool
             // outputs cannot add authority or alter a sealed interpretation.
-            Volatile.Write(ref run.Semantics, new PlayerSemantics(act, effects.AsReadOnly(),
+            Volatile.Write(ref run.Semantics, new PlayerSemantics(act, evidence, effects.AsReadOnly(),
                 method == null ? (CompanionTravelMethod?)null : travel, source, destination, wormhole, clearSource == true, clearDestination == true));
             string meaning = act == "read" ? "当前玩家消息只读，请查询或回复。" :
                 "已独立判读玩家本句的效果范围。接下来可以提出执行方案，由游戏核对目标、条件和资源。";
             // Seal owns this model-only handoff. Status may have read the
             // same goal earlier in the group, before authorization existed.
-            string travelHint = SealedPylonTravelHint(run);
-            CompleteChatQuery(command, travelHint == null ? meaning : meaning + "\n" + travelHint,
+            string nextStep = SealedGoalRevisionHint(run) ?? SiteStandbySubmissionHint(run, beforeLookup: true);
+            CompleteChatQuery(command, nextStep == null ? meaning : meaning + "\n" + nextStep,
                 show: false, privateFact: meaning);
         }
 
@@ -303,8 +320,15 @@ namespace JueMingR.TerrariaHost.Companions
                 recoveryFact: reason, repeated: repeated, evidenceChanged: false, factIdentity: null, correctionIdentity: key));
         }
 
-        private bool PlayerAllowsPlan(ChatRun run, IReadOnlyList<CompanionTaskStep> steps)
+        private bool PlayerAllowsPlan(ChatRun run, IReadOnlyList<CompanionTaskStep> steps) =>
+            PlayerAllowsPlan(run, steps, out _, out _, out _);
+
+        private bool PlayerAllowsPlan(ChatRun run, IReadOnlyList<CompanionTaskStep> steps, out ChatGoal standaloneStay,
+            out string denial, out string code)
         {
+            standaloneStay = null;
+            denial = null;
+            code = null;
             var permission = run.Semantics;
             if (permission == null || permission.Act == "read") return false;
             var work = new List<CompanionTaskStep>();
@@ -322,9 +346,21 @@ namespace JueMingR.TerrariaHost.Companions
             // A seal is consumed in the player's order. Adjacent bounded catches
             // may share a grant only at the same place and under the same gate.
             int cursor = 0;
-            foreach (var grant in permission.Effects)
+            bool siteStay = false;
+            for (int index = 0; index < permission.Effects.Count; index++)
             {
                 if (cursor >= work.Count) return false;
+                if (TryReadSiteStaySegment(work, cursor, out int end))
+                {
+                    if (!TryBindSiteStaySegment(run, work[cursor], index, out var goal, out int used, out denial, out code))
+                        return false;
+                    if (cursor == 0 && end == work.Count && work[cursor].Condition == null) standaloneStay = goal;
+                    siteStay = true;
+                    cursor = end;
+                    index += used - 1;
+                    continue;
+                }
+                var grant = permission.Effects[index];
                 var first = work[cursor++];
                 if (MatchesEffectGrant(run, grant, first)) continue;
                 if (grant.Effect != "fish_at" || !(grant.Scope.TryGetValue("quantity", out var cap) && cap is int limit) ||
@@ -340,7 +376,11 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (count != limit) return false;
             }
-            return cursor == work.Count;
+            if (cursor != work.Count) return false;
+            if (permission.Act != "commission" || !run.RequiresSiteStandby || siteStay) return true;
+            denial = SiteStandbyRegistrationRequired;
+            code = "site_standby";
+            return false;
         }
 
         private static bool SameFishingScope(CompanionTaskStep left, CompanionTaskStep right) =>
@@ -460,18 +500,26 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool AllowsSiteExpansion(PlayerSemantics permission, string action, string finish, bool siteHoldInMessage,
-            Func<PlayerEffect, bool> matchesScope = null, Func<PlayerEffect, bool> namesSelector = null)
+            Func<PlayerEffect, bool> matchesScope = null, Func<PlayerEffect, bool> namesSelector = null) =>
+            permission != null && permission.Act != "read" &&
+            TrySiteExpansion(permission.Effects, 0, action, finish, siteHoldInMessage, out int next, matchesScope, namesSelector) &&
+            next == permission.Effects.Count;
+
+        private static bool TrySiteExpansion(IReadOnlyList<PlayerEffect> effects, int start, string action, string finish,
+            bool siteHoldInMessage, out int end, Func<PlayerEffect, bool> matchesScope = null,
+            Func<PlayerEffect, bool> namesSelector = null, CompanionTaskCondition condition = null)
         {
-            if (permission == null || permission.Act == "read" || permission.Effects.Count == 0) return false;
-            var primary = permission.Effects[0];
+            end = start;
+            if (start >= effects.Count) return false;
+            var primary = effects[start];
             bool holds = IsSiteStandby(action, finish);
             string primaryEffect = SiteSemanticEffect(action);
-            if (primary.Condition != null ||
+            if (!MatchesEffectCondition(primary.Condition, condition) ||
                 primary.Effect != primaryEffect && !(holds && (primary.Effect == "move_to" || primary.Effect == "stand_by")) ||
                 matchesScope?.Invoke(primary) == false) return false;
             string grantedFinish = StepText(primary.Scope, "finish");
             string requestedFinish = finish ?? (holds ? "stay" : null);
-            int next = 1;
+            int next = start + 1;
             bool selector = namesSelector == null || namesSelector(primary);
             if (grantedFinish == "return_and_stay" && requestedFinish != grantedFinish ||
                 grantedFinish == "return" && !FinishesWithReturn(requestedFinish) ||
@@ -485,30 +533,32 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!Take("stand_by", HoldsSameSite)) return false;
             }
             else if (requestedFinish == "stay" && grantedFinish == "stay" &&
-                next < permission.Effects.Count && permission.Effects[next].Effect == "stand_by" &&
+                next < effects.Count && effects[next].Effect == "stand_by" && HoldsSameSite(effects[next]) &&
                 !Take("stand_by", HoldsSameSite)) return false;
             if (FinishesWithReturn(requestedFinish) && grantedFinish != "return_and_stay")
             {
-                if ((grantedFinish != "return" || next < permission.Effects.Count && IsReturn(permission.Effects[next])) &&
+                if ((grantedFinish != "return" || next < effects.Count && IsReturn(effects[next])) &&
                     !Take("move_to", IsReturn)) return false;
                 if (requestedFinish == "return_and_stay" && !Take("stand_by", grant =>
                     grant.Scope.Count == 0 || grant.Scope.Count == 1 && StepText(grant.Scope, "destination") == "here"))
                     return false;
             }
-            return selector && next == permission.Effects.Count;
+            end = next;
+            return selector;
 
             bool IsReturn(PlayerEffect grant) => grant.Effect == "move_to" &&
                 PlayerSemantics.ScopeMatches(grant.Scope, ReturnToOwnerStep().Arguments) &&
                 StepText(grant.Scope, "destination") == "owner";
 
-            bool HoldsSameSite(PlayerEffect grant) => (StepText(grant.Scope, "destination") == "site" ||
-                NamesSiteSelector(grant.Scope) || grant.Scope.ContainsKey("reference") ||
-                grant.Scope.ContainsKey("subject") || siteHoldInMessage) && matchesScope?.Invoke(grant) != false;
+            bool HoldsSameSite(PlayerEffect grant) => StepText(grant.Scope, "destination") != "here" &&
+                (StepText(grant.Scope, "destination") == "site" || NamesSiteSelector(grant.Scope) ||
+                    grant.Scope.ContainsKey("reference") || grant.Scope.ContainsKey("subject") || siteHoldInMessage) &&
+                matchesScope?.Invoke(grant) != false;
 
             bool Take(string effect, Func<PlayerEffect, bool> sameScope)
             {
-                if (next >= permission.Effects.Count) return false;
-                var grant = permission.Effects[next++];
+                if (next >= effects.Count) return false;
+                var grant = effects[next++];
                 if (grant.Effect != effect || grant.Condition != null || !sameScope(grant)) return false;
                 selector |= namesSelector?.Invoke(grant) == true;
                 return true;

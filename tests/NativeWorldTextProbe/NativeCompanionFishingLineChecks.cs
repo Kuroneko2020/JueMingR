@@ -107,6 +107,16 @@ namespace NativeWorldTextProbe
                 var b = Create(host, context, "钓鱼原生乙", new FishingOptions());
                 var first = (Player)Call(host, "GetBody", a.Id);
                 var second = (Player)Call(host, "GetBody", b.Id);
+                string worldComparison = Environment.GetEnvironmentVariable("JUEMINGR_R6_WORLD_CASE");
+                if (worldComparison != null)
+                {
+                    Require(Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_SITE_COMPARISON") != null &&
+                        Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") == null,
+                        "the isolated diagnostic cannot qualify the formal whole task scope");
+                    NativeCompanionWorldRepairChecks.Run(context, host, human, first, second,
+                        () => Step(context, input, first, second), worldComparison);
+                    return;
+                }
                 first.Bottom = second.Bottom = human.Bottom;
                 first.velocity = second.velocity = Vector2.Zero;
                 int humanSlot = human.whoAmI;
@@ -224,6 +234,7 @@ namespace NativeWorldTextProbe
                 NativeCompanionWorldMemoryRuntimeChecks.Run(host,human,first,a,() => Step(context,input,first,second));
                 NativeCompanionCommandSemanticsChecks.Run(host,human,first,a,() => Step(context,input,first,second));
                 NativeCompanionFieldSiteChecks.Run(context, host, human, first, second, () => Step(context, input, first, second));
+                NativeCompanionWorldRepairChecks.Run(context, host, human, first, second, () => Step(context, input, first, second));
                 // Real death changes native body controls. Keep that scenario after the other original first-body checks.
                 NativeCompanionGoalChecks.Run(host, a, first, () => Step(context, input, first, second), revivalOnly: true);
             }

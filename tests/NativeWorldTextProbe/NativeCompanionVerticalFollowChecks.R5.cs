@@ -136,7 +136,8 @@ namespace NativeWorldTextProbe
             {
                 CompanionTaskSnapshot task = fixedGoal ? R5SubmitMove(host, run.Actor, human) : null;
                 var nav = Navigator(run.Actor);
-                int firstBack = -1, crossed = -1, stable = 0, traceCount = 0;
+                int firstBack = -1, crossed = -1, stable = 0, traceCount = 0, firstBlocked = -1;
+                bool falseSuccess = false;
                 int lastFailures = 0;
                 long lastAction = 0;
                 int firstExpansion = (int)Get(nav, "AStarWork");
@@ -144,10 +145,18 @@ namespace NativeWorldTextProbe
                 {
                     run.Step();
                     R5TraceFailure(nav, frame, "wall", ref lastFailures);
+                    if (firstBlocked < 0 && GetOptional(nav, "persistentRoute") is object route &&
+                        GetOptional(route, "blockedInlets") is IList inlets && inlets.Count > 0)
+                        firstBlocked = frame;
                     if (firstBack < 0 && run.Body.controlLeft && run.Body.velocity.X < -.08f && run.Body.Bottom.X < start.X - 2) firstBack = frame;
                     if (crossed < 0 && run.Body.Left.X > (wall + 1) * 16f) crossed = frame;
                     string state = R5MoveState(host, run.Actor, task);
-                    bool arrived = fixedGoal ? state == "succeeded" : OnFloor(run.Body, upper) &&
+                    bool supported = OnFloor(run.Body, upper) && run.Body.Left.X > (wall + 1) * 16f &&
+                        Collision.TileCollision(run.Body.position, new Vector2(0, 1), run.Body.width, run.Body.height, false, false).Y < .5f;
+                    bool fixedStand = supported && Math.Abs(run.Body.Bottom.X - goal.X) <= run.Body.width &&
+                        Math.Abs(run.Body.velocity.X) <= .5f && Math.Abs(run.Body.velocity.Y) <= .5f;
+                    falseSuccess |= fixedGoal && state == "succeeded" && !fixedStand;
+                    bool arrived = fixedGoal ? fixedStand && state == "succeeded" : supported &&
                         Math.Abs(run.Body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing;
                     stable = arrived ? stable + 1 : 0;
                     long id = (long)Get(nav, "ActionId");
@@ -161,8 +170,9 @@ namespace NativeWorldTextProbe
                     lastAction = id;
                 }
                 int expansions = (int)Get(nav, "AStarWork");
-                Console.WriteLine($"R5 wall fixed={fixedGoal} sealed={sealedPassage} reverse={firstBack} across={crossed} stable={stable} expansions={expansions - firstExpansion} relocations={run.NativeRelocations}");
-                Require(expansions > firstExpansion && run.NativeRelocations == 0 &&
+                Console.WriteLine($"R5 wall fixed={fixedGoal} sealed={sealedPassage} observedBlockedInlet={firstBlocked} reverse={firstBack} " +
+                    $"across={crossed} stable={stable} falseSuccess={falseSuccess} expansions={expansions - firstExpansion} relocations={run.NativeRelocations}");
+                Require(expansions > firstExpansion && run.NativeRelocations == 0 && !falseSuccess &&
                     (sealedPassage ? crossed < 0 && stable == 0 : firstBack >= 0 && crossed > firstBack && stable == 12),
                     "the real wall blocks direct motion and the independent graph delivers a legal reverse route when its passage exists");
             }
@@ -234,15 +244,16 @@ namespace NativeWorldTextProbe
             string crop = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_R5_BASE_CROP");
             if (string.IsNullOrWhiteSpace(crop))
             {
-                Console.WriteLine("R5 original base unavailable: the authorized current tile crop was not supplied.");
+                Console.WriteLine("R6 original base executed=0 passed=0 missing=16; original pocket executed=0 passed=0 missing=4. The authorized crop was not supplied.");
                 return;
             }
             string[] rows = File.ReadAllLines(crop);
             ExceptionDispatchInfo first = null;
+            int tripsPassed = 0, pocketPassed = 0;
             foreach (bool outbound in new[] { true, false })
             foreach (var trip in new[] { "rod-field", "walk", "walk-field", "move_to", "move-field", "rod", "rod-wings", "rod-mount" })
             {
-                try { R5OriginalTrip(context, host, profiles, human, rows, outbound, trip); }
+                try { R5OriginalTrip(context, host, profiles, human, rows, outbound, trip); tripsPassed++; }
                 catch (BusinessAssertionException failure)
                 {
                     Console.WriteLine("R5 original failure " + trip + "/" + outbound + " " + failure);
@@ -251,13 +262,14 @@ namespace NativeWorldTextProbe
             }
             foreach (var body in new[] { "slot-body", "slot-kit", "slot-broom", "slot-rat" })
             {
-                try { R5OriginalTrip(context, host, profiles, human, rows, false, body); }
+                try { R5OriginalTrip(context, host, profiles, human, rows, false, body); pocketPassed++; }
                 catch (BusinessAssertionException failure)
                 {
                     Console.WriteLine("R5 original pocket failure " + body + " " + failure);
                     if (first == null) first = ExceptionDispatchInfo.Capture(failure);
                 }
             }
+            Console.WriteLine($"R6 original base executed=16 passed={tripsPassed} missing=0; original pocket executed=4 passed={pocketPassed} missing=0.");
             first?.Throw();
         }
 
@@ -321,7 +333,31 @@ namespace NativeWorldTextProbe
                     Main.GameMode = priorMode;
                 }
             }
-            if (!bodyCase.Equals("slot-rat", StringComparison.Ordinal)) return;
+            if (bodyCase == "slot-body")
+            {
+                using (var run = new NativeFollowWorld(context, host, profiles, human, "slot-body-follow", pocket, center,
+                    terrain, worldWidth: 320))
+                {
+                    var body = run.Body;
+                    var fit = R5PocketFit(body, mouth);
+                    Require(body.width == 20 && body.height == 42 && fit.minClearance < body.height && fit.fullGate == 0,
+                        "the actual mouth provides no continuous cross section for the original ordinary body");
+                    int rightClear = -1, pressure = 0;
+                    for (int frame = 0; frame < 460 && rightClear < 0; frame++)
+                    {
+                        run.Step();
+                        if (body.controlRight || body.controlJump || body.controlUp || body.controlDown) pressure++;
+                        if (body.Left.X >= mouth.Right) rightClear = frame;
+                        Require(body.width == 20 && body.height == 42 && !body.mount.Active,
+                            "ordinary Follow keeps the original collision body in the pocket");
+                    }
+                    Console.WriteLine($"R6 original pocket slot-body-follow rightClear={rightClear} inputFrames={pressure} " +
+                        $"feet={body.Bottom}/{body.velocity} fitColumns={fit.open}/{fit.columns} relocations={run.NativeRelocations}");
+                    Require(rightClear < 0 && run.NativeRelocations == 0,
+                        "the original ordinary production body has neither a continuous mouth exit nor a false relocation");
+                }
+            }
+            if (bodyCase != "slot-rat") return;
             using (var run = new NativeFollowWorld(context, host, profiles, human, "slot-rat-follow", pocket, center,
                 terrain, worldWidth: 320))
             {
@@ -395,7 +431,9 @@ namespace NativeWorldTextProbe
             Vector2 bodyStart = outbound ? centralGround : Feet(4253.5f, 550);
             Vector2 ownerStart = fixedGoal ? outbound ? rightGround : centralGround : outbound ? centralGround : Feet(4252f, 550);
             Vector2 target = rod ? outbound ? Feet(4249.5f, 547.5f) : Feet(4202.5f, 552) : outbound ? rightGround : centralGround;
+            Vector2 ownerRodTarget = fixedGoal ? outbound ? centralGround : rightGround : target;
             var slot = new Rectangle(X(4227) * 16, Y(555) * 16, 3 * 16, 4 * 16);
+            var mouth = new Rectangle(X(4230) * 16, Y(555) * 16, 16, 4 * 16);
             void Terrain()
             {
                 foreach (string row in rows)
@@ -476,7 +514,15 @@ namespace NativeWorldTextProbe
                 int stable = 0, nativeRod = -1, firstEntry = -1, firstSlot = -1, airborneOwner = 0;
                 long firstAction = 0, lastAction = 0;
                 int traceCount = 0, lastFailures = 0;
-                bool opposite = false;
+                bool opposite = false, falseSuccess = false;
+                int firstReceived = -1, firstMouth = -1;
+                Vector2 receivedOwner = default, receivedBody = default;
+                int continuation = outbound ? 1 : -1;
+                var slopedMouthAir = new List<Rectangle>();
+                for (int y = mouth.Top; y < mouth.Bottom; y++)
+                for (int x = mouth.Left; x < mouth.Left + 8; x++)
+                    if (!Collision.IsWorldPointSolid(new Vector2(x + .5f, y + .5f), treatPlatformsAsNonSolid: true))
+                        slopedMouthAir.Add(new Rectangle(x, y, 1, 1));
                 try
                 {
                     if (holdAir)
@@ -496,7 +542,7 @@ namespace NativeWorldTextProbe
                         body.mount.SetMount(MountID.WitchBroom, body);
                         body.Bottom = bodyStart;
                     }
-                    if (rod)
+                    if (rod || fixedGoal)
                     {
                         human.inventory[ownerSelected] = new Item(ItemID.RodOfHarmony);
                         human.itemAnimation = human.itemTime = 0;
@@ -506,27 +552,48 @@ namespace NativeWorldTextProbe
                     for (int frame = 0; frame < 1500 && stable < 12; frame++)
                     {
                         Vector2 before = body.position;
-                        int direction = walking && (outbound || OnFloor(human, Y(563))) ? NativeAxisTo(human, target.X) : 0;
-                        Vector2? aim = rod && frame >= 4 && frame <= 8 && run.NativeRelocations == 0 ? target : (Vector2?)null;
+                        int direction = firstReceived >= 0
+                            ? NativeAxisTo(human, receivedOwner.X + continuation * (outbound ? 88f : 64f))
+                            : walking && (outbound || OnFloor(human, Y(563))) ? NativeAxisTo(human, target.X) : 0;
+                        Vector2? aim = (rod || fixedGoal) && frame >= 4 && frame <= 8 && run.NativeRelocations == 0
+                            ? ownerRodTarget : (Vector2?)null;
                         run.Step(direction, rodTarget: aim);
                         R5TraceFailure(nav, frame, $"base-{trip}-{outbound}", ref lastFailures);
                         if (fieldEquipment && frame == 1)
                             Require(body.empressBrooch && body.wingsLogic > 0 && body.wingsLogic == body.armor[9].wingSlot,
                                 "the native equipment update activates the actual flight booster and Starboard");
-                        if (nativeRod < 0 && run.NativeRelocations != 0 && Math.Abs(human.Bottom.X - target.X) <= 4f) nativeRod = frame;
+                        if (nativeRod < 0 && run.NativeRelocations != 0 && Math.Abs(human.Bottom.X - ownerRodTarget.X) <= 4f) nativeRod = frame;
                         if (holdAir && nativeRod >= 0 && Math.Abs(human.Bottom.Y - target.Y) <= 16f && !OnFloor(human, Y(563))) airborneOwner++;
                         if (firstSlot < 0 && R5SweptInto(before, body.position, body.width, body.height, slot)) firstSlot = frame;
+                        if (firstMouth < 0 && slopedMouthAir.Exists(cell => R5SweptInto(before, body.position, body.width, body.height, cell)))
+                            firstMouth = frame;
                         bool rightSide = body.Left.X > X(4247) * 16;
                         bool inside = body.Right.X < X(4225) * 16 && body.Left.X > X(4180) * 16;
+                        bool receivingSide = outbound ? rightSide : inside;
                         if (firstEntry < 0 && (outbound ? rightSide : inside)) firstEntry = frame;
                         opposite |= outbound ? body.controlLeft : body.controlRight;
                         string state = R5MoveState(host, run.Actor, task);
                         bool contact = holdAir ? nativeRod >= 0 && Math.Abs(body.Bottom.Y - human.Bottom.Y) <= 12f &&
                             Math.Abs(human.Bottom.Y - target.Y) <= 16f : Math.Abs(body.Bottom.Y - human.Bottom.Y) < 3f &&
                             OnFloor(human, Y(rod && !outbound ? 554 : 563));
-                        bool there = firstEntry >= 0 && (fixedGoal ? state == "succeeded" : contact &&
-                            Math.Abs(body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing);
+                        bool fixedStand = receivingSide && Math.Abs(body.Bottom.X - target.X) <= body.width &&
+                            OnFloor(body, Y(563)) && Math.Abs(body.velocity.X) <= .5f && Math.Abs(body.velocity.Y) <= .5f &&
+                            !Collision.SolidCollision(body.position, body.width, body.height) &&
+                            Collision.TileCollision(body.position, new Vector2(0, 1), body.width, body.height, false, false).Y < .5f;
+                        if (fixedGoal && state == "succeeded" && !fixedStand) falseSuccess = true;
+                        bool followedAfterReceipt = firstReceived < 0 ||
+                            (human.Bottom.X - receivedOwner.X) * continuation >= 24f &&
+                            (body.Bottom.X - receivedBody.X) * continuation >= 8f;
+                        bool there = receivingSide && (fixedGoal ? fixedStand && state == "succeeded" && nativeRod >= 0 :
+                            contact && followedAfterReceipt && Math.Abs(body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing);
                         stable = there ? stable + 1 : 0;
+                        if (!fixedGoal && stable == 12 && firstReceived < 0)
+                        {
+                            firstReceived = frame;
+                            receivedOwner = human.Bottom;
+                            receivedBody = body.Bottom;
+                            stable = 0;
+                        }
                         long id = (long)Get(nav, "ActionId");
                         bool first = firstAction == 0 && id != 0;
                         if (first) firstAction = id;
@@ -551,9 +618,10 @@ namespace NativeWorldTextProbe
                     if (chaos >= 0) human.DelBuff(chaos);
                 }
                 Console.WriteLine($"R5 base trip={trip} outbound={outbound} rod={nativeRod} airOwnerFrames={airborneOwner} entry={firstEntry} " +
-                    $"slot={firstSlot} opposite={opposite} stable={stable} relocations={run.NativeRelocations}");
-                Require(run.NativeRelocations == (rod ? 1 : 0) && (!rod || nativeRod >= 0) && firstEntry >= 0 &&
-                    firstSlot < 0 && stable == 12 && (!holdAir || airborneOwner >= 12),
+                    $"slot={firstSlot} mouth={firstMouth} opposite={opposite} firstReceived={firstReceived} stable={stable} falseSuccess={falseSuccess} relocations={run.NativeRelocations}");
+                Require(run.NativeRelocations == (rod || fixedGoal ? 1 : 0) && (!(rod || fixedGoal) || nativeRod >= 0) &&
+                    firstEntry >= 0 && firstSlot < 0 && firstMouth < 0 && stable == 12 && !falseSuccess &&
+                    (!holdAir || airborneOwner >= 12) && (fixedGoal || firstReceived >= 0),
                     $"the companion traverses the saved base on its own from the original {trip} start and reaches the requested side without entering the pocket ({outbound})");
             }
         }

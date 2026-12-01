@@ -31,9 +31,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool FinishesWithReturn(string finish) => finish == "return" || finish == "return_and_stay";
 
-        private static bool HasUnsettledResource(TaskJob job) =>
-            job.GoalWormholePending || job.FishingPullPending || job.Current?.Issued == true || job.Receipts.Any(row => row.Issued &&
-                (row.State == "running" || row.State == "waiting" || row.State == "blocked" || row.State == "unconfirmed"));
+        private bool HasUnsettledResource(TaskJob job) => TaskNativePending(job);
 
         private bool OverlapsUnsettledResource(TaskJob job, IReadOnlyList<CompanionTaskStep> proposed)
         {
@@ -50,84 +48,132 @@ namespace JueMingR.TerrariaHost.Companions
             bool SharesFunds(string operation) => operation == "buy_item" || operation == "reforge_item" || operation == "nurse_heal";
             return job.GoalWormholePending && proposed.Any(step => WormholeStep(step) || CanChangeTravel(step)) ||
                 job.FishingPullPending && proposed.Any(RunsSiteFishing) ||
-                job.Current?.Issued == true && proposed.Any(step => SameEffect(job.Steps[job.Cursor], step)) ||
-                job.Receipts.Any(row => row.Issued && (row.State == "running" || row.State == "waiting" ||
-                    row.State == "blocked" || row.State == "unconfirmed") && proposed.Any(step => SameEffect(job.Steps[row.StepIndex], step)));
+                Overlaps(job.Current) || Overlaps(job.RetiredExecution);
+
+            bool Overlaps(TaskExecution execution) => TaskNativePending(execution) &&
+                proposed.Any(step => SameEffect(job.Steps[execution.StepIndex], step));
         }
 
-        private bool TryReadSiteStandbyPlan(IReadOnlyList<CompanionTaskStep> steps, out CompanionTaskStep siteWork)
+        private bool TryReadSiteStaySegment(IReadOnlyList<CompanionTaskStep> steps, int start, out int end)
         {
-            siteWork = null;
-            if (steps.Any(UsesStepReference)) return false;
-            var work = steps.Where(step => !IsGoalObservation(step)).ToArray();
-            if (work.Any(step => step.Condition != null || step.Repeat != 1 || step.Each.Count != 0)) return false;
-            if (work.Length == 1 && work[0].Operation == "investigate_site" && StepText(work[0].Arguments, "finish") == "stay")
-            {
-                siteWork = work[0];
-                return true;
-            }
-            if (work.Length != 2 || work[0].Operation != "move_to" || work[1].Operation != "stand_by") return false;
-            string reference = StepText(work[0].Arguments, "reference");
-            if (!IsSiteDestination(StepText(work[0].Arguments, "destination"), reference)) return false;
-            siteWork = work[0];
+            end = start;
+            if (start >= steps.Count) return false;
+            var work = steps[start];
+            if (work.Repeat != 1 || work.Each.Count != 0) return false;
+            if (work.Operation == "investigate_site" && StepText(work.Arguments, "finish") == "stay")
+            { end = start + 1; return true; }
+            if (work.Operation != "move_to" || work.Condition != null ||
+                !IsSiteDestination(StepText(work.Arguments, "destination"), StepText(work.Arguments, "reference"))) return false;
+            int next = start + 1;
+            while (next < steps.Count && IsGoalObservation(steps[next])) next++;
+            if (next == steps.Count || steps[next].Operation != "stand_by" || !SimpleFinish(steps[next])) return false;
+            end = next + 1;
             return true;
         }
 
-        private bool TryBindSiteStandbyPlan(ChatRun run, CompanionTaskStep work, out ChatGoal goal, out string denial)
+        private bool TryReadSiteStaySpec(Actor actor, FishingAnchor anchor, CompanionTaskStep work,
+            out SiteSpec spec, out SiteWitness witness, out string reference)
+        {
+            bool move = work.Operation == "move_to";
+            var args = work.Arguments;
+            reference = StepText(args, move ? "reference" : "site");
+            spec = default;
+            witness = null;
+            if (reference != null || move)
+            {
+                if (!TryResolveSite(reference, actor, out witness) || witness.Spec.Purpose != "stand" ||
+                    !ActualSiteResource(witness.Candidate.Point, witness.Spec, false)) return false;
+                spec = witness.Spec;
+                if (move) return true;
+                return TryChatSite(reference, actor, anchor, StepText(args, "biome"), StepText(args, "liquid"),
+                    StepText(args, "purpose") ?? "observe", StepText(args, "relative_to"), StepText(args, "reference"),
+                    ChatSiteRadius(args), args.TryGetValue("ore_type", out var ore) && ore is int material ? material : -1);
+            }
+            return !UsesStepReference(work) && TrySiteSpec(actor, anchor, StepText(args, "biome"), StepText(args, "liquid"),
+                StepText(args, "purpose"), StepText(args, "relative_to"), StepText(args, "reference"),
+                ChatSiteRadius(args), out spec, args.TryGetValue("ore_type", out var raw) && raw is int type ? type : -1) &&
+                spec.Purpose == "stand" && (spec.Biome != null || spec.NeedsResource || spec.Reference != null);
+        }
+
+        private bool TryBindSiteStaySegment(ChatRun run, CompanionTaskStep work, int start,
+            out ChatGoal goal, out int used, out string denial, out string code)
         {
             goal = null;
-            if (run.Semantics?.Act != "commission" || run.StartingControlEpoch != run.Conversation.ControlEpoch)
+            used = 0;
+            code = "site_standby";
+            if (run.Semantics?.Act != "commission" || run.StartingControlEpoch != run.Conversation.ControlEpoch ||
+                !actors.TryGetValue(run.Boundary.Profile, out var actor))
             { denial = "需要本条消息仍有效的地点和留守委托。"; return false; }
-            if (run.Semantics.Effects.Any(grant => grant.Effect != "move_to" && grant.Effect != "stand_by") ||
-                run.Semantics.Effects.Count(grant => grant.Effect == "stand_by") > 1)
-            { denial = "这组步骤还需保留原话中的其他受托效果。"; return false; }
-            string reference = StepText(work.Arguments, work.Operation == "move_to" ? "reference" : "site");
-            if (!actors.TryGetValue(run.Boundary.Profile, out var actor))
-            { denial = "当前队友已变化，请先核实现场。"; return false; }
-            SiteSpec spec;
-            SiteWitness witness = null;
-            CompanionTaskOutcome observed = null;
-            if (reference != null || work.Operation == "move_to")
+            if (!TryReadSiteStaySpec(actor, run.Anchor, work, out var spec, out var witness, out string reference) ||
+                reference != null && !ChatSiteReferenceDelivered(run, reference))
             {
-                if (reference == null || !run.SiteLookups.TryGetValue(reference, out observed) ||
-                    !TryResolveSite(reference, actor, out witness) || witness.Spec.Purpose != "stand" ||
-                    !ActualSiteResource(witness.Candidate.Point, witness.Spec, false))
-                { denial = "请先用 find_game 查询本条委托的现场，使用可站立用途的当前地点凭据。"; return false; }
-                spec = witness.Spec;
+                code = "site_witness";
+                denial = "请先查询本条委托的现场，并保留查到的可站立用途、地点凭据和范围。";
+                return false;
             }
-            else if (!TrySiteSpec(actor, run.Anchor, StepText(work.Arguments, "biome"), StepText(work.Arguments, "liquid"),
-                StepText(work.Arguments, "purpose"), StepText(work.Arguments, "relative_to"), StepText(work.Arguments, "reference"),
-                ChatSiteRadius(work.Arguments), out spec, work.Arguments.TryGetValue("ore_type", out var ore) && ore is int material ? material : -1) ||
-                spec.Purpose != "stand" || spec.Biome == null && !spec.NeedsResource && spec.Reference == null)
-            { denial = "留守任务需要可站立的具体地点条件。请提供已核实的凭据，或写明原委托的查找条件。"; return false; }
 
             string biome = spec.Biome;
             string liquid = spec.Liquid == 0 ? "water" : spec.Liquid == 1 ? "lava" : spec.Liquid == 2 ? "honey" :
                 spec.Liquid == 3 ? "shimmer" : null;
+            var primary = run.Semantics.Effects[start];
+            var authority = primary.SourceAuthority ?? run.Authority;
             string checkedBiome = biome, checkedLiquid = liquid;
-            if (!ResolvePlayerSiteConditions(run, ref checkedBiome, ref checkedLiquid, out denial,
-                fishing: false, grant: run.Semantics.Effects.FirstOrDefault())) return false;
+            if (!ResolvePlayerSiteConditions(run, ref checkedBiome, ref checkedLiquid, out denial, fishing: false, grant: primary))
+                return false;
             if (checkedBiome != biome || checkedLiquid != liquid ||
-                run.Authority.LocalSearchRadius is int radius && spec.Radius != radius ||
-                ExplicitSiteOrigin(run.Authority.GameRequestText) is string origin && spec.Around != origin)
+                authority.LocalSearchRadius is int radius && spec.Radius != radius ||
+                ExplicitSiteOrigin(authority.GameRequestText) is string origin && spec.Around != origin)
             { denial = "地点凭据须保留玩家指定的地点条件、参照点和范围。"; return false; }
-            string subject = run.Semantics.UniqueScopeValue("move_to", "subject") as string ??
-                run.Semantics.UniqueScopeValue("stand_by", "subject") as string ?? witness?.Candidate.Name ?? "现场地点";
-            if (!AllowsSiteEffect(run, "stay", subject, biome, liquid, null, 0, spec.Radius, spec.Around, 0,
-                    reference: spec.Reference, purpose: spec.Purpose, site: reference) ||
-                !run.Authority.DescribesNativeSite() &&
-                !AllowsSiteEffect(run, "stay", subject, biome, liquid, null, 0, spec.Radius, spec.Around, 0,
-                    requireSelector: true, reference: spec.Reference, purpose: spec.Purpose, site: reference))
+
+            if (!TrySiteExpansion(run.Semantics.Effects, start, "stay", null,
+                    run.RequiresSiteStandby || authority.DescribesNativeSite(), out int end, Matches,
+                    authority.DescribesNativeSite() ? null : (Func<PlayerEffect, bool>)NamesLocation, work.Condition))
             { denial = "已封存的委托须同时允许抵达这个地点和在那里留守。"; return false; }
+
+            string subject = StepText(primary.Scope, "subject") ??
+                (end > start + 1 ? StepText(run.Semantics.Effects[start + 1].Scope, "subject") : null) ??
+                witness?.Candidate.Name ?? "现场地点";
             goal = new ChatGoal
             {
                 Boundary = run.Boundary, Anchor = run.Anchor, MessageId = run.Id, RawEvidence = run.PlayerText,
                 Subject = subject, Action = "stay", Biome = biome, Liquid = liquid, RelativeTo = spec.Around, Reference = spec.Reference,
                 Radius = spec.Radius, Ore = spec.Ore, Permission = run.Authority, PlayerPermission = run.Semantics,
-                ForbidWormhole = run.Authority.ForbidsWormhole, SiteObservation = witness == null ? null : observed, ChosenSite = reference
+                ForbidWormhole = run.Authority.ForbidsWormhole,
+                SiteObservation = reference == null ? null : run.SiteLookups[reference], ChosenSite = reference
             };
+            used = end - start;
             denial = null;
             return true;
+
+            bool NamesLocation(PlayerEffect grant) => NamesSiteSelector(grant.Scope) ||
+                grant.Scope.ContainsKey("reference") || grant.Scope.ContainsKey("subject");
+
+            bool Matches(PlayerEffect grant)
+            {
+                var facts = new Dictionary<string, object>
+                {
+                    ["biome"] = biome, ["liquid"] = liquid, ["radius"] = spec.Radius,
+                    ["relative_to"] = spec.Around, ["purpose"] = spec.Purpose, ["destination"] = "site",
+                    ["quantity"] = 0, ["item_type"] = 0
+                };
+                return grant.Scope.All(pair =>
+                {
+                    switch (pair.Key)
+                    {
+                        case "finish": return true;
+                        case "reference": return Equals(pair.Value, reference) || Equals(pair.Value, spec.Reference);
+                        case "subject":
+                            if (!(pair.Value is string label) || !run.Authority.ContainsRaw(label)) return false;
+                            string named = spec.Around == "reference" ? spec.Reference : witness?.Candidate?.Memory;
+                            if (named != null && ExactChatDestination(named, label)) return true;
+                            bool descriptive = NamedChatLiquid(label) != null || SiteBiomes.Any(row => NamesBiome(label, row)) ||
+                                NamesSiteSelector(grant.Scope) || label == StepText(primary.Scope, "subject") && NamesSiteSelector(primary.Scope);
+                            return descriptive && MatchesExplicitSite(label, biome, liquid, false) &&
+                                !ExactChatDestinations(label, run.Anchor).Any();
+                        default: return facts.TryGetValue(pair.Key, out var actual) && Equals(actual, pair.Value);
+                    }
+                });
+            }
         }
 
         private bool AllowedSitePlan(ChatRun run, ChatGoal goal, IReadOnlyList<CompanionTaskStep> steps, bool localSkill)
@@ -325,15 +371,6 @@ namespace JueMingR.TerrariaHost.Companions
                 goal.PlanningPaused |= (actor.TaskWork ?? actor.ContinuousSiteFishing?.Job)?.Paused == true;
                 chat.ControlEpoch++;
                 if (chat.Current != null) StopChat(chat, "队友状态已变化，等待重新核对任务资格。", keepNotice: true);
-                // An issued action can still settle on the old identity. Retire its
-                // controls while preserving an unresolved receipt for the original consumer.
-                if (actor.TaskWork?.Current is TaskExecution current && current.Issued)
-                {
-                    var receipt = current.ReceiptIndex < 0 ? null : actor.TaskWork.Receipts[current.ReceiptIndex];
-                    SettleTaskStep(current, TaskOutcome("unconfirmed", reason, receipt?.Completed ?? 0, receipt?.Value));
-                    ClearTaskControl(actor);
-                    return;
-                }
             }
             // A native grant may complete the last unit after the previous
             // task tick. Death retires body control while retaining that effect.
@@ -464,7 +501,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (goal.AwaitingBody && goal.PlanPending)
                 {
                     var current = ChatBoundaryOf(profile, connection, ChatPresenceOf(profile, out _));
-                    if (ResumeBoundFishingGoal(chat, goal, job, actor, current)) continue;
+                    if (ResumeBoundFishingGoal(chat, goal, job, actor, current) ||
+                        ResumeBoundExtractionGoal(chat, goal, job, actor, current)) continue;
                 }
                 if (chatRuns.Count >= 8) continue;
                 bool resourcesImproved = GoalResourcesImproved(goal, job, actor);
@@ -686,6 +724,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (result.Length == 0) return result;
             var first = result[0];
             var current = job.Receipts.LastOrDefault(row => row.StepIndex == job.Cursor && row.Iteration == job.Iteration);
+            // A missing native confirmation is neither spendable output nor
+            // a license to repeat the same irreversible attempt.
+            if (current?.Issued == true && current.State == "unconfirmed") return null;
             int complete = Math.Max(0, (current?.Completed ?? 0) - CarriedFishingCount(job, job.Cursor, job.Iteration));
             long copper = current?.CopperSpent ?? 0;
             int remainingRepeats = first.Each.Count == 0 ? first.Repeat - job.Iteration : 1;

@@ -125,7 +125,6 @@ namespace JueMingR.TerrariaHost.Companions
                             run.Proposal.DepartureDeclined = true;
                             const string cancelled = "这次调查已取消，队友还没出发。";
                             MarkChatEffectAccepted(run);
-                            Volatile.Write(ref run.OfficialProgress, cancelled);
                             CompleteChatQuery(command, cancelled);
                             return true;
                         }
@@ -252,12 +251,6 @@ namespace JueMingR.TerrariaHost.Companions
             if (!ValidateTaskSteps(steps, 0, out var invalid))
             { RejectChatTool(command, invalid); return; }
             var goal = siteGoal ?? run.Goal;
-            bool siteStandbyPlan = TryReadSiteStandbyPlan(steps, out var siteWork);
-            if (run.ResumeGoal == null && goal == null && siteStandbyPlan)
-            {
-                if (!TryBindSiteStandbyPlan(run, siteWork, out goal, out var denial))
-                { RejectChatTool(command, denial, code: "site_standby"); return; }
-            }
             bool omittedFishing = run.ResumeGoal == null && run.Goal?.Stages == null &&
                 (run.Semantics?.FishingEffect == true || run.Authority.MayCommissionFishing) &&
                 !steps.Any(step => step.Operation == "fish_at" || step.Operation == "investigate_site" && StepText(step.Arguments, "finish") == "fish");
@@ -276,17 +269,6 @@ namespace JueMingR.TerrariaHost.Companions
                     "计划没有保留本次委托的钓鱼要求。");
                 return;
             }
-            if (goal?.Action == null)
-            {
-                string scopedHelp = SiteStandbySubmissionHint(run);
-                if (run.RequiresSiteStandby || scopedHelp != null)
-                {
-                    RejectChatTool(command, scopedHelp ?? SiteStandbyRegistrationRequired,
-                        publicReason: "前往和在当地等候尚未作为同一任务受理。");
-                    return;
-                }
-            }
-
             string key = PlanFingerprint(steps);
             if (run.SubmittedPlans.Count != 0)
             {
@@ -316,6 +298,12 @@ namespace JueMingR.TerrariaHost.Companions
 
             if (run.Semantics?.Act == "revise" && goal == null)
             { RejectChatTool(command, "请用当前目标编号和相应的修订入口保留原任务。"); return; }
+            if (goal == null && !PlayerAllowsPlan(run, steps, out goal, out var effectDenial, out var effectCode))
+            {
+                RejectChatTool(command, effectDenial ?? (SiteStandbySubmissionHint(run) ??
+                    ChatAuthority.Denied + "任务须保留原话中全部请求的效果及对象。"), code: effectCode ?? "player_effect");
+                return;
+            }
             ChatAuthority.Cost cost = null;
             var anchor = siteAnchor ?? run.Anchor;
             int stageCount = 0;
@@ -337,8 +325,6 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else
             {
-                if (!PlayerAllowsPlan(run, steps))
-                { RejectChatTool(command, ChatAuthority.Denied + "任务须保留原话中全部请求的效果及对象。", code: "player_effect"); return; }
                 // A registered strategy has already reselected its live
                 // recipe and source. Keep the native preparation permission
                 // for its inputs while the independent grant binds effects.
@@ -412,9 +398,12 @@ namespace JueMingR.TerrariaHost.Companions
                 result = SubmitGoalTask(identity, title.Trim(), steps, anchor, Guid.NewGuid(), goal.Id, goal.ForbidWormhole, exactItem,
                     chatProcess: run.ProcessId, chatHistoryEpoch: run.HistoryEpoch,
                     requireWorldSpawn: goal.Permission.SpawnDestination == "world",
-                    preferObservedShore: goal.Action == "fish" && !goal.Nearest && goal.RelativeTo == "companion" ||
-                        steps.Count == 1 && steps[0].Operation == "investigate_site" && RunsSiteFishing(steps[0]) &&
-                        StepText(steps[0].Arguments, "relative_to") == "here",
+                    // An explicit nearest comparison also binds a plain
+                    // native plan whose generic goal has no selection field.
+                    preferObservedShore: !goal.Nearest && !run.Authority.RequestsNearestSurvey &&
+                        (goal.Action == "fish" && goal.RelativeTo == "companion" ||
+                         steps.Count == 1 && steps[0].Operation == "investigate_site" && RunsSiteFishing(steps[0]) &&
+                         StepText(steps[0].Arguments, "relative_to") == "here"),
                     travelMethod: goal.TravelMethod, sourcePylon: goal.SourcePylon, destinationPylon: goal.DestinationPylon,
                     goalOutputMap: outputSlots);
             }
@@ -454,7 +443,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (step.Operation != "investigate_site") continue;
                 string site = StepText(step.Arguments, "site");
-                if (site == null || site != goal.ChosenSite && goal.PlayerPermission?.Effects.Any(effect =>
+                bool orderedStay = goal.Action == null && StepText(step.Arguments, "finish") == "stay";
+                if (site == null || !orderedStay && site != goal.ChosenSite && goal.PlayerPermission?.Effects.Any(effect =>
                     StepText(effect.Scope, "reference") == site) != true) continue;
                 // The admitted native step keeps the original witnessed
                 // token. Ordinary queried suggestions do not fix a pool.
@@ -673,7 +663,7 @@ namespace JueMingR.TerrariaHost.Companions
                     { KeyPart(key, field.Key); KeyPart(key, field.Value); }
                     key.Append('}');
                     break;
-                case object[] list:
+                case IReadOnlyList<object> list:
                     key.Append('[');
                     foreach (var part in list) KeyPart(key, part);
                     key.Append(']');

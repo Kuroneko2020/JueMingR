@@ -229,7 +229,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (!WorldTargetCurrent(work.Before,current,work.Operation))
                 return TaskOutcome("failed","目标已被改变，本步未使用物品。");
             if (actor.TaskWorldHand != null) return TaskOutcome("waiting","队友正在收尾上一件原版用物。");
-            if (!ActorTileReachReady(actor.Body) || !actor.Body.IsInTileInteractionRange(x,y,ActorTileReach(actor.Body)))
+            if (RequiredWorldWorkTrip(execution) is CompanionTaskOutcome trip) return trip;
+            if (!WorldWorkTravelReady(execution) || !ActorTileReachReady(actor.Body) ||
+                !actor.Body.IsInTileInteractionRange(x,y,ActorTileReach(actor.Body)))
             {
                 work.Arrival = work.Arrival ?? new ArrivalSearch { X = x, Y = y, HorizontalRadius = 7, VerticalRadius = 8 };
                 RotateTaskFooting(actor, work.Arrival, actor.TaskTravel?.Arrived == true && ActorTileReachReady(actor.Body));
@@ -274,6 +276,34 @@ namespace JueMingR.TerrariaHost.Companions
             // Follow can carry a waiting hand away from its native target.
             actor.TaskControlId=execution.Job.Id;
             SetTaskTravel(actor,new TaskTravel { Feet=CompanionNativeContact.Feet(actor.Body),Arrived=true, LocalHold=true, Name="作业位置" });
+        }
+
+        // Range is checked after the actual required transport too. A local
+        // hold cannot stand in for this job's original two-pylon receipt.
+        private bool WorldWorkTravelReady(TaskExecution execution) =>
+            !taskOperations[execution.Operation].SeeksTravel || TaskPylonRequirementMet(execution.Actor, execution.Job);
+
+        private CompanionTaskOutcome RequiredWorldWorkTrip(TaskExecution execution)
+        {
+            var actor = execution.Actor;
+            var job = execution.Job;
+            if (WorldWorkTravelReady(execution))
+            {
+                if (execution.NativeWorkTrip && actor.TaskControlId == job.Id) SetTaskTravel(actor, null);
+                execution.NativeWorkTrip = false;
+                return null;
+            }
+            if (!(job.DestinationPylon is Point exit)) return null;
+            // The required exit is a real intermediate destination even if
+            // the original work is already next to the source. Optimizing a
+            // single final approach could otherwise hide that round trip.
+            if (!execution.NativeWorkTrip || actor.TaskTravel == null)
+            {
+                actor.TaskControlId = job.Id;
+                execution.NativeWorkTrip = true;
+                SetTaskTravel(actor, new TaskTravel { Feet = new Vector2(exit.X * 16 + 24, (exit.Y + 4) * 16), Name = "指定晶塔" });
+            }
+            return TaskTravelProgress(actor, "正在前往作业要求的指定晶塔。");
         }
 
         private static bool WorldTargetCurrent(TileFact old, TileFact current, string operation)
@@ -409,8 +439,19 @@ namespace JueMingR.TerrariaHost.Companions
             if (hand == null) return;
             ReleaseWorldHand(actor,hand);
             if (hand.Submitted)
-                hand.Execution.Settle(TaskOutcome("unconfirmed","队友身体已退出，本次原版用物结果未确认。"));
+            {
+                var result = hand.Operation == "extract" && ExtractionInputDebited(hand) ?
+                    TaskOutcome("succeeded", "已观察到本次原版提炼消耗。", 1) :
+                    TaskOutcome("unconfirmed", "队友身体已退出，本次原版用物结果未确认。");
+                if (hand.Completed != null) hand.Completed(result);
+                else hand.Execution.Settle(result);
+            }
         }
+
+        // Death and inventory replacement may remove the slot; only the
+        // item instance held for this definite native use can prove a debit.
+        private static bool ExtractionInputDebited(TaskWorldHand hand) => hand.Source != null &&
+            (hand.Source.stack < hand.Stack || hand.Source.IsAir);
 
         private bool StageWorldTaskHand(Actor actor, bool canPress)
         {
@@ -461,6 +502,7 @@ namespace JueMingR.TerrariaHost.Companions
                 CompanionMotionAction.Near(actor.Body.Center,hand.Critter.Center,36f,32f) : WorldTileHandCurrent(actor,hand));
 
         private bool WorldTileHandCurrent(Actor actor,TaskWorldHand hand) => ActorTileReachReady(actor.Body) &&
+            ReferenceEquals(actor.TaskWork?.Current, hand.Execution) && WorldWorkTravelReady(hand.Execution) &&
             CompanionNativeContact.Loaded(hand.Point.X,hand.Point.Y) &&
             actor.Body.IsInTileInteractionRange(hand.Point.X,hand.Point.Y,ActorTileReach(actor.Body)) &&
             (hand.AuxiliarySlot < 0 || ReferenceEquals(actor.Body.inventory[hand.AuxiliarySlot],hand.Auxiliary) &&
@@ -558,7 +600,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (actualEffect && hand.ProductType > 0 && obtained == 0 && !hand.Cancelled &&
                 actor.TaskWork?.Paused != true && actor.TaskTravel?.Temporary != true)
                 ApproachTaskProduct(actor,hand);
-            if (hand.Submitted && hand.Operation == "extract" && debit && (hand.ProductType == 0 || obtained > 0))
+            if (hand.Submitted && hand.Operation == "extract" && ExtractionInputDebited(hand) && (hand.ProductType == 0 || obtained > 0))
                 outcome = TaskOutcome("succeeded","已观察到本次原版提炼消耗。",hand.ProductType == 0 ? 1 : obtained);
             else if (actualEffect && (hand.ProductType == 0 || obtained > 0))
                 outcome = TaskOutcome("succeeded", hand.ProductType == 0 ? "已观察到目标世界格变化。" :
@@ -607,6 +649,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal int WorldProductPickupBefore(Player player, WorldItem item)
         {
             var actor = Owned(player);
+            if (TryReadExtractionPickup(actor, item, out int before)) return before;
             var hand = actor?.TaskWorldHand;
             if (hand?.TracksMiningDrop != true || hand.ProductAmbiguous || !ReferenceEquals(hand.ProductDrop, item) ||
                 item.type != hand.ProductType) return -1;
@@ -616,6 +659,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void ObserveWorldProductPickup(Player player, WorldItem item, int before)
         {
             var actor = Owned(player);
+            ObserveExtractionPickup(actor, item, before);
             var hand = actor?.TaskWorldHand;
             if (hand?.TracksMiningDrop != true || !ReferenceEquals(hand.ProductDrop, item)) return;
             hand.PickedUpProduct += Math.Max(0, CountTaskInventory(actor, hand.ProductType) - before);

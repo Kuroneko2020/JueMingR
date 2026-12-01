@@ -16,8 +16,12 @@ namespace JueMingR.TerrariaHost.Companions
     {
         internal Func<IReadOnlyList<MarkerRecord>> TaskMarkers = () => Array.Empty<MarkerRecord>();
         internal Func<string> TaskSelectedMarker = () => null;
-        private FishingAnchor CaptureTaskSendAnchor(Player player) =>
-            new FishingAnchor(CaptureFishingAnchor(player), TaskSelectedMarker(), session);
+        private FishingAnchor CaptureTaskSendAnchor(Player player)
+        {
+            var anchor = new FishingAnchor(CaptureFishingAnchor(player), TaskSelectedMarker(), session);
+            bool known = CompanionNativeContact.TryOwnerSupport(player, out bool supported, out _);
+            return new FishingAnchor(anchor, known ? (bool?)supported : null);
+        }
         // The immutable request contains only an opaque key. Live inventory
         // objects remain in this bounded game-thread table.
         private readonly Dictionary<Guid,(Actor Actor,int Slot,Item Item,int Type,int Stack,bool OwnerMatched)> taskTalkItems =
@@ -63,6 +67,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal Vector2 Feet;
             internal bool FollowOwner, Temporary, Arrived, LocalHold;
             internal string Name;
+            internal ArrivalSearch Destination;
+            internal Guid Control;
+            internal TaskExecution Attempt;
             internal CompanionTravelMethod Method;
             internal Point? SourcePylon, DestinationPylon;
         }
@@ -79,6 +86,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal sealed class ArrivalSearch
         {
             internal int X, Y, Next;
+            internal NavigationStandAnchor? StandAnchor;
+            internal Queue<(int Sample, Point Missing)> DeferredStands;
             internal int HorizontalRadius, VerticalRadius, Side;
             internal Point? Awaiting, PreferredFooting;
             internal Rectangle? ResourceBounds;
@@ -286,6 +295,11 @@ namespace JueMingR.TerrariaHost.Companions
             return count;
         }
 
+        private static bool AwaitingFixedDestination(Actor actor) => actor.TaskTravel == null &&
+            actor.TaskWork is TaskJob job && !job.Paused && actor.TaskControlId == job.Id &&
+            job.Current is TaskExecution attempt && attempt.Operation == "move_to" &&
+            attempt.State is ArrivalSearch destination && !destination.OwnerTarget;
+
         private CompanionTaskOutcome TravelTask(TaskExecution execution)
         {
             if (IsSiteDestination(execution)) return TaskInvestigateSite(execution);
@@ -307,7 +321,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var latest = CompanionNativeContact.Feet(owner).ToTileCoordinates();
                 if (Math.Abs(latest.X-site.X) > 2 || Math.Abs(latest.Y-site.Y) > 2)
                 {
-                    MoveArrivalCenter(site, latest);
+                    UpdateOwnerDestination(site, owner);
                     SetTaskTravel(actor,null);
                 }
             }
@@ -318,14 +332,17 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskOutcome("waiting", "正在等待更新的目标 NPC 位置。");
             if (site.Npc != null && Vector2.DistanceSquared(site.Npc.Bottom, new Vector2(site.X * 16, site.Y * 16)) > 64 * 64)
             {
-                var tile = site.Npc.Bottom.ToTileCoordinates();
-                MoveArrivalCenter(site, tile);
+                var actual = site.Npc.Bottom;
+                MoveArrivalCenter(site, actual.ToTileCoordinates());
+                site.StandAnchor = new NavigationStandAnchor(actual, actor.Body.gravDir, null);
                 SetTaskTravel(actor, null);
             }
             RotateTaskFooting(actor, site);
             if (actor.TaskTravel == null)
             {
-                if (!FindTaskFooting(actor, site, out var feet, out bool exhausted))
+                bool found = site.StandAnchor.HasValue ? FindExactTaskFooting(actor, site, out var feet, out bool exhausted) :
+                    FindTaskFooting(actor, site, out feet, out exhausted);
+                if (!found)
                 {
                     if (exhausted)
                     {
@@ -333,19 +350,60 @@ namespace JueMingR.TerrariaHost.Companions
                             return TaskOutcome("failed", "已核对附近站位，仍未取得可通行的路线。", reason: "route_unconfirmed");
                         if (site.RejectedRoute)
                             return TaskOutcome("failed", "已知通路未能抵达此地点的可用落脚点。", reason: "route_unreachable");
-                        return TaskOutcome("failed", "已知目标附近未找到可站立的落脚点。");
+                        return TaskOutcome("failed", site.StandAnchor.HasValue ? "原目标没有可确认的同侧落脚点。" : "已知目标附近未找到可站立的落脚点。");
                     }
                     return TaskFootingWait(site);
                 }
-                SetTaskTravel(actor, new TaskTravel { Feet = feet, Name = site.Name });
+                SetTaskTravel(actor, new TaskTravel { Feet = feet, Name = site.Name, Destination = site });
             }
             var travel = actor.TaskTravel;
-            if (travel.Arrived && !travel.Temporary)
+            if (travel.Arrived && !travel.Temporary && travel.Control == execution.Job.Id &&
+                ReferenceEquals(travel.Destination, site) && ReferenceEquals(travel.Attempt, execution) &&
+                TaskPylonRequirementMet(actor, execution.Job))
             {
-                actor.TaskLastFeet = travel.Feet;
+                // Route arrival only proves the selected pose. Read the
+                // original destination and current native body before the job
+                // reports success or yields control to its next effect.
+                if (Math.Abs(actor.Body.velocity.X) > .5f || Math.Abs(actor.Body.velocity.Y) > .5f)
+                    return TaskTravelProgress(actor, "正在站稳。");
+                var original = site.StandAnchor;
+                if (site.OwnerTarget) original = OwnerStandAnchor(owner);
+                else if (site.Npc != null) original = new NavigationStandAnchor(site.Npc.Bottom, actor.Body.gravDir, null);
+                if (original is NavigationStandAnchor anchor && !anchor.Receives(actor.Body, travel.Feet, out var missing))
+                {
+                    MoveArrivalCenter(site, anchor.Feet.ToTileCoordinates());
+                    site.StandAnchor = anchor;
+                    SetTaskTravel(actor, null);
+                    if (missing is Point point)
+                    {
+                        site.Awaiting = point;
+                        RegisterSharedTerrainDependency(actor, point);
+                    }
+                    return TaskFootingWait(site);
+                }
+                actor.TaskLastFeet = original?.Feet ?? travel.Feet;
+                // The final fixed move keeps its actual receiving area as the
+                // task's standby anchor. Otherwise restoring Follow here can
+                // make the body leave as soon as it reports standing there.
+                if (!site.OwnerTarget && EndsTravelCommission(execution))
+                {
+                    execution.Job.KeepControl = true;
+                    travel.LocalHold = true;
+                    ApplyTaskTravelMethod(actor, execution.Job);
+                }
                 return TaskOutcome("succeeded", "已抵达" + site.Name + "，正在待命。", 1, site.Reference);
             }
             return TaskTravelProgress(actor, "正在前往" + site.Name + "。");
+        }
+
+        private bool EndsTravelCommission(TaskExecution execution)
+        {
+            var job = execution.Job;
+            if (execution.StepIndex != job.Steps.Count - 1 ||
+                execution.Iteration + 1 < TaskRepeats(job.Steps[execution.StepIndex])) return false;
+            return !chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) ||
+                !(chat.Goal is ChatGoal goal) || goal.TaskId != job.Id || goal.Stages == null ||
+                goal.NextStage + goal.AdmittedStages >= goal.Stages.Count;
         }
 
         private bool TryTaskArrival(TaskExecution execution, out ArrivalSearch site, out string error)
@@ -456,7 +514,28 @@ namespace JueMingR.TerrariaHost.Companions
             if (execution.Anchor.WorkPoint is Point authorized && execution.Anchor.WorkReference==site.Reference && authorized!=point)
             { error="发话时指定的地点已变化，请重新确认。"; return false; }
             site.X = point.X; site.Y = point.Y;
+            if (!site.Pylon.HasValue && site.Side == 0)
+            {
+                if (site.PreferredFooting is Point witnessed) feet = witnessed.ToWorldCoordinates(8, 0);
+                site.StandAnchor = site.OwnerTarget ? OwnerStandAnchor(owner) :
+                    new NavigationStandAnchor(feet, destination == "here" ? execution.Anchor.Gravity : body.gravDir,
+                        destination == "here" ? execution.Anchor.GroundedAtSend : null, observedPose: destination == "here");
+            }
             return WorldGen.InWorld(site.X, site.Y, 4);
+        }
+
+        private static NavigationStandAnchor OwnerStandAnchor(Player player)
+        {
+            bool known = CompanionNativeContact.TryOwnerSupport(player, out bool supported, out _);
+            return new NavigationStandAnchor(CompanionNativeContact.Feet(player), player.gravDir, known ? (bool?)supported : null,
+                observedPose: true);
+        }
+
+        private static void UpdateOwnerDestination(ArrivalSearch area, Player owner)
+        {
+            var anchor = OwnerStandAnchor(owner);
+            MoveArrivalCenter(area, anchor.Feet.ToTileCoordinates());
+            area.StandAnchor = anchor;
         }
 
         private static int AlternatingOffset(int index) => index == 0 ? 0 : ((index + 1) / 2) * (index % 2 == 0 ? -1 : 1);
@@ -468,6 +547,7 @@ namespace JueMingR.TerrariaHost.Companions
             area.Next = 0;
             area.Awaiting = null;
             area.Deferred.Clear();
+            area.DeferredStands?.Clear();
             area.Offered.Clear();
             area.Reopened?.Clear();
             area.RejectedBiomeOrigins?.Clear();
@@ -515,8 +595,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private bool TaskSearchTurn(Actor actor) => planningStep != Main.GameUpdateCount ||
-            planningActor == null || ReferenceEquals(planningActor, actor);
+        private bool TaskSearchTurn(Actor actor) => HasTaskSearchGrant(actor);
 
         private bool FindTaskFooting(Actor actor, ArrivalSearch area, out Vector2 feet, out bool exhausted,
             Func<Vector2, bool> accept = null)
@@ -604,6 +683,54 @@ namespace JueMingR.TerrariaHost.Companions
                     RegisterSharedTerrainDependency(actor, missing);
                 }
                 return false;
+            }
+        }
+
+        private bool FindExactTaskFooting(Actor actor, ArrivalSearch area, out Vector2 feet, out bool exhausted)
+        {
+            feet = default;
+            exhausted = false;
+            if (!TaskSearchTurn(actor)) return false;
+            var anchor = area.StandAnchor.Value;
+            int samples = anchor.WidthSamples(actor.Body);
+            area.Awaiting = null;
+            area.TerrainStalled = false;
+            int attempts = 4;
+            int pending = area.DeferredStands?.Count ?? 0;
+            for (int i = 0; i < pending; i++)
+            {
+                var deferred = area.DeferredStands.Dequeue();
+                if (!WorldTileKnowledge.CellKnown(deferred.Missing.X, deferred.Missing.Y))
+                    WaitFor(deferred.Sample, deferred.Missing);
+                else if (attempts == 0) area.DeferredStands.Enqueue(deferred);
+                else
+                {
+                    attempts--;
+                    if (Read(deferred.Sample, out feet)) return true;
+                }
+            }
+            while (area.Next < samples && attempts-- > 0)
+                if (Read(area.Next++, out feet)) return true;
+            bool pendingTerrain = area.DeferredStands?.Count > 0;
+            exhausted = area.Next >= samples && !pendingTerrain;
+            area.TerrainStalled = area.Next >= samples && pendingTerrain &&
+                area.DeferredStands.All(entry => TerrainDependencyExhausted(entry.Missing));
+            return false;
+
+            bool Read(int sample, out Vector2 point)
+            {
+                if (anchor.TryFooting(actor.Body, anchor.Feet.X + AlternatingOffset(sample), out point, out var unknown))
+                    return area.Offered.Add(point);
+                if (unknown is Point missing) WaitFor(sample, missing);
+                return false;
+            }
+
+            void WaitFor(int sample, Point missing)
+            {
+                if (area.DeferredStands == null) area.DeferredStands = new Queue<(int, Point)>();
+                area.DeferredStands.Enqueue((sample, missing));
+                area.Awaiting = area.Awaiting ?? missing;
+                RegisterSharedTerrainDependency(actor, missing);
             }
         }
 
@@ -724,6 +851,11 @@ namespace JueMingR.TerrariaHost.Companions
             var owner = actor.TaskWork ?? actor.ContinuousSiteFishing?.Job;
             if (target != null && owner?.Current != null && owner.Active && !owner.Paused)
                 actor.TaskControlId = owner.Id;
+            if (target != null)
+            {
+                target.Control = actor.TaskControlId;
+                target.Attempt = owner?.Current;
+            }
             if (owner?.Current is TaskExecution current && actor.TaskControlId == current.Job.Id)
             {
                 // Receiving the native route or reaching the worksite are body
@@ -733,7 +865,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             bool followChanged = (actor.TaskTravel?.FollowOwner == true) != (target?.FollowOwner == true);
             if (owner?.Paused != true && target != null && actor.TaskTravel is TaskTravel previous && previous.Feet == target.Feet &&
-                previous.FollowOwner == target.FollowOwner)
+                previous.FollowOwner == target.FollowOwner && previous.Control == target.Control &&
+                ReferenceEquals(previous.Attempt, target.Attempt) && ReferenceEquals(previous.Destination, target.Destination))
             {
                 if (target.Arrived) previous.Arrived = true;
                 previous.LocalHold = target.LocalHold;

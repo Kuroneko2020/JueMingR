@@ -92,6 +92,10 @@ namespace NativeWorldTextProbe
                             new Vector2(598 * 16 + 8, 95 * 16), new Vector2(200 * 16 - 2, 95 * 16),
                             () => Fill(181, 640, 95, TileID.Stone), worldWidth: 820))
                             Guest(run, 5, packets => R5OwnerAndEscapeSections(host, human, run));
+                        using (var run = new NativeFollowWorld(context, host, profiles, human, "r6-station-section",
+                            new Vector2(187 * 16 + 8, 95 * 16), new Vector2(200 * 16 - 2, 95 * 16),
+                            () => Fill(181, 218, 95, TileID.Stone), worldWidth: 420))
+                            Guest(run, 3, packets => R6FixedStandSection(host, human, run));
                     }
                 }
             }
@@ -138,6 +142,49 @@ namespace NativeWorldTextProbe
                     }
                 }
             }
+        }
+
+        private static void R6FixedStandSection(object host, Player human, NativeFollowWorld run)
+        {
+            const int ack = 58, floor = 95, border = 200;
+            var body = run.Body;
+            Vector2 anchor = human.Bottom;
+            Vector2 start = body.Bottom;
+            var task = R5SubmitMove(host, run.Actor, human);
+            int missing = 0, firstFoot = -1, arrived = -1, stable = 0;
+            Vector2 chosen = default;
+            bool premature = false, wrong = false;
+            for (int frame = 0; frame < 380 && stable < 12; frame++)
+            {
+                if (frame == ack) R5ReceiveTerrain(1);
+                run.Step(NativeAxisTo(human, anchor.X - 68f));
+                var travel = GetOptional(run.Actor, "TaskTravel");
+                if (firstFoot < 0 && travel != null)
+                {
+                    firstFoot = frame;
+                    chosen = (Vector2)Get(travel, "Feet");
+                }
+                if (travel == null && !Main.sectionManager.TileLoaded(border, floor)) missing++;
+                string state = R5MoveState(host, run.Actor, task);
+                bool contact = Math.Abs(body.Bottom.X - anchor.X) <= body.width && OnFloor(body, floor) &&
+                    Collision.TileCollision(body.position, new Vector2(0, 1), body.width, body.height, false, false).Y < .5f &&
+                    Math.Abs(body.velocity.X) <= .5f && Math.Abs(body.velocity.Y) <= .5f;
+                if (frame < ack && (state == "succeeded" || body.Right.X > border * 16f ||
+                    Math.Abs(body.Bottom.X - start.X) > 2f)) premature = true;
+                if (state == "succeeded")
+                {
+                    if (arrived < 0) arrived = frame;
+                    wrong |= !contact;
+                }
+                stable = contact && state == "succeeded" ? stable + 1 : 0;
+            }
+            bool requested = r5TerrainRequests.Exists(point => Netplay.GetSectionX(point.X) == 1);
+            Console.WriteLine($"R6 fixed terrain anchor={anchor} knownFeet={Main.sectionManager.TileLoaded(border - 1, floor)} " +
+                $"owner={human.Bottom} missingFrames={missing} requested={requested} ack={ack} firstFoot={firstFoot}:{chosen} " +
+                $"arrived={arrived} stable={stable} premature={premature} wrongSide={wrong} relocations={run.NativeRelocations}");
+            Require(requested && missing == ack && firstFoot >= ack && chosen == anchor && arrived > firstFoot && stable == 12 &&
+                human.Bottom.X <= anchor.X - 35f && !premature && !wrong && run.NativeRelocations == 0,
+                "the genuine section decoder reopens exactly the frozen sub-tile stand after its shoulder data arrives");
         }
 
         private static void R5ContactWormhole(object host, Player human, NativeFollowWorld run, List<byte[]> packets, string kind)

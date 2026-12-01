@@ -75,7 +75,6 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (work.Converted)
             {
-                work.Confirmed += work.Batch;
                 work.Submitted = work.Converted = false;
                 work.Dropped = null;
                 if (work.Confirmed >= amount) return TaskShimmerResult(work, "succeeded", "已观察到原版微光结果。");
@@ -378,17 +377,18 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 work.ResultStack = work.ResultType > 0 ? work.Batch : 0;
                 if (work.ResultStack > 0) AddShimmerProduct(work, work.ResultType, work.ResultStack);
+                work.Confirmed += work.Batch;
                 work.Converted = true;
                 taskShimmerDrops.Remove(actor);
-                if (work.Cancelled)
-                {
-                    work.Confirmed += work.Batch;
-                    work.Execution.Settle(TaskShimmerResult(work, "partial", "停止后确认了原版微光结果。"));
-                }
+                work.Execution.Settle(TaskShimmerResult(work, work.Cancelled ? "partial" : "running", "已确认本批原版微光结果。"));
             }
             else if (Main.GameUpdateCount >= work.Deadline)
             {
-                if (work.TimedOut) taskShimmerDrops.Remove(actor);
+                if (work.TimedOut)
+                {
+                    taskShimmerDrops.Remove(actor);
+                    work.Execution.Settle(TaskShimmerResult(work, "unconfirmed", "原版核对窗口已结束，最后一批结果仍无法确认。"));
+                }
                 else
                 {
                     // Keep the exact in-flight drop through one observation

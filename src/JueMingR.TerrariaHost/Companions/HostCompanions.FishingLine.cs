@@ -190,6 +190,7 @@ namespace JueMingR.TerrariaHost.Companions
                     return CutFishingLine(a);
                 if (!bite || rejected || !line.Confirmed || line.Issued == FishingHand.Pull ||
                     Main.GameUpdateCount < line.NextPull) return false;
+                if (a.Fishing.RequiredSiteWater.HasValue && !CurrentFishingPondEvidence(a.Fishing)) return false;
                 return StageFishingHand(a, FishingHand.Pull);
             }
             if (line.Issued == FishingHand.Cast || line.Cutting) return false;
@@ -234,6 +235,8 @@ namespace JueMingR.TerrariaHost.Companions
                     TryFishingAim(a, line.Rod, out line.Aim);
                 if (current) a.Aim = line.Aim;
             }
+            if (current && line.Staged == FishingHand.Pull && a.Fishing.RequiredSiteWater.HasValue)
+                current = CurrentFishingPondEvidence(a.Fishing);
             if (current)
             {
                 line.Issued = line.Staged;

@@ -11,6 +11,7 @@ namespace JueMingR.TerrariaHost.Companions
     internal sealed class NavigationRoute
     {
         private const int MaximumFailures = 12;
+        private const int MaximumBlockedInlets = 4;
 
         private readonly struct Failure
         {
@@ -47,7 +48,20 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly List<(NavigationNode Node, int Revision)> visitedOutlets =
             new List<(NavigationNode, int)>();
         private readonly List<Failure> failures = new List<Failure>(MaximumFailures);
+        private readonly List<BlockedInlet> blockedInlets = new List<BlockedInlet>(MaximumBlockedInlets);
         private readonly Predicate<NavigationTransition> rejectFilter;
+
+        private readonly struct BlockedInlet
+        {
+            internal readonly NavigationTransition Sweep;
+            internal readonly NavigationCapabilities Shape;
+            internal readonly float Limit;
+            internal readonly bool StairFall;
+            internal readonly int Terrain, Epoch;
+            internal BlockedInlet(NavigationTransition sweep, NavigationCapabilities shape, float limit, bool stairFall, int terrain, int epoch)
+            { Sweep = sweep; Shape = shape; Limit = limit; StairFall = stairFall; Terrain = terrain; Epoch = epoch; }
+        }
+        private uint blockedInletProbe;
         private readonly Predicate<NavigationNode> visitedOutletFilter;
         private IReadOnlyList<NavigationTransition> facilities = Array.Empty<NavigationTransition>();
         private NavigationFacilityIndex facilityIndex;
@@ -95,6 +109,7 @@ namespace JueMingR.TerrariaHost.Companions
             corridor[stageIndex < stageEnds.Count ? stageEnds[stageIndex] : corridor.Count - 1].To;
         internal bool RetryingActions => waitingReads != null && clock < waitingNativeRetry;
         internal bool HasAlternative => alternatives.Count != 0;
+        internal bool HasBlockedPhysicalInlet => blockedInlets.Count != 0;
         internal bool ContinuingCapacity => continuingCapacity;
         internal int EvidenceRevision { get; private set; }
         internal long ProvenStages { get; private set; }
@@ -126,6 +141,8 @@ namespace JueMingR.TerrariaHost.Companions
             lastTraversal = -1;
             candidate.Clear();
             failures.Clear();
+            blockedInlets.Clear();
+            blockedInletProbe = 0;
             corridorIndex = cursor = 0;
             offered = issued = committed = verifying = false;
             skipFlightMerge = false;
@@ -899,6 +916,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (parkedMount >= 0 && transition.Kind == NavigationAction.Mount && transition.MountChoice.Type == parkedMount)
                 return true;
+            if (BlockedPhysicalInlet(transition, capabilities)) return true;
             for (int i = failures.Count - 1; i >= 0; i--)
             {
                 var failure = failures[i];
@@ -911,6 +929,65 @@ namespace JueMingR.TerrariaHost.Companions
                     (!failure.Attachment || Vector2.DistanceSquared(failure.Contact, observedFeet) <= 8f * 8f) &&
                     failure.Capabilities.SameFailureConditions(capabilities, transition.Kind) &&
                     failure.Revision == EdgeVersion(failure.Edge, failure.Contact, capabilities)) return true;
+            }
+            return false;
+        }
+
+        internal void ObserveBlockedInlet(Vector2 feet, int direction, float limit, bool stairFall, NavigationCapabilities shape)
+        {
+            var sweep = new NavigationTransition(shape.Supported ? NavigationAction.Walk : NavigationAction.Flight, feet,
+                feet + new Vector2(direction * 7f, 0f));
+            int revision = EdgeVersion(sweep, feet, shape);
+            if (BlockedPhysicalInlet(sweep, shape)) return;
+            if (blockedInlets.Count == MaximumBlockedInlets) blockedInlets.RemoveAt(0);
+            blockedInlets.Add(new BlockedInlet(sweep, shape, limit, stairFall, revision, world.Epoch));
+        }
+
+        internal void VerifyBlockedPhysicalInlet(Player body, Vector2 feet, NavigationCapabilities current, NavigationBudget budget)
+        {
+            if (blockedInlets.Count == 0 || unchecked((int)(Main.GameUpdateCount - blockedInletProbe)) < 0) return;
+            for (int i = blockedInlets.Count - 1; i >= 0; i--)
+            {
+                var inlet = blockedInlets[i];
+                var sweep = inlet.Sweep;
+                if (Vector2.DistanceSquared(feet, sweep.From) > 12f * 12f || !inlet.Shape.SameShape(current)) continue;
+                if (!budget.TryPredict()) return;
+                blockedInletProbe = Main.GameUpdateCount + 18;
+                // This is a collision read, never another attempt to apply
+                // movement. A parked body must still see a newly opened wall.
+                bool blocked = CompanionMotionAction.TryHorizontalInlet(body, sweep.From,
+                    Math.Sign(sweep.To.X - sweep.From.X), inlet.Shape.Supported, inlet.StairFall, out float limit, out bool known);
+                if (!known) return;
+                if (blocked)
+                    blockedInlets[i] = new BlockedInlet(sweep, inlet.Shape, limit, inlet.StairFall,
+                        EdgeVersion(sweep, sweep.From, inlet.Shape), world.Epoch);
+                else
+                {
+                    blockedInlets.RemoveAt(i);
+                    query = null;
+                    waitingReads = null;
+                }
+                return;
+            }
+        }
+
+        internal bool BlockedPhysicalInlet(NavigationTransition choice, NavigationCapabilities shape)
+        {
+            bool ground = choice.Kind == NavigationAction.Walk || choice.Kind == NavigationAction.Dash;
+            bool air = choice.Kind == NavigationAction.Flight && !shape.Supported;
+            if (blockedInlets.Count == 0 || !(ground || air) || Math.Abs(choice.To.Y - choice.From.Y) > 3f) return false;
+            int heading = Math.Sign(choice.To.X - choice.From.X);
+            if (heading == 0) return false;
+            foreach (var inlet in blockedInlets)
+            {
+                var sweep = inlet.Sweep;
+                if (ground != inlet.Shape.Supported || Math.Sign(sweep.To.X - sweep.From.X) != heading ||
+                    Math.Abs(choice.From.Y - sweep.From.Y) > 2f || Math.Abs(choice.From.X - sweep.From.X) > 5f ||
+                    (choice.To.X - inlet.Limit) * heading <= .05f || inlet.Epoch != world.Epoch || !inlet.Shape.SameShape(shape)) continue;
+                // The native contact occupies the same first part of this
+                // sweep. A label or a graph node rounding cannot reopen it;
+                // a new height, direction, shape, or affected tile may.
+                if (inlet.Terrain == EdgeVersion(sweep, sweep.From, shape)) return true;
             }
             return false;
         }
