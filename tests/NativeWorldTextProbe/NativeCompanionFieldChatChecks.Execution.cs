@@ -37,7 +37,7 @@ namespace NativeWorldTextProbe
                 CompanionTaskSnapshot Start(string suffix, int units, bool conditioned = false, bool materialMinimum = false,
                     int repeat = 1, string namedMaterial = null, string authored = null, int? gateQuantity = null, bool acceptedByChat = true,
                     bool substituteUnrelatedEvent = false, bool expectPresent = true, int nativeMaterial = ItemID.SiltBlock,
-                    string actionEvidence = null)
+                    string actionEvidence = null, int? gateItem = null)
                 {
                     string material = namedMaterial ?? Lang.GetItemNameValue(ItemID.SiltBlock);
                     string extraction = (materialMinimum ? "背包至少还有两份" + material + "时，" : conditioned ? "背包有木头时，" : "") +
@@ -46,7 +46,7 @@ namespace NativeWorldTextProbe
                     extraction = authored ?? extraction;
                     string raw = extraction + suffix + "。";
                     var arguments = Tool("arguments", ("target", observeStation()), ("item_type", nativeMaterial), ("amount", units)).Arguments;
-                    int conditionItem = materialMinimum ? ItemID.SiltBlock : ItemID.Wood;
+                    int conditionItem = gateItem ?? (materialMinimum ? ItemID.SiltBlock : ItemID.Wood);
                     int conditionAmount = gateQuantity ?? (materialMinimum ? 2 : 1);
                     var scope = arguments.ToDictionary(pair => pair.Key, pair => pair.Value);
                     scope["amount"] = units * repeat;
@@ -233,6 +233,18 @@ namespace NativeWorldTextProbe
                 Require(chat.TaskSnapshot(tenGate.TaskId).IsActive && Silt() == 9, "the exact trailing amount waits for ten");
                 body.inventory[0].stack = 10;
                 Require(chat.Finish(270).TaskId == tenGate.TaskId && Silt() == 8, "the trailing ten gate then allows only two actual debits");
+                Refill();
+                body.inventory[23] = new Item(ItemID.GoldCoin) { stack = 2 };
+                const string goldGate = "如果背包里最多1金币，就提炼两块泥沙块";
+                var gold = Start("", 2, conditioned: true, authored: goldGate, gateQuantity: 2,
+                    expectPresent: false, gateItem: ItemID.GoldCoin);
+                for (int frame = 0; frame < 12; frame++) tick();
+                Require(chat.TaskSnapshot(gold.TaskId).IsActive && Silt() == 7 && body.inventory[23].stack == 2,
+                    "the actual upper bound on inventory coins is a prerequisite only");
+                body.inventory[23].stack = 1;
+                Require(chat.Finish(270).TaskId == gold.TaskId && Silt() == 5 && body.inventory[23].stack == 1,
+                    "the inclusive coin threshold releases exactly two Silt without touching the coin");
+                body.inventory[23] = new Item();
                 foreach (string connector in new[] { "并", "同时" })
                 {
                     Refill();

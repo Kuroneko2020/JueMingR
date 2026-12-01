@@ -1299,7 +1299,7 @@ namespace JueMingR.TerrariaHost.Companions
                 bool above = !atMost && !atLeast && AboveInventoryLimit.IsMatch(predicate);
                 bool absence = InventoryAbsence.IsMatch(predicate);
                 if (atMost && atLeast || above && below || absence && (atMost || above || below)) return false;
-                int threshold = ItemAmount(type, new[] { gate }, requireCount: false);
+                int threshold = ItemAmount(type, new[] { gate }, requireCount: false, excludeBudget: false);
                 return threshold > 0 && condition.Expected == !(atMost || below || absence) &&
                     quantity == (long)threshold + (atMost || above ? 1 : 0);
             }
@@ -1322,7 +1322,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return subsets.Length == 1 ? subsets[0] : 0;
             }
 
-            private static int ItemAmount(int type, IEnumerable<string> sources, bool requireCount)
+            private static int ItemAmount(int type, IEnumerable<string> sources, bool requireCount, bool excludeBudget = true)
             {
                 if (!ContentSamples.ItemsByType.TryGetValue(type, out var item)) return 0;
                 var names = new[] { item.Name, ItemID.Search.GetName(type) }.Concat(NativeItemAliases.Names(Lang.GetItemName(type).Key))
@@ -1333,9 +1333,10 @@ namespace JueMingR.TerrariaHost.Companions
                 bool named = false;
                 foreach (string source in sources)
                 {
-                    string instruction = BudgetPhrase.Replace(QuotedClause.Replace(source, quote =>
+                    string instruction = QuotedClause.Replace(source, quote =>
                         names.Contains(quote.Value.Substring(1, quote.Length - 2), StringComparer.OrdinalIgnoreCase) ?
-                            " " + quote.Value.Substring(1, quote.Length - 2) + " " : " "), " ");
+                            " " + quote.Value.Substring(1, quote.Length - 2) + " " : " ");
+                    if (excludeBudget) instruction = BudgetPhrase.Replace(instruction, " ");
                     bool mentionsItem = false;
                     var attached = new Dictionary<int, int>();
                     foreach (string name in names)
