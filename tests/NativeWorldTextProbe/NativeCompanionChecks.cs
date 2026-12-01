@@ -46,6 +46,7 @@ namespace NativeWorldTextProbe
             try
             {
                 var body = (Player)Call(host, "GetBody", list[0].Id);
+                NativeCompanionFlailAimChecks.Run(host, body);
                 NativeCombatReachability(host, body);
                 NativeBasicCombat(host, body, isolation);
                 NativeCombatAttachedShotChecks.CompanionOrdinary(context, host, body, list[1].Id);

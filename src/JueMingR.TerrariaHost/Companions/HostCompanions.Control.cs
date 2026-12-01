@@ -324,6 +324,12 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var p=a.Body;
             if(a.Target==null || !NpcTilePhysicsKnown(a.Target) || DoesStaySummoned(p.HeldItem))return;
+            var controlled = ControlledShot(a, p.HeldItem);
+            // Vanilla's modern flail uses the cursor to spin and launch
+            // from phase zero. Once thrown, its still-owned projectile
+            // holds the hand and runs native physics, hit checks and return
+            // without an aim input. Keep planning the next spin or release.
+            if (AutonomousFlail(p, controlled)) return;
             bool fresh=FreshNpcObservation(a.Target);
             if(fresh && aimStep!=Main.GameUpdateCount && aimSelectionStep!=Main.GameUpdateCount)
             {
@@ -335,6 +341,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     var body=candidate.Body;var n=candidate.Target;
                     if(!candidate.Ready || candidate.Closing || candidate.Faulted || body.dead || !TaskAttackEnabled(candidate) || body.noItems || body.CCed || !TargetCurrent(candidate,n,candidate.TargetGeneration) || !FreshNpcObservation(n) || body.HeldItem.shoot<=0 || !CompanionItemRules.WeaponEligible(body.HeldItem) || DoesStaySummoned(body.HeldItem))continue;
+                    if (AutonomousFlail(body, ControlledShot(candidate, body.HeldItem))) continue;
                     if(aimSelected==null || candidate.LastAimAttempt<aimSelected.LastAimAttempt)aimSelected=candidate;
                 }
             }
@@ -358,7 +365,6 @@ namespace JueMingR.TerrariaHost.Companions
                     // model only from a fresh coherent sample. Its immutable
                     // timeline may still be consumed at its real age while
                     // identity, player premise, geometry and cells stay valid.
-                    var controlled=ControlledShot(a,p.HeldItem);
                     var point=HostAttackAim.ActorPoint(a.Body,a.Target,session,prediction,ref a.AimTimeline,ref a.AimTerrain,capture,NpcSampleTick(a.Target),ref a.AimPlayer,ref a.AimPlayerTick,ref a.AimPlayerAnchor,controlled,out HostAttackSolution result);
                     // A controller's solve uses the exact live shot phase. It
                     // may steer this action but cannot license a future hand.
@@ -381,6 +387,9 @@ namespace JueMingR.TerrariaHost.Companions
                 catch(CombatPredictionBudgetExceededException){}
             }
         }
+        private static bool AutonomousFlail(Player body, Projectile shot) =>
+            shot != null && shot.aiStyle == 15 && HostFlailAttack.Handles(shot.type) && !HostHeldAttack.Consumes(body, shot);
+
         internal Vector2 ProjectileAim(Actor a,Projectile projectile)
         {
             if(projectile.type==Terraria.ID.ProjectileID.LaserDrill && TryMiningProjectileAim(a,projectile,out var miningPoint))return miningPoint;

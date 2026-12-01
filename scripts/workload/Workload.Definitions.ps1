@@ -60,6 +60,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionFishingWorldChecks.cs'=@('native-CompanionFishingWorldCpu')
         'tests/NativeWorldTextProbe/NativeCompanionItemGestureChecks.cs'=@('native-CompanionItemsCpu','native-CompanionConfigVisual')
         'tests/NativeWorldTextProbe/NativeCompanionLootReservationChecks.cs'=@('native-CompanionItemsCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionFlailAimChecks.cs'=@('native-CompanionObservationCombatCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVoidPickupChecks.cs'=@('native-CompanionItemsCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVanityShopChecks.cs'=@('native-CompanionItemsCpu')
         'tests/NativeWorldTextProbe/NativeCompanionHotkeyFeedbackChecks.cs'=@('native-CompanionConfigVisual')

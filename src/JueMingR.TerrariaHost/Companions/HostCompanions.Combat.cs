@@ -51,6 +51,14 @@ namespace JueMingR.TerrariaHost.Companions
         internal uint Until;
     }
 
+    internal struct CompanionAttackProbeWait
+    {
+        internal CompanionAttackOpportunity Opportunity;
+        internal PredictionTerrain.CellLease Sight, Forecast;
+        internal uint Tick;
+        internal int TerrainEdit, Facing, TargetWidth, TargetHeight;
+    }
+
     internal struct CompanionShotCheck
     {
         internal CompanionAttackChoice Choice;
@@ -100,6 +108,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal readonly CompanionAttackRejection[] Rejections=new CompanionAttackRejection[CompanionBehavior.MainInventorySlots];
         internal readonly CompanionAttackProof[] Proofs = new CompanionAttackProof[4];
         internal int ProofCursor;
+        internal readonly CompanionAttackProbeWait[] ProbeWaits = new CompanionAttackProbeWait[4];
+        internal int ProbeWaitCursor;
 #if DEBUG
         internal int CandidateSweeps, PairProbes, NativeAdmissions, BasicShotReplays;
 #endif
@@ -125,6 +135,7 @@ namespace JueMingR.TerrariaHost.Companions
             LastPreferredTrial = default;
             MissCursor = 0;
             Array.Clear(Proofs,0,Proofs.Length);ProofCursor=0;
+            Array.Clear(ProbeWaits, 0, ProbeWaits.Length);ProbeWaitCursor=0;
             Array.Clear(Rejections,0,Rejections.Length);NextSummon=0;
             ControlledShot=null;
             LastSlot=-1;LastWeapon=null;SummonCountTick=UInt32.MaxValue;
@@ -144,6 +155,7 @@ namespace JueMingR.TerrariaHost.Companions
     {
         private const int CompanionCombatRadius = 1600;
         private const int FallbackWeaponsPerSweep = 5;
+        private const uint ParkedProbeInterval = 8;
         private static readonly Func<Projectile, float> ReadMinionSlots = BindMinionSlots();
         private static readonly AccessTools.FieldRef<Item, int> LegacyItemWidth = BindItemDimension("width");
         private static readonly AccessTools.FieldRef<Item, int> LegacyItemHeight = BindItemDimension("height");
@@ -485,19 +497,35 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
 
-            // Allow the explicit AI solver to find a curve, remote birth or
-            // specialty contact when a direct line is unavailable. Spend at
-            // most one shared, rotating probe on this whole planning slice.
-            if (state.Probe.Weapon != null && TryProbeAttack(a, state.Probe))
+            var probe = state.Probe;
+            if (probe.Weapon != null)
             {
-                var probe = state.Probe;
                 bool mainProbe = Array.IndexOf(main, probe.Slot, 0, preferences.MainWeapons.Length) >= 0;
-                int manaCost;
-                if (LegalResources(a,probe.Slot,probe.Weapon,out manaCost,afterShapeExit))
+                state.ProbeCursor = (probe.Slot * CompanionCombatState.NearbyCapacity +
+                    Array.IndexOf(state.Nearby, probe.Target, 0, state.NearbyCount) + 1) %
+                    (CompanionBehavior.MainInventorySlots * CompanionCombatState.NearbyCapacity);
+                var live = state.ActiveUse?.Choice ?? default;
+                // The native controller already owns an in-progress action
+                // while its receiver remains legal. ItemCheck plans its live
+                // shot phase. An optional new-hand forecast in this phase
+                // cannot replace that paid action.
+                bool keepsController = a.Body.channel && live.SameWeapon(a.Body) &&
+                    ControlledShot(a, live.Weapon) != null && CurrentAttack(a, live, out _, out _);
+                if (!keepsController && LegalResources(a, probe.Slot, probe.Weapon, out int manaCost, afterShapeExit))
                 {
-                    if (mainProbe) Prefer(ref preferred, probe);
-                    Prefer(ref desired, probe);
-                    if (manaCost <= a.Body.statMana && (mainProbe || preferred.Weapon == null || ready.Weapon == null)) Prefer(ref ready, probe);
+                    bool improvesPreferred = mainProbe && BetterAttack(preferred, probe);
+                    bool improvesDesired = BetterAttack(desired, probe);
+                    bool improvesReady = manaCost <= a.Body.statMana &&
+                        (mainProbe || preferred.Weapon == null || ready.Weapon == null) && BetterAttack(ready, probe);
+                    // A new-hand forecast still discovers curves and remote
+                    // births when its outcome can alter this sweep's ranking.
+                    bool parkedWithoutHand = desired.Weapon == null && trial.Weapon == null && a.Body.velocity.LengthSquared() <= 1;
+                    if ((improvesPreferred || improvesDesired || improvesReady) && TryProbeAttack(a, probe, parkedWithoutHand))
+                    {
+                        if (improvesPreferred) preferred = probe;
+                        if (improvesDesired) desired = probe;
+                        if (improvesReady) ready = probe;
+                    }
                 }
             }
             state.Choice = preferred.Weapon != null ? preferred : desired.Weapon != null ? desired :
@@ -545,18 +573,26 @@ namespace JueMingR.TerrariaHost.Companions
                 var candidate = new CompanionAttackChoice { Target = target, TargetGeneration = target.generation, Slot = slot,
                     Weapon = weapon, Type = weapon.type, Prefix = weapon.prefix, CloseCombat = close, Score = score };
                 Prefer(ref state.Pursuit, candidate);
+                bool opening = false;
+                bool ranked = false;
                 if ((BetterAttack(desired, candidate) || !missingMana && BetterAttack(ready, candidate)) &&
                     AttackLine(a, candidate, geometry, out _, out bool proven, i))
                 {
+                    opening = true;
                     if (proven)
                     {
                         Prefer(ref desired, candidate);
                         if (!missingMana) Prefer(ref ready, candidate);
+                        ranked = true;
                     }
                     else Prefer(ref trial, candidate);
                 }
-                if (weapon.shoot <= 0 || DoesStaySummoned(weapon) || distance > Math.Max(160, range) || !FreshNpcObservation(target) ||
+                // This candidate is already admitted to the ordinary ranking
+                // with current proof. A second forecast cannot improve its
+                // score; ItemCheck still revalidates the actual paid hand.
+                if (ranked || weapon.shoot <= 0 || DoesStaySummoned(weapon) || distance > Math.Max(160, range) || !FreshNpcObservation(target) ||
                     !NpcTilePhysicsKnown(target) || AttackOpportunityExhausted(a, candidate) ||
+                    (!opening && a.Body.velocity.LengthSquared() <= 1 && ParkedProbeWaiting(a, candidate)) ||
                     ReadAttackProof(a,candidate).Reachability!=HostAttackReachability.Unknown)continue;
                 int index = slot * CompanionCombatState.NearbyCapacity + i;
                 int order = (index - state.ProbeCursor + pairCount) % pairCount;
@@ -581,11 +617,53 @@ namespace JueMingR.TerrariaHost.Companions
                 candidate.Score == best.Score && candidate.Slot < best.Slot;
         }
 
-        private bool TryProbeAttack(Actor a, CompanionAttackChoice probe)
+        private bool ParkedProbeWaiting(Actor actor, CompanionAttackChoice probe)
+        {
+            foreach (var wait in actor.Combat.ProbeWaits)
+            {
+                if (wait.Sight == null || Main.GameUpdateCount - wait.Tick >= ParkedProbeInterval ||
+                    wait.TerrainEdit != navigationWorld.EditRevision || wait.Facing != actor.Body.direction ||
+                    !wait.Opportunity.Choice.SamePair(probe) || wait.TargetWidth != probe.Target.width ||
+                    wait.TargetHeight != probe.Target.height) continue;
+                var opportunity = ObserveOpportunity(actor, probe);
+                opportunity.Immune = false;
+                return wait.Opportunity.Same(opportunity) && wait.Sight.Current &&
+                    (wait.Forecast == null || wait.Forecast.Current);
+            }
+            return false;
+        }
+
+        private void WaitForParkedProbe(Actor actor, CompanionAttackChoice probe, PredictionTerrain.CellLease terrain)
+        {
+            var state = actor.Combat;
+            var sight = state.DirectTerrain;
+            if (HostAttackAim.ActorDirectLine(sight, HostAttackModels.LaunchOrigin(actor.Body, probe.Weapon),
+                probe.Target.Center + probe.Target.netOffset)) return;
+            int index = 0;
+            while (index < state.ProbeWaits.Length && !state.ProbeWaits[index].Opportunity.Choice.SamePair(probe)) index++;
+            if (index == state.ProbeWaits.Length)
+            {
+                index = state.ProbeWaitCursor;
+                state.ProbeWaitCursor = (index + 1) % state.ProbeWaits.Length;
+            }
+            // The optional search found no proof. Keep just a short retry
+            // date, never a blocked result or permission to release. Actual
+            // opening, movement, weapon and sampled tile changes wake it.
+            // Unobserved changes can wait at most one short search interval.
+            state.ProbeWaits[index] = new CompanionAttackProbeWait
+            {
+                Opportunity = ObserveOpportunity(actor, probe), Sight = sight.FreezeCells(),
+                Forecast = terrain != null && terrain.Count <= 64 ? terrain : null,
+                Tick = Main.GameUpdateCount, TerrainEdit = navigationWorld.EditRevision, Facing = actor.Body.direction,
+                TargetWidth = probe.Target.width, TargetHeight = probe.Target.height
+            };
+        }
+
+        private bool TryProbeAttack(Actor a, CompanionAttackChoice probe, bool parkedWithoutHand)
         {
             var state = a.Combat;
-            state.ProbeCursor = (probe.Slot * CompanionCombatState.NearbyCapacity + Array.IndexOf(state.Nearby, probe.Target, 0, state.NearbyCount) + 1) %
-                (CompanionBehavior.MainInventorySlots * CompanionCombatState.NearbyCapacity);
+            HostAttackSolution result = default;
+            PredictionTerrain.CellLease terrain = null;
             using (work.Enter(Main.GameUpdateCount))
             using (CombatPredictionWork.Limit(1))
             {
@@ -596,16 +674,17 @@ namespace JueMingR.TerrariaHost.Companions
                     state.PairProbes++;
 #endif
                     NpcTrajectory timeline = null;
-                    PredictionTerrain.CellLease terrain = null;
                     PredictionPlayerMotion? premise = null;
                     uint tick = 0, anchor = 0;
-                    var result = HostAttackAim.ActorSolution(a.Body, probe.Weapon, probe.Target, session, prediction, ref timeline,
+                    result = HostAttackAim.ActorSolution(a.Body, probe.Weapon, probe.Target, session, prediction, ref timeline,
                         ref terrain, true, NpcSampleTick(probe.Target), ref premise, ref tick, ref anchor);
                     RememberAttackProof(a,probe,result,terrain);
-                    return result.Reachability==HostAttackReachability.Reachable && result.HasPoint && terrain!=null;
                 }
-                catch (CombatPredictionBudgetExceededException) { return false; }
+                catch (CombatPredictionBudgetExceededException) { result = default; terrain = null; }
             }
+            if (parkedWithoutHand && result.Reachability == HostAttackReachability.Unknown)
+                WaitForParkedProbe(a, probe, terrain);
+            return result.Reachability == HostAttackReachability.Reachable && result.HasPoint && terrain != null;
         }
     }
 }
