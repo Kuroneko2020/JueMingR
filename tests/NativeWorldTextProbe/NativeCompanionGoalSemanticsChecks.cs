@@ -613,8 +613,8 @@ namespace NativeWorldTextProbe
                             wire => { Require(wire.Contains("明确改变的全部效果"), "keeping standby does not satisfy the sealed change to follow: " + wire); return Text("原要求继续。"); });
                         StillSame();
 
-                        const string last = "最后一步改成原地待命";
-                        const string reviseBoth = first + "，" + last + "。";
+                        const string last = "在这里等";
+                        const string reviseBoth = first + "，最后不用跟随主人，" + last + "。";
                         Send(reviseBoth,
                             _ => Revision(reviseBoth, Fields(("effect", "follow_owner"), ("evidence", first)),
                                 Fields(("effect", "stand_by"), ("evidence", last))),
@@ -625,15 +625,21 @@ namespace NativeWorldTextProbe
                         const string said = "把最后一步换成“跟着我”的另一种说法，原任务继续。";
                         const string denied = "别把收尾换成一直跟着我，原任务继续。";
                         const string trailingDenial = "照原计划走，收尾别跟着我。";
-                        foreach (string invalid in new[] { said, denied, trailingDenial })
+                        const string optionalDenial = "照原计划走，收尾不用跟着我。";
+                        const string stayDenial = "照原计划走，收尾别站在原地。";
+                        foreach (string invalid in new[] { said, denied, trailingDenial, optionalDenial, stayDenial })
                         {
+                            bool deniesStandby = invalid == stayDenial;
+                            string effect = deniesStandby ? "stand_by" : "follow_owner";
+                            string fragment = deniesStandby ? "站在原地" : "跟着我";
+                            string stage = deniesStandby ? "last-finish" : "first-finish";
                             Send(invalid,
-                                _ => Revision(invalid, Fields(("effect", "follow_owner"), ("evidence", "跟着我"))),
-                                _ => Turn(Revise(originalTask.GoalId, Stage("first-finish", followOwner))),
+                                _ => Revision(invalid, Fields(("effect", effect), ("evidence", fragment))),
+                                _ => Turn(Revise(originalTask.GoalId, Stage(stage, deniesStandby ? idle : followOwner))),
                                 wire =>
                                 {
                                     Require(ToolReceipt(wire, "revise-future-native").Contains("明确改变的全部效果"),
-                                        "a fragment of a quotation or prohibited effect cannot create authority: " + wire);
+                                        "a fragment of a quotation or prohibited effect cannot create authority: " + invalid + " " + wire);
                                     return Text("原要求继续。");
                                 });
                             StillSame();
@@ -731,7 +737,7 @@ namespace NativeWorldTextProbe
                             _ => Revision(reviseBoth, Fields(("effect", "follow_owner"), ("evidence", "一直跟着我")),
                                 Fields(("effect", "stand_by"), ("evidence", last))),
                             _ => Turn(Revise(originalTask.GoalId, Stage("first-finish", followOwner), Stage("last-finish", idle))),
-                            wire => { Require(wire.Contains("已更新后续要求"), "both future replacements are accepted together: " + wire); return Text("两个后续动作已调整。"); });
+                            wire => { Require(wire.Contains("已更新后续要求"), "both explicit replacements are accepted together, including waiting after the separate negated clause: " + wire); return Text("两个后续动作已调整。"); });
                         Require((int)Get(goal, "Version") == initialVersion + 2 && ledger.Count == initialLedger &&
                             TaskView().TaskId == originalTask.TaskId && CurrentOperations().SequenceEqual(new[] { "move_to", "follow_owner", "stand_by" }),
                             "one goal version change installs both replacements over the same admitted original job");

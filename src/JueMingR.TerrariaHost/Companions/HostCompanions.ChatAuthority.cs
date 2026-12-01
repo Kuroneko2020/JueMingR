@@ -89,7 +89,8 @@ namespace JueMingR.TerrariaHost.Companions
                 @"^(?:别|不要|不许|do not\b|don't\b)\s*(?:再\s*)?(?<action>.*)$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly string[] FollowDirectives = { "跟我", "跟着我", "跟随我", "跟随主人", "跟上", "follow", "come with me" };
-            private static readonly Regex NegatedFollow = new Regex(@"别\s*(?:再\s*|一直\s*)*(?:跟我|跟着我|跟随我|跟随主人|跟上)",
+            private static readonly Regex EffectProhibition = new Regex(
+                @"不用|(?<![特区分性识辨判差告离送惜辞个级])别(?![的处人家名])",
                 RegexOptions.CultureInvariant);
             private static readonly Regex FishingVerb = new Regex(@"钓(?!竿|位|点|场|具)|\b(?:fish(?:ing)?|cast)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -450,11 +451,12 @@ namespace JueMingR.TerrariaHost.Companions
                 return position >= 0 && !IsQuoted(position) && !IsTextObject(position);
             }
 
-            internal bool GroundsPlayerEffectSource(string evidence, string effect)
+            internal bool GroundsPlayerEffectSource(string evidence)
             {
                 if (String.IsNullOrWhiteSpace(evidence) || !GroundGoalSource(evidence)) return false;
                 // One occurrence in one authored clause preserves the clause's
-                // role. A broad span cannot borrow a different clause's action.
+                // role. Stripping a prohibition from the quote cannot make it
+                // an affirmative command. A different clause retains its own effect.
                 int start = raw.IndexOf(evidence, StringComparison.Ordinal);
                 if (start < 0 || raw.IndexOf(evidence, start + 1, StringComparison.Ordinal) >= 0 ||
                     IsQuoted(start) || IsTextObject(start)) return false;
@@ -473,7 +475,7 @@ namespace JueMingR.TerrariaHost.Companions
                         string text = Prefix.Replace(clause.Value.Trim(), "");
                         return !ReadOnly.IsMatch(text) && !Question.IsMatch(text) && !Negative.IsMatch(text) &&
                             !Advisory.IsMatch(text) && !Narration.IsMatch(text) && !IsTextClause(text) &&
-                            (effect != "follow_owner" || !NegatedFollow.IsMatch(text)) &&
+                            !EffectProhibition.IsMatch(text) &&
                             (!QuotedClause.IsMatch(text) || IsDirectedQuotedObject(text));
                     }
                 }

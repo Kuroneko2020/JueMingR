@@ -227,7 +227,7 @@ namespace JueMingR.TerrariaHost.Companions
                     string effectId = effect == "use_item_once" ? "use_item" : effect == "manual_recall" ? "recall_to_owner" :
                         ProposedEffect(effect, scope);
                     if (stagedMethod && (effectId == "follow_owner" || effectId == "stand_by") && effectSource == null &&
-                        !run.Authority.GroundsPlayerEffectSource(evidence, effectId))
+                        !run.Authority.GroundsPlayerEffectSource(evidence))
                     {
                         RejectMeaning(command, "semantic_effect_source",
                             "请在该项后续效果中提供 evidence，逐字引用这条消息中直接修改该后续要求的一个原话分句。");
