@@ -13,6 +13,10 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeCompanionWorldRepairChecks
     {
+        private static Action<object> beforeNativeFishingUse, afterNativeFishingUse;
+        private static void NativeFishingUseBefore(object __0) => beforeNativeFishingUse?.Invoke(__0);
+        private static void NativeFishingUseAfter(object __0) => afterNativeFishingUse?.Invoke(__0);
+
         private sealed class RankedFishingProbe
         {
             private readonly object host, actor, memory;
@@ -272,8 +276,10 @@ namespace NativeWorldTextProbe
                     anchor = PlaceStart(245, 246);
                     var next = Start("留原任务重新比较已交接的实物渔具", anchor, scope);
                     var outlet = AccessTools.Method(host.GetType(), "TryFishingAim");
+                    var nativeUse = AccessTools.Method(host.GetType(), "PrepareFishingUse");
                     var hook = new Harmony("JueMingR.Tests.RankedSiteRodTrade");
                     int pendingB = -1, handoffAt = -1;
+                    bool atNativeRelease = false, staleRodBlocked = false;
                     object originalPond = null;
                     object unchangedWork = null;
                     object originalCast = null;
@@ -306,10 +312,32 @@ namespace NativeWorldTextProbe
                         // before the host can publish a new native cast.
                         Trade(ItemID.SittingDucksFishingRod);
                         handoffAt = (int)Main.GameUpdateCount;
+                        // Exercise a source that has not invalidated the
+                        // selection cache yet, using the genuinely handed
+                        // over item and an already authorized B trajectory.
+                        Set(oldLine, "NextRodScan", Main.GameUpdateCount + 24u);
                         Console.WriteLine($"DEEP196 ROD trade before native use x={wet.X} frame={handoffAt} feet={body.Bottom}");
                         return true;
                     };
+                    beforeNativeFishingUse = candidate =>
+                    {
+                        if (!ReferenceEquals(candidate, actor) || handoffAt < 0 || staleRodBlocked ||
+                            Get(oldLine, "Staged").ToString() != "Cast" || !ReferenceEquals(GetOptional(oldLine, "Rod"), body.inventory[0]) ||
+                            body.inventory[0].type != ItemID.WoodFishingPole) return;
+                        atNativeRelease = true;
+                    };
+                    afterNativeFishingUse = candidate =>
+                    {
+                        if (!ReferenceEquals(candidate, actor) || !atNativeRelease) return;
+                        atNativeRelease = false;
+                        staleRodBlocked = Get(oldLine, "Issued").ToString() != "Cast" &&
+                            GetOptional(oldLine, "Rod") is Item selected && selected.type == ItemID.SittingDucksFishingRod;
+                        Require(staleRodBlocked, "the actual native use boundary rejects the still-cached wood selection after the real handoff");
+                        Console.WriteLine("DEEP196 ROD native use rejected stale wood cache and found the actual new rod");
+                    };
                     hook.Patch(outlet, prefix: new HarmonyMethod(typeof(NativeCompanionWorldRepairChecks), nameof(NativeSiteAimGate)));
+                    hook.Patch(nativeUse, prefix: new HarmonyMethod(typeof(NativeCompanionWorldRepairChecks), nameof(NativeFishingUseBefore)),
+                        postfix: new HarmonyMethod(typeof(NativeCompanionWorldRepairChecks), nameof(NativeFishingUseAfter)));
                     try
                     {
                         var newWet = FirstWet(next, 8000, out int newFrames);
@@ -317,7 +345,7 @@ namespace NativeWorldTextProbe
                         var after = Read(host, id, next.TaskId);
                         Console.WriteLine($"DEEP196 ROD old={oldX} pretrade={pendingB} new={newX} frames={newFrames} " +
                             $"sameTask={after.TaskId == next.TaskId} samePondMeasurement={ReferenceEquals(originalPond, GetOptional(originalCandidate ?? actor, "MeasuredFishingPond"))} detail={after.Detail}");
-                        Require(handoffAt >= 0 && unchangedWork != null && after.TaskId == next.TaskId && newX >= 211 && newX <= 235 &&
+                        Require(handoffAt >= 0 && staleRodBlocked && unchangedWork != null && after.TaskId == next.TaskId && newX >= 211 && newX <= 235 &&
                             ReferenceEquals(originalPond, GetOptional(originalCandidate, "MeasuredFishingPond")) &&
                             ((Item)Get(oldLine, "Rod")).type == ItemID.SittingDucksFishingRod,
                             "changing between supported rods reopens the former A candidate before the first own native wet float");
@@ -326,7 +354,9 @@ namespace NativeWorldTextProbe
                     finally
                     {
                         allowNativeSiteAim = null;
+                        beforeNativeFishingUse = afterNativeFishingUse = null;
                         hook.Unpatch(outlet, HarmonyPatchType.Prefix, hook.Id);
+                        hook.Unpatch(nativeUse, HarmonyPatchType.All, hook.Id);
                     }
                 }
                 finally { human.inventory[24] = oldItem; Main.mouseItem = oldMouse; }

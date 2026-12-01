@@ -24,7 +24,7 @@ namespace JueMingR.TerrariaHost.Companions
             private readonly string[] clauses;
             private readonly string raw;
             private readonly string gameRequestText;
-            private readonly int budget;
+            private int? budget;
             private readonly Cost committed = new Cost();
             private AuthoredEffectPart[] authoredEffects;
 
@@ -41,6 +41,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal sealed class Cost
             {
                 internal long Copper;
+                internal int CopperLimit = Int32.MaxValue;
                 internal string Denial = Denied;
                 internal readonly Dictionary<(string Domain, int Item), long> Items = new Dictionary<(string, int), long>();
             }
@@ -237,6 +238,9 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex BudgetPhrase = new Regex(
                 @"(?:预算(?:是|为)?|花费上限|最多|不超过|at most\b|up to\b|budget(?: of)?\b)\s*[:：]?\s*((?:[0-9一二两三四五六七八九十百零]+\s*(?:个)?(?:铂金币|金币|银币|铜币|铂金|金|银|铜|platinum|gold|silver|copper)(?:\s+coins?)?\s*)+)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex NonGrantingBudget = new Regex(
+                @"没有(?:设定|设|定)?预算|没(?:有)?(?:设定|设|定)预算|未(?:设定|设|定)预算|(?:写着|提到|听说|据说).*(?:预算|花费上限|最多|不超过)|\b(?:no budget|without a budget|not the budget)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex Currency = new Regex(
                 @"([0-9一二两三四五六七八九十百零]+)\s*(?:个)?(铂金币|金币|银币|铜币|铂金|金|银|铜|platinum|gold|silver|copper)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -353,7 +357,6 @@ namespace JueMingR.TerrariaHost.Companions
                     .Where(line => line.Length > 0 && !ReadOnly.IsMatch(line)).ToArray();
                 clauses = asserted.Select(line => Prefix.Replace(line, ""))
                     .Where(line => !ReadOnly.IsMatch(line) && !Question.IsMatch(line) && !Negative.IsMatch(line)).ToArray();
-                budget = ReadBudget(asserted);
                 if (InventoryFact.IsMatch(gameRequestText) ||
                     ClauseText.Matches(gameRequestText).Cast<Match>().Any(clause => GateLead.IsMatch(Prefix.Replace(clause.Value.Trim(), ""))))
                     NativeItemAliases.IsPending(gameRequestText);
@@ -1330,9 +1333,9 @@ namespace JueMingR.TerrariaHost.Companions
                 bool named = false;
                 foreach (string source in sources)
                 {
-                    string instruction = QuotedClause.Replace(source, quote =>
+                    string instruction = BudgetPhrase.Replace(QuotedClause.Replace(source, quote =>
                         names.Contains(quote.Value.Substring(1, quote.Length - 2), StringComparer.OrdinalIgnoreCase) ?
-                            " " + quote.Value.Substring(1, quote.Length - 2) + " " : " ");
+                            " " + quote.Value.Substring(1, quote.Length - 2) + " " : " "), " ");
                     bool mentionsItem = false;
                     var attached = new Dictionary<int, int>();
                     foreach (string name in names)
@@ -1406,7 +1409,7 @@ namespace JueMingR.TerrariaHost.Companions
                         steps[steps.Count-2].Operation!="move_to" || !steps[steps.Count-2].Arguments.TryGetValue("destination",out var back) ||
                         (back as string)!="owner")) return false;
                 }
-                return cost.Copper == 0 || budget >= 0 && cost.Copper + committed.Copper <= budget;
+                return cost.Copper == 0 || cost.Copper + committed.Copper <= cost.CopperLimit;
             }
 
             internal void Commit(Cost cost)
@@ -1521,7 +1524,7 @@ namespace JueMingR.TerrariaHost.Companions
                         args.TryGetValue("amount", out var purchaseCount) && purchaseCount is int purchaseUnits &&
                         Reserve(cost, "purchase", purchasedType, (long)purchaseUnits * repeats,
                             ResourceAmount(purchasedType, DescribesPurchase, false, "budget_copper")) &&
-                        Spend(args, repeats, cost);
+                        SpendForEffect("item_type", "amount", "budget_copper");
                     case "sell_item":
                         // Sale can permanently remove a companion asset. The
                         // NPC payout does not authorize changing type or selling more.
@@ -1535,10 +1538,10 @@ namespace JueMingR.TerrariaHost.Companions
                         }
                         return true;
                     case "reforge_item": return (Starts("重铸", "重锻", "reforge") || Sealed("budget_copper", "item_type") &&
-                        Acted(@"重铸|重锻|\breforge\b", "budget_copper", "item_type")) && Spend(args, repeats, cost);
+                        Acted(@"重铸|重锻|\breforge\b", "budget_copper", "item_type")) && SpendForEffect("budget_copper", "item_type");
                     case "nurse_heal": return (Starts("治疗", "找护士", "去找护士", "去护士", "heal", "visit the nurse") ||
                         Sealed("budget_copper") && Acted(@"治疗|疗伤|回血|护士.*补|\b(?:heal|visit the nurse)\b", "budget_copper")) &&
-                            Spend(args, repeats, cost);
+                            SpendForEffect("budget_copper");
                     case "turn_in_angler":
                         return Acted(@"交任务鱼|交鱼|交给渔夫|提交.*(?:任务鱼|渔夫)|(?:任务鱼|渔夫).*(?:提交|交付|交上)|\bturn in\b") &&
                             (!args.ContainsKey("npc") || Sealed("npc") || Starts("交任务", "交鱼", "提交", "找渔夫", "turn in") ||
@@ -1588,6 +1591,17 @@ namespace JueMingR.TerrariaHost.Companions
                     var resourceGrant = EffectGrant(fields.Concat(new[] { "item_type", "amount" }).ToArray());
                     return NamedResourceAmount(type, direction, resourceGrant?.Source ?? player?.Evidence, requireCount,
                         resourceGrant?.Condition);
+                }
+                bool SpendForEffect(params string[] fields)
+                {
+                    var effect = EffectGrant(fields);
+                    int cap = BudgetLimit;
+                    if (effect?.Condition != null)
+                    {
+                        int limited = ReadBudget(EffectSourceClauses(effect.Source ?? player.Evidence, effect.Condition));
+                        if (limited >= 0) cap = cap < 0 ? limited : Math.Min(cap, limited);
+                    }
+                    return Spend(args, repeats, cost, cap);
                 }
                 bool Acted(string pattern, params string[] fields) => pattern != null &&
                     EffectSourceClauses(EffectEvidence(fields), EffectGrant(fields)?.Condition).Any(clause => EffectDirection(clause, pattern));
@@ -1896,17 +1910,24 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
 
-            private bool Spend(IReadOnlyDictionary<string, object> args, int repeats, Cost cost)
+            private static bool Spend(IReadOnlyDictionary<string, object> args, int repeats, Cost cost, int cap)
             {
-                if (budget < 0 || !args.TryGetValue("budget_copper", out var value) || !(value is int limit) || limit < 0) return false;
+                if (cap < 0 || !args.TryGetValue("budget_copper", out var value) || !(value is int limit) || limit < 0) return false;
+                cost.CopperLimit = Math.Min(cost.CopperLimit, cap);
                 cost.Copper += (long)limit * repeats;
                 return true;
             }
 
-            private static int ReadBudget(string[] asserted)
+            private int BudgetLimit => budget ?? (budget = ReadBudget(EffectSourceClauses(null))).Value;
+
+            private static int ReadBudget(IEnumerable<string> words)
             {
                 int cap = -1;
-                foreach (string clause in asserted)
+                // A monetary limit must be a real positive source in the
+                // same message. A number from quoted text or a gate is data.
+                foreach (string clause in words.Select(text => QuotedClause.Replace(text, " ")))
+                {
+                    if (NonGrantingBudget.IsMatch(clause)) continue;
                     foreach (Match amount in BudgetPhrase.Matches(clause))
                     {
                         long total = 0;
@@ -1921,6 +1942,7 @@ namespace JueMingR.TerrariaHost.Companions
                         }
                         if (total <= Int32.MaxValue) cap = cap < 0 ? (int)total : Math.Min(cap, (int)total);
                     }
+                }
                 return cap;
             }
 

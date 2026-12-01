@@ -189,6 +189,7 @@ namespace NativeWorldTextProbe
                 }
                 foreach (string comparator in new[] { "少于", "不少于", "没有至少" })
                 {
+                    Refill();
                     bool atLeast = comparator == "不少于";
                     string wording = "如果背包里" + comparator + "10块泥沙块，就把这两块泥沙块用这台提炼机提炼一下";
                     int firstQuantity = atLeast ? 9 : 10;
@@ -206,8 +207,11 @@ namespace NativeWorldTextProbe
                         "the real false inventory threshold does not debit the material");
                     int satisfiedQuantity = atLeast ? 10 : 9;
                     body.inventory[0] = new Item(ItemID.SiltBlock) { stack = satisfiedQuantity };
-                    Require(chat.Finish(270).TaskId == opposite.TaskId && Silt() == satisfiedQuantity - 2,
-                        "the correctly interpreted threshold triggers exactly two original debits when crossed");
+                    var settled = chat.Finish(270);
+                    Require(settled.TaskId == opposite.TaskId && Silt() == satisfiedQuantity - 2,
+                        "the correctly interpreted threshold triggers exactly two original debits when crossed: " + comparator +
+                        ", authorized=" + opposite.TaskId + ", settled=" + settled.TaskId + " " + settled.State +
+                        ", stock=" + Silt() + ", receipt=" + settled.Detail);
                 }
                 const string equality = "如果背包里泥沙块的数量等于10块泥沙块，就把这两块泥沙块用这台提炼机提炼一下";
                 body.inventory[0] = new Item(ItemID.SiltBlock) { stack = 11 };

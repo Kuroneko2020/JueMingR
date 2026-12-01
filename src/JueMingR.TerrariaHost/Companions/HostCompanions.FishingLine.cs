@@ -242,9 +242,21 @@ namespace JueMingR.TerrariaHost.Companions
                 RodCurrent(a) && p.selectedItem == line.RodSlot;
             if (current && line.Staged == FishingHand.Cast)
             {
-                FishingActivityBait(a, out int baitPower, out _);
-                current = baitPower > 0 && NativeActorCanFish(p, line.Rod, FishingLiquid(a)) &&
-                    TryFishingAim(a, line.Rod, out line.Aim);
+                int liquid = FishingLiquid(a);
+                if (a.Fishing.RankedAdmissionRequired && !a.Fishing.RankedAdmissionReceived)
+                {
+                    // Inventory can change after the selection cache was
+                    // read. Refresh only for an actual native launch, never
+                    // for the trajectory budget or an already owned float.
+                    var admittedRod = line.Rod;
+                    line.NextRodScan = 0;
+                    current = TryFishingRod(a, liquid, out var selected) && ReferenceEquals(selected, admittedRod);
+                }
+                if (current)
+                {
+                    FishingActivityBait(a, out int baitPower, out _);
+                    current = baitPower > 0 && NativeActorCanFish(p, line.Rod, liquid) && TryFishingAim(a, line.Rod, out line.Aim);
+                }
                 if (current) a.Aim = line.Aim;
             }
             if (current && line.Staged == FishingHand.Pull && a.Fishing.RequiredSiteWater.HasValue)

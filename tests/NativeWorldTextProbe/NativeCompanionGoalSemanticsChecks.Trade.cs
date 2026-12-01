@@ -43,12 +43,25 @@ namespace NativeWorldTextProbe
                     Require(reference.Success, "native observation resolves the present Merchant: " + receipt);
                     return reference.Value;
                 }
-                void Offer(string raw, string operation, int type, bool accepted, int units = 2, string effectWords = null)
+                void Offer(string raw, string operation, int type, bool accepted, int units = 2, string effectWords = null,
+                    int budget = 100, bool requiresWood = false)
                 {
                     var scope = Fields(("item_type", type), ("amount", units));
-                    if (operation == "buy_item") scope["budget_copper"] = 100;
+                    if (operation == "buy_item") scope["budget_copper"] = budget;
                     var effect = Fields(("effect", operation), ("scope", scope));
                     if (effectWords != null) effect["evidence"] = effectWords;
+                    Dictionary<string, object> Gate(bool execution)
+                    {
+                        var gate = Fields(("observation", "has_item"), ("arguments", Fields(("item_type", (int)ItemID.Wood))),
+                            ("expected", true), ("wait", true));
+                        if (execution) gate["timeout_ticks"] = 600;
+                        return gate;
+                    }
+                    if (requiresWood)
+                    {
+                        effect["evidence"] = raw;
+                        effect["condition"] = Gate(false);
+                    }
                     send(raw, null, new Func<string, string>[]
                     {
                         _ => Turn(Use("trade-meaning", "interpret_player_request", Fields(("act", "commission"),
@@ -59,6 +72,9 @@ namespace NativeWorldTextProbe
                         {
                             var action = scope.ToDictionary(pair => pair.Key, pair => pair.Value);
                             action["npc"] = Witness(wire, "trade-vendor");
+                            if (requiresWood)
+                                return Turn(Use("trade-submit", "start_local_task", Fields(("steps", new[] {
+                                    Fields(("operation", operation), ("arguments", action), ("condition", Gate(true))) }))));
                             return Turn(Use("trade-submit", "start_local_task", Fields(("operation", operation), ("arguments", action))));
                         },
                         wire =>
@@ -75,6 +91,8 @@ namespace NativeWorldTextProbe
                 Offer("这两块泥沙块能卖吗？把它们提炼。", "sell_item", ItemID.SiltBlock, accepted: false);
                 Offer("把这两块泥沙块用这台提炼机提炼一下，最多1银币。", "buy_item", ItemID.SiltBlock, accepted: false);
                 string torch = Lang.GetItemNameValue(ItemID.Torch);
+                Offer("买2个" + torch + "，纸条上写着「预算一银币」。", "buy_item", ItemID.Torch, accepted: false);
+                Offer("买2个" + torch + "，纸条上写着预算一银币吗？", "buy_item", ItemID.Torch, accepted: false);
                 string exactSale = "卖1个" + torch + "而不是99个" + torch + "给商人。";
                 Offer(exactSale, "sell_item", ItemID.Torch, accepted: false, units: 99);
                 Offer(exactSale, "sell_item", ItemID.Torch, accepted: false, units: 99, effectWords: "99个" + torch + "给商人");
@@ -92,6 +110,26 @@ namespace NativeWorldTextProbe
                 for (int tick = 0; tick < 180 && taskView().IsActive; tick++) scene.StepOwner(Vector2.Zero);
                 Require(taskView().State == "succeeded" && Stock(ItemID.Torch) == 101 &&
                     taskView().Attempts.Single().Completed == 2, "object-first sale stays authorized: " + taskView().Detail);
+                int saleCash = Cash();
+                Offer("买2个" + torch + "，本次最多2银币。", "buy_item", ItemID.Torch, accepted: true, budget: 200);
+                for (int tick = 0; tick < 180 && taskView().IsActive; tick++) scene.StepOwner(Vector2.Zero);
+                Require(taskView().State == "succeeded" && Stock(ItemID.Torch) == 103 && Cash() < saleCash &&
+                    saleCash - Cash() <= 200 && taskView().Attempts.Single().Completed == 2,
+                    "a genuine authored budget buys two original torches inside the real wallet limit: " + taskView().Detail);
+                for (int slotIndex = 0; slotIndex < body.inventory.Length; slotIndex++)
+                    if (body.inventory[slotIndex].type == ItemID.Wood) body.inventory[slotIndex] = new Item();
+                int beforeConditionalBuy = Cash();
+                Offer("如果背包里有木头，就买2个" + torch + "预算2银币。", "buy_item", ItemID.Torch,
+                    accepted: true, budget: 200, requiresWood: true);
+                for (int tick = 0; tick < 14; tick++) scene.StepOwner(Vector2.Zero);
+                Require(taskView().IsActive && Stock(ItemID.Torch) == 103 && Cash() == beforeConditionalBuy,
+                    "an authentic conditional budget cannot spend the wallet while its Wood observation is false");
+                body.inventory[18] = new Item(ItemID.Wood);
+                for (int tick = 0; tick < 180 && taskView().IsActive; tick++) scene.StepOwner(Vector2.Zero);
+                Require(taskView().State == "succeeded" && Stock(ItemID.Torch) == 105 && Cash() < beforeConditionalBuy &&
+                    beforeConditionalBuy - Cash() <= 200 && taskView().Attempts.Single().Completed == 2,
+                    "the budget inside the actual conditional action becomes spendable after the original observation: " + taskView().Detail);
+                Console.WriteLine("PASS a true purchase uses its explicit budget; quoted or queried limits cannot spend, and a conditional limit waits for wood.");
                 Console.WriteLine("PASS a present merchant does not turn extracted Silt into authority to sell or buy it; a real object-first sale pays the companion.");
 
                 void RunDefault(string raw, string operation, Dictionary<string, object> args, bool accepted = true)
