@@ -414,7 +414,10 @@ namespace NativeWorldTextProbe
                             Require(reply?.Length == 1 && reply[0].Id == "timed-recall" && reply[0].Output.Contains("accepted") &&
                                 RecallCard()?.State == "unconfirmed",
                                 "the admitted recall has one native attempt with unconfirmed outcome at the deadline");
+                            Guid oldTask = RecallCard().TaskId;
                             Guid oldReceipt = RecallCard().Attempts.Single().AttemptId;
+                            Require((bool)Call(host, "CanStopTask", profile.OwnerId, id, oldTask),
+                                "the original task remains stoppable while its timed-out native window still owns an ACK");
                             Require(Recall(host, id) && human.inventory[PotionSlot].IsAir, "new same-destination action revalidates and takes the actual human fallback bottle");
                             var newBegin = ReadFrame(stream); var newRequest = ReadFrame(stream); var newEnd = ReadFrame(stream);
                             // The owner's socket has the actual 5, never the AI's. The
@@ -430,8 +433,10 @@ namespace NativeWorldTextProbe
                                 "late same-generation movement can occur, but it never completes the newer same-position request");
                             var lateCard = RecallCard();
                             var lateReceipt = lateCard?.Attempts.Single();
+                            var lateTask = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, id, (Guid?)oldTask);
                             Require(lateCard?.State == "cancelled" && lateReceipt?.AttemptId == oldReceipt &&
                                 lateReceipt.State == "succeeded" && lateReceipt.Detail.Contains("已传送到玩家附近") &&
+                                lateTask?.State == "cancelled" && lateTask.Attempts.Single().AttemptId == oldReceipt &&
                                 reply.Length == 1 && reply[0].Output.Contains("accepted") && body.inventory[PotionSlot].IsAir,
                                 "the stopped goal stays stopped and its original attempt settles on the late native move and ACK: " +
                                 lateCard?.State + " / " + lateReceipt?.AttemptId + " / " + lateReceipt?.State + " / " + lateReceipt?.Detail);
@@ -451,6 +456,65 @@ namespace NativeWorldTextProbe
                             Server(); Apply(ack, ai);
                             Require((int)Get(serverPlayers[ai], "unacknowledgedTeleports") == 0, "both original requests settle their own server movement protection");
                             Client(clientPlayers, player);
+
+                            CheckStoppedTimedRecall();
+
+                            void CheckStoppedTimedRecall()
+                            {
+                                const string nextRequest = "现在再用一瓶虫洞药水来我身边。";
+                                chat.Remote.FixturePlayerText = nextRequest;
+                                chat.Remote.FixtureMeaning = NativeCompanionChatChecks.SemanticGrant(nextRequest, "recall_to_owner");
+                                reply = null;
+                                Put(body.inventory, PotionSlot, 1);
+                                human.position += new Vector2(96, 0);
+                                NativeQuickItemChecks.Until(() =>
+                                {
+                                    Call(host, "PumpChat");
+                                    return (bool)Get(Call(host, "GetChat", profile.OwnerId, id), "CanSend");
+                                });
+                                Require((bool)Call(host, "SendChat", new object[] { profile.OwnerId, id, nextRequest, null }),
+                                    "submit another recall through the current player's real chat");
+                                NativeQuickItemChecks.Until(() =>
+                                {
+                                    Call(host, "PumpChat");
+                                    Call(host, "PumpTask", actor);
+                                    if (reply?.Length == 1)
+                                        Require(reply[0].Output.Contains("accepted"), "new independent recall is admitted: " + reply[0].Output);
+                                    return RecallCard()?.TaskId != oldTask && RecallCard()?.Attempts.Any(attempt => attempt.Issued) == true;
+                                });
+                                var original = RecallCard();
+                                oldTask = original.TaskId;
+                                Guid originalAttempt = original.Attempts.Single().AttemptId;
+                                var originalFrames = new[] { ReadFrame(stream), ReadFrame(stream), ReadFrame(stream), ReadFrame(stream) };
+                                var ownedWindows = (IList)((IDictionary)Get(host, "wormholeWindows"))[actor];
+                                Set(ownedWindows[0], "Deadline", Stopwatch.GetTimestamp() - 1);
+                                Call(host, "PumpConnection", actor);
+                                var expired = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, id, (Guid?)oldTask);
+                                Require(expired.State == "unconfirmed" && body.inventory[PotionSlot].IsAir,
+                                    "the original native charge and open wire window outlive the local deadline");
+                                Require((bool)Call(host, "StopChatTask", profile.OwnerId, id, oldTask),
+                                    "actual Stop remains available until the original wire settles");
+                                Server();
+                                foreach (var frame in originalFrames) Apply(frame, ai);
+                                Client(clientPlayers, player);
+                                NativeQuickItemChecks.Until(() =>
+                                {
+                                    Call(host, "PumpConnection", actor);
+                                    return ownedWindows.Count == 0;
+                                });
+                                var receipt = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, id, (Guid?)oldTask);
+                                Require(body.Bottom == human.Bottom && receipt.State == "cancelled" &&
+                                    receipt.Attempts.Single().AttemptId == originalAttempt && receipt.Attempts.Single().State == "succeeded",
+                                    "late native arrival settles the original attempt and leaves the explicitly stopped task cancelled");
+                                var originalAck = NativeCompanionTeamChecks.ReadKind(stream, 65);
+                                Require(originalAck[3] == 3, "late original move emits its own native ACK");
+                                Server();
+                                Apply(originalAck, ai);
+                                Require((int)Get(serverPlayers[ai], "unacknowledgedTeleports") == 0, "late native ACK releases exactly its server movement gate");
+                                Client(clientPlayers, player);
+                                Console.WriteLine("PASS late native chat recall: parent=" + receipt.State +
+                                    ", original attempt=" + receipt.Attempts.Single().State + ", native move/ACK and one bottle retained.");
+                            }
                         }
                         finally { chat.Restore(); }
                         AutomaticWire(host, actor, id, human, body, stream, ai, feedback, Server, () => Client(clientPlayers, player));
