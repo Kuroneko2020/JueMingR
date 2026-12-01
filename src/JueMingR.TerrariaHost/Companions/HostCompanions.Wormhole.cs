@@ -24,6 +24,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal int PayerSlot;
             internal Vector2 Destination;
             internal RecallSend Send;
+            internal TaskExecution Task;
             internal Action<string, string, bool> ChatResult;
             internal bool Automatic, Paid, OwnerPaid, Waiting = true, Open, EndQueued, ReplySeen, LocalEntered, Moved, AckQueued;
         }
@@ -140,10 +141,36 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool TryManualRecall(Guid profileId)
         {
             if (Find(profileId) != null) InvalidateChatAction(profileId, "已采用手动召回指令。");
-            return TryRecall(profileId, automatic: false);
+            bool issued = TryRecall(profileId, automatic: false);
+            if (issued && actors.TryGetValue(profileId, out var actor) && wormholeWindows.TryGetValue(actor, out var windows))
+            {
+                foreach (var window in windows)
+                {
+                    var prior = window.Task;
+                    // A newer manual request takes over the stopped task, but
+                    // the existing ordered window still owns its late receipt.
+                    if (prior?.Job.State == "unconfirmed" && ReferenceEquals(prior.Job.RetiredExecution, prior) &&
+                        window.Send != RecallSend.None && window.Session == session && window.Generation == actor.Generation &&
+                        ReferenceEquals(window.Connection, actor.Connection))
+                        ChangeTask(prior.Job, "cancelled", "已采用手动召回指令。", true);
+                }
+            }
+            return issued;
         }
 
-        private bool TryRecall(Guid profileId, bool automatic, Action<string, string, bool> chatResult = null)
+        private bool HasTaskRecallPending(TaskExecution task)
+        {
+            if (task.Operation != "recall_to_owner" || !wormholeWindows.TryGetValue(task.Actor, out var windows)) return false;
+            // Local timeout releases body control, not the original pending
+            // effect. The connection/closing fence owns this bounded window.
+            foreach (var window in windows)
+                if (ReferenceEquals(window.Task, task) && window.Send != RecallSend.None && !window.Connection.Finished)
+                    return true;
+            return false;
+        }
+
+        private bool TryRecall(Guid profileId, bool automatic, Action<string, string, bool> chatResult = null,
+            TaskExecution task = null)
         {
             if (!PrepareWormhole(profileId, out var actor, out var destination, out var source, out string reason, automatic))
                 return RejectRecallAdmission(profileId, automatic, reason, chatResult);
@@ -175,7 +202,8 @@ namespace JueMingR.TerrariaHost.Companions
                 Actor = actor, Body = actor.Body, Owner = owner, Connection = actor.Connection, World = world,
                 Profile = profileId, OwnerId = actor.Profile.OwnerId, Session = session, Generation = actor.Generation,
                 Epoch = actor.Profile.DataEpoch, Destination = destination, OwnerPaid = fromOwner, PayerSlot = source.Slot,
-                Deadline = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency, Automatic = automatic, ChatResult = chatResult
+                Deadline = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency, Automatic = automatic, ChatResult = chatResult,
+                Task = task
             };
             Item debit = null;
             submittingWormhole = attempt;
@@ -450,7 +478,11 @@ namespace JueMingR.TerrariaHost.Companions
             // A timed-out native window can still prove displacement and ACK
             // later. Keep its original card reference until the wire fence
             // settles, without holding or replaying the model tool request.
-            if (!preserveLateChat) attempt.ChatResult = null;
+            if (!preserveLateChat)
+            {
+                attempt.ChatResult = null;
+                attempt.Task = null;
+            }
             bool submitted = attempt.Send != RecallSend.None || attempt.LocalEntered;
             string payer = ChatRecallPayment(attempt);
             if (moved) callback("succeeded", "队友已传送到玩家附近" + payer + "。", false);

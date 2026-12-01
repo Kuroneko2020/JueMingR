@@ -843,8 +843,13 @@ namespace JueMingR.TerrariaHost.Companions
             return actor.TaskWorldHand is TaskWorldHand hand && hand.Execution == step && hand.Submitted ||
                 taskChestTransfers.TryGetValue(actor, out var chest) && chest.Execution == step && chest.Sent ||
                 taskShimmerDrops.TryGetValue(actor, out var drop) && drop.Execution == step && drop.Submitted ||
+                taskCrafts.TryGetValue(actor, out var craft) && craft.Execution == step &&
+                    craft.Pending.Count > 0 && ReferenceEquals(actor.Connection, craft.Connection) ||
+                anglerServiceSession == session && actor.Connection != null && !actor.Closing &&
+                    anglerServiceClaims.TryGetValue(actor.Profile.Id, out var angler) && angler.Execution == step && !angler.Acknowledged ||
+                pendingDuke?.Execution == step ||
                 actor.Supplies.ChatTeleportPending?.Task == step || actor.Supplies.ChatFinishingOnce?.Task == step ||
-                actor.FishingLine.PullAttempt == step;
+                actor.FishingLine.PullAttempt == step || HasTaskRecallPending(step);
         }
 
         private void ChangeTask(TaskJob job, string state, string text, bool announce)

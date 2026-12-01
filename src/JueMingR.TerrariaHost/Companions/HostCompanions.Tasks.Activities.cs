@@ -502,7 +502,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (state == "running" || state == "succeeded" || state == "unconfirmed") execution.MarkSubmitted();
                 execution.Settle(TaskOutcome(state == "running" ? "waiting" : state, message));
-            });
+            }, task: execution);
             return TaskOutcome("waiting", "已交由原版召回事务处理。");
         }
     }
