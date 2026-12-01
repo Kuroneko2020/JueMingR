@@ -1167,6 +1167,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool needsDifferentFloor = Math.Abs(target.Y - feet.Y) > 17f &&
                 (action.Edge.Kind == NavigationAction.Walk || action.LosingVerticalProgress);
             var groundMount = GroundMountFixture(body, state, feet, budget);
+            var lowClearanceExit = RequiresPylon || native.AwaitingEquipmentObservation ? null : LowClearanceMountExit(body, state, feet, budget);
             if (!RequiresPylon && action.Id == 0 && CloseTarget(body, feet) && !targetChanged) return;
 
             // Facilities are optional edges with their own legal native gates.
@@ -1196,7 +1197,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Keep ordinary walking cheap. A known utility or an actual
             // nearby rail may justify comparing a second legal route while
             // the local walking prefix still moves the body.
-            if (!RequiresPylon && directPrefix && !groundMount.HasValue && !selectedApproach && !needFlightMount && !needsDifferentFloor &&
+            if (!RequiresPylon && directPrefix && !groundMount.HasValue && !lowClearanceExit.HasValue && !selectedApproach && !needFlightMount && !needsDifferentFloor &&
                 !route.MayImproveDirect && (action.Edge.Kind == NavigationAction.Walk &&
                     Math.Abs(feet.Y - target.Y) <= 5f && CompanionGroundRun.ConnectGroundTarget(body, target) &&
                     (Vector2.DistanceSquared(feet, target) <= 100f * 100f ||
@@ -1206,7 +1207,7 @@ namespace JueMingR.TerrariaHost.Companions
                     acceptance.Near(feet, target) && NearLine(body, feet, target, wholeLane: true))) return;
             targetChanged = false;
             var capabilities = CompanionMotionProfile.Read(body, state, supported);
-            route.SetLocalFixture(LocalFixture(body, feet, budget) ?? groundMount ??
+            route.SetLocalFixture(lowClearanceExit ?? LocalFixture(body, feet, budget) ?? groundMount ??
                 ObstructedMountDismount(body, state, feet, budget) ?? LocalRiseFixture(body, native, feet, budget));
             route.SetTargetMotion(targetVelocity);
             route.SetTargetAirborne(targetAirborne);
@@ -1416,6 +1417,69 @@ namespace JueMingR.TerrariaHost.Companions
             if (!BoundedFlightLane(body, feet, lane, out var prefix)) return false;
             faster = new NavigationTransition(NavigationAction.Flight, feet, prefix, detail: faster.Detail);
             return true;
+        }
+
+        private NavigationTransition? LowClearanceMountExit(Player body, CompanionMobilitySnapshot state, Vector2 feet,
+            NavigationBudget budget)
+        {
+            // Compare the same complete floor lane with both native shapes.
+            // A lower endpoint alone cannot justify dropping a mount in
+            // front of a solid wall, over a gap, or on the wrong floor.
+            if (!state.CanDismount || state.Wet || !(state.MountFly || state.MountHover) ||
+                body.gravDir < 0 || targetAirborne || body.height <= body.DefaultSize.Y ||
+                acceptance.Kind != NavigationGoalKind.Follow && !acceptance.RequiresStableSupport ||
+                Math.Abs(body.velocity.X) > 1.25f || Math.Abs(body.velocity.Y) > 1.25f) return null;
+            float descent = target.Y - feet.Y, offset = target.X - feet.X;
+            if (descent < -.5f || descent > 40f || Math.Abs(offset) < body.width || Math.Abs(offset) > 224f) return null;
+            var contact = CompanionNativeContact.PlatformContact.Native(body, false, false);
+            // Ordinary open mounted travel never pays for the unmounted
+            // sweep. Confirm that the receiving point excludes this shape.
+            var mountedAtGoal = CompanionNativeContact.TopLeft(body, target);
+            if (!budget.TryTiles(20) || !budget.TryPredict(1) ||
+                CompanionNativeContact.TryMove(body, mountedAtGoal, Vector2.Zero, contact, false, out var mounted) ||
+                !mounted.Known) return null;
+            var position = body.position;
+            float remaining = Math.Max(.05f, descent + .05f);
+            while (remaining > 0f)
+            {
+                float stride = Math.Min(remaining, 8f);
+                if (!budget.TryTiles(20) || !budget.TryPredict(1) ||
+                    !CompanionNativeContact.TryMove(body, position, new Vector2(0, stride), contact, false, out var landing) ||
+                    Math.Abs(landing.Position.X - position.X) > .05f ||
+                    !CompanionMobilityGeometry.ClearBody(landing.Position, body.width, body.height)) return null;
+                position = landing.Position;
+                if (landing.Ground) break;
+                remaining -= stride;
+                if (remaining <= 0f) return null;
+            }
+            Vector2 foot = position + new Vector2(body.width * .5f, body.height);
+            if (Math.Abs(foot.Y - target.Y) > .5f) return null;
+            int width = (int)body.DefaultSize.X, height = (int)body.DefaultSize.Y;
+            var normalPosition = foot - new Vector2(width * .5f, height);
+            var ground = CompanionNativeContact.PlatformContact.Geometry(true);
+            int count = (int)Math.Ceiling(Math.Abs(offset) / 8f);
+            Vector2 step = new Vector2(offset / count, 1f);
+            for (int i = 0; i < count; i++)
+            {
+                if (!budget.TryTiles(24) || !budget.TryPredict(1) ||
+                    !CompanionNativeContact.TryMoveShape(body, width, height, normalPosition, step, ground, false, out var walking) ||
+                    !walking.Ground || Vector2.DistanceSquared(walking.Position, normalPosition + new Vector2(step.X, 0)) > .0025f ||
+                    CompanionMobilityGeometry.TouchesLava(walking.Position, width, height) ||
+                    CompanionMobilityGeometry.TouchesShimmer(walking.Position, width, height)) return null;
+                normalPosition = walking.Position;
+            }
+            if (!supported)
+            {
+                var touchdown = new NavigationTransition(NavigationAction.Flight, feet, foot,
+                    NavigationTraversal.CellAt(feet), NavigationTraversal.CellAt(foot));
+                return route.IsRejected(touchdown) ? (NavigationTransition?)null : touchdown;
+            }
+            // Request the native operation only from proven support. Its
+            // controller rechecks CanDismount before delivering the input.
+            var exit = new NavigationTransition(NavigationAction.Dismount, feet, feet);
+            if (route.IsRejected(exit)) return null;
+            route.ParkMountForStand(state.MountType, target);
+            return exit;
         }
 
         private NavigationTransition? ObstructedMountDismount(Player body, CompanionMobilitySnapshot state, Vector2 feet,

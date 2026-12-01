@@ -408,8 +408,11 @@ namespace JueMingR.TerrariaHost.Companions
             if (changed && !ApplyBehavior(actor.Profile.Id, behavior, manual: false))
                 CompleteChatAction(command, action, "failed", "未能应用队友行为。" + (endedFishing ? "钓鱼已停止。" : ""));
             else
+            {
+                if (attack.HasValue) actor.TaskCeaseFire = null;
                 CompleteChatAction(command, action, "succeeded", (endedFishing ? "当前钓鱼已停止。" : "") +
                     "移动：" + (FishingFollowsOwner(actor) ? "跟随" : "待命") + "，自动攻击：" + (behavior.AttackEnabled ? "开" : "关") + "。");
+            }
         }
 
         private static CompanionManualActivity ReadManualChatActivity(Actor actor)
@@ -451,7 +454,13 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 CancelUnstartedGoal(chat, "玩家已接管，原委托没有开始。");
                 chat.ControlEpoch++;
-                if (HasLiveGoal(chat)) { chat.Goal.Cancelled = true; chat.Goal.PlanPending = false; }
+                if (HasLiveGoal(chat))
+                {
+                    chat.Goal.Cancelled = true;
+                    chat.Goal.PlanPending = false;
+                    if (actors.TryGetValue(profileId, out var actor) && actor.TaskCeaseFire?.GoalId == chat.Goal.Id)
+                        actor.TaskCeaseFire = null;
+                }
                 if (chat.Current != null) StopChat(chat, reason, true);
             }
         }

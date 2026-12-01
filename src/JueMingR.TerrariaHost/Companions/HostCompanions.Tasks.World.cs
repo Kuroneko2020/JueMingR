@@ -189,7 +189,7 @@ namespace JueMingR.TerrariaHost.Companions
             var actor = execution.Actor;
             if (!(execution.State is WorldUse work))
             {
-                if (actor.TaskTiles == null || !actor.TaskTiles.TryGetValue(execution.Text("target"),out var target))
+                if (!TryTaskExecutionTile(execution, execution.Text("target"), out var target))
                     return TaskOutcome("failed","目标引用已失效，请先查询该队友可观察的地形。");
                 var anchor=execution.Anchor;
                 if (anchor.WorkPoint is Point point && (point!=target.Point || anchor.WorkReference?.StartsWith("marker:",StringComparison.Ordinal)==true &&

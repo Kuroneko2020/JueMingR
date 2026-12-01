@@ -8,6 +8,7 @@ using System.Reflection;
 using HarmonyLib;
 using JueMingR.Platform.Companions;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.ID;
 using Terraria.Net;
@@ -20,9 +21,12 @@ namespace NativeWorldTextProbe
     {
         private static List<byte[]> contents;
         private static List<byte[]> actorReplies;
+        private static bool capturePrimaryClose;
+        private static int captureBossSlot = -1;
         private static int primaryRecipient, actorRecipient;
 
-        internal static void Run(object host, object actor, Player body, Player human, Chest chest, object anchor)
+        internal static void Run(object host, object actor, Player body, Player human, Chest chest, object anchor,
+            bool chestRevival = false)
         {
             var profile = (CompanionProfile)Get(actor, "Profile");
             var identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
@@ -263,6 +267,123 @@ namespace NativeWorldTextProbe
                     "original rejection preserves both item counts without replay");
                 CloseBox();
 
+                if (chestRevival)
+                {
+                    var deathPull = WriteBox(deposit: false);
+                    int serverCount = ConsumeBox(deathPull.frame);
+                    Require(serverCount == 5 && contents.Count == 1 && chest.item[1].stack == 6 && Count(ItemID.StoneBlock) == 0,
+                        "the original server has consumed one chest item while the client's actual 32 is still withheld");
+                    var delayedReceipt = contents[0];
+                    long originalActivation = (long)Get(actor, "Generation");
+                    var originalBody = body;
+                    int bossSlot = Array.FindIndex(Main.npc, npc => !npc.active);
+                    Require(bossSlot >= 0, "the isolated world has room for a boss that blocks original timer skipping");
+                    var previousBoss = Main.npc[bossSlot];
+                    var boss = new NPC { whoAmI = bossSlot };
+                    boss.SetDefaults(NPCID.EyeofCthulhu);
+                    boss.active = true;
+                    boss.Center = body.Center + new Microsoft.Xna.Framework.Vector2(760, 0);
+                    Main.npc[bossSlot] = boss;
+                    int closesBeforeRevival = 0, nativeDuration = 0, waited = 0;
+                    byte[] leaseClose = null;
+                    void ReceiveBossObservation()
+                    {
+                        captureBossSlot = bossSlot;
+                        try
+                        {
+                            Server();
+                            Main.npc[bossSlot] = boss;
+                            NetMessage.SendData(MessageID.SyncNPC, human.whoAmI, number: bossSlot);
+                            var frame = contents.Single(packet => packet[2] == MessageID.SyncNPC);
+                            contents.Remove(frame);
+                            Client();
+                            Decode(NetMessage.buffer[256], frame);
+                        }
+                        finally { captureBossSlot = -1; }
+                    }
+                    try
+                    {
+                        ReceiveBossObservation();
+                        var primaryNpcs = Call(host, "EnterNpcObservation");
+                        try
+                        {
+                            Require(Main.npc[bossSlot].active && Main.npc[bossSlot].type == NPCID.EyeofCthulhu,
+                                "the original server boss update reached the companion's independent world observation");
+                        }
+                        finally { Call(host, "LeaveNpcObservation", primaryNpcs); }
+                        body.KillMe(PlayerDeathReason.ByCustomReason("隔离验证原版世界箱迟到确认"), 999, 0);
+                        nativeDuration = body.respawnTimer;
+                        Require(body.dead && nativeDuration > 300 && !body.AllowsRespawnTimerSkip() &&
+                            (long)Get(actor, "Generation") != originalActivation && Snapshot(deathPull.id).State == "cancelled",
+                            "actual softcore death renews the body, with native revival later than the ordinary receipt deadline");
+                        closesBeforeRevival = sent.Count(packet => packet[2] == 33);
+                        if (closesBeforeRevival == 1)
+                        {
+                            capturePrimaryClose = true;
+                            CloseBox();
+                            leaseClose = contents.Single(packet => packet[2] == 80);
+                        }
+                        for (; waited < nativeDuration + 30 && body.dead; waited++)
+                        {
+                            NativeQuickItemChecks.BeginWorldStep();
+                            body.Update(body.whoAmI);
+                            Call(host, "PumpTaskChestReceipts");
+                        }
+                    }
+                    finally
+                    {
+                        capturePrimaryClose = false;
+                        try
+                        {
+                            boss.life = 0;
+                            boss.active = false;
+                            ReceiveBossObservation();
+                        }
+                        finally
+                        {
+                            Client();
+                            Main.npc[bossSlot] = previousBoss;
+                        }
+                    }
+                    Console.WriteLine($"FOLLOWUP CHEST timer={nativeDuration} waited={waited} dead={body.dead} remaining={body.respawnTimer} " +
+                        $"sameBody={ReferenceEquals(Get(actor, "Body"), originalBody)} sameConnection={ReferenceEquals(Get(actor, "Connection"), connection)} " +
+                        $"stones={Count(ItemID.StoneBlock)} fault={Get(actor, "Faulted")} oldClose={closesBeforeRevival}");
+                    Require(!body.dead && ReferenceEquals(Get(actor, "Body"), originalBody) &&
+                        ReferenceEquals(Get(actor, "Connection"), connection) && waited > 300 && Count(ItemID.StoneBlock) == 0,
+                        "revived original body has no inventory credit before the actual receipt");
+                    identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
+                        (long)Get(actor, "Generation"), profile.DataEpoch);
+                    var newBodyTask = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "复活后独立待命",
+                        new[] { new CompanionTaskStep("stand_by", null) }, Call(host, "CaptureTaskSendAnchor", human), Guid.NewGuid());
+                    PumpBox();
+                    var newControl = Get(actor, "TaskControlId");
+                    var oldDestination = chest.item[1];
+                    var originalPrimary = Netplay.Connection.Socket;
+                    try
+                    {
+                        Netplay.Connection.Socket = new TcpSocket(assistant);
+                        Decode(NetMessage.buffer[256], delayedReceipt);
+                        Require(Count(ItemID.StoneBlock) == 0 && Snapshot(deathPull.id).Attempts.Single().Completed == 0,
+                            "an otherwise matching frame from another primary socket cannot receive the original debit");
+                    }
+                    finally { Netplay.Connection.Socket = originalPrimary; chest.item[1] = oldDestination; }
+                    Decode(NetMessage.buffer[256], delayedReceipt);
+                    if (leaseClose != null) Decode(NetMessage.buffer[256], leaseClose);
+                    Decode(NetMessage.buffer[256], delayedReceipt);
+                    var afterDeath = Snapshot(deathPull.id);
+                    Require(afterDeath.State == "cancelled" && afterDeath.Attempts.Single().Completed == 1 &&
+                        Count(ItemID.StoneBlock) == 1 && chest.item[1].stack == serverCount &&
+                        Equals(Get(actor, "TaskControlId"), newControl) && Snapshot(newBodyTask.TaskId).State == "succeeded" &&
+                        sent.Count(packet => packet[2] == 32) == 1 && sent.Count(packet => packet[2] == 33) == closesBeforeRevival,
+                        "the real same-connection late receipt conserves one item, credits only the retired attempt and leaves the new command alone");
+                    Require(closesBeforeRevival == 1 && leaseClose != null, "the original open lease closes before revival exactly once");
+                    body.inventory.First(item => item.type == ItemID.StoneBlock).TurnToAir();
+                    chest.item[1].stack = 6;
+                    Console.WriteLine($"PASS native server chest debit=1, original revival={waited}/{nativeDuration}, " +
+                        "primary 32 then original 80, receipt=1, foreign socket=0, duplicate=0, new task unchanged.");
+                    return;
+                }
+
                 var lostPull = WriteBox(deposit: false);
                 // The actor transport retires before the queued frame reaches
                 // the server. The still-connected primary has no 32 to decode.
@@ -304,7 +425,8 @@ namespace NativeWorldTextProbe
         private static bool CaptureChest(byte[] data, int remoteClient)
         {
             if (Main.netMode != 2) return true;
-            if (remoteClient == primaryRecipient && (data[2] == 32 || data[2] == 155))
+            if (remoteClient == primaryRecipient && (data[2] == 32 || data[2] == 155 || capturePrimaryClose && data[2] == 80 ||
+                data[2] == MessageID.SyncNPC && data[3] == captureBossSlot))
             {
                 contents.Add(data.Take(BitConverter.ToUInt16(data, 0)).ToArray());
                 return false;

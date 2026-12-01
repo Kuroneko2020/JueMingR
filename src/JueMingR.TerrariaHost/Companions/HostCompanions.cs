@@ -71,6 +71,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskJob TaskWork;
             internal TaskTravel TaskTravel;
             internal TaskCombat TaskCombat;
+            // A completed cease-fire belongs to the admitted goal across its
+            // native attempts. Temporary combat and movement have separate owners.
+            internal TaskJob TaskCeaseFire;
             internal Guid TaskControlId;
             internal TaskExecution ContinuousSiteFishing;
             internal TaskWorldHand TaskWorldHand;

@@ -15,13 +15,14 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal TaskExecution Execution;
             internal Chest Chest;
+            internal Player Body;
             internal CompanionConnection Connection;
             internal RemoteServer Primary;
             internal ISocket PrimarySocket;
             internal int ActorSlot;
-            internal long Fence;
+            internal long Fence, ReceiptActivation;
             internal uint Deadline;
-            internal bool Opened, FenceSeen, Cancelled, Released, Sent, Deposit;
+            internal bool Opened, FenceSeen, Cancelled, Released, Sent, Deposit, WaitingForRevival;
             internal Item[] Snapshot;
             internal int Completed, InFlight, Slot;
             internal Item Expected;
@@ -38,8 +39,9 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskOutcome("waiting", "正在结算上一次世界箱操作。");
             if (actor.Connection == null || actor.Body.chest != -1 || !TaskChestReachable(actor, chest))
                 return TaskOutcome("failed", "队友暂时无法打开指定箱子。");
-            var pending = new TaskChestTransfer { Execution = execution, Chest = chest, Connection = actor.Connection,
+            var pending = new TaskChestTransfer { Execution = execution, Chest = chest, Body = actor.Body, Connection = actor.Connection,
                 Primary = Netplay.Connection, PrimarySocket = Netplay.Connection?.Socket, ActorSlot = actor.Body.whoAmI,
+                ReceiptActivation = actor.Generation,
                 Fence = -(++wormholeSequence * 2), Deadline = Main.GameUpdateCount + 300, Deposit = destination.Chest != null };
             // Order this open after prior requests on the same role. An old
             // 33 from a cancelled visit may arrive on this same connection.
@@ -82,19 +84,44 @@ namespace JueMingR.TerrariaHost.Companions
         private bool TaskChestCurrent(TaskChestTransfer flow)
         {
             var actor = flow.Execution.Actor;
-            return TaskChestReceiptCurrent(flow) && flow.Primary.IsConnected() && !actor.Closing && actor.Ready &&
-                ReferenceEquals(actor.Connection, flow.Connection) && !flow.Connection.Finished;
+            return TaskChestReceiptCurrent(flow) && actor.Generation == flow.Execution.Job.Identity.Activation &&
+                flow.Primary.IsConnected() && !actor.Closing && actor.Ready && !actor.Body.dead && !flow.Connection.Finished;
         }
 
-        private bool TaskChestReceiptCurrent(TaskChestTransfer flow)
+        private bool TaskChestReceiptCurrent(TaskChestTransfer flow) =>
+            TaskChestReceiptContext(flow) && flow.Execution.Actor.Generation == flow.ReceiptActivation &&
+            profiles.OwnsActivation(flow.Execution.Job.Identity.ProfileId, flow.ReceiptActivation);
+
+        private bool TaskChestReceiptContext(TaskChestTransfer flow)
         {
             var actor = flow.Execution.Actor;
             var identity = flow.Execution.Job.Identity;
             var chest = flow.Chest;
             return Main.netMode == 1 && identity.WorldSession == session && ReferenceEquals(world, Main.ActiveWorldFileData) &&
+                identity.ProfileId == actor.Profile.Id && identity.OwnerId == actor.Profile.OwnerId &&
+                identity.DataEpoch == actor.Profile.DataEpoch &&
+                ReferenceEquals(actor.Body, flow.Body) && flow.ActorSlot == actor.Body.whoAmI &&
+                ReferenceEquals(actor.Connection, flow.Connection) && !flow.Connection.Finished &&
                 ReferenceEquals(flow.Primary, Netplay.Connection) && flow.PrimarySocket != null &&
-                ReferenceEquals(flow.PrimarySocket, Netplay.Connection?.Socket) && actor.Generation == identity.Activation &&
-                profiles.OwnsActivation(actor.Profile.Id, identity.Activation) && ReferenceEquals(Main.chest[chest.index], chest);
+                ReferenceEquals(flow.PrimarySocket, Netplay.Connection?.Socket) && ReferenceEquals(Main.chest[chest.index], chest);
+        }
+
+        private void RenewTaskChestReceiptAfterDeath(Actor actor, long previous)
+        {
+            if (actor.Body.difficulty != 0 || !taskChestTransfers.TryGetValue(actor, out var flow) ||
+                !flow.Sent || !flow.Cancelled || flow.ReceiptActivation != previous || !TaskChestReceiptContext(flow)) return;
+            // Only the original submitted slot survives softcore death.
+            // Open, send and movement still require the original activation.
+            flow.ReceiptActivation = actor.Generation;
+            flow.WaitingForRevival = true;
+            flow.Deadline = Main.GameUpdateCount + (uint)Math.Max(0, actor.Body.respawnTimer) + 300;
+        }
+
+        private void ReleaseTaskChestOpenForDeath(Actor actor)
+        {
+            if (actor.Body.dead && taskChestTransfers.TryGetValue(actor, out var flow) && flow.Sent &&
+                flow.ReceiptActivation == actor.Generation && TaskChestReceiptContext(flow))
+                ReleaseTaskChestOpen(flow);
         }
 
         private CompanionTaskOutcome PrepareTaskChestSlot(TaskChestTransfer pending, Item[] projected, int moved, List<CompanionItemChange> changes)
@@ -267,12 +294,13 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (flow.HeldSlots == 0) return;
             var actor = flow.Execution.Actor;
-            var held = actor.Body.inventoryChestStack;
+            var held = flow.Body.inventoryChestStack;
             ulong mask = flow.HeldSlots;
             flow.HeldSlots = 0; flow.Changes = null; flow.Before = null;
             // Keep only an unconfirmed deposit's held slots inaccessible.
             // Withdrawals never credit a bag until the real receipt.
-            if (flow.Deposit && !clearDeposit) return;
+            if (flow.Deposit && !clearDeposit || !ReferenceEquals(actor.Body, flow.Body) ||
+                actor.Profile.DataEpoch != flow.Execution.Job.Identity.DataEpoch) return;
             for (int i = 0; i < held.Length; i++)
                 if ((mask & (1UL << i)) != 0) held[i] = false;
             if (flow.Deposit) actor.TaskChestResolvedDepositSlots |= actor.Profile.FishingDepositUnconfirmedSlots & mask;
@@ -318,6 +346,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (flow.Released) return;
             flow.Released = true;
             var actor = flow.Execution.Actor;
+            if (!ReferenceEquals(actor.Body, flow.Body) || actor.Generation != flow.Execution.Job.Identity.Activation) return;
             if (actor.Body.chest == flow.Chest.index) actor.Body.chest = -1;
             if (!ReferenceEquals(actor.Connection, flow.Connection) || flow.Connection.Finished) return;
             try { using (CompanionHooks.Enter(actor, actor.Aim)) NetMessage.SendData(33, number: -1); }
@@ -340,21 +369,45 @@ namespace JueMingR.TerrariaHost.Companions
         private void PumpTaskChestReceipts()
         {
             if (taskChestTransfers.Count == 0) return;
-            foreach (var flow in taskChestTransfers.Values.Where(candidate => candidate.Sent &&
-                (!TaskChestReceiptCurrent(candidate) || Main.GameUpdateCount >= candidate.Deadline)).ToArray())
-                EndUnconfirmedTaskChest(flow, TaskChestPendingDetail(flow));
+            foreach (var flow in taskChestTransfers.Values.Where(candidate => candidate.Sent).ToArray())
+            {
+                if (!TaskChestReceiptCurrent(flow))
+                {
+                    EndUnconfirmedTaskChest(flow, TaskChestPendingDetail(flow));
+                    continue;
+                }
+                if (flow.WaitingForRevival)
+                {
+                    if (flow.Body.dead)
+                    {
+                        if (Main.GameUpdateCount < flow.Deadline && !flow.Execution.Actor.Closing && !flow.Connection.Finished)
+                            continue;
+                        EndUnconfirmedTaskChest(flow, TaskChestPendingDetail(flow));
+                        continue;
+                    }
+                    flow.WaitingForRevival = false;
+                    flow.Deadline = Main.GameUpdateCount + 300;
+                }
+                if (Main.GameUpdateCount >= flow.Deadline)
+                    EndUnconfirmedTaskChest(flow, TaskChestPendingDetail(flow));
+            }
         }
 
         private bool WaitingForTaskChestActor(Actor actor) =>
             taskChestTransfers.TryGetValue(actor, out var flow) && flow.Sent;
 
-        internal void ObserveTaskChestLease(int actorSlot, int chestIndex)
+        internal void ObserveTaskChestLease(int actorSlot, int chestIndex, bool closeFrame = false)
         {
             if (taskChestTransfers.Count == 0) return;
             var flow = taskChestTransfers.Values.FirstOrDefault(candidate => candidate.Sent &&
                 (candidate.ActorSlot == actorSlot && candidate.Chest.index != chestIndex ||
                  candidate.ActorSlot != actorSlot && candidate.Chest.index == chestIndex));
-            if (flow != null && TaskChestReceiptCurrent(flow)) EndUnconfirmedTaskChest(flow, TaskChestPendingDetail(flow));
+            if (flow == null || !TaskChestReceiptCurrent(flow)) return;
+            // The old body's own close releases its UI lease. An accepted
+            // slot was sent before that close and still has its own receipt.
+            if (closeFrame && actorSlot == flow.ActorSlot && chestIndex < 0 && flow.Released &&
+                flow.ReceiptActivation != flow.Execution.Job.Identity.Activation) return;
+            EndUnconfirmedTaskChest(flow, TaskChestPendingDetail(flow));
         }
     }
 }

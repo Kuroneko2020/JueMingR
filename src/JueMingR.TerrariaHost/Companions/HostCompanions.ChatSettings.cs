@@ -82,6 +82,7 @@ namespace JueMingR.TerrariaHost.Companions
                 accepted=profile.SettingValue(setting.Setting)==value || ApplyBehavior(profile.Id,preferences,manual:false);
             }
             if (!accepted) { CompleteChatAction(command,result,"failed","设置未受理。"+Feedback); return; }
+            if (setting.Setting == CompanionSetting.Attack) actor.TaskCeaseFire = null;
             long revision=SettingRevision(profile.Id,setting.Setting);
             if (revision==prior) { CompleteChatAction(command,result,"succeeded","该设置已是指定值。"); return; }
             chatSettingWrites.Add(new ChatSettingWrite { Run=command.Run,Result=result,Setting=setting.Setting,Value=value,Revision=revision });

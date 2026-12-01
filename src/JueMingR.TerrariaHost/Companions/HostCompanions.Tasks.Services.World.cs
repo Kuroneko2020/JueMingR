@@ -223,6 +223,7 @@ namespace JueMingR.TerrariaHost.Companions
             // to the old standby anchor does not immediately generate a stand input.
             actor.TaskControlId = execution.Job.Id;
             SetTaskTravel(actor, new TaskTravel { Feet = CompanionNativeContact.Feet(actor.Body), Arrived = true, LocalHold = true });
+            execution.Job.KeepControl = true;
             return TaskOutcome("succeeded", detail, 1);
         }
 

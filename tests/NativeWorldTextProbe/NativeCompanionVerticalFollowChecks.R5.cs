@@ -56,13 +56,14 @@ namespace NativeWorldTextProbe
                 }))
             {
                 int firstDown = -1, firstUnsafeRelease = -1, firstPocket = -1, firstLower = -1, stable = 0;
-                int crossedOutlet = -1;
+                int crossedOutlet = -1, received = -1;
+                float receivedOwner = 0f, receivedFollower = 0f;
                 var body = run.Body;
                 var navigator = Navigator(run.Actor);
                 for (int frame = 0; frame < 1000 && stable < 12; frame++)
                 {
                     Vector2 prior = body.position;
-                    run.Step();
+                    run.Step(received < 0 ? 0 : NativeAxisTo(human, receivedOwner + mirror * 76f));
                     if (body.controlDown && firstDown < 0) firstDown = frame;
                     if (body.controlDown && firstUnsafeRelease < 0 && body.Bottom.Y < pocket.Top + 2 &&
                         body.Right.X > pocket.Left && body.Left.X < pocket.Right) firstUnsafeRelease = frame;
@@ -70,13 +71,23 @@ namespace NativeWorldTextProbe
                     if (crossedOutlet < 0 && Math.Abs(body.Bottom.Y - pocket.Top) < 2f &&
                         (body.Right.X < firstWall || body.Left.X > secondWall + 16)) crossedOutlet = frame;
                     if (firstLower < 0 && OnFloor(body, 98)) firstLower = frame;
-                    bool close = firstLower >= 0 && Math.Abs(body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing;
+                    bool movedOn = received < 0 || (human.Bottom.X - receivedOwner) * mirror >= 32f &&
+                        (body.Bottom.X - receivedFollower) * mirror >= 16f;
+                    bool close = firstLower >= 0 && OnFloor(body, 98) && Math.Abs(body.velocity.X) <= 1.5f &&
+                        Math.Abs(body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing && movedOn;
                     stable = close ? stable + 1 : 0;
+                    if (stable == 12 && received < 0)
+                    {
+                        received = frame;
+                        receivedOwner = human.Bottom.X;
+                        receivedFollower = body.Bottom.X;
+                        stable = 0;
+                    }
                     if (frame == 0 || frame == firstDown || frame == firstPocket || frame == crossedOutlet || frame == firstLower || frame == 999)
                         Console.WriteLine($"R5 U axis={mirror} tick={frame} feet={body.Bottom}/{body.velocity} down={body.controlDown} query={Get(navigator, "QueryStatus")} {RouteTrace(navigator)}");
                 }
-                Console.WriteLine($"R5 U axis={mirror} firstDown={firstDown} unsafeDown={firstUnsafeRelease} firstPocket={firstPocket} outlet={crossedOutlet} lower={firstLower} stable={stable} relocations={run.NativeRelocations}");
-                Require(firstUnsafeRelease < 0 && firstPocket < 0 && crossedOutlet >= 0 && firstLower > crossedOutlet &&
+                Console.WriteLine($"R5 U axis={mirror} firstDown={firstDown} unsafeDown={firstUnsafeRelease} firstPocket={firstPocket} outlet={crossedOutlet} lower={firstLower} received={received} stable={stable} relocations={run.NativeRelocations}");
+                Require(firstUnsafeRelease < 0 && firstPocket < 0 && crossedOutlet >= 0 && firstDown > crossedOutlet && firstLower > firstDown && received >= firstLower &&
                     stable == 12 && run.NativeRelocations == 0,
                     "the safe initial drop is a dead end; Follow must traverse the bridge, descend beyond the pocket and continue on the owner's floor");
             }
@@ -525,7 +536,7 @@ namespace NativeWorldTextProbe
                 int continuation = outbound ? 1 : -1;
                 var slopedMouthAir = new List<Rectangle>();
                 for (int y = mouth.Top; y < mouth.Bottom; y++)
-                for (int x = mouth.Left; x < mouth.Left + 8; x++)
+                for (int x = mouth.Left; x < mouth.Right; x++)
                     if (!Collision.IsWorldPointSolid(new Vector2(x + .5f, y + .5f), treatPlatformsAsNonSolid: true))
                         slopedMouthAir.Add(new Rectangle(x, y, 1, 1));
                 try
@@ -578,9 +589,15 @@ namespace NativeWorldTextProbe
                         if (firstEntry < 0 && (outbound ? rightSide : inside)) firstEntry = frame;
                         opposite |= outbound ? body.controlLeft : body.controlRight;
                         string state = R5MoveState(host, run.Actor, task);
-                        bool contact = holdAir ? nativeRod >= 0 && Math.Abs(body.Bottom.Y - human.Bottom.Y) <= 12f &&
-                            Math.Abs(human.Bottom.Y - target.Y) <= 16f : Math.Abs(body.Bottom.Y - human.Bottom.Y) < 3f &&
-                            OnFloor(human, Y(rod && !outbound ? 554 : 563));
+                        int receivingFloor = Y(rod && !outbound ? 554 : 563);
+                        bool slow = Math.Abs(body.velocity.X) <= 1.5f && Math.Abs(body.velocity.Y) <= 1.5f;
+                        bool bodyClear = !Collision.SolidCollision(body.position, body.width, body.height);
+                        bool nativeSupport =
+                            Collision.TileCollision(body.position, new Vector2(0, 1), body.width, body.height, false, false).Y < .5f;
+                        bool contact = bodyClear && slow && (holdAir
+                            ? nativeRod >= 0 && !nativeSupport && Math.Abs(body.Bottom.Y - human.Bottom.Y) <= 12f &&
+                                Math.Abs(human.Bottom.Y - target.Y) <= 16f
+                            : nativeSupport && OnFloor(body, receivingFloor) && OnFloor(human, receivingFloor) && Math.Abs(body.Bottom.Y - human.Bottom.Y) < 3f);
                         bool fixedStand = receivingSide && Math.Abs(body.Bottom.X - target.X) <= body.width &&
                             OnFloor(body, Y(563)) && Math.Abs(body.velocity.X) <= .5f && Math.Abs(body.velocity.Y) <= .5f &&
                             !Collision.SolidCollision(body.position, body.width, body.height) &&

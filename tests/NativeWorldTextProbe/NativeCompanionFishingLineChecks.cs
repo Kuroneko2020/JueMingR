@@ -113,8 +113,11 @@ namespace NativeWorldTextProbe
                     Require(Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_SITE_COMPARISON") != null &&
                         Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") == null,
                         "the isolated diagnostic cannot qualify the formal whole task scope");
-                    NativeCompanionWorldRepairChecks.Run(context, host, human, first, second,
-                        () => Step(context, input, first, second), worldComparison);
+                    if (worldComparison == "chest-death")
+                        NativeCompanionResourceTaskChecks.Run(host, human, first, () => Step(context, input, first, second), chestRevival: true);
+                    else
+                        NativeCompanionWorldRepairChecks.Run(context, host, human, first, second,
+                            () => Step(context, input, first, second), worldComparison);
                     return;
                 }
                 first.Bottom = second.Bottom = human.Bottom;
@@ -237,6 +240,7 @@ namespace NativeWorldTextProbe
                 NativeCompanionWorldRepairChecks.Run(context, host, human, first, second, () => Step(context, input, first, second));
                 // Real death changes native body controls. Keep that scenario after the other original first-body checks.
                 NativeCompanionGoalChecks.Run(host, a, first, () => Step(context, input, first, second), revivalOnly: true);
+                NativeCompanionResourceTaskChecks.Run(host, human, first, () => Step(context, input, first, second), chestRevival: true);
             }
             finally
             {

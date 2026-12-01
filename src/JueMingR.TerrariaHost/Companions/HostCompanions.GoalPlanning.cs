@@ -361,21 +361,35 @@ namespace JueMingR.TerrariaHost.Companions
         private void RetireTaskForBodyChange(Actor actor, string reason)
         {
             bool caughtBeforeRetirement = ConfirmFinishedFishingAtRetirement(actor);
-            if (chats.TryGetValue((actor.Profile.OwnerId, actor.Profile.Id), out var chat) && chat.Goal != null &&
-                !chat.Goal.AwaitingBody && HasLiveGoal(chat) && (actor.TaskWork == null || chat.Goal.TaskId == actor.TaskWork.Id))
+            chats.TryGetValue((actor.Profile.OwnerId, actor.Profile.Id), out var chat);
+            var ceaseFire = actor.TaskCeaseFire;
+            // The same in-world actor can legally respawn even after all
+            // finite steps succeeded. A live cease-fire is still in force.
+            var continuingCeaseFire = actor.Body.active && actor.Body.dead && !actor.PermanentDeathPending &&
+                ceaseFire != null && (ceaseFire.GoalId == Guid.Empty ||
+                    chat?.Goal is ChatGoal issued && issued.Id == ceaseFire.GoalId && !issued.Cancelled) ? ceaseFire : null;
+            if (chat != null && HasLiveGoal(chat) &&
+                (actor.TaskWork == null || chat.Goal.TaskId == actor.TaskWork.Id))
             {
                 var goal = chat.Goal;
-                goal.AwaitingBody = true;
-                goal.BodyVersion++;
-                goal.PlanPending = true;
-                goal.PlanningPaused |= (actor.TaskWork ?? actor.ContinuousSiteFishing?.Job)?.Paused == true;
-                chat.ControlEpoch++;
-                if (chat.Current != null) StopChat(chat, "队友状态已变化，等待重新核对任务资格。", keepNotice: true);
+                if (!goal.AwaitingBody)
+                {
+                    goal.AwaitingBody = true;
+                    goal.BodyVersion++;
+                    goal.PlanPending = true;
+                    goal.PlanningPaused |= (actor.TaskWork ?? actor.ContinuousSiteFishing?.Job)?.Paused == true;
+                    chat.ControlEpoch++;
+                    if (chat.Current != null) StopChat(chat, "队友状态已变化，等待重新核对任务资格。", keepNotice: true);
+                }
             }
             // A native grant may complete the last unit after the previous
             // task tick. Death retires body control while retaining that effect.
-            if (caughtBeforeRetirement && actor.TaskWork == null) ClearTaskControl(actor);
-            else RetireTaskForActor(actor, reason);
+            if (caughtBeforeRetirement && actor.TaskWork == null)
+            {
+                actor.TaskCeaseFire = continuingCeaseFire;
+                ClearTaskControl(actor);
+            }
+            else RetireTaskForActor(actor, reason, preserveCompleted: continuingCeaseFire != null, continuingCeaseFire: continuingCeaseFire);
         }
 
         private bool ResumeBoundFishingGoal(ChatSession chat, ChatGoal goal, TaskJob job, Actor actor, ChatBoundary current)
@@ -635,7 +649,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Conversation = chat, Boundary = boundary, Connection = connection, HistoryEpoch = chat.HistoryEpoch,
                 UsageEpoch = chat.UsageEpoch, Anchor = goal.Anchor, Authority = goal.Permission ?? new ChatAuthority(""), ToolsEnabled = true,
                 ResumeGoal = goal, ResumeTask = job.Id, ResumeVersion = goal.Version, StartingControlEpoch = chat.ControlEpoch,
-                ResumeCursor = job.Cursor, ResumeStage = goal.NextStage,
+                ResumeLeg = CurrentGoalLeg(job), ResumeStage = goal.NextStage,
                 ResumeUnsettled = HasUnsettledResource(job), ResumeReceipts = job.View.Attempts,
                 PlanningEventKey = eventKey, RetriedPlan = retry,
                 Wire = wire, Stop = CancellationTokenSource.CreateLinkedTokenSource(chatLifetime.Token)
@@ -669,7 +683,7 @@ namespace JueMingR.TerrariaHost.Companions
             return chat.Goal == goal && !goal.Cancelled && !goal.PlanningPaused &&
                 goal.TaskId == run.ResumeTask && goal.Version == run.ResumeVersion &&
                 chat.ControlEpoch == run.StartingControlEpoch && goal.NextStage == run.ResumeStage &&
-                taskLedger.TryGetValue(run.ResumeTask, out var job) && job.Cursor == run.ResumeCursor &&
+                taskLedger.TryGetValue(run.ResumeTask, out var job) && run.ResumeLeg.Equals(CurrentGoalLeg(job)) &&
                 HasUnsettledResource(job) == run.ResumeUnsettled &&
                 (ReferenceEquals(run.ResumeReceipts, job.View.Attempts) ||
                     EffectReceiptFacts(run.ResumeReceipts).SequenceEqual(EffectReceiptFacts(job.View.Attempts)));

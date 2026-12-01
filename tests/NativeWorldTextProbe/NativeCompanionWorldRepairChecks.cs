@@ -24,6 +24,7 @@ namespace NativeWorldTextProbe
             if (only == null || only == "budget") CheckBudget(context, host, human, first, second);
             if (only == null || only == "extraction" || only == "pylon" || only == "death" || only == "products") CheckExtraction(context, host, human, first, tick, only);
             if (only == null || only == "nearest" || only == "nearest-companion" || only == "separated") CheckWater(host, human, first, tick, only);
+            if (only == null || only == "nearest-long") CheckWater(host, human, first, tick, "nearest-long");
         }
 
         private static CompanionTaskIdentity Identity(object host, object actor)
@@ -254,8 +255,8 @@ namespace NativeWorldTextProbe
                 if (compareProducts)
                 {
                     var drops = (IDictionary)Get(host, "extractionDrops");
-                    var native = drops.Values.Cast<object>().Where(drop => ReferenceEquals(Get(Get(drop, "Item1"), "Job"), job))
-                        .Select(drop => (WorldItem)Get(drop, "Item2")).Where(drop => drop.active && !drop.IsAir).OrderBy(drop => drop.whoAmI).ToArray();
+                    var native = drops.Values.Cast<object>().Where(drop => ReferenceEquals(Get(Get(drop, "Owner"), "Job"), job))
+                        .Select(drop => (WorldItem)Get(drop, "Item")).Where(drop => drop.active && !drop.IsAir).OrderBy(drop => drop.whoAmI).ToArray();
                     Require(native.Length >= 2, "both actual extraction products retain individual native birth identities");
                     var mixed = native[0];
                     var pure = native[1];
@@ -281,6 +282,15 @@ namespace NativeWorldTextProbe
                     }
                     Require(!Read(host, id, normal.TaskId).Attempts.Last().Detail.Contains("确认入包"),
                         "the real mixed stack cannot claim extraction inventory credit, even after this body's native pickup");
+                    var beforeRevival = id;
+                    body.KillMe(PlayerDeathReason.ByCustomReason("验证原提炼产物复活后归账"), 999, 0);
+                    Require(body.dead && pure.active && ReferenceEquals(Main.item[pure.whoAmI], pure),
+                        "actual softcore death preserves the same pure original world item");
+                    body.respawnTimer = 1;
+                    NativeQuickItemChecks.Until(() => { tick(); return !body.dead; });
+                    id = Identity(host, actor);
+                    Require(id.Activation != beforeRevival.Activation && id.WorldSession == beforeRevival.WorldSession,
+                        "the pure original item's actual recipient has a renewed body activation in this world");
                     using ((IDisposable)enter.Invoke(null, new[] { actor, pure.Center, (object)true }))
                     {
                         Require(pure.active && !pure.IsAir, "a second exact extraction result remains separate from the mixed item");
@@ -291,6 +301,11 @@ namespace NativeWorldTextProbe
                         credited.Attempts.Last().Completed == 2 && credited.Attempts.Last().Detail.Contains("确认入包"),
                         "actual unmerged late pickup credits the original stopped attempt without executing a tail");
                     Console.WriteLine("R6 WORK PRODUCTS native-mixed-credit=0 pure-late-credit=old-attempt");
+                    Console.WriteLine($"PASS FOLLOWUP extraction same pure item={pure.whoAmI} old-activation={beforeRevival.Activation} " +
+                        $"new-activation={id.Activation} credit=original-attempt");
+                    RecoverAtStation();
+                    anchor = Call(host, "CaptureTaskSendAnchor", human);
+                    reference = ObserveStation();
                 }
                 var replacement = Start("Walk");
                 for (int frame = 0; frame < 270 && Read(host, id, replacement.TaskId).IsActive; frame++) tick();
@@ -505,6 +520,66 @@ namespace NativeWorldTextProbe
                         NativeCompanionFishingLineChecks.OwnedBobber(body) == null,
                         "the previous real cast finishes its original native stop before the next pond task");
                     Console.WriteLine($"R6 WATER retired previous native float={key} frames={frames} task={stopped.State}");
+                }
+                if (only == "nearest-long")
+                {
+                    Pool(new Rectangle(154, surface, 83, 6)); // A x=155..235.
+                    Pool(new Rectangle(256, surface, 14, 7)); // B x=257..268: 84 wet cells, above the native 75 minimum.
+                    for (int x = 158; x <= 232; x++)
+                        NativeToolsChecks.Tile(x, surface - 4, TileID.Platforms);
+                    var anchor = PlaceStart(245, 150);
+                    Index();
+                    var scope = new Dictionary<string, object>
+                    { ["liquid"] = "water", ["purpose"] = "fish", ["relative_to"] = "here", ["radius"] = 112 };
+                    var ordered = Start("从发话点比较长水池两岸和另一独立水池", anchor, scope);
+                    Require(ordered.IsActive, "long water comparison entered the ordinary production investigation");
+                    var occupied = new HashSet<int>();
+                    bool consideredAnotherShore = false;
+                    Point? predictedEntry = null;
+                    Projectile floatA = null;
+                    int frames = 0;
+                    for (; frames < 6200 && floatA == null && Read(host, id, ordered.TaskId).IsActive; frames++)
+                    {
+                        tick();
+                        var task = Read(host, id, ordered.TaskId);
+                        consideredAnotherShore |= task.Detail.Contains("同一水面的另一处站位");
+                        if (GetOptional(actor, "Fishing") is object fish && GetOptional(fish, "Cast") is object arc &&
+                            (bool)Get(arc, "Found")) predictedEntry = (Point)Get(arc, "WetCell");
+                        var position = body.Bottom.ToTileCoordinates().X;
+                        occupied.Add(position);
+                        floatA = NativeCompanionFishingLineChecks.WetBobber(body);
+                        if (frames % 900 == 0) Console.WriteLine($"FOLLOWUP WATER frame={frames} feet={body.Bottom} task={task.Detail}");
+                    }
+                    int wetA = floatA?.Center.ToTileCoordinates().X ?? -1;
+                    Console.WriteLine($"FOLLOWUP WATER selection owner=245 start=150 predicted={predictedEntry} wet={wetA} feet={body.Bottom} visited={occupied.Count} " +
+                        $"samePond={consideredAnotherShore} frames={frames} status={Read(host, id, ordered.TaskId).Detail}");
+                    if (floatA != null) RetireMeasuredLine(ordered, floatA);
+                    else Call(host, "StopTask", id.OwnerId, id.ProfileId, ordered.TaskId);
+
+                    // Keep the original reference, starting body and both
+                    // pools. Seal only the near pool's old opening and let
+                    // the same production search prove B with a native cast.
+                    for (int x = 154; x <= 236; x++)
+                        NativeToolsChecks.Tile(x, surface - 1, TileID.Stone);
+                    Call(memory, "Mark", new Rectangle(154, surface - 1, 83, 1), true);
+                    anchor = PlaceStart(245, 150);
+                    Index();
+                    var onlyB = Start("封住原近池后核对另一处可钓水面", anchor, scope);
+                    Projectile floatB = null;
+                    int sealedFrames = 0;
+                    for (; sealedFrames < 6200 && floatB == null && Read(host, id, onlyB.TaskId).IsActive; sealedFrames++)
+                    { tick(); floatB = NativeCompanionFishingLineChecks.WetBobber(body); }
+                    int wetB = floatB?.Center.ToTileCoordinates().X ?? -1;
+                    Console.WriteLine($"FOLLOWUP WATER sealed A owner=245 start=150 wetB={wetB} frames={sealedFrames} " +
+                        $"status={Read(host, id, onlyB.TaskId).Detail}");
+                    Require(wetA >= 234 && wetA <= 235 && consideredAnotherShore && occupied.Count >= 25 &&
+                        predictedEntry?.X == wetA,
+                        "the far legal shore on A beats B and the nearer body's already proved shore is not the chosen cast");
+                    Require(wetB >= 257 && wetB <= 268 && Math.Abs(wetA - 245) < Math.Abs(wetB - 245),
+                        "sealing only A makes independently reachable B win under the same frozen reference and start");
+                    Console.WriteLine($"PASS FOLLOWUP WATER distanceA={Math.Abs(wetA - 245)} distanceB={Math.Abs(wetB - 245)} nativeB={wetB}");
+                    RetireMeasuredLine(onlyB, floatB);
+                    return;
                 }
                 if (only == null || only == "nearest" || only == "nearest-companion")
                 {

@@ -91,6 +91,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Paused;
             internal bool Independent;
             internal bool KeepControl;
+            internal TaskTravel RetainedTravel;
+            internal FishingActivity RetainedFishing;
             internal TaskTravel PausedTravel;
             internal TaskCombat PausedCombat;
             internal TaskExecution Current;
@@ -252,6 +254,8 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskRejected(title, "上一竿已经收线，正在等待原版渔获回执。");
             if (actor.TaskWork != null) EndTask(actor, actor.TaskWork, "cancelled", "任务已被新的行动替换。");
             ClearTaskControl(actor);
+            bool sameCeaseFireGoal = goalId != Guid.Empty && actor.TaskCeaseFire?.GoalId == goalId;
+            if (!sameCeaseFireGoal) actor.TaskCeaseFire = null;
             var job = new TaskJob
             {
                 Command = commandId, GoalId = goalId, ForbidWormhole = forbidWormhole, Identity = identity, ExactFirstItem = exactFirstItem,
@@ -267,6 +271,7 @@ namespace JueMingR.TerrariaHost.Companions
             };
             if (job.Title.Length > 100) job.Title = job.Title.Substring(0, 100);
             actor.TaskWork = job;
+            if (sameCeaseFireGoal) actor.TaskCeaseFire = job;
             if (job.Independent)
             {
                 // Suppress Follow from admission through substeps. A model
@@ -368,6 +373,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (actor.TaskWork != null) return actor.TaskWork.View;
                 if (actor.TaskControlId != Guid.Empty && taskLedger.TryGetValue(actor.TaskControlId,out var control)) return control.View;
+                if (actor.TaskCeaseFire != null) return actor.TaskCeaseFire.View;
             }
             return taskLatest.TryGetValue((ownerId, profileId), out Guid recentId) &&
                 taskLedger.TryGetValue(recentId,out var recent) ? recent.View : null;
@@ -375,7 +381,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal bool CanStopTask(Guid ownerId,Guid profileId,Guid taskId) => taskId != Guid.Empty &&
             ChatProfile(ownerId,profileId) != null && actors.TryGetValue(profileId,out var actor) &&
-            (actor.TaskWork?.Id == taskId || actor.TaskControlId == taskId || IsCurrentGoalTask(ownerId, profileId, taskId));
+            (actor.TaskWork?.Id == taskId || actor.TaskControlId == taskId || actor.TaskCeaseFire?.Id == taskId ||
+                IsCurrentGoalTask(ownerId, profileId, taskId));
 
         internal CompanionTaskSnapshot StopTask(Guid ownerId, Guid profileId, Guid? taskId = null)
         {
@@ -384,6 +391,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskRejected("", "当前队友无法停止任务。");
             var job = actor.TaskWork;
             if (job == null && actor.TaskControlId != Guid.Empty) taskLedger.TryGetValue(actor.TaskControlId,out job);
+            if (job == null) job = actor.TaskCeaseFire;
             if (job == null && chats.TryGetValue((ownerId, profileId), out var chat) && chat.Goal != null &&
                 IsCurrentGoalTask(ownerId, profileId, chat.Goal.TaskId)) taskLedger.TryGetValue(chat.Goal.TaskId, out job);
             if (job == null || taskId.HasValue && taskId != job.Id)
@@ -399,14 +407,16 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 string detail = FishingConclusion(actor.ContinuousSiteFishing, "已停止持续活动。");
                 ClearTaskControl(actor);
+                if (ReferenceEquals(actor.TaskCeaseFire, job)) actor.TaskCeaseFire = null;
                 ChangeTask(job, "cancelled", detail, true);
             }
             return job.View;
         }
 
-        private bool RetireTaskForActor(Actor actor, string reason, bool preserveCompleted = false)
+        private bool RetireTaskForActor(Actor actor, string reason, bool preserveCompleted = false, TaskJob continuingCeaseFire = null)
         {
-            bool had = actor.TaskWork != null || actor.TaskTravel != null || actor.TaskCombat != null;
+            bool had = actor.TaskWork != null || actor.TaskTravel != null || actor.TaskCombat != null || actor.TaskCeaseFire != null;
+            if (!ReferenceEquals(actor.TaskCeaseFire, continuingCeaseFire)) actor.TaskCeaseFire = null;
             if (actor.TaskWork != null) EndTask(actor, actor.TaskWork, "cancelled", reason);
             // Taking manual control releases a settled hold without changing its actual outcome.
             // A task with later live goal stages still needs explicit retirement.
@@ -425,7 +435,8 @@ namespace JueMingR.TerrariaHost.Companions
                 Guid id = taskOrder.Dequeue();
                 var job = taskLedger[id];
                 if (job.Active || TaskNativePending(job) || extractionDrops.Values.Any(drop => drop.Owner.Job == job && ExtractionDropCurrent(drop)) ||
-                    actors.TryGetValue(job.Identity.ProfileId,out var actor) && actor.TaskControlId == id ||
+                    actors.TryGetValue(job.Identity.ProfileId,out var actor) &&
+                        (actor.TaskControlId == id || ReferenceEquals(actor.TaskCeaseFire, job)) ||
                     PreserveGoalReceipt(job)) taskOrder.Enqueue(id);
                 else
                 {
@@ -727,6 +738,14 @@ namespace JueMingR.TerrariaHost.Companions
                     break;
                 case "succeeded":
                     job.Current = null;
+                    if (job.KeepControl)
+                    {
+                        // Retain only the actual handoff from this step. An
+                        // ordinary later job step may take a different stand.
+                        job.RetainedTravel = execution.Actor.TaskTravel;
+                        job.RetainedFishing = execution.Actor.Fishing;
+                        job.KeepControl = false;
+                    }
                     // A field commission publishes its actual arrival or
                     // wet-float receipt. Pure site observations never store
                     // SiteWork and keep their private reference rows scoped.
@@ -810,8 +829,13 @@ namespace JueMingR.TerrariaHost.Companions
                 catch (Exception) { /* The owner's native completion remains authoritative. */ }
                 if (state == "cancelled" && !TaskNativePending(step)) CloseRetiredTaskAttempt(step, detail);
             }
-            if ((state != "succeeded" || job.Independent && !job.KeepControl) && actor.TaskControlId == job.Id)
+            bool retainsControl = state == "succeeded" &&
+                (job.RetainedTravel != null && ReferenceEquals(actor.TaskTravel, job.RetainedTravel) ||
+                    job.RetainedFishing != null && ReferenceEquals(actor.Fishing, job.RetainedFishing));
+            if (!retainsControl && actor.TaskControlId == job.Id)
                 ClearTaskControl(actor);
+            job.RetainedTravel = null;
+            job.RetainedFishing = null;
             PublishTask(job, true);
         }
 

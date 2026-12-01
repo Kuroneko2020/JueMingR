@@ -588,7 +588,7 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (messageType == 32) host.ObserveTaskChestPrimary(__instance.readBuffer, start, length);
                 if (messageType == 80 && length == 4)
-                    host.ObserveTaskChestLease(__instance.readBuffer[start + 1], BitConverter.ToInt16(__instance.readBuffer, start + 2));
+                    host.ObserveTaskChestLease(__instance.readBuffer[start + 1], BitConverter.ToInt16(__instance.readBuffer, start + 2), closeFrame: true);
                 if (messageType == 14 && length == 3 && __instance.readBuffer[start + 2] == 0)
                     host.ObserveTaskChestLease(__instance.readBuffer[start + 1], -1);
             }

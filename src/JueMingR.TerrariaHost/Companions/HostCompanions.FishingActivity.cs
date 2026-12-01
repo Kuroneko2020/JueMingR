@@ -112,7 +112,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Vector2 FailedArcOrigin;
             internal CompanionFishingCast Cast;
             internal bool CastConfirmed;
-            internal bool CompareSiteCast;
+            internal bool CompareSiteCast, RankedAdmissionRequired, RankedAdmissionReceived;
             internal bool SiteWaterExhausted, SiteBiomeMismatch;
             internal bool WaterTerrainPending;
             internal int RequiredSiteLiquid = -1;
@@ -357,6 +357,8 @@ namespace JueMingR.TerrariaHost.Companions
                     RequiredSiteWater = activity.RequiredSiteWater,
                     RequiredSiteScope = activity.RequiredSiteScope,
                     RequiredPond = activity.RequiredPond,
+                    RankedAdmissionRequired = activity.RankedAdmissionRequired,
+                    RankedAdmissionReceived = activity.RankedAdmissionReceived,
                     RequiredPondMeasuring = activity.RequiredPondMeasuring
                 };
                 actor.Fishing = replacement;
@@ -741,12 +743,29 @@ namespace JueMingR.TerrariaHost.Companions
                     (activity.Duke == null || activity.Pond.Count > 1000 && activity.Pond.Liquid == 0 &&
                     DukeCoastalColumn(entry.Cell.X)) && TryFishingRod(actor, activity.Pond.Liquid, out var rod))
                 {
-                    if (activity.Cast == null || !activity.Cast.Matches(actor.Body, rod))
+                    if (activity.Cast == null || !activity.Cast.Matches(actor.Body, rod) ||
+                        activity.Cast.Ranked && !activity.RankedAdmissionReceived && activity.Cast.ReadBounds is Rectangle activeRead &&
+                        SharedWorldMemory?.SiteTerrainChanged(activeRead, activity.Cast.TerrainRevision) == true)
+                    {
                         // Uniform angles cover the whole eligible row on
-                        // this side. A different entry still contributes its
-                        // distinct direct and ballistic aim.
-                        activity.Cast = new CompanionFishingCast(actor.Body, rod, entry, target,
-                            sweepAngles: !activity.FailedArcs.Contains(sector));
+                        // this side. Aim at the reference-facing exposed
+                        // column first when it is actually within reach.
+                        activity.CompareSiteCast |= activity.RankedAdmissionRequired && !activity.RankedAdmissionReceived;
+                        var aimEntry = entry;
+                        if (activity.CompareSiteCast && activity.RequiredSiteScope is SiteSpec scope &&
+                            target.Width > 0 && !activity.FailedArcs.Contains(sector))
+                        {
+                            var facing = new Point(ClosestSiteColumn(target, scope.Center.X), target.Y);
+                            if (CompanionFishingWater.TryReadSurfaceEntry(facing, water.Center, ReadFishingTile, out var nearer, out var missing) &&
+                                (nearer.Surface.X < origin.X ? -1 : 1) == side)
+                                aimEntry = nearer;
+                            if (missing is Point cell) activity.RequestTerrain(cell);
+                        }
+                        activity.Cast = new CompanionFishingCast(actor.Body, rod, aimEntry, target,
+                            sweepAngles: !activity.FailedArcs.Contains(sector),
+                            reference: activity.CompareSiteCast ? activity.RequiredSiteScope?.Center : null)
+                        { TerrainRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0 };
+                    }
                     var castResult = activity.Cast.AdvanceAvailable(ReadFishingTile, activity.RequestTerrain);
                     if (castResult != CompanionFishingWater.Result.Ready)
                     {
@@ -874,6 +893,15 @@ namespace JueMingR.TerrariaHost.Companions
                 activity.CastConfirmed = false;
                 return false;
             }
+            if (cast.Ranked && !activity.RankedAdmissionReceived && !cast.TerrainCurrent(activity.ReadWaterTile))
+            {
+                if (!activity.AwaitingTile.HasValue)
+                {
+                    activity.Cast = null;
+                    activity.CompareSiteCast = true;
+                }
+                return false;
+            }
             aim = cast.Aim;
             activity.CastConfirmed = false;
             return true;
@@ -883,7 +911,11 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var activity = actor.Fishing;
             if (activity == null || activity.CastConfirmed) return;
-            activity.Cast?.Reject();
+            if (activity.Cast is CompanionFishingCast cast)
+            {
+                if (cast.Ranked && !activity.RankedAdmissionReceived) activity.CompareSiteCast = true;
+                cast.Reject();
+            }
         }
 
         private bool FishingEnteredLiquid(Actor actor, Projectile bobber)
@@ -895,6 +927,10 @@ namespace JueMingR.TerrariaHost.Companions
             int row = activity.Pond.Row;
             if (Math.Abs(cell.Y - row) > 1 || !activity.Pond.Contains(cell.X, row)) return false;
             if (activity.RequiredSiteScope?.Includes(new Point(cell.X, row)) == false) return false;
+            // Ranking describes the first native wet column. A different
+            // column does not settle that comparison; the ordinary outlet
+            // retires the unconfirmed float and tries another bounded angle.
+            if (activity.Cast.Ranked && !activity.RankedAdmissionReceived && cell.X != activity.Cast.WetCell.X) return false;
             var tile = ReadFishingTile(cell.X, row);
             if (!CompanionFishingWater.MeasureTile(tile)) return false;
             int wetType = bobber.lavaWet ? 1 : bobber.honeyWet ? 2 : 0;
@@ -903,6 +939,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (wetType != activity.Pond.Liquid || !CompanionFishingWater.WithinCircle(activity.Water.Center,
                 new Vector2(bobber.Center.X, (row + 1) * 16 - tile.liquid / 16))) return false;
             activity.CastConfirmed = true;
+            activity.RankedAdmissionReceived |= activity.Cast.Ranked;
             var notified = activity.ChatCastConfirmed;
             activity.ChatCastConfirmed = null;
             notified?.Invoke();

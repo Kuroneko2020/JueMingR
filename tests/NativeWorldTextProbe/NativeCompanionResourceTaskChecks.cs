@@ -12,7 +12,7 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionResourceTaskChecks
     {
-        internal static void Run(object host, Player human, Player body, Action tick)
+        internal static void Run(object host, Player human, Player body, Action tick, bool chestRevival = false)
         {
             var actor = Call(host, "Owned", body);
             var profile = (CompanionProfile)Get(actor, "Profile");
@@ -46,7 +46,7 @@ namespace NativeWorldTextProbe
             var mouse = Main.mouseItem;
             int index = Array.FindIndex(Main.chest, entry => entry == null);
             Point feet = body.Bottom.ToTileCoordinates();
-            var position = new Point(feet.X + 8, feet.Y - 2);
+            var position = new Point(feet.X + (chestRevival ? 3 : 8), feet.Y - 2);
             var previousTiles = new Tile[2, 2];
             try
             {
@@ -79,6 +79,12 @@ namespace NativeWorldTextProbe
                 var chest = Chest.CreateWorldChest(index, position.X, position.Y);
                 chest.item[0] = new Item(ItemID.Gel) { stack = 10 };
                 chest.item[1] = new Item(ItemID.StoneBlock) { stack = 10 };
+                if (chestRevival)
+                {
+                    chest.item[1].stack = 6;
+                    NativeCompanionCraftWireChecks.Run(host, actor, body, human, chest, anchor, chestRevival: true);
+                    return;
+                }
                 var estimate = Query("craft_availability", ("item_type", ItemID.Torch), ("amount", 3), ("allow_nearby", true));
                 Require(estimate.Completed >= 3 && estimate.Value.StartsWith("recipe:", StringComparison.Ordinal),
                     "real native current recipe sees permitted nearby Gel: " + estimate.Detail);

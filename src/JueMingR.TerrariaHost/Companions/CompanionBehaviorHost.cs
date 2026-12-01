@@ -89,7 +89,8 @@ namespace JueMingR.TerrariaHost.Companions
             // A fixed task is reached on its selected floor within one body
             // width. Requiring a pixel-perfect stop disagrees with the native
             // ground action's braking and can replan around a stationary body.
-            float spacing = currentOwner != null ? 34f : fishing != null ? 8f : TaskTravel != null ? body.width : 0f;
+            float spacing = currentOwner != null ? 34f : fishing != null ? 8f : TaskTravel != null
+                ? TaskTravel.Destination?.StandAnchor?.TravelSpacing(body, TaskTravel.Feet) ?? body.width : 0f;
             bool needsAir = body.wet && body.breath < body.breathMax / 3 && !body.gills && !mobility.Observed.BreathProtected;
             if (!body.wet) { lastAir = body.Center; hasAir = true; }
             bool lava = body.lavaWet && !body.lavaImmune && (!mobility.Observed.Ready || mobility.Observed.LavaTime <= 24);

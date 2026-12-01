@@ -126,9 +126,6 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 actor.TaskLastFeet = work.Activity.FeetGoal;
                 EndFishingActivity(actor);
-                execution.Job.KeepControl = execution.StepIndex == execution.Job.Steps.Count - 1;
-                SetTaskTravel(actor, new TaskTravel
-                { Feet = actor.TaskLastFeet.Value, Arrived = true, LocalHold = true, Name = work.Site.Name });
                 return TaskOutcome("succeeded", "实际取得所需渔获 " + FishingDisplayCount(execution, work.Caught) + " 件。", work.Caught,
                     work.Type > 0 ? work.Type.ToString() : null);
             }
@@ -392,6 +389,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (Vector2.DistanceSquared(body.Center, target.Center) > leash * leash)
                     return TaskOutcome("failed", "指定敌人已超出授权追击范围。");
                 intent = new TaskCombat { Target = target, Generation = target.generation, Center = body.Center, Radius = leash };
+                actor.TaskCeaseFire = null;
                 actor.TaskCombat = intent;
                 actor.Combat.Reset();
                 execution.State = intent;
@@ -446,6 +444,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (actor.Fishing != null) EndFishingActivity(actor);
             actor.TaskControlId = execution.Job.Id;
+            actor.TaskCeaseFire = null;
+            execution.Job.KeepControl = true;
             actor.TaskCombat = new TaskCombat { GuardOwner = guardOwner, Center = point, Radius = execution.Number("leash_tiles", 18) * 16f };
             actor.Combat.Reset();
             SetTaskTravel(actor, new TaskTravel { Feet = point, FollowOwner = guardOwner, Arrived = !guardOwner, Name = guardOwner ? "保护主人" : "守卫指定地点" });
@@ -455,8 +455,8 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskOutcome HoldFireTask(TaskExecution execution)
         {
             var actor = execution.Actor;
-            actor.TaskControlId = execution.Job.Id;
-            actor.TaskCombat = new TaskCombat { HoldFire = true };
+            actor.TaskCeaseFire = execution.Job;
+            actor.TaskCombat = null;
             actor.Combat.Reset();
             return TaskOutcome("succeeded", "已停止主动出手，正常避险与补给继续。");
         }
@@ -471,6 +471,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool TaskAllowsTarget(Actor actor, NPC npc, int generation)
         {
             var intent = actor.TaskCombat;
+            if (actor.TaskCeaseFire != null) return false;
             if (intent == null) return true;
             if (intent.HoldFire) return false;
             if (intent.Target != null && (!ReferenceEquals(intent.Target, npc) || intent.Generation != generation)) return false;
@@ -492,8 +493,9 @@ namespace JueMingR.TerrariaHost.Companions
             actor.TaskCombat?.LacewingEvent == true && ReferenceEquals(actor.TaskCombat.Target,target) && actor.TaskCombat.Generation==generation &&
             target.active && target.life>0 && !target.dontTakeDamage && !target.immortal;
 
-        private static bool TaskAttackEnabled(Actor actor) => actor.TaskCombat == null ?
-            actor.TaskWork?.Current?.Operation!="clear_area" && actor.Preferences.AttackEnabled : !actor.TaskCombat.HoldFire;
+        private static bool TaskAttackEnabled(Actor actor) => actor.TaskCeaseFire == null &&
+            (actor.TaskCombat == null ? actor.TaskWork?.Current?.Operation != "clear_area" && actor.Preferences.AttackEnabled :
+                !actor.TaskCombat.HoldFire);
 
         private CompanionTaskOutcome RecallTask(TaskExecution execution)
         {

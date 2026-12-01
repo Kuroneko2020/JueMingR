@@ -205,7 +205,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Guid GoalAtSend;
             internal int GoalVersionAtSend;
             internal Guid GoalTaskAtSend;
-            internal int GoalCursorAtSend;
+            internal GoalLeg GoalLegAtSend;
             internal ChatGoal Goal;
             internal CompanionTaskOutcome SiteLookup;
             internal readonly Dictionary<string, CompanionTaskOutcome> SiteLookups = new Dictionary<string, CompanionTaskOutcome>(StringComparer.Ordinal);
@@ -225,7 +225,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal string UnstartedActionStatus, PlayerText;
             internal ChatGoal ResumeGoal;
             internal Guid ResumeTask, StatusTask;
-            internal int ResumeVersion, ResumeCursor, ResumeStage;
+            internal int ResumeVersion, ResumeStage;
+            internal GoalLeg ResumeLeg;
             internal bool ResumeUnsettled;
             internal IReadOnlyList<CompanionTaskAttempt> ResumeReceipts;
             internal ChatCommand DeferredWrite;
@@ -489,9 +490,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Conversation = chat, Boundary = boundary, ToolsEnabled = offered.Count != 0,
                 Authority = authority, PlayerText = text, Proposal = proposal, StartingControlEpoch = chat.ControlEpoch,
                 GoalAtSend = chat.Goal?.Id ?? Guid.Empty, GoalVersionAtSend = chat.Goal?.Version ?? 0,
-                // The public summary can display the goal's stage index in
-                // place of its native cursor while a route waits for recovery.
-                GoalTaskAtSend = boundGoalJob?.Id ?? Guid.Empty, GoalCursorAtSend = boundGoalJob?.Cursor ?? 0,
+                GoalTaskAtSend = boundGoalJob?.Id ?? Guid.Empty, GoalLegAtSend = CurrentGoalLeg(boundGoalJob),
                 OnsiteRequested = onsiteRequested, FieldWorkCandidate = onsiteRequested || authority.MayPresentFieldWork,
                 RequestedStandbySite = standbySite,
                 OnsiteUnavailable = offered.Count == 0 ? actionReason : null,

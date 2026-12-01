@@ -45,6 +45,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Rectangle? ProbeBounds;
             internal Point? Footing;
             internal bool Surface, Clue, BiomeClue;
+            internal bool ComparedReferenceBank;
             internal long ObservedAt;
             internal long? ProvenCastDistance;
             internal string Name, Evidence;

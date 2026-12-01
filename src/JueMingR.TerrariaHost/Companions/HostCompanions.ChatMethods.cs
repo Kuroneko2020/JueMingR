@@ -154,6 +154,36 @@ namespace JueMingR.TerrariaHost.Companions
                 permission.ClearDestinationPylon || permission.WormholePermission == "allow" ||
                 permission.WormholePermission == "forbid" && !goal.ForbidWormhole);
 
+        private readonly struct GoalLeg : IEquatable<GoalLeg>
+        {
+            private readonly (int Cursor, int Iteration, CompanionTaskStep Step, Guid Attempt, string Reference, Point? Destination) fact;
+
+            internal GoalLeg(int cursor, int iteration, CompanionTaskStep step, Guid attempt, string reference, Point? destination)
+                => fact = (cursor, iteration, step, attempt, reference, destination);
+
+            public bool Equals(GoalLeg other) => fact.Equals(other.fact);
+        }
+
+        private static GoalLeg CurrentGoalLeg(TaskJob job)
+        {
+            if (job == null || job.Cursor >= job.Steps.Count) return default;
+            var attempt = job.Current ?? job.RetiredExecution;
+            if (attempt != null && (attempt.StepIndex != job.Cursor || attempt.Iteration != job.Iteration)) attempt = null;
+            var arrival = attempt?.State as ArrivalSearch ?? (attempt?.State as SiteWork)?.Arrival ??
+                (attempt?.State as TaskFish)?.Site;
+            // Footing samples and temporary safety moves can change within
+            // one leg. Bind to the actual destination, before choosing a stand.
+            Point? destination = null;
+            if (arrival != null && !arrival.OwnerTarget && arrival.Npc == null)
+                destination = new Point(arrival.X, arrival.Y);
+            else if (attempt?.State is WorldUse world) destination = world.Point;
+            else if (attempt?.State is TaskExtraction extraction) destination = extraction.Target.Point;
+            else if (attempt?.State is TaskChestTransfer transfer && transfer.Chest != null)
+                destination = new Point(transfer.Chest.x, transfer.Chest.y);
+            return new GoalLeg(job.Cursor, job.Iteration, job.Steps[job.Cursor], attempt?.AttemptId ?? Guid.Empty,
+                arrival?.Reference, destination);
+        }
+
         private string SealedGoalRevisionHint(ChatRun run)
         {
             var permission = run.Semantics;
@@ -169,7 +199,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool route = SealsTravelRevision(permission, goal);
             var pending = goal.Stages?.Skip(goal.NextStage + goal.AdmittedStages).ToArray();
             bool future = pending != null && pending.Length != 0;
-            if (route && (job.View.StepIndex != run.GoalCursorAtSend || job.Paused ||
+            if (route && (!run.GoalLegAtSend.Equals(CurrentGoalLeg(job)) || job.Paused ||
                 permission.Travel.HasValue && permission.Travel != goal.TravelMethod && TravelChangeUnavailable(actor, job) != null))
                 return null;
             if (permission.Effects.Count != 0 && (!future || permission.Effects.Any(effect =>
@@ -256,7 +286,8 @@ namespace JueMingR.TerrariaHost.Companions
                 (run.ResumeGoal == null ? permission?.Act != "revise" || run.GoalAtSend != goal.Id || run.GoalVersionAtSend != goal.Version :
                     requirements != null || !GoalPlanCurrent(run)) ||
                 !taskLedger.TryGetValue(goal.TaskId, out var job) || !SameTaskIdentity(job.Identity, TaskIdentity(run.Boundary)) ||
-                run.ResumeGoal == null && (run.GoalTaskAtSend != job.Id || proposal != null && run.GoalCursorAtSend != job.View.StepIndex))
+                run.ResumeGoal == null && (run.GoalTaskAtSend != job.Id ||
+                    proposal != null && !run.GoalLegAtSend.Equals(CurrentGoalLeg(job))))
             {
                 RejectChatTool(command, "当前目标、阶段或身体控制已变化，原有任务继续。请先查询当前进度。", code: "goal_stale");
                 return;

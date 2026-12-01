@@ -94,8 +94,6 @@ namespace JueMingR.TerrariaHost.Companions
             return Main.tile != null && x>=1 && y>=1 && x<Main.maxTilesX-1 && y<Main.maxTilesY-42 && Main.tile[x,y]!=null &&
                 (Main.netMode!=1 || Main.sectionManager!=null && Main.sectionManager.TileLoaded(x,y));
         }
-        private static bool Footprint(Player body,Vector2 from,Vector2 velocity)
-        { return Footprint(body.width, body.height, from, velocity); }
 
         internal static Point? FirstUnknownFootprint(Player body, Vector2 from, Vector2 velocity) =>
             WorldTileKnowledge.FirstUnknownSection(FootprintBounds(body.width, body.height, from, velocity));
@@ -121,60 +119,67 @@ namespace JueMingR.TerrariaHost.Companions
         internal static bool TryMove(Player body, Vector2 position, Vector2 velocity, PlatformContact contact,
             bool steps, out Step result, bool throughDoor = false)
         {
+            return TryMoveShape(body, body.width, body.height, position, velocity, contact, steps, out result, throughDoor);
+        }
+
+        // Qualify a dismounted shape without mutating the live actor.
+        internal static bool TryMoveShape(Player body, int width, int height, Vector2 position, Vector2 velocity,
+            PlatformContact contact, bool steps, out Step result, bool throughDoor = false)
+        {
 #if DEBUG
             predictions++;
 #endif
             using (CompanionCollisionScope.Save())
-                return Move(body, position, velocity, contact, steps, out result, throughDoor);
+                return Move(body, width, height, position, velocity, contact, steps, out result, throughDoor);
         }
 
-        private static bool Move(Player body, Vector2 position, Vector2 velocity, PlatformContact contact,
-            bool steps, out Step result, bool throughDoor)
+        private static bool Move(Player body, int width, int height, Vector2 position, Vector2 velocity,
+            PlatformContact contact, bool steps, out Step result, bool throughDoor)
         {
             result = default;
-            if (!Footprint(body, position, velocity))
+            if (!Footprint(width, height, position, velocity))
             {
-                result.MissingCell = FirstUnknownFootprint(body, position, velocity);
+                result.MissingCell = WorldTileKnowledge.FirstUnknownSection(FootprintBounds(width, height, position, velocity));
                 return false;
             }
             int direction = body.gravDir < 0 ? -1 : 1;
             if(steps && !contact.IgnorePlatforms && direction == 1)
             {
-                Vector4 down=throughDoor ? CompanionDoorCollision.WalkDownSlope(position,velocity,body.width,body.height,body.gravity) :
-                    Collision.WalkDownSlope(position,velocity,body.width,body.height,body.gravity);
+                Vector4 down=throughDoor ? CompanionDoorCollision.WalkDownSlope(position,velocity,width,height,body.gravity) :
+                    Collision.WalkDownSlope(position,velocity,width,height,body.gravity);
                 position=new Vector2(down.X,down.Y);velocity=new Vector2(down.Z,down.W);
                 float stepSpeed=0,gfx=0;
                 bool waterWalk = body.waterWalk || body.waterWalk2;
                 if(velocity.Y==body.gravity)
                 {
-                    if(throughDoor) CompanionDoorCollision.StepDown(ref position,ref velocity,body.width,body.height,ref stepSpeed,ref gfx,1,waterWalk);
-                    else Collision.StepDown(ref position,ref velocity,body.width,body.height,ref stepSpeed,ref gfx,1,waterWalk);
+                    if(throughDoor) CompanionDoorCollision.StepDown(ref position,ref velocity,width,height,ref stepSpeed,ref gfx,1,waterWalk);
+                    else Collision.StepDown(ref position,ref velocity,width,height,ref stepSpeed,ref gfx,1,waterWalk);
                 }
                 if(velocity.Y>=body.gravity && !contact.FallThrough)
                 {
-                    if(throughDoor) CompanionDoorCollision.StepUp(ref position,ref velocity,body.width,body.height,ref stepSpeed,ref gfx,1,body.controlUp,0);
-                    else Collision.StepUp(ref position,ref velocity,body.width,body.height,ref stepSpeed,ref gfx,1,body.controlUp);
+                    if(throughDoor) CompanionDoorCollision.StepUp(ref position,ref velocity,width,height,ref stepSpeed,ref gfx,1,body.controlUp,0);
+                    else Collision.StepUp(ref position,ref velocity,width,height,ref stepSpeed,ref gfx,1,body.controlUp);
                 }
-                if (!Footprint(body, position, velocity))
+                if (!Footprint(width, height, position, velocity))
                 {
-                    result.MissingCell = FirstUnknownFootprint(body, position, velocity);
+                    result.MissingCell = WorldTileKnowledge.FirstUnknownSection(FootprintBounds(width, height, position, velocity));
                     return false;
                 }
             }
-            Vector2 actual=ResolveGroundContact(body,position,velocity,contact,throughDoor,out bool waterSurface);
+            Vector2 actual=ResolveGroundContact(body, width, height, position,velocity,contact,throughDoor,out bool waterSurface);
             bool ground=velocity.Y * direction > 0 && actual.Y * direction < velocity.Y * direction;
             bool wall=Math.Abs(actual.X-velocity.X)>.1f;
             position+=actual; Vector2 advanced=position;
-            Vector4 slope=throughDoor ? CompanionDoorCollision.SlopeCollision(position,actual,body.width,body.height,body.gravity,contact.StairFall,false) :
-                Collision.SlopeCollision(position,actual,body.width,body.height,body.gravity,contact.StairFall);
+            Vector4 slope=throughDoor ? CompanionDoorCollision.SlopeCollision(position,actual,width,height,body.gravity,contact.StairFall,false) :
+                Collision.SlopeCollision(position,actual,width,height,body.gravity,contact.StairFall);
             bool stairFall = Collision.stairFall || contact.FallThrough && contact.StairFall;
             position=new Vector2(slope.X,slope.Y);
             ground |= velocity.Y * direction >= 0 && (position.Y - advanced.Y) * direction < -.001f &&
                 slope.W * direction <= NativeSlopeRestSpeed;
             result=new Step{Position=position,Velocity=new Vector2(slope.Z,slope.W),Ground=ground,Wall=wall,
-                Known=Footprint(body,position,Vector2.Zero),WaterSurface=waterSurface && position.Y == advanced.Y,StairFall=stairFall};
-            if (!result.Known) result.MissingCell = FirstUnknownFootprint(body, position, Vector2.Zero);
-            return result.Known && ClearBody(body,position,throughDoor);
+                Known=Footprint(width, height, position,Vector2.Zero),WaterSurface=waterSurface && position.Y == advanced.Y,StairFall=stairFall};
+            if (!result.Known) result.MissingCell = WorldTileKnowledge.FirstUnknownSection(FootprintBounds(width, height, position, Vector2.Zero));
+            return result.Known && ClearBody(body,width,height,position,throughDoor);
         }
         internal static bool Supported(Player body,Vector2 position,bool platforms=true)
         {
@@ -213,43 +218,43 @@ namespace JueMingR.TerrariaHost.Companions
             supported = step.Ground && (vertical <= 1 || Vector2.DistanceSquared(step.Position, body.position) <= .0001f);
             return true;
         }
-        private static bool ClearBody(Player body,Vector2 position,bool throughDoor=false)
+        private static bool ClearBody(Player body,int width,int height,Vector2 position,bool throughDoor=false)
         {
-            bool overlaps = throughDoor ? CompanionDoorCollision.SolidCollision(position,body.width,body.height) :
-                Collision.SolidCollision(position,body.width,body.height);
+            bool overlaps = throughDoor ? CompanionDoorCollision.SolidCollision(position,width,height) :
+                Collision.SolidCollision(position,width,height);
             if(!overlaps)return true;
-            int minX=(int)position.X/16,maxX=(int)(position.X+body.width-.01f)/16;
-            int minY=(int)position.Y/16,maxY=(int)(position.Y+body.height-.01f)/16;
+            int minX=(int)position.X/16,maxX=(int)(position.X+width-.01f)/16;
+            int minY=(int)position.Y/16,maxY=(int)(position.Y+height-.01f)/16;
             for(int x=minX;x<=maxX;x++)for(int y=minY;y<=maxY;y++)
             {
                 var tile=throughDoor ? CompanionDoorCollision.ReadTile(Main.tile,x,y) : Main.tile[x,y];
                 if(!tile.active() || tile.inActive() || !Main.tileSolid[tile.type] || Main.tileSolidTop[tile.type] || tile.slope()!=0)continue;
-                if(position.Y+body.height>y*16+(tile.halfBrick()?8:0) && position.Y<(y+1)*16)return false;
+                if(position.Y+height>y*16+(tile.halfBrick()?8:0) && position.Y<(y+1)*16)return false;
             }
-            Vector4 slope=throughDoor ? CompanionDoorCollision.SlopeCollision(position,Vector2.Zero,body.width,body.height,body.gravity,false,false) :
-                Collision.SlopeCollision(position,Vector2.Zero,body.width,body.height,body.gravity);
+            Vector4 slope=throughDoor ? CompanionDoorCollision.SlopeCollision(position,Vector2.Zero,width,height,body.gravity,false,false) :
+                Collision.SlopeCollision(position,Vector2.Zero,width,height,body.gravity);
             return Vector2.DistanceSquared(position,new Vector2(slope.X,slope.Y))<=4;
         }
 
-        private static Vector2 ResolveGroundContact(Player body, Vector2 from, Vector2 velocity, PlatformContact contact,
+        private static Vector2 ResolveGroundContact(Player body, int width, int height, Vector2 from, Vector2 velocity, PlatformContact contact,
             bool throughDoor, out bool waterSurface)
         {
             waterSurface = false;
             int direction = body.gravDir < 0 ? -1 : 1;
-            bool hoik = body.width > 16 && body.height > 16;
-            var actual = throughDoor ? CompanionDoorCollision.TileCollision(from, velocity, body.width, body.height,
+            bool hoik = width > 16 && height > 16;
+            var actual = throughDoor ? CompanionDoorCollision.TileCollision(from, velocity, width, height,
                 contact.FallThrough, contact.IgnorePlatforms, direction, false, false, hoik) :
-                Collision.TileCollision(from, velocity, body.width, body.height, contact.FallThrough, contact.IgnorePlatforms,
+                Collision.TileCollision(from, velocity, width, height, contact.FallThrough, contact.IgnorePlatforms,
                     direction, hoik: hoik);
             if (direction < 0 || actual.Y <= 0 || body.wet || !(body.waterWalk || body.waterWalk2)) return actual;
             // DryCollision checks the liquid surface after solid collision.
             // Limit shared support to the confirmed ordinary-water contact.
-            var liquid = Collision.WaterCollision(from, actual, body.width, body.height, contact.FallThrough, lavaWalk: false);
+            var liquid = Collision.WaterCollision(from, actual, width, height, contact.FallThrough, lavaWalk: false);
             if (liquid.Y == actual.Y) return actual;
-            float bottom = from.Y + liquid.Y + body.height;
+            float bottom = from.Y + liquid.Y + height;
             int row = (int)Math.Floor((bottom + .01f) / 16);
             int left = (int)Math.Floor((from.X + liquid.X) / 16);
-            int right = (int)Math.Floor((from.X + liquid.X + body.width - .01f) / 16);
+            int right = (int)Math.Floor((from.X + liquid.X + width - .01f) / 16);
             for (int x = left; x <= right; x++)
             {
                 Tile tile = Main.tile[x, row];

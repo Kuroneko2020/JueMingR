@@ -5,6 +5,7 @@ using HarmonyLib;
 using JueMingR.Platform.Companions;
 using Terraria;
 using Terraria.ID;
+using Terraria.IO;
 using Terraria.UI;
 
 namespace JueMingR.TerrariaHost.Companions
@@ -28,10 +29,20 @@ namespace JueMingR.TerrariaHost.Companions
             internal int Processed;
             internal uint ObservationsUntil;
             internal readonly Dictionary<int, int> PickedUp = new Dictionary<int, int>();
+            internal Dictionary<string, TargetTile> ResumeTiles;
         }
 
-        private readonly Dictionary<int, (TaskExecution Owner, WorldItem Item, int Type, int Remaining)> extractionDrops =
-            new Dictionary<int, (TaskExecution, WorldItem, int, int)>();
+        private sealed class ExtractionDrop
+        {
+            internal TaskExecution Owner;
+            internal WorldItem Item;
+            internal Player Body;
+            internal CompanionConnection Connection;
+            internal WorldFileData World;
+            internal int Type, Remaining;
+        }
+
+        private readonly Dictionary<int, ExtractionDrop> extractionDrops = new Dictionary<int, ExtractionDrop>();
 
         internal sealed class ExtractionContinuation
         {
@@ -39,6 +50,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal TargetTile Target;
             internal int SettledBefore;
             internal Dictionary<int, int> SettledProducts;
+            internal Dictionary<string, TargetTile> Tiles;
         }
 
         partial void RegisterTaskProcessing()
@@ -64,7 +76,7 @@ namespace JueMingR.TerrariaHost.Companions
                     execution.Job.ExtractionResume : null;
                 if (resume != null)
                     target = resume.Target;
-                else if (actor.TaskTiles == null || !actor.TaskTiles.TryGetValue(reference, out target))
+                else if (!TryTaskExecutionTile(execution, reference, out target))
                     return TaskOutcome("failed", "指定提炼机的原版位置已无法核对。");
                 if (ItemID.Sets.ExtractinatorMode[type] < 0 || !target.Fact.Active ||
                     target.Fact.Type != TileID.Extractinator && target.Fact.Type != TileID.ChlorophyteExtractinator)
@@ -138,7 +150,11 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal void ObserveExtractionProductBirth(TaskExecution owner, WorldItem item)
         {
-            if (item?.active == true) extractionDrops[item.whoAmI] = (owner, item, item.type, item.stack);
+            if (item?.active == true) extractionDrops[item.whoAmI] = new ExtractionDrop
+            {
+                Owner = owner, Item = item, Body = owner.Actor.Body, Connection = owner.Actor.Connection,
+                World = Main.ActiveWorldFileData, Type = item.type, Remaining = item.stack
+            };
         }
 
         internal int ObservedExtractionStack(WorldItem item) => extractionDrops.Count != 0 &&
@@ -153,7 +169,7 @@ namespace JueMingR.TerrariaHost.Companions
                 extractionDrops.Remove(slot);
         }
 
-        private bool ExtractionDropCurrent((TaskExecution Owner, WorldItem Item, int Type, int Remaining) drop) => drop.Item.active &&
+        private bool ExtractionDropCurrent(ExtractionDrop drop) => ReferenceEquals(drop.World, Main.ActiveWorldFileData) && drop.Item.active &&
             drop.Item.type == drop.Type && drop.Item.stack == drop.Remaining && ReferenceEquals(Main.item[drop.Item.whoAmI], drop.Item) &&
             drop.Owner.Job.Identity.WorldSession == session;
 
@@ -161,8 +177,15 @@ namespace JueMingR.TerrariaHost.Companions
         {
             type = 0;
             if (actor == null || !extractionDrops.TryGetValue(item.whoAmI, out var drop) || drop.Item != item ||
-                drop.Owner.Actor != actor || !SameTaskIdentity(drop.Owner.Job.Identity,
-                    new CompanionTaskIdentity(actor.Profile.OwnerId, actor.Profile.Id, session, actor.Generation, actor.Profile.DataEpoch))) return null;
+                drop.Owner.Actor != actor || !ReferenceEquals(drop.Body, actor.Body) ||
+                !ReferenceEquals(drop.Connection, actor.Connection) || !ReferenceEquals(drop.World, Main.ActiveWorldFileData)) return null;
+            var identity = drop.Owner.Job.Identity;
+            // Softcore revives the original native player on the same
+            // connection. A pickup can credit only the original attempt.
+            if (identity.WorldSession != session || identity.OwnerId != actor.Profile.OwnerId ||
+                identity.ProfileId != actor.Profile.Id || identity.DataEpoch != actor.Profile.DataEpoch ||
+                actor.Generation != identity.Activation && actor.Body.difficulty != 0 ||
+                !profiles.OwnsActivation(identity.ProfileId, actor.Generation)) return null;
             type = drop.Type;
             return drop.Owner;
         }
@@ -177,7 +200,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Cap by the actual original quantity removed from this entity.
             int picked = Math.Min(Math.Max(0, drop.Remaining - remaining), Math.Max(0, CountExtractionInventory(actor, type) - before));
             if (remaining <= 0) extractionDrops.Remove(item.whoAmI);
-            else extractionDrops[item.whoAmI] = (owner, item, type, remaining);
+            else drop.Remaining = remaining;
             if (picked == 0) return;
             work.PickedUp.TryGetValue(type, out int total);
             work.PickedUp[type] = total + picked;
@@ -209,6 +232,34 @@ namespace JueMingR.TerrariaHost.Companions
             return count;
         }
 
+        private static bool TryTaskExecutionTile(TaskExecution execution, string reference, out TargetTile target)
+        {
+            target = default;
+            return reference != null && (execution.Actor.TaskTiles?.TryGetValue(reference, out target) == true ||
+                execution.Job.ExtractionResume?.Tiles?.TryGetValue(reference, out target) == true);
+        }
+
+        private static void PreserveExtractionGoalTiles(Actor actor)
+        {
+            var job = actor.TaskWork;
+            if (!actor.Body.dead || actor.Body.difficulty != 0 || job?.GoalId == Guid.Empty ||
+                !(job?.Current?.State is TaskExtraction work)) return;
+            var inputs = job.Steps.Skip(job.Cursor).SelectMany(TaskStepInputs).OfType<string>();
+            var references = inputs.Where(value => !IsStepReference(value)).Concat(
+                job.Receipts.Concat(job.PriorGoalReceipts?.Values.AsEnumerable() ?? Enumerable.Empty<CompanionTaskAttempt>())
+                    .Where(UsableGoalOutput).Select(receipt => receipt.Value));
+            var tiles = new Dictionary<string, TargetTile>(StringComparer.Ordinal);
+            foreach (var reference in references)
+                if (reference != null && actor.TaskTiles?.TryGetValue(reference, out var target) == true)
+                    tiles[reference] = target;
+            if (job.ExtractionResume?.Tiles != null)
+                foreach (var tile in job.ExtractionResume.Tiles)
+                    if (!tiles.ContainsKey(tile.Key)) tiles.Add(tile.Key, tile.Value);
+            // These authored references survive only inside the resumed goal.
+            // The new activation still verifies the original native tiles.
+            work.ResumeTiles = tiles;
+        }
+
         private bool ResumeBoundExtractionGoal(ChatSession chat, ChatGoal goal, TaskJob job, Actor actor, ChatBoundary current)
         {
             var retired = job.RetiredExecution;
@@ -218,18 +269,21 @@ namespace JueMingR.TerrariaHost.Companions
                 TaskNativePending(job) || retired.ReceiptIndex >= 0 && job.Receipts[retired.ReceiptIndex].State == "unconfirmed") return false;
 
             var first = job.Steps[job.Cursor];
-            // Complex repeated/conditional plans still use the ordinary
-            // replanner with this attempt's quantity and stable output slots.
-            if (first.Repeat != 1 || first.Each.Count != 0 || first.Condition != null) return false;
             int amount = retired.Number("amount");
             bool finished = work.Processed >= amount;
-            int start = job.Cursor + (finished ? 1 : 0);
+            // A fully debited iteration already satisfied its original
+            // condition. Continue untouched iterations from their real index.
+            // A complex partial iteration still uses the ordinary replanner.
+            if (!finished && TaskRepeats(first) != 1) return false;
+            int start = job.Cursor;
+            int iteration = job.Iteration + (finished ? 1 : 0);
+            if (iteration >= TaskRepeats(first)) { start++; iteration = 0; }
             var remaining = job.Steps.Skip(start).ToArray();
             if (!finished)
             {
                 var args = retired.Arguments.ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
                 args["amount"] = amount - work.Processed;
-                remaining[0] = new CompanionTaskStep(first.Operation, args);
+                remaining[0] = new CompanionTaskStep(first.Operation, args, condition: first.Condition);
             }
             if (remaining.Length == 0)
             {
@@ -249,10 +303,13 @@ namespace JueMingR.TerrariaHost.Companions
                 installGoalAdmission: next =>
                 {
                     next.StepAnchors = job.StepAnchors.Skip(start).ToList();
-                    if (!finished) next.ExtractionResume = new ExtractionContinuation
+                    next.Iteration = iteration;
+                    next.ExtractionResume = new ExtractionContinuation
                     {
-                        Reference = retired.Text("target"), Target = work.Target, SettledBefore = ConfirmedExtraction(retired, work),
-                        SettledProducts = new Dictionary<int, int>(work.PickedUp)
+                        Reference = finished ? null : retired.Text("target"), Target = work.Target,
+                        SettledBefore = finished ? 0 : ConfirmedExtraction(retired, work),
+                        SettledProducts = finished ? null : new Dictionary<int, int>(work.PickedUp),
+                        Tiles = work.ResumeTiles
                     };
                     actor.Behavior.Navigator.CarryPylonReceipt(job.Id, next.Id);
                     goal.PreviousTasks.Add(job.Id);

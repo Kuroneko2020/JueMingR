@@ -429,8 +429,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal void ObserveDeath(Actor a)
         {
             if(a.Closing)return;
+            PreserveExtractionGoalTiles(a);
             RetireTaskForBodyChange(a,"队友死亡，待执行动作已撤回。");
             RetireWorldHand(a);
+            ReleaseTaskChestOpenForDeath(a);
             a.TaskLastFeet=null;
             a.TaskTiles=null;
             CancelCompanionItemOnce(a);
@@ -451,6 +453,7 @@ namespace JueMingR.TerrariaHost.Companions
             RetireProjectiles(a);
             CaptureActorState(a, following);a.TeamSavePending=false;
             long previous=a.Generation;profiles.Release(a.Profile,previous);long next;if(!profiles.TryReserve(a.Profile,out next))throw new InvalidOperationException("队友复活身份不可用。");a.Generation=next;
+            RenewTaskChestReceiptAfterDeath(a,previous);
             a.Mobility.Reset(next);
             // A legal death renews this same body's activation. Only its own
             // latest native team intent follows that transition, never a new

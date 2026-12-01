@@ -237,27 +237,8 @@ namespace JueMingR.TerrariaHost.Companions
 
             bool Survey(Point candidate)
             {
-                float surfaceX = MathHelper.Clamp(Center.X, candidate.X * 16, candidate.X * 16 + 15.99f);
-                float nearestY = MathHelper.Clamp(Center.Y, candidate.Y * 16, candidate.Y * 16 + 16);
-                if (WithinCircle(Center, new Vector2(surfaceX, nearestY)))
-                {
-                    var tile = read(candidate.X, candidate.Y);
-                    if (tile == null) return Defer(candidate, candidate);
-                    if (MeasureTile(tile) && !tile.shimmer())
-                    {
-                        var above = read(candidate.X, candidate.Y - 1);
-                        if (above == null) return Defer(candidate, new Point(candidate.X, candidate.Y - 1));
-                        // A lower row with liquid above this column cannot
-                        // supply a new water line reached by an ordinary cast.
-                        if (!MeasureTile(above))
-                        {
-                            var surface = new Vector2(surfaceX, (candidate.Y + 1) * 16 - tile.liquid / 16);
-                            if (WithinCircle(Center, surface))
-                                entries.Add(new Entry(candidate, surface, Vector2.DistanceSquared(Center, surface)));
-                        }
-                    }
-                }
-                return true;
+                if (TryReadSurfaceEntry(candidate, Center, read, out var entry, out var missing)) entries.Add(entry);
+                return !missing.HasValue || Defer(candidate, missing.Value);
             }
 
             bool Defer(Point candidate, Point missing)
@@ -273,6 +254,27 @@ namespace JueMingR.TerrariaHost.Companions
                 deferred.Enqueue(candidate);
                 return true;
             }
+        }
+
+        internal static bool TryReadSurfaceEntry(Point candidate, Vector2 center, Func<int, int, Tile> read,
+            out Entry entry, out Point? missing)
+        {
+            entry = default;
+            missing = null;
+            float surfaceX = MathHelper.Clamp(center.X, candidate.X * 16, candidate.X * 16 + 15.99f);
+            float nearestY = MathHelper.Clamp(center.Y, candidate.Y * 16, candidate.Y * 16 + 16);
+            if (!WithinCircle(center, new Vector2(surfaceX, nearestY))) return false;
+            var tile = read(candidate.X, candidate.Y);
+            if (tile == null) { missing = candidate; return false; }
+            if (!MeasureTile(tile) || tile.shimmer()) return false;
+            var above = read(candidate.X, candidate.Y - 1);
+            if (above == null) { missing = new Point(candidate.X, candidate.Y - 1); return false; }
+            // A lower row with water above it cannot supply a new entry.
+            if (MeasureTile(above)) return false;
+            var surface = new Vector2(surfaceX, (candidate.Y + 1) * 16 - tile.liquid / 16);
+            if (!WithinCircle(center, surface)) return false;
+            entry = new Entry(candidate, surface, Vector2.DistanceSquared(center, surface));
+            return true;
         }
 
         private static int CompareEntries(Entry a, Entry b)

@@ -531,7 +531,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (site.PreferredFooting is Point witnessed) feet = witnessed.ToWorldCoordinates(8, 0);
                 site.StandAnchor = site.OwnerTarget ? OwnerStandAnchor(owner) :
                     new NavigationStandAnchor(feet, destination == "here" ? execution.Anchor.Gravity : body.gravDir,
-                        destination == "here" ? execution.Anchor.GroundedAtSend : null, observedPose: destination == "here");
+                        destination == "here" ? execution.Anchor.GroundedAtSend : null, observedPose: destination == "here",
+                        mapMarker: site.Reference?.StartsWith("marker:", StringComparison.Ordinal) == true);
             }
             return WorldGen.InWorld(site.X, site.Y, 4);
         }
@@ -731,7 +732,12 @@ namespace JueMingR.TerrariaHost.Companions
 
             bool Read(int sample, out Vector2 point)
             {
-                if (anchor.TryFooting(actor.Body, anchor.Feet.X + AlternatingOffset(sample), out point, out var unknown))
+                var body = actor.Body;
+                float x = anchor.Feet.X + AlternatingOffset(sample);
+                var state = actor.Mobility.Observed;
+                if (anchor.TryFooting(body, x, out point, out var unknown) ||
+                    !unknown.HasValue && body.gravDir > 0 && body.height > body.DefaultSize.Y &&
+                    (state.MountFly || state.MountHover) && anchor.TryFooting(body, x, out point, out unknown, dismounted: true))
                     return area.Offered.Add(point);
                 if (unknown is Point missing) WaitFor(sample, missing);
                 return false;
@@ -918,7 +924,7 @@ namespace JueMingR.TerrariaHost.Companions
             var actor = execution.Actor;
             if (actor.Fishing != null) EndFishingActivity(actor);
             actor.TaskControlId = execution.Job.Id;
-            execution.Job.KeepControl = execution.StepIndex == execution.Job.Steps.Count - 1;
+            execution.Job.KeepControl = true;
             SetTaskTravel(actor, new TaskTravel
             { Feet = CompanionNativeContact.Feet(actor.Body), Arrived = true, LocalHold = true, Name = "当前位置" });
             return TaskOutcome("succeeded", "已切换为原地待命。");
@@ -929,7 +935,7 @@ namespace JueMingR.TerrariaHost.Companions
             var actor = execution.Actor;
             if (actor.Fishing != null) EndFishingActivity(actor);
             actor.TaskControlId = execution.Job.Id;
-            execution.Job.KeepControl = execution.StepIndex == execution.Job.Steps.Count - 1;
+            execution.Job.KeepControl = true;
             SetTaskTravel(actor, new TaskTravel { FollowOwner = true, Name = "主人" });
             return TaskOutcome("succeeded", "已开始跟随主人。");
         }

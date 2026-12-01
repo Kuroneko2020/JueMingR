@@ -24,12 +24,18 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
-    internal static class NativeCompanionGoalSemanticsChecks
+    internal static partial class NativeCompanionGoalSemanticsChecks
     {
         private const string ProviderUnavailable = "[fixture HTTP 503]";
 
         internal static void Run(object context)
         {
+            string followup = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_GOAL_FOLLOWUP");
+            if (followup == "work-control")
+            {
+                NativeCompanionTaskControlChecks.Run(context);
+                return;
+            }
             PrepareWorld();
             var host = Get(context, "Companions");
             var archive = Get(host, "profiles");
@@ -88,11 +94,15 @@ namespace NativeWorldTextProbe
                 store.Configuration.Secrets.Add(secretVersion, new LlmConnectionSecrets("isolated-fixture-token", "", ""));
                 store.Configuration.Connections.Add(connectionId, new LlmStoredConnection(connectionId, options, secretVersion));
                 var response = new Queue<Func<string, string>>();
+                Func<string, string> continuationFixture = null;
                 Exception fixtureFailure = null;
                 using (var transport = new LlmHttpTransport(_ => new LocalResponse(body =>
                 {
                     try
                     {
+                        if ((followup == "goal-lifecycle" || followup == "goal-continuation") &&
+                            body.Contains("\"role\":\"user\",\"content\":\"本机事件："))
+                            return Volatile.Read(ref continuationFixture)?.Invoke(body) ?? Text("等待玩家选择交通办法。");
                         Func<string, string> exchange;
                         lock (response) exchange = response.Dequeue();
                         return exchange(body);
@@ -104,11 +114,13 @@ namespace NativeWorldTextProbe
                     Call(host, "ConfigureChat", connections, transport, store);
                     object View() => Call(host, "GetChat", profile.OwnerId, profileId);
                     void PumpUntil(Func<bool> check) => NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return check(); });
-                    void Send(string text, params Func<string, string>[] provider)
+                    void Send(string text, params Func<string, string>[] provider) => SendPending(text, null, provider);
+                    void SendPending(string text, Action whilePending, params Func<string, string>[] provider)
                     {
                         lock (response) foreach (var step in provider) response.Enqueue(step);
                         var send = new object[] { profile.OwnerId, profileId, text, null };
                         Require((bool)Call(host, "SendChat", send), "production chat accepts " + text + " " + send[3]);
+                        whilePending?.Invoke();
                         PumpUntil(() => !(bool)Get(View(), "IsRunning"));
                         lock (response)
                         {
@@ -167,6 +179,13 @@ namespace NativeWorldTextProbe
                     object Task(string id, params object[] steps) => Use(id, "start_local_task", Fields(("title", id), ("steps", steps)));
                     object Fish(int quantity) => Fields(("operation", "fish_at"),
                         ("arguments", Fields(("destination", "here"), ("quantity", quantity))));
+                    if (followup == "goal-lifecycle" || followup == "goal-continuation")
+                    {
+                        CheckGoalLifecycle(host, profile, player, scene, source, exit, floor, SendPending, TaskView,
+                            followup == "goal-continuation" ? handler => Volatile.Write(ref continuationFixture, handler) :
+                                (Action<Func<string, string>>)null);
+                        return;
+                    }
                     CheckObservationArbitration();
 
                     void CheckObservationArbitration()
@@ -386,7 +405,7 @@ namespace NativeWorldTextProbe
                             ("arguments", Fields(("destination", "site"), ("reference", reference))));
                         object Inspect(string reference) => Fields(("operation", "investigate_site"),
                             ("arguments", Fields(("site", reference), ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay"))));
-                        bool HoldingFire() => GetOptional(scene.Actor, "TaskCombat") is object combat && (bool)Get(combat, "HoldFire");
+                        bool HoldingFire() => GetOptional(scene.Actor, "TaskCeaseFire") != null;
                         bool Preference() => (bool)Get(Get(scene.Actor, "Preferences"), "AttackEnabled");
 
                         for (int form = 0; form < 2; form++)

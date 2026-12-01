@@ -12,8 +12,14 @@ namespace JueMingR.TerrariaHost.Companions
         internal const int FlightLimit = 180;
         private const int Size = 14;
         private const int Half = Size / 2;
-        private readonly List<float> angles = new List<float>(95);
-        private readonly Dictionary<Point, int> footprint = new Dictionary<Point, int>();
+        private readonly List<(float Pitch, int Side)> angles = new List<(float, int)>(95);
+        private Dictionary<Point, int> footprint = new Dictionary<Point, int>();
+        private Dictionary<Point, int> bestFootprint;
+        private readonly Point? reference;
+        private readonly long lowerBound;
+        private long bestRank = long.MaxValue;
+        private int bestAngle = -1;
+        private Point testedWetCell;
         private readonly int direction;
         private readonly Vector2 origin, bodyCenter, feet;
         private readonly float speed;
@@ -29,6 +35,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal Vector2 Aim { get; private set; }
         internal int Facing { get; private set; }
         internal bool Found { get; private set; }
+        internal bool Ranked => reference.HasValue;
+        internal int TerrainRevision;
         internal bool Exhausted => nextAngle >= angles.Count && (missingAngles == null || missingAngles.Count == 0);
         internal Rectangle? ReadBounds { get; private set; }
         internal int LastSteps { get; private set; }
@@ -36,35 +44,46 @@ namespace JueMingR.TerrariaHost.Companions
         internal CompanionFishingCast(Player actor, Item rod, CompanionFishingWater.Entry entry) :
             this(actor, rod, entry, new Rectangle(entry.Cell.X, entry.Cell.Y, 1, 1)) { }
 
-        internal CompanionFishingCast(Player actor, Item rod, CompanionFishingWater.Entry entry, Rectangle targetSurface, bool sweepAngles = true)
+        internal CompanionFishingCast(Player actor, Item rod, CompanionFishingWater.Entry entry, Rectangle targetSurface, bool sweepAngles = true, Point? reference = null)
         {
             RodType = rod.type;
             BobberType = Bobber(actor, rod);
             Gravity = actor.gravDir;
             Entry = entry;
             this.targetSurface = targetSurface;
+            this.reference = reference;
+            if (reference is Point from && targetSurface.Width > 0)
+                lowerBound = Rank(from, new Point(Math.Max(targetSurface.Left, Math.Min(targetSurface.Right - 1, from.X)), targetSurface.Top));
             bodyCenter = actor.Center;
             feet = CompanionNativeContact.Feet(actor);
             origin = actor.RotatedRelativePoint(actor.MountedCenter);
             speed = rod.shootSpeed;
             Vector2 delta = entry.Surface - origin;
             direction = delta.X < 0 ? -1 : 1;
-            angles.Add((float)Math.Atan2(delta.Y, Math.Abs(delta.X)));
-            AddBallisticAngles(delta);
-            // The direct and ballistic shots cover open water. The bounded
-            // sweep follows native flight through openings above the entry.
+            angles.Add(((float)Math.Atan2(delta.Y, Math.Abs(delta.X)), direction));
+            AddBallisticAngles(delta, direction);
             if (sweepAngles)
             {
-                for (int degrees = 88; degrees >= -88; degrees -= 2)
-                    angles.Add(MathHelper.ToRadians(degrees));
-                angles.Add(MathHelper.ToRadians(-89.8f));
-                angles.Add(MathHelper.ToRadians(89.8f));
+                // Only a ranked cast from inside the waterline can improve
+                // on the other side of this same real stand. Keep the same
+                // two-angle grant while testing both launch directions.
+                AddSweep(direction);
+                if (Ranked && origin.X > targetSurface.Left * 16f && origin.X < targetSurface.Right * 16f)
+                    AddSweep(-direction);
             }
+        }
+
+        private void AddSweep(int side)
+        {
+            for (int degrees = 88; degrees >= -88; degrees -= 2)
+                angles.Add((MathHelper.ToRadians(degrees), side));
+            angles.Add((MathHelper.ToRadians(-89.8f), side));
+            angles.Add((MathHelper.ToRadians(89.8f), side));
         }
 
         internal static int Bobber(Player actor, Item rod) => actor.overrideFishingBobber >= 0 ? actor.overrideFishingBobber : rod.shoot;
 
-        private void AddBallisticAngles(Vector2 delta)
+        private void AddBallisticAngles(Vector2 delta, int side)
         {
             if (speed <= 0f) return;
             float xSum = 0, drag = 1, lastPower = float.MaxValue;
@@ -80,9 +99,9 @@ namespace JueMingR.TerrariaHost.Companions
                     float t = lastPower / (lastPower - power);
                     Vector2 solution = Vector2.Lerp(last, required, t);
                     float angle = (float)Math.Atan2(solution.Y, solution.X);
-                    angles.Add(angle);
-                    angles.Add(angle - .008f);
-                    angles.Add(angle + .008f);
+                    angles.Add((angle, side));
+                    angles.Add((angle - .008f, side));
+                    angles.Add((angle + .008f, side));
                 }
                 last = required;
                 lastPower = power;
@@ -94,7 +113,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal bool TerrainCurrent(Func<int, int, Tile> read)
         {
-            foreach (var cell in footprint)
+            foreach (var cell in bestFootprint ?? footprint)
             {
                 var tile = read(cell.Key.X, cell.Key.Y);
                 if (tile == null || cell.Value != Stamp(tile)) return false;
@@ -103,7 +122,32 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal void Reject()
-        { Found = false; footprint.Clear(); }
+        {
+            Found = false;
+            footprint.Clear();
+            bestFootprint?.Clear();
+            bestRank = long.MaxValue;
+            int failed = bestAngle;
+            bestAngle = -1;
+            if (reference.HasValue)
+            {
+                // A native miss cannot become the same best arc again on
+                // this stance. Resume the bounded scan of its other angles.
+                (rejectedAngles ?? (rejectedAngles = new HashSet<int>())).Add(failed);
+                bestAngle = -1;
+                bestRank = long.MaxValue;
+                nextAngle = 0;
+                missingAngles?.Clear();
+            }
+        }
+
+        private HashSet<int> rejectedAngles;
+
+        private static long Rank(Point from, Point to)
+        {
+            long x = (long)from.X - to.X, y = (long)from.Y - to.Y;
+            return x * x + y * y;
+        }
 
         internal bool CanResume(Func<int, int, Tile> read)
         {
@@ -135,9 +179,15 @@ namespace JueMingR.TerrariaHost.Companions
                         }
                     if (ready < 0 && nextAngle >= angles.Count) return CompanionFishingWater.Result.Unknown;
                     int index = ready < 0 ? nextAngle : ready;
-                    float angle = angles[index];
-                    var heading = new Vector2((float)Math.Cos(angle) * direction, (float)Math.Sin(angle));
-                    var result = Test(heading, read, out var missing);
+                    if (rejectedAngles?.Contains(index) == true)
+                    {
+                        if (ready >= 0) missingAngles.Remove(index);
+                        else nextAngle++;
+                        continue;
+                    }
+                    var angle = angles[index];
+                    var heading = new Vector2((float)Math.Cos(angle.Pitch) * angle.Side, (float)Math.Sin(angle.Pitch));
+                    var result = Test(heading, angle.Side, read, out var missing);
                     if (result == CompanionFishingWater.Result.Unknown)
                     {
                         if (request == null || !missing.HasValue || WorldTileKnowledge.CellKnown(missing.Value.X, missing.Value.Y))
@@ -152,15 +202,29 @@ namespace JueMingR.TerrariaHost.Companions
                     else if (ready >= 0) missingAngles.Remove(index);
                     if (ready < 0) nextAngle++;
                     if (result != CompanionFishingWater.Result.Ready) continue;
+                    long rank = reference is Point from ? Rank(from, testedWetCell) : 0;
+                    if (rank >= bestRank) continue;
+                    bestRank = rank;
+                    bestAngle = index;
+                    WetCell = testedWetCell;
                     Aim = origin + heading * 420;
                     Facing = heading.X > 0 ? 1 : -1;
-                    Found = true;
+                    if (Ranked)
+                    {
+                        var prior = bestFootprint;
+                        bestFootprint = footprint;
+                        footprint = prior ?? new Dictionary<Point, int>();
+                    }
+                    // First executable angle is enough for ordinary fishing.
+                    // A ranked search can finish early only at its lower bound.
+                    Found = !reference.HasValue || bestRank == lowerBound;
                 }
             }
+            if (!Found && Exhausted && bestAngle >= 0) Found = true;
             return Found || Exhausted ? CompanionFishingWater.Result.Ready : CompanionFishingWater.Result.Pending;
         }
 
-        private CompanionFishingWater.Result Test(Vector2 heading, Func<int, int, Tile> read, out Point? missing)
+        private CompanionFishingWater.Result Test(Vector2 heading, int side, Func<int, int, Tile> read, out Point? missing)
         {
             missing = null;
             // ItemCheck_Shoot uses RotatedRelativePoint(MountedCenter) and
@@ -199,14 +263,14 @@ namespace JueMingR.TerrariaHost.Companions
                     var surface = new Vector2(center.X, (targetSurface.Top + 1) * 16 - tile.liquid / 16);
                     if (!CompanionFishingWater.MeasureTile(tile) || !CompanionFishingWater.WithinCircle(feet, surface))
                         return CompanionFishingWater.Result.Pending;
-                    WetCell = new Point(cell.X, targetSurface.Top);
+                    testedWetCell = new Point(cell.X, targetSurface.Top);
                     return CompanionFishingWater.Result.Ready;
                 }
                 Vector2 moved = Move(position, ref velocity);
                 center += moved;
                 stalled = moved.LengthSquared() < .02f ? stalled + 1 : 0;
                 if (stalled >= 4 || center.Y > (Entry.Cell.Y + 3) * 16 && velocity.Y >= 0 ||
-                    direction * (center.X - (direction > 0 ? targetSurface.Right * 16 + 8 : targetSurface.Left * 16 - 8)) > 0)
+                    side * (center.X - (side > 0 ? targetSurface.Right * 16 + 8 : targetSurface.Left * 16 - 8)) > 0)
                     break;
             }
             return CompanionFishingWater.Result.Pending;

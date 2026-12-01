@@ -79,6 +79,9 @@ namespace NativeWorldTextProbe
                 };
                 var routeRecovery = new Action<object, object, Player>[]
                 {
+                    (h, p, owner) => MarkerFloorAndUfoDoorway(context, h, p, owner, mounted: false, markerDepth: 4f),
+                    (h, p, owner) => MarkerFloorAndUfoDoorway(context, h, p, owner, mounted: false, markerDepth: 4.375f),
+                    (h, p, owner) => MarkerFloorAndUfoDoorway(context, h, p, owner, mounted: true),
                     (h, p, owner) => R6NarrowMoveTo(context, h, p, owner, sealedRoom: true, mirror: false),
                     (h, p, owner) => R6NarrowMoveTo(context, h, p, owner, sealedRoom: false, mirror: false),
                     (h, p, owner) => R6NarrowMoveTo(context, h, p, owner, sealedRoom: false, mirror: true),
