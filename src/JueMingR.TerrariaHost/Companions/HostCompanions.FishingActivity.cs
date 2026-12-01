@@ -890,6 +890,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!cast.Matches(actor.Body, rod))
             {
                 activity.Cast = null;
+                activity.CompareSiteCast |= activity.RankedAdmissionRequired && !activity.RankedAdmissionReceived;
                 activity.CastConfirmed = false;
                 return false;
             }
