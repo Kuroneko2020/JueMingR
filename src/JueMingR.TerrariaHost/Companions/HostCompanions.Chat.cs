@@ -865,9 +865,11 @@ namespace JueMingR.TerrariaHost.Companions
             // A read can complete in the same exchange. Its status never
             // describes whether the current message's separate write was admitted.
             string pending = !revision && run.Goal?.TaskId == Guid.Empty ? ExplainChatGoal(run, run.Goal) : null;
-            string reason = run.OnsiteRejection ?? run.ActionRejection ?? run.OnsiteUnavailable ?? notice ?? pending ??
+            string reason = run.OnsiteRejection ?? run.ActionRejection ?? run.OnsiteUnavailable ?? pending ??
                 (revision ? "改法未受理，原有任务继续。" : run.UnstartedActionStatus ?? "这次委托尚未受理。");
-            if (revision && reason == notice) reason = "改法未受理，原有任务继续。\n" + reason;
+            // A protocol ending explains why this reply stopped. Retain the
+            // same message's concrete action status for the player alongside it.
+            if (!String.IsNullOrWhiteSpace(notice) && !reason.Contains(notice)) reason += "\n" + notice;
             RecordChatAttempt(run, run.RejectionCode ?? (notice == null ? "not_admitted" : noticeCode), reason);
             AddChatEntry(run.Conversation, "status", reason,
                 presentation: LlmHistoryPresentation.Result, processId: run.ProcessId);
