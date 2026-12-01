@@ -36,7 +36,8 @@ namespace NativeWorldTextProbe
                 }
                 CompanionTaskSnapshot Start(string suffix, int units, bool conditioned = false, bool materialMinimum = false,
                     int repeat = 1, string namedMaterial = null, string authored = null, int? gateQuantity = null, bool acceptedByChat = true,
-                    bool substituteUnrelatedEvent = false, bool expectPresent = true, int nativeMaterial = ItemID.SiltBlock)
+                    bool substituteUnrelatedEvent = false, bool expectPresent = true, int nativeMaterial = ItemID.SiltBlock,
+                    string actionEvidence = null)
                 {
                     string material = namedMaterial ?? Lang.GetItemNameValue(ItemID.SiltBlock);
                     string extraction = (materialMinimum ? "背包至少还有两份" + material + "时，" : conditioned ? "背包有木头时，" : "") +
@@ -54,9 +55,9 @@ namespace NativeWorldTextProbe
                             ("condition", ItemCondition(conditionItem, conditionAmount, execution: true))).Arguments :
                         Tool("step", ("operation", "extract_item"), ("arguments", arguments)).Arguments };
                     var effects = new List<object> { conditioned ?
-                        Tool("effect", ("effect", "extract_item"), ("scope", scope), ("evidence", extraction),
+                        Tool("effect", ("effect", "extract_item"), ("scope", scope), ("evidence", actionEvidence ?? extraction),
                             ("condition", ItemCondition(conditionItem, conditionAmount))).Arguments :
-                        Tool("effect", ("effect", "extract_item"), ("scope", arguments)).Arguments };
+                        Tool("effect", ("effect", "extract_item"), ("scope", arguments), ("evidence", actionEvidence ?? extraction)).Arguments };
                     if (suffix.Length != 0)
                     {
                         operations.Add(conditioned ?
@@ -186,9 +187,9 @@ namespace NativeWorldTextProbe
                     Require(chat.Finish(270).TaskId == smallDebit.TaskId && Silt() == 8,
                         "the literal operand or its same-condition pronoun spends only two of ten materials");
                 }
-                foreach (bool atLeast in new[] { false, true })
+                foreach (string comparator in new[] { "少于", "不少于", "没有至少" })
                 {
-                    string comparator = atLeast ? "不少于" : "少于";
+                    bool atLeast = comparator == "不少于";
                     string wording = "如果背包里" + comparator + "10块泥沙块，就把这两块泥沙块用这台提炼机提炼一下";
                     int firstQuantity = atLeast ? 9 : 10;
                     body.inventory[0] = new Item(ItemID.SiltBlock) { stack = firstQuantity };
@@ -216,17 +217,34 @@ namespace NativeWorldTextProbe
                 Require(chat.TaskIds().SetEquals(beforeEquality) && Silt() == 11,
                     "an exact authored equality cannot be played as the native at-least observation");
                 Refill();
-                body.inventory[19] = new Item(ItemID.SlushBlock) { stack = 10 };
-                const string retainSlush = "把十块雪泥留在背包里并用这台提炼机提炼两块泥沙块";
-                var priorMaterials = chat.TaskIds();
-                Start("", 10, authored: retainSlush, acceptedByChat: false, nativeMaterial: ItemID.SlushBlock);
+                body.inventory[0] = new Item(ItemID.SiltBlock) { stack = 9 };
+                const string trailingQuantity = "如果背包里的泥沙块至少有十块，就提炼两块泥沙块";
+                var beforePostAmount = chat.TaskIds();
+                Start("", 2, conditioned: true, materialMinimum: true, authored: trailingQuantity, gateQuantity: 1, acceptedByChat: false);
                 for (int frame = 0; frame < 12; frame++) tick();
-                Require(chat.TaskIds().SetEquals(priorMaterials) && Silt() == 7 && body.inventory[19].stack == 10,
-                    "the coordinated 'leave Slush in inventory' role cannot supply the extraction operand");
-                var extractOnlySilt = Start("", 2, authored: retainSlush);
-                Require(chat.Finish(270).TaskId == extractOnlySilt.TaskId && Silt() == 5 && body.inventory[19].stack == 10,
-                    "only the two Silt attached to extraction are debited by the native station");
-                body.inventory[19] = new Item();
+                Require(chat.TaskIds().SetEquals(beforePostAmount) && Silt() == 9,
+                    "a number after its named inventory item cannot silently reduce the threshold to one");
+                var tenGate = Start("", 2, conditioned: true, materialMinimum: true, authored: trailingQuantity, gateQuantity: 10);
+                for (int frame = 0; frame < 12; frame++) tick();
+                Require(chat.TaskSnapshot(tenGate.TaskId).IsActive && Silt() == 9, "the exact trailing amount waits for ten");
+                body.inventory[0].stack = 10;
+                Require(chat.Finish(270).TaskId == tenGate.TaskId && Silt() == 8, "the trailing ten gate then allows only two actual debits");
+                foreach (string connector in new[] { "并", "同时" })
+                {
+                    Refill();
+                    body.inventory[19] = new Item(ItemID.SlushBlock) { stack = 10 };
+                    const string authorizedOperand = "用这台提炼机提炼两块泥沙块";
+                    string retainSlush = "把十块雪泥留在背包里" + connector + authorizedOperand;
+                    var priorMaterials = chat.TaskIds();
+                    Start("", 10, authored: retainSlush, acceptedByChat: false, nativeMaterial: ItemID.SlushBlock);
+                    for (int frame = 0; frame < 12; frame++) tick();
+                    Require(chat.TaskIds().SetEquals(priorMaterials) && Silt() == 7 && body.inventory[19].stack == 10,
+                        "an ambiguous broad phrase cannot let 'leave Slush in inventory' supply the extraction operand");
+                    var extractOnlySilt = Start("", 2, authored: retainSlush, actionEvidence: authorizedOperand);
+                    Require(chat.Finish(270).TaskId == extractOnlySilt.TaskId && Silt() == 5 && body.inventory[19].stack == 10,
+                        "only the two Silt attached to the exact extraction evidence are debited by the native station");
+                    body.inventory[19] = new Item();
+                }
                 Console.WriteLine("PASS authored gate false waits, true and equivalent forms each debit two; false role, quote, prediction and forged ten-unit extraction do not act.");
                 Refill();
                 var exactChinese = Start("", 2, namedMaterial: "泥沙块");

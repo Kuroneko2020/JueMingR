@@ -51,7 +51,7 @@ namespace NativeWorldTextProbe
             {
                 Pool(new Rectangle(210, surface, 27, 6));
                 for (int x = 205; x <= 242; x++) NativeToolsChecks.Tile(x, surface - 4, TileID.Platforms);
-                var anchor = PlaceStart(226, 208);
+                var anchor = PlaceStart(225, 208);
                 body.Bottom = new Vector2(208 * 16 + 8, (surface - 4) * 16);
                 Call(Get(actor, "Behavior"), "PositionChanged", body);
                 Index();
@@ -74,7 +74,7 @@ namespace NativeWorldTextProbe
                     var line = Get(actor, "FishingLine");
                     var cached = GetOptional(GetOptional(work, "ArcRejections") ?? work, "Angles") as IDictionary;
                     UnconfirmedWithoutBirth();
-                        Require((cached?.Count ?? 0) == 0, "a temporary missing confirmation has no reusable negative proof");
+                    Require((cached?.Count ?? 0) == 0, "a temporary missing confirmation has no reusable negative proof");
 
                     // Restore the fixture's identical initial native
                     // pose for the deterministic known-mismatch input.
@@ -87,7 +87,9 @@ namespace NativeWorldTextProbe
 
                     int firstColumn = firstFeet.ToTileCoordinates().X;
                     int opposite = firstColumn < 225 ? 238 : 208;
-                    MoveBank(new Vector2(opposite * 16 + 8, firstFeet.Y));
+                    var oppositeFeet = new Vector2(opposite * 16 + 8, (surface - 4) * 16);
+                    Console.WriteLine($"DEEP196 ANGLES opposite bank from={firstFeet} supported-target={oppositeFeet}");
+                    MoveBank(oppositeFeet);
                     var across = AwaitForecast(proofActivity, 2200);
                     var acrossFeet = body.Bottom;
                     Require(Math.Abs(acrossFeet.X - firstFeet.X) >= 8 * 16, "the companion visits the other bank with its real body and task travel");
@@ -107,8 +109,8 @@ namespace NativeWorldTextProbe
                     var replacementAim = (Vector2)Get(replacement, "Aim");
                     Console.WriteLine($"DEEP196 ANGLES deterministic=missing-birth+wrong-wet A={firstFeet} origin={initialOrigin} B={acrossFeet} " +
                         $"nativeReturn={nativeReturn} replayOrigin={Get(replacement, "origin")} first={firstAim} next={replacementAim} proof={cached?.Count ?? 0}");
-                        Require((Vector2)Get(replacement, "origin") == initialOrigin && replacementAim != firstAim && cached?.Count == 1 &&
-                            GetOptional(replacement, "ReusedRejection") is bool reused && reused,
+                    Require((Vector2)Get(replacement, "origin") == initialOrigin && replacementAim != firstAim && cached?.Count == 1 &&
+                        GetOptional(replacement, "ReusedRejection") is bool reused && reused,
                         "different activities at identical physical launch conditions reuse the proved negative, despite an unrelated edit");
                     allowNativeSiteAim = null;
                     Projectile wet = null;

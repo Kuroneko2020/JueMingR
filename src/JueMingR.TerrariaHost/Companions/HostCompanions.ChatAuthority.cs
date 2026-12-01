@@ -124,7 +124,10 @@ namespace JueMingR.TerrariaHost.Companions
                 @"背包|行囊|(?:还有|尚有|留有|余有|存有|持有|拥有|剩下|没带)|(?:拿|取|得|收)到|\b(?:inventory|backpack|has|have|holds|contains|carry|possess|without)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex BelowInventoryLimit = new Regex(
-                @"没有|没带|不含|(?<!不)(?:少于|低于|小于)|不足|不到|不满|\b(?:without|does not have|don't have|no(?! more)|less than|fewer than|below|under)\b",
+                @"(?<!不)(?:少于|低于|小于)|不足|不到|不满|\b(?:less than|fewer than|below|under)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex InventoryAbsence = new Regex(
+                @"没有|没带|不含|\b(?:without|does not have|don't have|no(?! more| fewer))\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex AtMostInventoryLimit = new Regex(
                 @"至多|最多|不超过|不多于|不大于|小于(?:或)?等于|≤|<=|\b(?:at most|up to|no more than)\b",
@@ -143,6 +146,15 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex ReferencedSubset = new Regex(
                 @"其中\s*(?<count>[0-9]+|[零〇一二两兩三四五六七八九十百千]+)\s*(?:份|块|塊|件|个|個|组|組|支|袋|枚|颗|顆|根|瓶|条|只|把)\s*(?=$|[。！!，,；;]|用|投入)",
                 RegexOptions.CultureInvariant);
+            private const string ResourceNumber = @"(?<count>[0-9]+|[零〇一二两兩三四五六七八九十百千]+)";
+            private const string ResourceUnit = @"(?:份|块|塊|件|个|個|组|組|支|袋|枚|颗|顆|根|瓶|条|只|把|×)";
+            private static readonly Regex ExplicitResourceQuantity = new Regex(
+                @"(?<![A-Za-z0-9])" + ResourceNumber + @"\s*" + ResourceUnit + @"|(?<![A-Za-z0-9])(?<count>[0-9]+)(?![A-Za-z0-9])",
+                RegexOptions.CultureInvariant);
+            private static readonly Regex ResourceQuantityAfterName = new Regex(
+                @"^\s*(?:(?:的)?(?:数量|个数|总数)\s*)?(?:(?:至少|至多|最多|有|为|是|剩|留|达|达到|还|不少于|不低于|不超过|少于|低于|等于|超过|(?:at least|at most|equals?|is|are)\b|[x×=<>≤≥])\s*)*" +
+                ResourceNumber + @"\s*" + ResourceUnit + "?",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex EnsuingAction = new Regex(@"^(?:就|则|那么|那就|then\b)\s*",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex PredictedAction = new Regex(
@@ -1282,9 +1294,10 @@ namespace JueMingR.TerrariaHost.Companions
                 if (ExactInventoryLimit.IsMatch(predicate) && !atMost && !atLeast) return false;
                 bool below = !atMost && !atLeast && BelowInventoryLimit.IsMatch(predicate);
                 bool above = !atMost && !atLeast && AboveInventoryLimit.IsMatch(predicate);
-                if (atMost && atLeast || above && below) return false;
+                bool absence = InventoryAbsence.IsMatch(predicate);
+                if (atMost && atLeast || above && below || absence && (atMost || above || below)) return false;
                 int threshold = ItemAmount(type, new[] { gate }, requireCount: false);
-                return threshold > 0 && condition.Expected == !(atMost || below) &&
+                return threshold > 0 && condition.Expected == !(atMost || below || absence) &&
                     quantity == (long)threshold + (atMost || above ? 1 : 0);
             }
 
@@ -1299,7 +1312,9 @@ namespace JueMingR.TerrariaHost.Companions
                 if (amount > 0 || condition?.Observation != "has_item" || !Equals(condition.Arguments["item_type"], type)) return amount;
                 // A pronoun may use the unique item identity already verified
                 // in its gate. Its number still comes from the action itself.
-                var subsets = directives.SelectMany(clause => ReferencedSubset.Matches(QuotedClause.Replace(clause, "")).Cast<Match>())
+                var subsets = directives.Select(clause => QuotedClause.Replace(clause, ""))
+                    .Where(clause => ExplicitResourceQuantity.Matches(clause).Count == 1)
+                    .SelectMany(clause => ReferencedSubset.Matches(clause).Cast<Match>())
                     .Select(match => CoinNumber(match.Groups["count"].Value)).Distinct().Take(2).ToArray();
                 return subsets.Length == 1 ? subsets[0] : 0;
             }
@@ -1318,17 +1333,29 @@ namespace JueMingR.TerrariaHost.Companions
                     string instruction = QuotedClause.Replace(source, quote =>
                         names.Contains(quote.Value.Substring(1, quote.Length - 2), StringComparer.OrdinalIgnoreCase) ?
                             " " + quote.Value.Substring(1, quote.Length - 2) + " " : " ");
+                    bool mentionsItem = false;
+                    var attached = new Dictionary<int, int>();
                     foreach (string name in names)
                     {
-                        string pattern = @"(?<![A-Za-z0-9])(?:(?<count>[0-9]+|[零〇一二两兩三四五六七八九十百千]+)\s*(?:份|块|塊|件|个|個|组|組|支|袋|枚|颗|顆|根|瓶|条|只|把|×)?\s*)?" +
+                        string pattern = @"(?<![A-Za-z0-9])(?:" + ResourceNumber + @"\s*" + ResourceUnit + @"?\s*)?" +
                             Regex.Escape(name) + "(?![A-Za-z0-9])";
                         foreach (Match mention in Regex.Matches(instruction, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                         {
                             var count = mention.Groups["count"];
-                            if (count.Success) amounts.Add(CoinNumber(count.Value));
-                            named = true;
+                            if (count.Success) attached[count.Index] = CoinNumber(count.Value);
+                            int end = mention.Index + mention.Length;
+                            var following = ResourceQuantityAfterName.Match(instruction.Substring(end)).Groups["count"];
+                            if (following.Success) attached[end + following.Index] = CoinNumber(following.Value);
+                            mentionsItem = true;
                         }
                     }
+                    // If the authored action includes another unbound amount,
+                    // it needs narrower evidence for its operand before we spend.
+                    // An explicit but unbound count never authorizes the default of one.
+                    if (ExplicitResourceQuantity.Matches(instruction).Cast<Match>()
+                        .Any(quantity => !attached.ContainsKey(quantity.Groups["count"].Index))) continue;
+                    amounts.UnionWith(attached.Values);
+                    named |= mentionsItem;
                 }
                 return amounts.Count == 1 ? amounts.Single() : amounts.Count == 0 && named && !requireCount ? 1 : 0;
             }
