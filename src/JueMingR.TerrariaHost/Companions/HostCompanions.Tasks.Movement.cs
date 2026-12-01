@@ -87,7 +87,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal sealed class ArrivalSearch
         {
-            internal int X, Y, Next, OwnerTrailSegment;
+            internal int X, Y, Next;
+            internal long OwnerWarpRevision;
             internal NavigationStandAnchor? StandAnchor;
             internal Queue<(int Sample, Point Missing)> DeferredStands;
             internal int HorizontalRadius, VerticalRadius, Side;
@@ -328,19 +329,18 @@ namespace JueMingR.TerrariaHost.Companions
                 if (owner?.active != true || owner.dead) return TaskOutcome("waiting","正在等主人重新出现。");
                 var ownerFeet = CompanionNativeContact.Feet(owner);
                 var latest = ownerFeet.ToTileCoordinates();
-                int segment = ownerTrail?.Segment ?? 0;
                 bool contactChanged = explicitDestination && site.StandAnchor is NavigationStandAnchor previous &&
                     (previous.Gravity != owner.gravDir ||
                      previous.Grounded == true && Vector2.DistanceSquared(ownerFeet, previous.Feet) >= 8f * 8f &&
                      CompanionNativeContact.TryOwnerSupport(owner, out bool ownerSupported, out _) && ownerSupported &&
                      !CompanionGroundRun.ConnectGroundTarget(owner, previous.Feet));
-                // The native warp breaks the owner's trail even across an
+                // A native owner warp retires the saved stand even across an
                 // adjacent wall. Ordinary movement on one support retains
                 // the existing route until the usual positional threshold.
-                if (segment != site.OwnerTrailSegment || contactChanged ||
+                if (ownerWarpRevision != site.OwnerWarpRevision || contactChanged ||
                     Math.Abs(latest.X - site.X) > 2 || Math.Abs(latest.Y - site.Y) > 2)
                 {
-                    UpdateOwnerDestination(site, owner, segment);
+                    UpdateOwnerDestination(site, owner, ownerWarpRevision);
                     if (!explicitDestination) site.StandAnchor = null;
                     SetTaskTravel(actor,null);
                 }
@@ -451,7 +451,7 @@ namespace JueMingR.TerrariaHost.Companions
                     feet = CompanionNativeContact.Feet(owner);
                     site.Name = "玩家所在位置";
                     site.OwnerTarget = true;
-                    site.OwnerTrailSegment = ownerTrail?.Segment ?? 0;
+                    site.OwnerWarpRevision = ownerWarpRevision;
                     break;
                 case "departure":
                     if (execution.Job == null) return false;
@@ -559,12 +559,12 @@ namespace JueMingR.TerrariaHost.Companions
                 observedPose: true);
         }
 
-        private static void UpdateOwnerDestination(ArrivalSearch area, Player owner, int segment)
+        private static void UpdateOwnerDestination(ArrivalSearch area, Player owner, long warpRevision)
         {
             var anchor = OwnerStandAnchor(owner);
             MoveArrivalCenter(area, anchor.Feet.ToTileCoordinates());
             area.StandAnchor = anchor;
-            area.OwnerTrailSegment = segment;
+            area.OwnerWarpRevision = warpRevision;
         }
 
         private static int AlternatingOffset(int index) => index == 0 ? 0 : ((index + 1) / 2) * (index % 2 == 0 ? -1 : 1);

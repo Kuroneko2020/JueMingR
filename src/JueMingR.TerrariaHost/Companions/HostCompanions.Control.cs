@@ -33,7 +33,7 @@ namespace JueMingR.TerrariaHost.Companions
             p.controlLeft=p.controlRight=p.controlJump=p.controlDown=p.controlUp=p.controlUseItem=p.controlUseTile=p.controlHook=p.controlThrow=false;
             if(p.dead || !p.active){RetireTaskForBodyChange(a,"队友死亡或身体已失效。");a.TaskLastFeet=null;CancelCompanionItemOnce(a);a.Combat.ResetHand();a.Status="等待复活";return;}
             var behavior=a.Preferences;
-            bool attackEnabled = TaskAttackEnabled(a);
+            bool attackEnabled = TaskAttackEnabled(a) || PreparesCeaseFireTakeover(a);
             bool taskPaused = (a.TaskWork ?? a.ContinuousSiteFishing?.Job)?.Paused == true;
             var combat=a.Combat;
             combat.Armed = default;
@@ -340,7 +340,10 @@ namespace JueMingR.TerrariaHost.Companions
                 foreach(var candidate in actors.Values)
                 {
                     var body=candidate.Body;var n=candidate.Target;
-                    if(!candidate.Ready || candidate.Closing || candidate.Faulted || body.dead || !TaskAttackEnabled(candidate) || body.noItems || body.CCed || !TargetCurrent(candidate,n,candidate.TargetGeneration) || !FreshNpcObservation(n) || body.HeldItem.shoot<=0 || !CompanionItemRules.WeaponEligible(body.HeldItem) || DoesStaySummoned(body.HeldItem))continue;
+                    if(!candidate.Ready || candidate.Closing || candidate.Faulted || body.dead ||
+                        !(TaskAttackEnabled(candidate) || PreparesCeaseFireTakeover(candidate)) || body.noItems || body.CCed ||
+                        !TargetCurrent(candidate,n,candidate.TargetGeneration) || !FreshNpcObservation(n) ||
+                        body.HeldItem.shoot<=0 || !CompanionItemRules.WeaponEligible(body.HeldItem) || DoesStaySummoned(body.HeldItem))continue;
                     if (AutonomousFlail(body, ControlledShot(candidate, body.HeldItem))) continue;
                     if(aimSelected==null || candidate.LastAimAttempt<aimSelected.LastAimAttempt)aimSelected=candidate;
                 }
@@ -401,6 +404,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if(a.Profile.PermanentlyDead || a.PermanentDeathPending)return;
             ObserveAttackHand(a);
+            ConfirmCeaseFireTakeover(a);
             if(!a.Body.dead)
             {
                 ObserveMobility(a);

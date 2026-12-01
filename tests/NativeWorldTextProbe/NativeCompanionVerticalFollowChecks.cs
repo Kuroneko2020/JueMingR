@@ -86,6 +86,7 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => GroundAndCompactDestination(context, h, p, owner, compact: true),
                     (h, p, owner) => RepeatVerifiedMarker(context, h, p, owner),
                     (h, p, owner) => OwnerAcrossOneWall(context, h, p, owner),
+                    (h, p, owner) => OwnerAcrossOneWall(context, h, p, owner, airborne: true),
                     (h, p, owner) => MovingOwnerDestination(context, h, p, owner),
                     NativeCompanionFacilityFollowChecks.TallMountPylonTask,
                     (h, p, owner) => R6NarrowMoveTo(context, h, p, owner, sealedRoom: true, mirror: false),

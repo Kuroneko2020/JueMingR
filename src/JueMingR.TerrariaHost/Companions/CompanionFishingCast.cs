@@ -31,7 +31,6 @@ namespace JueMingR.TerrariaHost.Companions
         internal readonly float Gravity;
         internal readonly CompanionFishingWater.Entry Entry;
         internal Point WetCell { get; private set; }
-        internal Vector2 LaunchFeet => feet;
         internal int Side => direction;
         internal Vector2 Aim { get; private set; }
         internal int Facing { get; private set; }

@@ -138,6 +138,7 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly JueMingR.Features.Combat.CombatPredictionWork work=new JueMingR.Features.Combat.CombatPredictionWork(2);
         private object world;private Player owner;private long session;private int planningTurn;private uint planningStep=UInt32.MaxValue,aimStep;
         private CompanionOwnerTrail ownerTrail;
+        private long ownerWarpRevision;
         private Actor planningActor;
         private long planningSession;
         private long navigationPlanningSession;
@@ -556,7 +557,14 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal void ObserveOwnerWarp(Player player)
-        { if (ReferenceEquals(owner, player)) ownerTrail?.BreakSegment(); }
+        {
+            if (!ReferenceEquals(owner, player)) return;
+            ownerTrail?.BreakSegment();
+            // Fixed owner travel can be the only live consumer, so its
+            // native discontinuity has an independent world-bound revision.
+            if (world != null && ReferenceEquals(world,Main.ActiveWorldFileData) &&
+                ReferenceEquals(player,Main.ActivePlayerFileData?.Player)) ownerWarpRevision++;
+        }
         public void FailClosed(){OnSessionEnded();failed=true;}
         private void Exit(object sender,EventArgs args){DisposeChat(processExit:true);Dispose();}
         // CLR shutdown never reads native objects. Normal game-thread leaving

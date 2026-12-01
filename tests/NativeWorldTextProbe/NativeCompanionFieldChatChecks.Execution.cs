@@ -130,9 +130,14 @@ namespace NativeWorldTextProbe
                 WaitHandReleased(6, stopped.TaskId);
                 Control("这项任务先搁一搁，等我回来再做。", "set_task_paused", stopped.TaskId, paused: true);
                 Require(chat.TaskSnapshot(stopped.TaskId).State == "paused", "natural-word pause reaches the original admitted world work");
+                Control("这项任务先搁一搁，等我回来再做。", "set_task_paused", stopped.TaskId, paused: false);
                 for (int i = 0; i < 12; i++) tick();
-                Require(Silt() == 6, "the pause suppresses the next real native debit");
+                Require(chat.TaskSnapshot(stopped.TaskId).State == "paused" && Silt() == 6,
+                    "a deferred restart cannot be missealed as immediate native resume");
                 Control("这个任务稍后接着做，现在继续吧。", "set_task_paused", stopped.TaskId, paused: false);
+                Control("这项任务现在接着做。", "set_task_paused", stopped.TaskId, paused: true);
+                Require(chat.TaskSnapshot(stopped.TaskId).State != "paused",
+                    "the immediate resume does not allow a forged pause");
                 WaitHandReleased(5, stopped.TaskId);
                 var forged = Control("这项任务会自己结束吗？", "stop_task", stopped.TaskId);
                 Require(chat.TaskSnapshot(stopped.TaskId).IsActive && forged.SelectMany(request => request.Messages)

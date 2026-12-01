@@ -16,7 +16,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Arrived, PartialCoverage;
             internal readonly List<(NPC Body,int Generation)> Candidates=new List<(NPC,int)>();
             internal int Cursor, Killed, Lost, Protected, Pending;
-            internal uint TargetSince;
+            internal uint? TargetSince;
             internal TaskCombat Intent;
             internal TaskExecution Travel;
         }
@@ -60,11 +60,14 @@ namespace JueMingR.TerrariaHost.Companions
             }
             var item=work.Candidates[work.Cursor];
             var targetNow=item.Body;
+            // Each visited candidate has a bounded turn, including a live
+            // receiver that stays invulnerable and never earns a controller.
+            if (!work.TargetSince.HasValue) work.TargetSince=Main.GameUpdateCount;
             bool same=ReferenceEquals(TaskNpcTable?[targetNow.whoAmI],targetNow) && targetNow.generation==item.Generation;
             if (same && !targetNow.active && targetNow.life<=0) work.Killed++;
             else if (!same || !targetNow.active || !WithinArea(work,targetNow) || !TaskNpcObserved(targetNow)) work.Lost++;
             else if (ProtectedAreaKind(targetNow) && !HasFriendlyAreaWeapon(actor,targetNow)) work.Protected++;
-            else if (work.Intent!=null && Main.GameUpdateCount-work.TargetSince>=420) work.Pending++;
+            else if (Main.GameUpdateCount-work.TargetSince.Value>=420) work.Pending++;
             else
             {
                 if (work.Intent==null)
@@ -75,7 +78,6 @@ namespace JueMingR.TerrariaHost.Companions
                     work.Intent=new TaskCombat { Target=targetNow,Generation=item.Generation,Center=work.Center,
                         Radius=work.Radius,AreaFriendly=friendly };
                     TakeTaskCombat(actor, work.Intent);
-                    work.TargetSince=Main.GameUpdateCount;
                 }
                 return TaskOutcome("running","正在处理本次范围内的目标："+targetNow.FullName,work.Killed);
             }
@@ -105,6 +107,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (work.Intent!=null && ReferenceEquals(actor.TaskCombat,work.Intent))
             { actor.TaskCombat=null; actor.Combat.Reset(); }
             work.Intent=null;
+            work.TargetSince=null;
         }
 
         private static void ObserveClearAreaAttack(Actor actor)

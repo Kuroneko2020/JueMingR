@@ -64,7 +64,6 @@ namespace JueMingR.TerrariaHost.Companions
                 RecheckCandidates = new Dictionary<(Point, bool), (SiteCandidate, Rectangle, int, Point?)>();
             internal int RecheckRevision;
             internal int BankTerrainRead;
-            internal SiteCandidate BankTerrainChoice;
             internal readonly Dictionary<(Point Pool, Point Stand), (Rectangle Terrain, int Revision, int Rod, int Bobber,
                 float Speed, float Gravity, int Width, int Height)> RejectedCasts =
                 new Dictionary<(Point, Point), (Rectangle, int, int, int, float, float, int, int)>();
@@ -314,7 +313,6 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             var chosen = work.Chosen;
-            RefreshFishingBankTerrain(actor, work);
             bool fishing = finish == "fish";
             bool needsResource = work.Spec.NeedsResource;
             if (needsResource && !chosen.Clue && !ActualSiteResource(chosen.Point, work.Spec, fishing, out var missingResource))
@@ -399,19 +397,6 @@ namespace JueMingR.TerrariaHost.Companions
                     chosen.LowerTerrain = work.SurfaceAccess == null ? work.Pond.ProofBounds :
                         Rectangle.Union(work.Pond.ProofBounds, work.SurfaceAccess.Bounds);
                     chosen.LowerRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
-                    var comparedRow = work.Observed.FirstOrDefault(other => other.ComparedReferenceBank &&
-                        other.MeasuredFishingPond is CompanionFishingWater.Pond pond &&
-                        pond.SurfaceBounds == work.Pond.SurfaceBounds && pond.Liquid == work.Pond.Liquid);
-                    if (comparedRow != null)
-                    {
-                        // A different sample of this same measured row may
-                        // reuse the completed full stand comparison. Keep
-                        // the sample's dependencies so a later split can
-                        // make it an independent candidate again.
-                        var dependency = comparedRow.BankTerrain is Rectangle counted ?
-                            Rectangle.Union(chosen.LowerTerrain.Value, counted) : chosen.LowerTerrain.Value;
-                        return RejectSiteCandidate(actor, work, "已复核该处是同一水面，继续使用已经核实的站位。", dependency);
-                    }
                     // The page clue is only an optimistic rank. Use the
                     // measured row before asking the body to travel there.
                     if (!chosen.ProvenCastDistance.HasValue && work.Observed.Any(other =>
@@ -767,22 +752,16 @@ namespace JueMingR.TerrariaHost.Companions
         private bool RefreshFishingBankTerrain(Actor actor, SiteWork work)
         {
             var memory = SharedWorldMemory;
-            if (!work.CompareFishingBanks || memory == null) return false;
-            bool newRevision = work.BankTerrainRead != memory.SiteTerrainStamp;
-            if (!newRevision && ReferenceEquals(work.BankTerrainChoice, work.Chosen)) return false;
+            if (!work.CompareFishingBanks || memory == null || work.BankTerrainRead == memory.SiteTerrainStamp) return false;
             work.BankTerrainRead = memory.SiteTerrainStamp;
-            work.BankTerrainChoice = work.Chosen;
             bool changed = false;
-            if (newRevision)
+            foreach (var option in work.Observed.Where(site => Stale(site)).ToArray())
             {
-                foreach (var option in work.Observed.Where(site => Stale(site)).ToArray())
-                {
-                    work.Observed.Remove(option); // Rank is part of its set ordering.
-                    Invalidate(option);
-                    work.CandidateVersions.Remove((option.Point, option.Clue));
-                    work.Add(option);
-                    changed = true;
-                }
+                work.Observed.Remove(option); // Rank is part of its set ordering.
+                Invalidate(option);
+                work.CandidateVersions.Remove((option.Point, option.Clue));
+                work.Add(option);
+                changed = true;
             }
             if (work.Chosen != null && Stale(work.Chosen))
             {
@@ -1222,7 +1201,6 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!TaskSearchTurn(actor)) return TaskOutcome("running", "正在核对可用入水点与地点范围。", caught, reason: "search_budget");
                 long upper = SiteDistance(work.Spec.Center, activity.Cast.WetCell);
                 var row = work.Spec.ClipWetRow(work.Pond.SurfaceBounds);
-                var launchFeet = activity.Cast.LaunchFeet;
                 int accessBudget = CompanionFishingWater.ScanBudget;
                 if (!ReadFishingSurfaceAccess(actor, work, row, ref accessBudget))
                     return TaskOutcome("running", "正在核对已变化的可用入水列。", caught, reason: "search_budget");
@@ -1238,7 +1216,7 @@ namespace JueMingR.TerrariaHost.Companions
                     chosen.ComparedReferenceBank = false;
                     work.ReturningToFishingBank = false;
                 }
-                banks.Confirmed[launchFeet] = upper;
+                banks.Confirmed[activity.FeetGoal] = upper;
                 if (!chosen.ComparedReferenceBank && row.Width > 1 &&
                     upper > FishingBankLowerBound(work, row, row.Left, row.Right - 1))
                 {
@@ -1246,7 +1224,6 @@ namespace JueMingR.TerrariaHost.Companions
                     work.EarlierFishingBank = (best.Key, best.Value);
                     var footings = work.BankFootings = banks.Footings ?? (banks.Footings = NewFishingBankFootings(work));
                     footings.Offered.Add(activity.FeetGoal);
-                    footings.Offered.Add(launchFeet);
                     foreach (var deferred in banks.Pruned.Where(pair => pair.Value < best.Value).ToArray())
                     {
                         banks.Pruned.Remove(deferred.Key);
@@ -1267,7 +1244,7 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 chosen.ComparedReferenceBank = true;
                 chosen.ProvenCastDistance = upper;
-                banks.Winner = launchFeet;
+                banks.Winner = activity.FeetGoal;
                 RememberFishingBankTerrain(actor, work, activity);
                 work.EarlierFishingBank = null;
                 work.BankFootings = null;

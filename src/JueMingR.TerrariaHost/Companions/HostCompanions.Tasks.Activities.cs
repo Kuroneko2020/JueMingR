@@ -463,9 +463,9 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static void TakeTaskCombat(Actor actor, TaskCombat intent)
         {
-            // Preparation, route search and temporary safety do not replace
-            // an explicit cease-fire. The admitted receiver does that here.
-            if (actor.TaskCeaseFire != null && ReferenceEquals(actor.TaskCeaseFire, actor.TaskWork))
+            // A successful guard is a persistent controller in its own right.
+            // A named target must still get a real native weapon start.
+            if (intent.Target == null && actor.TaskCeaseFire != null && ReferenceEquals(actor.TaskCeaseFire, actor.TaskWork))
                 actor.TaskCeaseFire = null;
             actor.TaskCombat = intent;
             actor.Combat.Reset();
@@ -481,7 +481,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool TaskAllowsTarget(Actor actor, NPC npc, int generation)
         {
             var intent = actor.TaskCombat;
-            if (actor.TaskCeaseFire != null) return false;
+            if (actor.TaskCeaseFire != null && !PreparesCeaseFireTakeover(actor)) return false;
             if (intent == null) return true;
             if (intent.HoldFire) return false;
             if (intent.Target != null && (!ReferenceEquals(intent.Target, npc) || intent.Generation != generation)) return false;
@@ -505,6 +505,22 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool TaskAttackEnabled(Actor actor) => actor.TaskCeaseFire == null &&
             (actor.TaskCombat == null ? actor.TaskWork?.Current?.Operation != "clear_area" && actor.Preferences.AttackEnabled :
                 !actor.TaskCombat.HoldFire);
+
+        private static bool PreparesCeaseFireTakeover(Actor actor) => actor.TaskCeaseFire != null &&
+            ReferenceEquals(actor.TaskCeaseFire, actor.TaskWork) && actor.TaskWork.Current != null &&
+            !actor.TaskWork.Paused && actor.TaskCombat?.Target != null && !actor.TaskCombat.HoldFire;
+
+        private static void ConfirmCeaseFireTakeover(Actor actor)
+        {
+            if (!PreparesCeaseFireTakeover(actor) || actor.Body.dead || !actor.Body.ItemAnimationJustStarted) return;
+            var shot = actor.Combat.Armed;
+            var target = actor.TaskCombat;
+            // Only the exact authorized receiver's real ItemCheck start can
+            // consume this hold. Target setup, a blocked hand or no ammo cannot.
+            if (shot.Weapon != null && shot.SameWeapon(actor.Body) && ReferenceEquals(shot.Target, target.Target) &&
+                shot.TargetGeneration == target.Generation)
+                actor.TaskCeaseFire = null;
+        }
 
         private CompanionTaskOutcome RecallTask(TaskExecution execution)
         {

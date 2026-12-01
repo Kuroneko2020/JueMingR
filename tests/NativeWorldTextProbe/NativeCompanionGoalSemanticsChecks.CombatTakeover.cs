@@ -19,7 +19,7 @@ namespace NativeWorldTextProbe
             NativeCompanionCommandSemanticsChecks.PrepareAreaCombatDrops();
             Player worker = scene.Body;
             worker.inventory[41] = new Item(ItemID.VenusMagnum);
-            worker.inventory[54] = new Item(ItemID.MusketBall) { stack = 40 };
+            worker.inventory[54] = new Item();
             worker.inventory[12] = new Item();
             Require((bool)Call(host, "SetBehavior", profile.Id, new CompanionBehavior
             {
@@ -30,12 +30,18 @@ namespace NativeWorldTextProbe
             }), "main weapon and attack settings are genuinely enabled");
 
             const int targetSlot = 17;
+            const int reachableSlot = 18;
             var prior = Main.npc[targetSlot];
+            var priorReachable = Main.npc[reachableSlot];
             var target = Main.npc[targetSlot] = new NPC();
             NativeCompanionNavigationChecks.InitializeTarget(target, targetSlot, worker.Center + new Vector2(135f, 0));
             target.damage = 0;
             target.life = target.lifeMax = 55;
             target.dontTakeDamage = true;
+            var reachable = Main.npc[reachableSlot] = new NPC();
+            NativeCompanionNavigationChecks.InitializeTarget(reachable, reachableSlot, worker.Center + new Vector2(160f, 0));
+            reachable.damage = 0;
+            reachable.life = reachable.lifeMax = 55;
             try
             {
                 const string stop = "先停火";
@@ -59,11 +65,11 @@ namespace NativeWorldTextProbe
                     Fields(("operation", "cease_fire")),
                     Fields(("operation", "clear_area"), ("arguments", area), ("condition", Condition(execution: true)))
                 };
-                send(raw, null, new Func<string, string>[]
+                void Order(string text, object[] orderedEffects, object[] orderedSteps) => send(text, null, new Func<string, string>[]
                 {
                     _ => Turn(Use("combat-meaning", "interpret_player_request",
-                        Fields(("act", "commission"), ("evidence", raw), ("effects", effects)))),
-                    _ => Turn(Use("combat-submit", "start_local_task", Fields(("steps", steps)))),
+                        Fields(("act", "commission"), ("evidence", text), ("effects", orderedEffects)))),
+                    _ => Turn(Use("combat-submit", "start_local_task", Fields(("steps", orderedSteps)))),
                     wire =>
                     {
                         string receipt = ToolReceipt(wire, "combat-submit");
@@ -71,42 +77,53 @@ namespace NativeWorldTextProbe
                         return Text("按顺序执行。");
                     }
                 });
+                Order(raw, effects, steps);
                 var accepted = taskView();
                 bool AttackEnabled() => (bool)Call(host, "TaskAttackEnabled", scene.Actor);
                 void Frame()
                 {
                     scene.StepOwner(Vector2.Zero);
-                    if (target.active)
+                    bool server = Main.dedServ;
+                    try
                     {
-                        bool server = Main.dedServ;
-                        try
-                        {
-                            Main.dedServ = true;
-                            target.UpdateNPC(targetSlot);
-                        }
-                        finally { Main.dedServ = server; }
+                        Main.dedServ = true;
+                        if (target.active) target.UpdateNPC(targetSlot);
+                        if (reachable.active) reachable.UpdateNPC(reachableSlot);
                     }
+                    finally { Main.dedServ = server; }
                     NativeCompanionNavigationChecks.UpdateOwnedShots(worker);
                 }
                 for (int frame = 0; frame < 25; frame++)
                 {
                     Frame();
-                    Require(!AttackEnabled() && !worker.controlUseItem && worker.inventory[54].stack == 40,
+                    Require(!AttackEnabled() && !worker.controlUseItem,
                         "the sealed cease-fire really suppresses weapon input while the next step waits on inventory");
                 }
                 Require(taskView().Attempts.Any(row => row.Operation == "cease_fire" && row.State == "succeeded") &&
                     !taskView().Attempts.Any(row => row.Operation == "clear_area"),
                     "only the cease-fire is executed before its authorized successor is eligible");
                 worker.inventory[12] = new Item(ItemID.Gel);
-                for (int frame = 0; frame < 90 && taskView().IsActive; frame++)
+                bool consideredReachable = false;
+                for (int frame = 0; frame < 1020 && taskView().IsActive; frame++)
                 {
                     Frame();
-                    Require(!AttackEnabled() && !worker.controlUseItem && worker.inventory[54].stack == 40,
-                        "an observed but currently invulnerable target cannot take over the cease-fire");
+                    var controller = GetOptional(scene.Actor, "TaskCombat");
+                    consideredReachable |= controller != null && ReferenceEquals(GetOptional(controller, "Target"), reachable);
+                    Require(!AttackEnabled() && !worker.controlUseItem,
+                        "an invulnerable first receiver and a valid receiver with no ammo both preserve the cease-fire");
                 }
-                Require(taskView().IsActive && taskView().Attempts.Any(row => row.Operation == "clear_area"),
-                    "the already admitted clear-area is waiting on its actual target, not skipped");
-                target.dontTakeDamage = false;
+                var failed = taskView();
+                Require(consideredReachable && failed.TaskId == accepted.TaskId && failed.State == "partial" && reachable.life == 55 &&
+                    !AttackEnabled(), "the invulnerable candidate cannot starve the second; failed firearm intake leaves the hold in force");
+                worker.inventory[54] = new Item(ItemID.MusketBall) { stack = 40 };
+                for (int frame = 0; frame < 36; frame++) Frame();
+                Require(reachable.life == 55 && worker.inventory[54].stack == 40 && !AttackEnabled(),
+                    "supplying ammunition after the failed order does not resume ordinary attacks");
+                target.active = false;
+                const string retry = "现在清理我周围50格的怪。";
+                Order(retry, new[] { Fields(("effect", "clear_area"), ("scope", area)) },
+                    new[] { Fields(("operation", "clear_area"), ("arguments", area)) });
+                var retried = taskView();
                 bool pressed = false;
                 for (int frame = 0; frame < 260 && taskView().IsActive; frame++)
                 {
@@ -114,12 +131,16 @@ namespace NativeWorldTextProbe
                     pressed |= worker.controlUseItem;
                 }
                 var complete = taskView();
-                Require(complete.TaskId == accepted.TaskId && complete.State == "succeeded" && complete.Attempts.Last().Completed == 1 &&
-                    pressed && worker.inventory[54].stack < 40 && target.life <= 0,
-                    "the eligible native controller takes over in the same goal and really spends ammunition and defeats the enemy: " + complete.Detail);
-                Console.WriteLine("PASS same sealed cease-fire then clear-area: no shot until an eligible native receiver, then real ammunition debit and defeat.");
+                Require(complete.TaskId == retried.TaskId && complete.State == "succeeded" && complete.Attempts.Last().Completed == 1 &&
+                    pressed && worker.inventory[54].stack < 40 && reachable.life <= 0 && AttackEnabled(),
+                    "the later authorized actual native attack consumes the hold, spends ammunition and defeats the enemy: " + complete.Detail);
+                Console.WriteLine("PASS clear-area rotates past an invulnerable target; no-ammo attempt preserves cease-fire, and explicit retry defeats the next enemy natively.");
             }
-            finally { Main.npc[targetSlot] = prior; }
+            finally
+            {
+                Main.npc[targetSlot] = prior;
+                Main.npc[reachableSlot] = priorReachable;
+            }
         }
     }
 }

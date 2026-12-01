@@ -137,13 +137,13 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void OwnerAcrossOneWall(object context, object host, object profiles, Player human)
+        private static void OwnerAcrossOneWall(object context, object host, object profiles, Player human, bool airborne = false)
         {
             const int floor = 90, wall = 80;
             float boundary = wall * 16;
             var first = new Vector2(boundary - 11, floor * 16);
             var second = new Vector2(boundary + 27, floor * 16);
-            using (var run = new NativeFollowWorld(context, host, profiles, human, "owner-wall", second + new Vector2(5, 0), first, () =>
+            using (var run = new NativeFollowWorld(context, host, profiles, human, airborne ? "owner-wall-air" : "owner-wall", second + new Vector2(5, 0), first, () =>
             {
                 Fill(60, 110, floor, TileID.Stone);
                 for (int y = 42; y < floor; y++) Fill(wall, wall, y, TileID.Stone);
@@ -155,10 +155,22 @@ namespace NativeWorldTextProbe
                 {
                     run.Step();
                     run.Step();
+                    if (airborne) run.Step(jump: true);
+                    Vector2 dispatched = human.Bottom;
+                    bool genuinelyAirborne = dispatched.Y < floor * 16 - 2f && human.velocity.Y < -.5f;
+                    Require(!airborne || genuinelyAirborne, "the request is issued from a real native rising jump");
                     var task = SubmitDestination(host, run.Actor, human, "owner");
                     for (int i = 0; i < 3; i++) run.Step();
                     Require(run.Body.Left.X >= boundary + 16 && R5MoveState(host, run.Actor, task) != "succeeded",
                         "the body is already on the other side and cannot receive the predecessor through stone");
+                    bool trailAbsent = GetOptional(host, "ownerTrail") == null;
+                    var initial = Get(run.Actor, "TaskTravel");
+                    float originalX = ((Vector2)Get(initial, "Feet")).X;
+                    var destination = Get(initial, "Destination");
+                    int originalY = (int)Get(destination, "Y");
+                    bool capturedAir = GetOptional(GetOptional(destination, "StandAnchor"), "Grounded") is bool grounded && !grounded;
+                    Require(originalX < boundary && (!airborne || trailAbsent && capturedAir),
+                        "a fixed-only route holds the original airborne anchor and left stand while no Follow trail exists");
                     human.inventory[slot] = new Item(ItemID.RodOfHarmony);
                     human.itemAnimation = human.itemTime = 0;
                     int warp = -1, rebound = -1, success = -1;
@@ -174,10 +186,28 @@ namespace NativeWorldTextProbe
                         if (state == "succeeded") { success = frame; break; }
                         if (state == "failed" || state == "cancelled") break;
                     }
-                    Console.WriteLine($"CONT2 OWNER old={first} actual={human.Bottom} deltaTile={human.Bottom.ToTileCoordinates().X - first.ToTileCoordinates().X} warp={warp} newRoute={rebound} success={success} body={run.Body.Bottom} relocate={run.NativeRelocations}");
-                    Require(warp >= 0 && human.Bottom.ToTileCoordinates().X - first.ToTileCoordinates().X == 2 &&
+                    Vector2 ownerAtReceipt = human.Bottom, receiverAtReceipt = run.Body.Bottom;
+                    var ownerSideFloor = new Vector2(ownerAtReceipt.X, floor * 16);
+                    bool receivingSupport = run.Body.Left.X >= boundary + 16 && NativeStanding(run.Body, ownerSideFloor, 20);
+                    int landed = -1, stable = 0;
+                    for (int frame = 0; success >= 0 && frame < 90 && stable < 12; frame++)
+                    {
+                        run.Step();
+                        bool ownerSupported = NativeStanding(human, second, 1);
+                        if (ownerSupported && landed < 0) landed = frame;
+                        bool nativeSameSide = run.Body.Left.X >= boundary + 16 &&
+                            NativeStanding(run.Body, human.Bottom, 20);
+                        stable = ownerSupported && nativeSameSide ? stable + 1 : 0;
+                    }
+                    Console.WriteLine($"CONT2 OWNER airborne={airborne} genuineAir={genuinelyAirborne} noTrail={trailAbsent} " +
+                        $"capturedAir={capturedAir} oldRow={originalY} send={dispatched} initialX={originalX} " +
+                        $"ownerAtReceipt={ownerAtReceipt} deltaTile={ownerAtReceipt.ToTileCoordinates().X - first.ToTileCoordinates().X} " +
+                        $"warp={warp} newRoute={rebound} success={success} receiver={receiverAtReceipt} supported={receivingSupport} " +
+                        $"landedAfterReceipt={landed} stable={stable} relocate={run.NativeRelocations}");
+                    Require(warp >= 0 && ownerAtReceipt.ToTileCoordinates().X - first.ToTileCoordinates().X == 2 &&
+                        Math.Abs(ownerAtReceipt.ToTileCoordinates().Y - originalY) <= 2 &&
                         success >= warp && (rebound >= warp || success == warp) &&
-                        NativeStanding(run.Body, human.Bottom, 20) && run.Body.Left.X >= boundary + 16 && run.NativeRelocations == 1,
+                        receivingSupport && landed >= 0 && stable == 12 && run.NativeRelocations == 1,
                         "a native owner warp across two columns invalidates the old destination and only the live receiver can complete");
                 }
                 finally { human.inventory[slot] = old; }

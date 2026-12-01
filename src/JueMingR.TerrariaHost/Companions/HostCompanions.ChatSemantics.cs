@@ -244,7 +244,15 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     string effectId = effect == "use_item_once" ? "use_item" : effect == "manual_recall" ? "recall_to_owner" :
                         ProposedEffect(effect, scope);
-                    if (act != "read" && !run.Authority.GroundsSealedEffect(effectId, effectSource ?? evidence, condition != null))
+                    bool? pauseDirection = null;
+                    if (effectId == "set_task_paused")
+                    {
+                        if (!scope.TryGetValue("paused", out var direction) || !(direction is bool paused))
+                        { RejectMeaning(command, "semantic_scope_type", "暂停或继续须在 scope 填写 paused。", "paused"); return; }
+                        pauseDirection = paused;
+                    }
+                    if (act != "read" && !run.Authority.GroundsSealedEffect(effectId, effectSource ?? evidence, condition != null,
+                        pauseDirection: pauseDirection))
                     {
                         RejectMeaning(command, "semantic_effect_source", "这项效果须来自本条真实委托。询问、引述和改写不受理游戏动作。");
                         return;

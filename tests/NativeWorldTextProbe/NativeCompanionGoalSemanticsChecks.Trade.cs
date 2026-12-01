@@ -1,0 +1,146 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using JueMingR.Platform.Companions;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.DataStructures;
+using Terraria.GameContent;
+using Terraria.ID;
+using static NativeWorldTextProbe.NativeInformationChecks;
+
+namespace NativeWorldTextProbe
+{
+    internal static partial class NativeCompanionGoalSemanticsChecks
+    {
+        private static void CheckTradeLanguage(object host, CompanionProfile profile,
+            NativeCompanionVerticalFollowChecks.Scenario scene, Action<string, Action, Func<string, string>[]> send,
+            Func<CompanionTaskSnapshot> taskView)
+        {
+            if (NPCInteractions.All.Count == 0) NPCInteractions.Initialize();
+            const int slot = 17;
+            Player body = scene.Body;
+            var old = Main.npc[slot];
+            var vendor = new NPC();
+            vendor.SetDefaults(NPCID.Merchant);
+            vendor.whoAmI = slot;
+            vendor.active = true;
+            vendor.Center = body.Center + new Vector2(28f, 0f);
+            Main.npc[slot] = vendor;
+            try
+            {
+                body.inventory[10] = new Item(ItemID.Torch) { stack = 4 };
+                body.inventory[11] = new Item(ItemID.SiltBlock) { stack = 2 };
+                body.inventory[52] = new Item(ItemID.SilverCoin) { stack = 10 };
+                int Stock(int type) => body.inventory.Where(item => item.type == type).Sum(item => item.stack);
+                int Cash() => Stock(ItemID.CopperCoin) + 100 * Stock(ItemID.SilverCoin) + 10000 * Stock(ItemID.GoldCoin);
+                int ledgerCount = ((System.Collections.IDictionary)Get(host, "taskLedger")).Count;
+                int cash = Cash();
+                string Witness(string wire, string call)
+                {
+                    string receipt = ToolReceipt(wire, call);
+                    var reference = System.Text.RegularExpressions.Regex.Match(receipt, @"npc:[^\s；。]+");
+                    Require(reference.Success, "native observation resolves the present Merchant: " + receipt);
+                    return reference.Value;
+                }
+                void Offer(string raw, string operation, int type, bool accepted)
+                {
+                    var scope = Fields(("item_type", type), ("amount", 2));
+                    if (operation == "buy_item") scope["budget_copper"] = 100;
+                    send(raw, null, new Func<string, string>[]
+                    {
+                        _ => Turn(Use("trade-meaning", "interpret_player_request", Fields(("act", "commission"),
+                            ("evidence", raw), ("effects", new[] { Fields(("effect", operation), ("scope", scope)) })))),
+                        _ => Turn(Use("trade-vendor", "find_game", Fields(("kind", "observe"), ("operation", "observe_npcs"),
+                            ("arguments", Fields(("filter", vendor.FullName)))))),
+                        wire =>
+                        {
+                            var action = scope.ToDictionary(pair => pair.Key, pair => pair.Value);
+                            action["npc"] = Witness(wire, "trade-vendor");
+                            return Turn(Use("trade-submit", "start_local_task", Fields(("operation", operation), ("arguments", action))));
+                        },
+                        wire =>
+                        {
+                            string receipt = ToolReceipt(wire, "trade-submit");
+                            Require(accepted ? receipt.Contains("accepted") : receipt.Contains("rejected"),
+                                "actual trade admission matches the authored disposition: " + receipt);
+                            return Text("按游戏回执处理。");
+                        }
+                    });
+                }
+                Offer("把这两块泥沙块用这台提炼机提炼一下。", "sell_item", ItemID.SiltBlock, accepted: false);
+                Offer("把这两块泥沙块用这台提炼机提炼一下，最多1银币。", "buy_item", ItemID.SiltBlock, accepted: false);
+                for (int tick = 0; tick < 15; tick++) scene.StepOwner(Vector2.Zero);
+                Require(((System.Collections.IDictionary)Get(host, "taskLedger")).Count == ledgerCount &&
+                    Stock(ItemID.SiltBlock) == 2 && Cash() == cash,
+                    "a real nearby merchant cannot sell or buy the same named and counted resource under the extraction commission");
+                Offer("这两支" + Lang.GetItemNameValue(ItemID.Torch) + "给商人换成钱。", "sell_item", ItemID.Torch, accepted: true);
+                for (int tick = 0; tick < 180 && taskView().IsActive; tick++) scene.StepOwner(Vector2.Zero);
+                Require(taskView().State == "succeeded" && Stock(ItemID.Torch) == 2 && Stock(ItemID.SiltBlock) == 2 &&
+                    Cash() > cash && taskView().Attempts.Single().Completed == 2,
+                    "object-first sale actually debits two torches and increases the companion wallet: " + taskView().Detail);
+                Console.WriteLine("PASS a present merchant does not turn extracted Silt into authority to sell or buy it; a real object-first sale pays the companion.");
+
+                void RunDefault(string raw, string operation, Dictionary<string, object> args)
+                {
+                    send(raw, null, new Func<string, string>[]
+                    {
+                        _ => Turn(Use("default-meaning", "interpret_player_request", Fields(("act", "commission"),
+                            ("evidence", raw), ("effects", new[] { Fields(("effect", operation), ("scope", args)) })))),
+                        _ => Turn(Use("default-submit", "start_local_task", Fields(("operation", operation), ("arguments", args)))),
+                        wire =>
+                        {
+                            string receipt = ToolReceipt(wire, "default-submit");
+                            Require(receipt.Contains("accepted"), "native default is admitted: " + receipt);
+                            return Text("按实际动作处理。");
+                        }
+                    });
+                    for (int tick = 0; tick < 150 && taskView().IsActive; tick++) scene.StepOwner(Vector2.Zero);
+                    Require(taskView().State == "succeeded", "the original default consumer settles: " + taskView().Detail);
+                }
+
+                var point = body.Bottom.ToTileCoordinates();
+                point.Y--;
+                Main.sittingManager = new AnchoredEntitiesCollection();
+                Terraria.Tile bottom = Main.tile[point.X, point.Y];
+                Terraria.Tile top = Main.tile[point.X, point.Y - 1];
+                try
+                {
+                    var bottomChair = new Tile { type = TileID.Chairs, frameX = 18, frameY = 18 };
+                    var topChair = new Tile { type = TileID.Chairs, frameX = 18 };
+                    bottomChair.active(true);
+                    topChair.active(true);
+                    Main.tile[point.X, point.Y] = bottomChair;
+                    Main.tile[point.X, point.Y - 1] = topChair;
+                    body.sitting.SitDown(body, point.X, point.Y);
+                    Require(body.sitting.isSitting, "native fixture seats the body on the actual chair");
+                    RunDefault("这把椅子上已经坐够了，现在请站起来。", "use_furniture", Fields(("action", "stand")));
+                    Require(!body.sitting.isSitting, "stand releases the real seat without requiring a target");
+                }
+                finally
+                {
+                    Main.tile[point.X, point.Y] = bottom;
+                    Main.tile[point.X, point.Y - 1] = top;
+                }
+
+                var angler = new NPC();
+                angler.SetDefaults(NPCID.Angler);
+                angler.whoAmI = slot;
+                angler.active = true;
+                angler.Center = body.Center + new Vector2(28f, 0f);
+                Main.npc[slot] = angler;
+                Main.anglerQuest = 10;
+                Main.anglerQuestFinished = true;
+                Main.anglerWhoFinishedToday = new List<string> { Main.LocalPlayer.name };
+                body.anglerQuestsFinished = 4;
+                int fish = Main.anglerQuestItemNetIDs[Main.anglerQuest];
+                body.inventory[22] = new Item(fish) { stack = 2 };
+                RunDefault("今天这条任务鱼，替我交给渔夫吧。", "turn_in_angler", Fields());
+                Require(Stock(fish) == 1 && body.anglerQuestsFinished == 5 && Main.anglerWhoFinishedToday.Contains(body.name),
+                    "the unique nearby Angler accepts the real companion fish without a model-selected NPC");
+                Console.WriteLine("PASS furniture stand without a target and real daily fish turn-in to the single eligible Angler.");
+            }
+            finally { Main.npc[slot] = old; }
+        }
+    }
+}
