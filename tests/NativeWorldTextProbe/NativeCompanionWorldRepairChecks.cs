@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -11,6 +12,7 @@ using Terraria.GameContent.NetModules;
 using Terraria.ID;
 using Terraria.Map;
 using Terraria.Net;
+using Terraria.Utilities;
 using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
@@ -85,6 +87,22 @@ namespace NativeWorldTextProbe
                     if (tasks[i] != null) Call(host, "StopTask", ids[i].OwnerId, ids[i].ProfileId, null);
                 }
             }
+        }
+
+        private static int extractionFixtureRolls;
+
+        private static void SeedNativeExtraction(out UnifiedRandom __state)
+        {
+            __state = Main.rand;
+            // Two native rolls yield distinct stackable ores. Vanilla excludes
+            // all four coin types from passive world-item combining.
+            Main.rand = new UnifiedRandom(extractionFixtureRolls++ == 0 ? 6 : 8);
+        }
+
+        private static Exception RestoreNativeExtractionRandom(UnifiedRandom __state, Exception __exception)
+        {
+            Main.rand = __state;
+            return __exception;
         }
 
         private static void CheckExtraction(object context, object host, Player human, Player body, Action tick, string only)
@@ -209,9 +227,23 @@ namespace NativeWorldTextProbe
                     body.inventory[0] = new Item(ItemID.SiltBlock) { stack = 7 };
                     if (only == "pylon") return;
                 }
+                bool compareProducts = only == null || only == "products";
                 var normal = Start("Walk");
                 var job = Get(actor, "TaskWork");
-                for (int frame = 0; frame < 240 && (Silt() > 5 || GetOptional(actor, "TaskWorldHand") != null); frame++) tick();
+                var rolls = new Harmony("JueMingR.Tests.ExtractionStackableProduct");
+                extractionFixtureRolls = 0;
+                try
+                {
+                    if (compareProducts)
+                        rolls.Patch(AccessTools.Method(typeof(ExtractinatorHelper), nameof(ExtractinatorHelper.RollExtractinatorDrop)),
+                            prefix: new HarmonyMethod(typeof(NativeCompanionWorldRepairChecks), nameof(SeedNativeExtraction)),
+                            finalizer: new HarmonyMethod(typeof(NativeCompanionWorldRepairChecks), nameof(RestoreNativeExtractionRandom)));
+                    for (int frame = 0; frame < 240 && (Silt() > 5 || GetOptional(actor, "TaskWorldHand") != null); frame++) tick();
+                }
+                finally
+                {
+                    if (compareProducts) rolls.UnpatchAll(rolls.Id);
+                }
                 Require(Silt() == 5 && GetOptional(actor, "TaskWorldHand") == null && Read(host, id, normal.TaskId).IsActive,
                     "two native extraction debits released their hand, before the observation tail: " + Read(host, id, normal.TaskId).Detail);
                 var cancelled = (CompanionTaskSnapshot)Call(host, "StopTask", id.OwnerId, id.ProfileId, normal.TaskId);
@@ -219,7 +251,7 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("R6 WORK stopped debit=2 amount=" + cancelled.Attempts.Last().Completed + " pending=" + pending);
                 Require(cancelled.State == "cancelled" && cancelled.Attempts.Last().Completed == 2 && !pending,
                     "settled inputs remain on the original stopped execution and cannot lock a later attempt");
-                if (only == null || only == "products")
+                if (compareProducts)
                 {
                     var drops = (IDictionary)Get(host, "extractionDrops");
                     var native = drops.Values.Cast<object>().Where(drop => ReferenceEquals(Get(Get(drop, "Item1"), "Job"), job))
@@ -227,6 +259,9 @@ namespace NativeWorldTextProbe
                     Require(native.Length >= 2, "both actual extraction products retain individual native birth identities");
                     var mixed = native[0];
                     var pure = native[1];
+                    Require(extractionFixtureRolls == 2 && mixed.type != pure.type &&
+                        mixed.inner.CanPassivelyStackInWorld() && mixed.stack <= mixed.maxStack - 3,
+                        $"the two original rolls supply distinct outputs and a legally stackable original: {mixed.type}/{pure.type}");
                     pure.position += new Vector2(96, 0);
                     int originalCount = mixed.stack;
                     var hooks = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks", true);
@@ -237,6 +272,8 @@ namespace NativeWorldTextProbe
                             3, mixed.prefix, NewItemOwnership.ReserveForLocalPlayer);
                         Require(foreignSlot > mixed.whoAmI, "the unrelated like-kind world drop is eligible to merge into the original earlier slot");
                         var foreign = Main.item[foreignSlot];
+                        Console.WriteLine($"R6 WORK COMBINE original={mixed.type}@{mixed.whoAmI} foreign={foreign.type}@{foreignSlot} " +
+                            $"reserved={mixed.playerIndexTheItemIsReservedFor}/{foreign.playerIndexTheItemIsReservedFor} actor={Main.myPlayer}");
                         mixed.TryCombiningIntoNearbyItems();
                         Require(mixed.stack >= originalCount + 3 && foreign.IsAir,
                             "the original native world operation really merged foreign items into the tracked world entity");
