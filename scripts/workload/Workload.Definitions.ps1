@@ -33,6 +33,8 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionFieldSiteChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.RankedFishing.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.FishingGear.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.FailureEvidence.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFieldChatChecks.Execution.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionGoalChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionWorldMemoryChecks.cs'=@('native-CompanionFishingLineCpu')

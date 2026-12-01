@@ -100,7 +100,7 @@ namespace NativeWorldTextProbe
                 {
                     try
                     {
-                        if ((followup == "goal-lifecycle" || followup == "goal-continuation" || followup == "combat-takeover") &&
+                        if ((followup == "goal-lifecycle" || followup == "goal-continuation" || followup == "combat-takeover" || followup == "trade-accounts") &&
                             body.Contains("\"role\":\"user\",\"content\":\"本机事件："))
                             return Volatile.Read(ref continuationFixture)?.Invoke(body) ?? Text("等待玩家选择交通办法。");
                         Func<string, string> exchange;
@@ -182,6 +182,11 @@ namespace NativeWorldTextProbe
                     if (followup == "trade-language")
                     {
                         CheckTradeLanguage(host, profile, scene, SendPending, TaskView);
+                        return;
+                    }
+                    if (followup == "trade-accounts")
+                    {
+                        CheckTradeAccounts(host, scene, SendPending, TaskView, handler => Volatile.Write(ref continuationFixture, handler));
                         return;
                     }
                     if (followup == "combat-takeover")

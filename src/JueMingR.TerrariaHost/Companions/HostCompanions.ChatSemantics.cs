@@ -361,7 +361,7 @@ namespace JueMingR.TerrariaHost.Companions
             PlayerAllowsPlan(run, steps, out _, out _, out _);
 
         private bool PlayerAllowsPlan(ChatRun run, IReadOnlyList<CompanionTaskStep> steps, out ChatGoal standaloneStay,
-            out string denial, out string code)
+            out string denial, out string code, PlayerEffect[][] accounting = null)
         {
             standaloneStay = null;
             denial = null;
@@ -369,15 +369,22 @@ namespace JueMingR.TerrariaHost.Companions
             var permission = run.Semantics;
             if (permission == null || permission.Act == "read") return false;
             var work = new List<CompanionTaskStep>();
+            var positions = accounting == null ? null : new List<(int Step, int Iteration)>();
             for (int index = 0; index < steps.Count; index++)
             {
                 var step = steps[index];
                 if (IsGoalObservation(step)) continue;
                 if (IsAuxiliaryApproach(steps, index, permission)) continue;
                 if (step.Each.Count == 0)
+                {
                     work.Add(step);
-                else foreach (var binding in step.Each)
-                    work.Add(new CompanionTaskStep(step.Operation, MergeTaskArguments(step.Arguments, binding), 1, step.Condition));
+                    positions?.Add((index, 0));
+                }
+                else for (int iteration = 0; iteration < step.Each.Count; iteration++)
+                {
+                    work.Add(new CompanionTaskStep(step.Operation, MergeTaskArguments(step.Arguments, step.Each[iteration]), 1, step.Condition));
+                    positions?.Add((index, iteration));
+                }
             }
 
             // A seal is consumed in the player's order. Adjacent bounded catches
@@ -399,10 +406,15 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 var grant = permission.Effects[index];
                 var first = work[cursor++];
-                if (MatchesEffectGrant(run, grant, first)) continue;
+                if (MatchesEffectGrant(run, grant, first))
+                {
+                    Record(cursor - 1, grant);
+                    continue;
+                }
                 if (grant.Effect != "fish_at" || !(grant.Scope.TryGetValue("quantity", out var cap) && cap is int limit) ||
                     !MatchesEffectGrant(run, grant, first, quantityMaySplit: true)) return false;
                 int count = (int)first.Arguments["quantity"];
+                Record(cursor - 1, grant);
                 while (count < limit)
                 {
                     if (cursor >= work.Count) return false;
@@ -410,6 +422,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!MatchesEffectGrant(run, grant, next, quantityMaySplit: true) ||
                         !SameFishingScope(first, next)) return false;
                     count += (int)next.Arguments["quantity"];
+                    Record(cursor - 1, grant);
                 }
                 if (count != limit) return false;
             }
@@ -418,6 +431,37 @@ namespace JueMingR.TerrariaHost.Companions
             denial = SiteStandbyRegistrationRequired;
             code = "site_standby";
             return false;
+
+            void Record(int at, PlayerEffect effect)
+            {
+                if (positions == null) return;
+                var position = positions[at];
+                if (accounting[position.Step] == null)
+                    accounting[position.Step] = new PlayerEffect[Math.Max(1, steps[position.Step].Each.Count)];
+                accounting[position.Step][position.Iteration] = effect;
+            }
+        }
+
+        private PlayerEffect[][] BindPlanAccounting(ChatRun run, IReadOnlyList<CompanionTaskStep> steps)
+        {
+            var accounting = new PlayerEffect[steps.Count][];
+            return PlayerAllowsPlan(run, steps, out _, out _, out _, accounting) ? accounting : null;
+        }
+
+        private static PlayerEffect[][] ProjectPlanAccounting(ChatGoal goal, IReadOnlyList<int?> slots)
+        {
+            if (goal?.AccountingEffects == null || slots == null) return null;
+            return slots.Select(slot => slot.HasValue && slot.Value < goal.AccountingEffects.Length ?
+                goal.AccountingEffects[slot.Value] : null).ToArray();
+        }
+
+        private static int?[][] NativeAccountingOrdinals(ChatGoal goal, PlayerEffect[][] accounting)
+        {
+            if (accounting == null || goal.PlayerPermission == null) return null;
+            var ordinals = goal.PlayerPermission.Effects.Select((effect, index) => (effect, index))
+                .ToDictionary(row => row.effect, row => row.index);
+            return accounting.Select(group => group?.Select(effect => effect != null &&
+                ordinals.TryGetValue(effect, out int ordinal) ? (int?)ordinal : null).ToArray()).ToArray();
         }
 
         private static bool SameFishingScope(CompanionTaskStep left, CompanionTaskStep right) =>

@@ -75,7 +75,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Boundary = run.Boundary, MessageId = run.Id, Anchor = anchor, Subject = subject.Trim(),
                 RawEvidence = run.PlayerText, Stages = requirements,
-                Permission = run.Authority, PlayerPermission = run.Semantics, ForbidWormhole = prohibit,
+                Permission = run.Authority, PlayerPermission = run.Semantics,
+                AccountingEffects = BindPlanAccounting(run, basis), ForbidWormhole = prohibit,
                 Progress = "已登记委托要求，游戏尚未受理计划。"
             };
             var referencedSlots = ReferencedGoalSlots(goal);

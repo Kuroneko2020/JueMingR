@@ -17,7 +17,7 @@ namespace NativeWorldTextProbe
         private static void NativeFishingUseBefore(object __0) => beforeNativeFishingUse?.Invoke(__0);
         private static void NativeFishingUseAfter(object __0) => afterNativeFishingUse?.Invoke(__0);
 
-        private sealed class RankedFishingProbe
+        private sealed partial class RankedFishingProbe
         {
             private readonly object host, actor, memory;
             private readonly Player human, body;
@@ -87,7 +87,7 @@ namespace NativeWorldTextProbe
                     var proofCast = Get(proofActivity, "Cast");
                     Require((Vector2)Get(proofCast, "Aim") == firstAim && (Vector2)Get(proofCast, "origin") == initialOrigin,
                         "a new activity may retry the temporarily unconfirmed angle at the same actual launch pose");
-                    RecordWrongNativeWet(proofActivity, proofCast);
+                    var losingOnly = RecordWrongNativeWet(proofActivity, proofCast);
 
                     int firstColumn = firstFeet.ToTileCoordinates().X;
                     int opposite = firstColumn < 225 ? 238 : 208;
@@ -116,6 +116,9 @@ namespace NativeWorldTextProbe
                     Require((Vector2)Get(replacement, "origin") == initialOrigin && replacementAim != firstAim && cached?.Count == 1 &&
                         GetOptional(replacement, "ReusedRejection") is bool reused && reused,
                         "different activities at identical physical launch conditions reuse the proved negative, despite an unrelated edit");
+                    admitOneActivity = replay;
+                    EditOnlyRejectedFlight(line, replay, replacement, losingOnly);
+                    admitOneActivity = null;
                     allowNativeSiteAim = null;
                     Projectile wet = null;
                     object issued = null;
@@ -130,8 +133,9 @@ namespace NativeWorldTextProbe
                     Console.WriteLine($"DEEP196 ANGLES native replacement wet={wet?.Center.ToTileCoordinates()} issued={GetOptional(issued ?? line, "Aim")} " +
                         $"owner={wet?.owner} sameTask={Read(host, id, task.TaskId).TaskId == task.TaskId}");
                     Require(wet != null && wet.owner == body.whoAmI && wet.Center.ToTileCoordinates().X >= 211 &&
-                        wet.Center.ToTileCoordinates().X <= 235 && issued != null && (Vector2)Get(issued, "Aim") != firstAim,
-                        "an alternative real ItemCheck cast wets an owned native projectile on the same commission");
+                        wet.Center.ToTileCoordinates().X <= 235 && issued != null &&
+                        wet.Center.ToTileCoordinates().X == ((Point)Get(issued, "WetCell")).X,
+                        "a new real ItemCheck cast wets an owned native projectile at its compared column on the same commission");
                     RetireMeasuredLine(task, wet);
 
                     void UnconfirmedWithoutBirth()
@@ -150,9 +154,11 @@ namespace NativeWorldTextProbe
                         else Set(line, "CastActivity", null);
                     }
 
-                    void RecordWrongNativeWet(object activity, object cast)
+                    Point RecordWrongNativeWet(object activity, object cast)
                     {
                         var expected = (Point)Get(cast, "WetCell");
+                        var flightOnly = new Point(expected.X, expected.Y - 35);
+                        bool movedIntoWater = false;
                         int displaced = expected.X < 235 ? expected.X + 1 : expected.X - 1;
                         Projectile spawned = null;
                         bool nativeWet = false;
@@ -163,11 +169,19 @@ namespace NativeWorldTextProbe
                         NativeCompanionFishingLineChecks.BeforeProjectileUpdates = () =>
                         {
                             beforeProjectiles?.Invoke();
-                            if (spawned != null || !(NativeCompanionFishingLineChecks.OwnedBobber(body) is Projectile candidate) ||
+                            if (movedIntoWater || !(NativeCompanionFishingLineChecks.OwnedBobber(body) is Projectile candidate) ||
                                 !ReferenceEquals(GetOptional(line, "CastActivity"), activity)) return;
-                            spawned = candidate;
-                            admitOneActivity = null;
-                            candidate.Center = new Vector2(displaced * 16 + 8, expected.Y * 16 + 9);
+                            if (spawned == null)
+                            {
+                                spawned = candidate;
+                                admitOneActivity = null;
+                                candidate.Center = flightOnly.ToWorldCoordinates();
+                            }
+                            else
+                            {
+                                movedIntoWater = true;
+                                candidate.Center = new Vector2(displaced * 16 + 8, expected.Y * 16 + 9);
+                            }
                             candidate.velocity = Vector2.Zero;
                         };
                         admitOneActivity = activity;
@@ -190,6 +204,7 @@ namespace NativeWorldTextProbe
                             $"nativeWet={nativeWet} owner={spawned?.owner} retired={spawned?.active == false} proof={cached?.Count ?? 0}");
                         Require(spawned != null && spawned.owner == body.whoAmI && nativeWet && !spawned.active &&
                             GetOptional(line, "CastActivity") == null, "the wrong-column native float is observed and retired through the actual line owner");
+                        return flightOnly;
                     }
 
                     object AwaitForecast(object previous, int limit, bool fullyCompared = false)

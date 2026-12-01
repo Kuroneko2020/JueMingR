@@ -338,6 +338,7 @@ namespace JueMingR.TerrariaHost.Companions
             CompanionTaskSnapshot snapshot;
             if (route.Restart is GoalRouteRestart restart)
             {
+                var accounting = NativeAccountingOrdinals(goal, ProjectRemainderAccounting(goal, job, restart.Steps, restart.OutputSlots));
                 snapshot = SubmitGoalTaskCore(TaskIdentity(run.Boundary), job.Title, restart.Steps, job.StepAnchors[job.Cursor],
                     Guid.NewGuid(), goal.Id, route.ForbidWormhole, job.Cursor == 0 ? job.ExactFirstItem : null,
                     restart.PriorAdjacent, restart.Offset, restart.PriorReceipts, run.ProcessId, run.HistoryEpoch,
@@ -345,6 +346,7 @@ namespace JueMingR.TerrariaHost.Companions
                     restart.OutputSlots, replacement =>
                     {
                         replacement.FixedSiteReferences = restart.FixedSites;
+                        replacement.AccountingEffects = accounting;
                         CarryGoalFishingProgress(job, replacement.Id);
                         var navigator = actor.Behavior.Navigator;
                         if (navigator.HasTaskPylonReceipt(job.Id, route.Source, route.Destination))

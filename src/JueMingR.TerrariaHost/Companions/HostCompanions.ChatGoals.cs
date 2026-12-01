@@ -72,6 +72,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal IReadOnlyList<GoalRequirement> Stages;
             internal ChatAuthority Permission;
             internal PlayerSemantics PlayerPermission;
+            internal PlayerEffect[][] AccountingEffects;
             internal ChatAuthority.Cost CurrentCost;
             internal int NextStage, AdmittedStages;
             internal readonly List<Guid> PreviousTasks = new List<Guid>();

@@ -35,6 +35,8 @@ namespace NativeWorldTextProbe
             if (only == null || only == "middle-bank-water") CheckWater(host, human, first, tick, "middle-bank-water");
             if (only == null || only == "rod-ranking") CheckWater(host, human, first, tick, "rod-ranking");
             if (only == null || only == "bank-angles") CheckWater(host, human, first, tick, "bank-angles");
+            if (only == null || only == "bank-unconfirmed") CheckWater(host, human, first, tick, "bank-unconfirmed");
+            if (only == null || only == "ranked-automatic-gear") CheckWater(host, human, first, tick, "ranked-automatic-gear");
         }
 
         private static CompanionTaskIdentity Identity(object host, object actor)
@@ -531,11 +533,20 @@ namespace NativeWorldTextProbe
                         "the previous real cast finishes its original native stop before the next pond task");
                     Console.WriteLine($"R6 WATER retired previous native float={key} frames={frames} task={stopped.State}");
                 }
-                if (only == "rod-ranking" || only == "bank-angles")
+                if (only == "ranked-automatic-gear")
+                {
+                    Pool(new Rectangle(210, surface, 27, 6));
+                    var anchor = PlaceStart(245, 245);
+                    Index();
+                    CheckRankedAutomaticGear(host, actor, body, id, tick, anchor, Start, RetireMeasuredLine);
+                    return;
+                }
+                if (only == "rod-ranking" || only == "bank-angles" || only == "bank-unconfirmed")
                 {
                     var probe = new RankedFishingProbe(host, human, body, actor, id, memory, surface, baseline,
                         tick, Pool, PlaceStart, Index, Start, RetireMeasuredLine);
                     if (only == "rod-ranking") probe.CheckFishingRodRank();
+                    else if (only == "bank-unconfirmed") probe.CheckUnconfirmedBankYield();
                     else probe.CheckFishingBankAngles();
                     return;
                 }

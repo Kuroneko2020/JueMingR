@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -13,6 +15,307 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeCompanionGoalSemanticsChecks
     {
+        private static void CheckTradeAccounts(object host, NativeCompanionVerticalFollowChecks.Scenario scene,
+            Action<string, Action, Func<string, string>[]> send, Func<CompanionTaskSnapshot> taskView,
+            Action<Func<string, string>> continuation)
+        {
+            if (NPCInteractions.All.Count == 0) NPCInteractions.Initialize();
+            Player body = scene.Body;
+            var beforeNpcs = Main.npc.Skip(17).Take(4).ToArray();
+            NPC Spawn(int slot, int id, int dx)
+            {
+                var vendor = Main.npc[slot] = new NPC();
+                vendor.SetDefaults(id);
+                vendor.whoAmI = slot;
+                vendor.active = true;
+                vendor.Center = body.Center + new Vector2(dx, 0);
+                return vendor;
+            }
+            var merchant = Spawn(17, NPCID.Merchant, 24);
+            var dealer = Spawn(18, NPCID.ArmsDealer, -24);
+            var goblin = Spawn(19, NPCID.GoblinTinkerer, 36);
+            var nurse = Spawn(20, NPCID.Nurse, -38);
+            body.inventory[10] = new Item(ItemID.Torch) { stack = 12 };
+            body.inventory[20] = new Item(ItemID.CopperShortsword);
+            body.inventory[21] = new Item(ItemID.CopperBroadsword);
+            body.inventory[53] = new Item(ItemID.GoldCoin) { stack = 3 };
+            int Stock(int type) => body.inventory.Where(item => item.type == type).Sum(item => item.stack);
+            int Cash() => Stock(ItemID.CopperCoin) + 100 * Stock(ItemID.SilverCoin) + 10000 * Stock(ItemID.GoldCoin);
+            string torch = Lang.GetItemNameValue(ItemID.Torch);
+            const string torchAction = "买2个火把";
+            const string potionAction = "买1瓶弱效治疗药水";
+            const string torchOrder = torchAction + "，这笔最多2银币";
+            const string potionOrder = "再" + potionAction + "，这笔最多10银币";
+            var aliases = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.NativeItemAliases")
+                .GetMethod("IsPending", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            NativeQuickItemChecks.Until(() => !(bool)aliases.Invoke(null, new object[] { "火把" }));
+            var ledger = (System.Collections.IDictionary)Get(host, "taskLedger");
+            CompanionTaskSnapshot Wait()
+            {
+                for (int tick = 0; tick < 230 && taskView().IsActive; tick++) scene.StepOwner(Vector2.Zero);
+                return taskView();
+            }
+            object Observe(string id, NPC target) => Use(id, "find_game", Fields(("kind", "observe"),
+                ("operation", "observe_npcs"), ("arguments", Fields(("filter", target.FullName)))));
+            string Reference(string wire, string id)
+            {
+                var match = Regex.Match(ToolReceipt(wire, id), @"npc:[^\s；。]+");
+                Require(match.Success, "the actual NPC is observed: " + ToolReceipt(wire, id));
+                return match.Value;
+            }
+            object QueryQuote(string id, int type, string npc) => Use(id, "find_game", Fields(("kind", "observe"),
+                ("operation", "shop_quote"), ("arguments", Fields(("item_type", type), ("npc", npc)))));
+            int UnitPrice(string wire, string id)
+            {
+                var match = Regex.Match(ToolReceipt(wire, id), @"单价\s*([0-9]+)");
+                Require(match.Success, "the native quote is available: " + ToolReceipt(wire, id));
+                return Int32.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            }
+            string Seal(string raw, params object[] effects) => Turn(Use("accounts-seal", "interpret_player_request",
+                Fields(("act", "commission"), ("evidence", raw), ("effects", effects))));
+            object Grant(string operation, string words, Dictionary<string, object> args) =>
+                Fields(("effect", operation), ("evidence", words), ("scope", args));
+            Dictionary<string, object> Buy(int type, int quantity, int limit) =>
+                Fields(("item_type", type), ("amount", quantity), ("budget_copper", limit));
+            object Step(string op, Dictionary<string, object> args, string npc) =>
+                Fields(("operation", op), ("arguments", Fields(args.Select(row => (row.Key, row.Value)).Append(("npc", (object)npc)).ToArray())));
+            object Submit(string id, params object[] steps) => Use(id, "start_local_task", Fields(("steps", steps)));
+            object Stage(string key, object step) => Fields(("id", key), ("steps", new[] { step }));
+            void CheckReceipt(string wire, string id, bool accepted)
+            {
+                string receipt = ToolReceipt(wire, id);
+                Require(receipt.Contains(accepted ? "accepted" : "rejected"), id + ": " + receipt);
+            }
+            void RejectOrder(string raw, int torchLimit)
+            {
+                int money = Cash(), lights = Stock(ItemID.Torch), medicines = Stock(ItemID.LesserHealingPotion), jobs = ledger.Count;
+                var first = Buy(ItemID.Torch, 2, torchLimit);
+                var second = Buy(ItemID.LesserHealingPotion, 1, 1000);
+                send(raw, null, new Func<string, string>[]
+                {
+                    _ => Seal(raw, Grant("buy_item", torchAction, first), Grant("buy_item", potionAction, second)),
+                    _ => Turn(Observe("accounts-merchant", merchant)),
+                    wire => Turn(Submit("accounts-rejected", Step("buy_item", first, Reference(wire, "accounts-merchant")),
+                        Step("buy_item", second, Reference(wire, "accounts-merchant")))),
+                    wire => { CheckReceipt(wire, "accounts-rejected", false); return Text("遵守原预算。"); }
+                });
+                for (int i = 0; i < 12; i++) scene.StepOwner(Vector2.Zero);
+                Require(ledger.Count == jobs && Cash() == money && Stock(ItemID.Torch) == lights &&
+                    Stock(ItemID.LesserHealingPotion) == medicines, "over-budget purchase never changes wallet, inventory or task ledger");
+            }
+            try
+            {
+                string order = torchOrder + "；" + potionOrder;
+                RejectOrder(order, 300);
+                RejectOrder(torchOrder + "；" + potionOrder + "，整单最多1铜币。", 200);
+                int initialCash = Cash(), initialTorch = Stock(ItemID.Torch), initialPotion = Stock(ItemID.LesserHealingPotion);
+                var torchArgs = Buy(ItemID.Torch, 2, 200);
+                var potionArgs = Buy(ItemID.LesserHealingPotion, 1, 1000);
+                string shop = null;
+                int torchPrice = 0, potionPrice = 0, background = 0;
+                object potionStep = null;
+                send(order, null, new Func<string, string>[]
+                {
+                    _ => Seal(order, Grant("buy_item", torchAction, torchArgs), Grant("buy_item", potionAction, potionArgs)),
+                    _ => Turn(Observe("accounts-observed", merchant)),
+                    wire =>
+                    {
+                        shop = Reference(wire, "accounts-observed");
+                        return Turn(QueryQuote("quote-torch", ItemID.Torch, shop), QueryQuote("quote-heal", ItemID.LesserHealingPotion, shop));
+                    },
+                    wire =>
+                    {
+                        torchPrice = UnitPrice(wire, "quote-torch");
+                        potionPrice = UnitPrice(wire, "quote-heal");
+                        Require(2 * torchPrice + potionPrice > 1, "the actual complete order would exceed the authored one-copper total");
+                        var torchStep = Step("buy_item", torchArgs, shop);
+                        potionStep = Step("buy_item", potionArgs, shop);
+                        return Turn(Use("accounts-register", "interpret_goal", Fields(("intent", "plan"), ("subject", "两笔分别报价"),
+                            ("requirements", new[] { Stage("torch", torchStep), Stage("medicine", potionStep) }))),
+                            Submit("accounts-first", torchStep), Submit("accounts-repeat", torchStep));
+                    },
+                    wire =>
+                    {
+                        CheckReceipt(wire, "accounts-first", true);
+                        CheckReceipt(wire, "accounts-repeat", true);
+                        var first = Regex.Match(ToolReceipt(wire, "accounts-first"), @"[a-f0-9]{32}");
+                        Require(first.Success && ToolReceipt(wire, "accounts-repeat").Contains(first.Value),
+                            "resent model tool reads the same admission, without another native job");
+                        return Text("等待实际原版购买。");
+                    }
+                });
+                var firstBuy = taskView();
+                continuation(wire =>
+                {
+                    if (Interlocked.Increment(ref background) == 1)
+                        return Turn(Submit("accounts-second", potionStep), Submit("accounts-second-repeat", potionStep));
+                    CheckReceipt(wire, "accounts-second", true);
+                    return Text("已按第二笔原版回执购买。");
+                });
+                for (int i = 0; i < 480 && (taskView().TaskId == firstBuy.TaskId || taskView().IsActive); i++)
+                {
+                    scene.StepOwner(Vector2.Zero);
+                    Call(host, "PumpChat");
+                    if (i % 6 == 0) Thread.Sleep(1);
+                }
+                var later = taskView();
+                var profile = (CompanionProfile)Get(scene.Actor, "Profile");
+                var settledFirst = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, firstBuy.TaskId);
+                Require(later.GoalId == firstBuy.GoalId && later.TaskId != firstBuy.TaskId && later.State == "succeeded" &&
+                    settledFirst.Attempts.Single().Completed == 2 && later.Attempts.Single().Completed == 1 &&
+                    Stock(ItemID.Torch) == initialTorch + 2 && Stock(ItemID.LesserHealingPotion) == initialPotion + 1 &&
+                    initialCash - Cash() == 2 * torchPrice + potionPrice,
+                    "two exact native quotes and independent staged budgets purchase only the requested stock: " + later.Detail);
+                Console.WriteLine("PASS per-effect native quotes, two purse debits, whole-order and single-trade cap rejections, staged/repeated admission.");
+                continuation(null);
+
+                string sellOne = "卖1个" + torch + "给商人";
+                string sellTwo = "把" + torch + "卖掉2个给军火商";
+                string sales = sellOne + "，" + sellTwo + "。";
+                var one = Fields(("item_type", (int)ItemID.Torch), ("amount", 1));
+                var two = Fields(("item_type", (int)ItemID.Torch), ("amount", 2));
+                int beforeSale = Stock(ItemID.Torch), beforePayout = Cash();
+                send(sales, null, new Func<string, string>[]
+                {
+                    _ => Seal(sales, Grant("sell_item", sellOne, one), Grant("sell_item", sellTwo, two)),
+                    _ => Turn(Observe("sale-to-merchant", merchant), Observe("sale-to-dealer", dealer)),
+                    wire =>
+                    {
+                        one["npc"] = Reference(wire, "sale-to-merchant");
+                        two["npc"] = Reference(wire, "sale-to-dealer");
+                        return Turn(Submit("sell-both", Fields(("operation", "sell_item"), ("each", new[] { one, two }))));
+                    },
+                    wire => { CheckReceipt(wire, "sell-both", true); return Text("按两笔回执。"); }
+                });
+                var salesJob = taskView();
+                for (int tick = 0; tick < 170 && Stock(ItemID.Torch) == beforeSale; tick++) scene.StepOwner(Vector2.Zero);
+                int betweenPayout = Cash();
+                Require(Stock(ItemID.Torch) == beforeSale - 1 && betweenPayout > beforePayout,
+                    "the first Each iteration completes a cash sale to the actual Merchant");
+                var originalSalesJob = ledger[salesJob.TaskId];
+                dealer.active = false;
+                for (int tick = 0; tick < 90 && (bool)Get(originalSalesJob, "Active"); tick++) scene.StepOwner(Vector2.Zero);
+                Require((string)Get(originalSalesJob, "State") == "failed" && Stock(ItemID.Torch) == beforeSale - 1 && Cash() == betweenPayout,
+                    "the second vendor is gone before the next Each sale can move inventory: " + Get(originalSalesJob, "Detail"));
+                dealer.active = true;
+                const string walk = "那这段走路过去，剩下照旧。";
+                send(walk, null, new Func<string, string>[]
+                {
+                    _ => Turn(Use("sales-walk-meaning", "interpret_player_request",
+                        Fields(("act", "revise"), ("evidence", walk), ("travel", "walk")))),
+                    _ => Turn(Use("sales-walk", "revise_goal_travel",
+                        Fields(("goal_id", salesJob.GoalId.ToString("N")), ("mode", "walk")))),
+                    wire =>
+                    {
+                        Require(ToolReceipt(wire, "sales-walk").Contains("已受理"),
+                            "the ordinary exact-goal travel revise restarts the exhausted Each: " + ToolReceipt(wire, "sales-walk"));
+                        return Text("只续原来未售的两支。");
+                    }
+                });
+                for (int tick = 0; tick < 450 && (taskView().TaskId == salesJob.TaskId || taskView().IsActive); tick++)
+                {
+                    scene.StepOwner(Vector2.Zero);
+                    Call(host, "PumpChat");
+                    if (tick % 6 == 0) Thread.Sleep(1);
+                }
+                var sold = taskView();
+                var oldSales = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, salesJob.TaskId);
+                Require(sold.GoalId == salesJob.GoalId && sold.TaskId != salesJob.TaskId && sold.State == "succeeded" &&
+                    oldSales.Attempts[0].Completed == 1 && sold.Attempts.Single().Completed == 2 &&
+                    Stock(ItemID.Torch) == beforeSale - 3 && Cash() > betweenPayout, "two actual vendors purchase only 1+2: " + sold.Detail);
+                var nativeJob = ledger[sold.TaskId];
+                var bound = (int?[][])Get(nativeJob, "AccountingEffects");
+                var chat = ((System.Collections.IDictionary)Get(host, "chats"))[(profile.OwnerId, profile.Id)];
+                var effects = ((System.Collections.IEnumerable)Get(Get(Get(chat, "Goal"), "PlayerPermission"), "Effects")).Cast<object>();
+                Require(bound[0][0].HasValue && Get(effects.ElementAt(bound[0][0].Value), "Source").Equals(sellTwo),
+                    "the resumed original Each suffix retains the second authored effect's account");
+                Console.WriteLine("PASS actual first Each sale, second NPC absent, then explicit same-goal walk revision debits only its own two and keeps its account.");
+                continuation(null);
+
+                const string reforge = "重铸铜短剑一次，预算1金币。";
+                void Reforge(int type, int attempts, int slot, bool admitted)
+                {
+                    var args = Fields(("item_type", type), ("attempts", attempts), ("slot", slot), ("budget_copper", 10000));
+                    send(reforge, null, new Func<string, string>[]
+                    {
+                        _ => Seal(reforge, Grant("reforge_item", reforge, args)),
+                        _ => Turn(Observe("reforge-goblin", goblin)),
+                        wire => Turn(Submit("reforge-one", Step("reforge_item", args, Reference(wire, "reforge-goblin")))),
+                        wire => { CheckReceipt(wire, "reforge-one", admitted); return Text("按原版重铸回执。"); }
+                    });
+                }
+                int cashBeforeRoll = Cash(), jobsBeforeRoll = ledger.Count;
+                Reforge(ItemID.CopperBroadsword, 1, 21, false);
+                Reforge(ItemID.CopperShortsword, 2, 20, false);
+                for (int i = 0; i < 12; i++) scene.StepOwner(Vector2.Zero);
+                Require(Cash() == cashBeforeRoll && ledger.Count == jobsBeforeRoll && body.inventory[20].prefix == 0 &&
+                    body.inventory[21].prefix == 0, "wrong item/roll count cannot reforge or spend a real copper");
+                Reforge(ItemID.CopperShortsword, 1, 20, true);
+                var rolled = Wait();
+                Require(rolled.State == "succeeded" && rolled.Attempts.Single().Completed == 1 && body.inventory[20].prefix != 0 &&
+                    body.inventory[21].prefix == 0 && Cash() < cashBeforeRoll && cashBeforeRoll - Cash() <= 10000,
+                    "one genuine reforge debits the real wallet and changes only the named original sword: " + rolled.Detail);
+                Console.WriteLine("PASS real Goblin reforges only the exact requested Copper Shortsword once.");
+
+                var nurseBehavior = ((CompanionProfile)Get(scene.Actor, "Profile")).Behavior.Clone();
+                nurseBehavior.AllowNurse = true;
+                Require((bool)Call(host, "SetBehavior", profile.Id, nurseBehavior), "the native companion permits nurse service");
+                const string petition = "另请护士治疗";
+                string paidWork = potionAction + "，这笔最多10银币，" + petition;
+                void BuyAndTreat(string raw, int nurseCap, bool accepted)
+                {
+                    var purchase = Buy(ItemID.LesserHealingPotion, 1, 800);
+                    var heal = Fields(("budget_copper", nurseCap));
+                    send(raw, null, new Func<string, string>[]
+                    {
+                        _ => Seal(raw, Grant("buy_item", potionAction, purchase), Grant("nurse_heal", raw, heal)),
+                        _ => Turn(Observe("purchase-witness", merchant), Observe("nurse-witness", nurse)),
+                        wire => Turn(Submit("combine-wallet", Step("buy_item", purchase, Reference(wire, "purchase-witness")),
+                            Step("nurse_heal", heal, Reference(wire, "nurse-witness")))),
+                        wire => { CheckReceipt(wire, "combine-wallet", accepted); return Text("按原版回执结算。"); }
+                    });
+                }
+                int priorWallet = Cash(), priorPotions = Stock(ItemID.LesserHealingPotion), priorJobs = ledger.Count;
+                BuyAndTreat(paidWork + "。", nurseCap: 60, accepted: false);
+                Require(Cash() == priorWallet && Stock(ItemID.LesserHealingPotion) == priorPotions && ledger.Count == priorJobs,
+                    "whole-message nurse evidence may not borrow the actual purchasing budget");
+                BuyAndTreat(paidWork + "，这笔最多1金币。", nurseCap: 10000, accepted: true);
+                var treatmentJob = ledger[taskView().TaskId];
+                for (int tick = 0; tick < 230 && (int)Get(treatmentJob, "Cursor") == 0 && taskView().IsActive; tick++)
+                    scene.StepOwner(Vector2.Zero);
+                Require(taskView().IsActive && (int)Get(treatmentJob, "Cursor") == 1 &&
+                    Stock(ItemID.LesserHealingPotion) == priorPotions + 1, "the real purchase settles before the referral");
+                // Give the explicit task the next hand turn so automatic
+                // health recovery cannot pay before the commission runs.
+                body.statLife = Math.Max(1, body.statLifeMax2 - 36);
+                for (int tick = 0; tick < 30 && taskView().IsActive; tick++)
+                {
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "PumpTask", scene.Actor);
+                }
+                var treated = taskView();
+                int ActualExpense(CompanionTaskAttempt attempt)
+                {
+                    var amount = Regex.Match(attempt.Detail, @"(?:实际支出|本次报价)\s*([0-9]+)\s*铜币");
+                    return amount.Success ? Int32.Parse(amount.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : -1;
+                }
+                Require(treated.State == "succeeded" && treated.Attempts.Count == 2 && treated.Attempts[1].Operation == "nurse_heal" &&
+                    treated.Attempts[1].Completed == 1 && ActualExpense(treated.Attempts[1]) > 0 &&
+                    Stock(ItemID.LesserHealingPotion) == priorPotions + 1 &&
+                    priorWallet - Cash() == ActualExpense(treated.Attempts[0]) + ActualExpense(treated.Attempts[1]) &&
+                    body.statLife == body.statLifeMax2,
+                    $"the actual original Nurse is paid from its own authored budget and heals the patient: {treated.Detail}; " +
+                    $"wallet={priorWallet - Cash()}, life={body.statLife}/{body.statLifeMax2}, stock={Stock(ItemID.LesserHealingPotion) - priorPotions}; " +
+                    String.Join(" | ", treated.Attempts.Select(attempt => attempt.Detail)));
+                Console.WriteLine("PASS nurse cannot borrow purchase funds from whole-message evidence; explicit separate budget pays original nurse and heals.");
+            }
+            finally
+            {
+                continuation(null);
+                Array.Copy(beforeNpcs, 0, Main.npc, 17, beforeNpcs.Length);
+            }
+        }
+
         private static void CheckTradeLanguage(object host, CompanionProfile profile,
             NativeCompanionVerticalFollowChecks.Scenario scene, Action<string, Action, Func<string, string>[]> send,
             Func<CompanionTaskSnapshot> taskView)

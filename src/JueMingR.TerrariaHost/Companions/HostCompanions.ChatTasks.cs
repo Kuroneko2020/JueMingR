@@ -342,7 +342,8 @@ namespace JueMingR.TerrariaHost.Companions
                 stageCount = MatchGoalStages(goal, steps, out outputSlots);
                 if (stageCount == 0)
                 { RejectChatTool(command, "计划必须从第一个未完成的要求开始，并保留已登记的操作、对象与顺序。"); return; }
-                if (!AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true))
+                if (!AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true,
+                    accounting: ProjectPlanAccounting(goal, outputSlots)))
                 { RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied); return; }
             }
             else if (goal != null)
@@ -367,13 +368,14 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     Boundary = run.Boundary, Anchor = anchor, Subject = title, RawEvidence = run.PlayerText,
                     MessageId = run.Id, Permission = run.Authority, PlayerPermission = run.Semantics,
+                    AccountingEffects = BindPlanAccounting(run, steps),
                     ForbidWormhole = run.Authority.ForbidsWormhole
                 };
             }
             goal.ForbidWormhole |= run.Semantics?.WormholePermission == "forbid";
             if (goal.ForbidWormhole && steps.Any(WormholeStep))
             { RejectChatTool(command, "当前委托禁止使用虫洞药水。"); return; }
-            if (outputSlots == null && steps.Any(UsesStepReference))
+            if (outputSlots == null && (steps.Any(UsesStepReference) || goal.AccountingEffects != null))
                 outputSlots = Enumerable.Range(0, steps.Count).Select(index => (int?)index).ToArray();
             if (!ReferencesEarlierGoalSteps(steps, 0, outputSlots))
             { RejectChatTool(command, "步骤只能引用同一目标中位于它之前的实际回执。"); return; }
@@ -444,6 +446,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (cost != null) run.Authority.Commit(cost);
                 if (cost != null) goal.CurrentCost = cost;
                 taskLedger[result.TaskId].FixedSiteReferences = fixedSites;
+                taskLedger[result.TaskId].AccountingEffects = NativeAccountingOrdinals(goal, ProjectPlanAccounting(goal, outputSlots));
                 if (replacesSameGoal)
                 {
                     if (taskLedger.TryGetValue(prior.TaskId, out var source)) CarryGoalFishingProgress(source, result.TaskId);
@@ -571,13 +574,14 @@ namespace JueMingR.TerrariaHost.Companions
         private const string SiteStandbyRegistrationRequired = "请先登记实际要去等候的现场地点，再提交保留该地点和等候安排的步骤。";
 
         private bool AuthorizeChatPlan(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,out ChatAuthority.Cost cost,out FishingAnchor anchor,
-            bool declared = false, bool staged = false, bool remainingEffect = false)
+            bool declared = false, bool staged = false, bool remainingEffect = false, PlayerEffect[][] accounting = null)
         {
             anchor=run.ResumeGoal?.Anchor ?? run.Anchor;
             if (run.Authority.RefersSurveyedOre && run.Authority.WorldSite == null && run.SurveyTaskAtSend == Guid.Empty &&
                 steps.Any(step => step.Operation == "mine_area"))
             { cost = new ChatAuthority.Cost { Denial = SurveyOreUnavailable }; return false; }
-            if (!run.Authority.Plan(steps,out cost,declared,staged,remainingEffect,run.ResumeGoal?.PlayerPermission ?? run.Semantics) ||
+            if (!run.Authority.Plan(steps,out cost,declared,staged,remainingEffect,run.ResumeGoal?.PlayerPermission ?? run.Semantics,
+                accounting ?? (!staged ? BindPlanAccounting(run, steps) : null)) ||
                 !AuthorizeChatWorldSite(run,steps,cost,ref anchor) ||
                 !AuthorizeFishingPlan(run, steps, anchor, cost)) return false;
             foreach (var step in steps.Where(step=>step.Operation=="shimmer_item"))

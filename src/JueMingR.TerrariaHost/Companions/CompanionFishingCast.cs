@@ -52,6 +52,9 @@ namespace JueMingR.TerrariaHost.Companions
         private int nextAngle;
         private Dictionary<int, Point> missingAngles;
         private Point? unqueuedDependency;
+        private HashSet<(Rectangle Bounds, int Revision)> comparedRejections;
+        private int checkedRejectionsAt = -1;
+        private bool rejectedTerrainStale;
         internal readonly int RodType, BobberType;
         internal readonly float Gravity;
         internal readonly CompanionFishingWater.Entry Entry;
@@ -65,6 +68,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal int TerrainRevision;
         internal bool Exhausted => nextAngle >= angles.Count && (missingAngles == null || missingAngles.Count == 0);
         internal Rectangle? ReadBounds { get; private set; }
+        internal IEnumerable<(Rectangle Bounds, int Revision)> ComparedRejections => comparedRejections;
         internal Rectangle? WinningReadBounds => FootprintBounds(bestFootprint ?? footprint);
         internal int LastSteps { get; private set; }
 
@@ -162,10 +166,24 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
+        internal bool ComparisonTerrainCurrent(WorldMemory terrain)
+        {
+            if (terrain == null) return true;
+            if (ReadBounds is Rectangle examined && terrain.SiteTerrainChanged(examined, TerrainRevision)) return false;
+            if (comparedRejections == null) return true;
+            if (checkedRejectionsAt == terrain.SiteTerrainStamp) return !rejectedTerrainStale;
+            checkedRejectionsAt = terrain.SiteTerrainStamp;
+            foreach (var proof in comparedRejections)
+                if (terrain.SiteTerrainChanged(proof.Bounds, proof.Revision)) rejectedTerrainStale = true;
+            return !rejectedTerrainStale;
+        }
+
         internal void Reject(Rectangle? nativeBounds = null, int nativeRevision = 0)
         {
-            if (nativeBounds is Rectangle actual && bestAngle >= 0 && rejections != null)
+            bool nativeProof = nativeBounds.HasValue && bestAngle >= 0 && rejections != null;
+            if (nativeProof)
             {
+                var actual = nativeBounds.Value;
                 if (WinningReadBounds is Rectangle predicted) actual = Rectangle.Union(actual, predicted);
                 rejections.Angles[AngleKey(angles[bestAngle])] = (actual, nativeRevision);
             }
@@ -179,7 +197,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 // A native miss cannot become the same best arc again on
                 // this stance. Resume the bounded scan of its other angles.
-                (rejectedAngles ?? (rejectedAngles = new HashSet<int>())).Add(failed);
+                if (!nativeProof && failed >= 0)
+                    (rejectedAngles ?? (rejectedAngles = new HashSet<int>())).Add(failed);
                 bestAngle = -1;
                 bestRank = long.MaxValue;
                 nextAngle = 0;
@@ -198,7 +217,12 @@ namespace JueMingR.TerrariaHost.Companions
             var key = AngleKey(angle);
             if (!rejections.Angles.TryGetValue(key, out var proof)) return false;
             if (terrain?.SiteTerrainChanged(proof.Bounds, proof.Revision) != true)
+            {
+                // A skipped arc still participates in this comparison. Its
+                // native flight can have read cells the winner never touched.
+                (comparedRejections ?? (comparedRejections = new HashSet<(Rectangle, int)>())).Add(proof);
                 return ReusedRejection = true;
+            }
             rejections.Angles.Remove(key);
             return false;
         }

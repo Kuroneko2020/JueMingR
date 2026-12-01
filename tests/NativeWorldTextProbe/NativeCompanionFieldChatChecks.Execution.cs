@@ -25,6 +25,8 @@ namespace NativeWorldTextProbe
             using (var chat = new FieldChat(host, body, tick))
             {
                 var profile = (CompanionProfile)Get(chat.Actor, "Profile");
+                var taskLedger = (System.Collections.IDictionary)Get(host, "taskLedger");
+                int?[][] Accounts(Guid task) => (int?[][])GetOptional(taskLedger[task], "AccountingEffects");
                 int Silt() => body.inventory.Where(item => item.type == ItemID.SiltBlock).Sum(item => item.stack);
                 void Refill()
                 {
@@ -233,18 +235,53 @@ namespace NativeWorldTextProbe
                 Require(chat.TaskSnapshot(tenGate.TaskId).IsActive && Silt() == 9, "the exact trailing amount waits for ten");
                 body.inventory[0].stack = 10;
                 Require(chat.Finish(270).TaskId == tenGate.TaskId && Silt() == 8, "the trailing ten gate then allows only two actual debits");
-                Refill();
-                body.inventory[23] = new Item(ItemID.GoldCoin) { stack = 2 };
+                const int coinSlot = Main.InventoryCoinSlotsStart;
                 const string goldGate = "如果背包里最多1金币，就提炼两块泥沙块";
-                var gold = Start("", 2, conditioned: true, authored: goldGate, gateQuantity: 2,
-                    expectPresent: false, gateItem: ItemID.GoldCoin);
-                for (int frame = 0; frame < 12; frame++) tick();
-                Require(chat.TaskSnapshot(gold.TaskId).IsActive && Silt() == 7 && body.inventory[23].stack == 2,
-                    "the actual upper bound on inventory coins is a prerequisite only");
-                body.inventory[23].stack = 1;
-                Require(chat.Finish(270).TaskId == gold.TaskId && Silt() == 5 && body.inventory[23].stack == 1,
-                    "the inclusive coin threshold releases exactly two Silt without touching the coin");
-                body.inventory[23] = new Item();
+                foreach (bool split in new[] { false, true })
+                {
+                    Refill();
+                    body.inventory[23] = split ? new Item(ItemID.GoldCoin) : new Item();
+                    body.inventory[coinSlot] = new Item(ItemID.GoldCoin) { stack = split ? 1 : 2 };
+                    var gold = Start("", 2, conditioned: true, authored: goldGate, gateQuantity: 2,
+                        expectPresent: false, gateItem: ItemID.GoldCoin);
+                    for (int frame = 0; frame < 24; frame++) tick();
+                    var coinWait = chat.TaskSnapshot(gold.TaskId);
+                    Console.WriteLine($"EFFECT196 COINS upper split={split} state={coinWait.State} silt={Silt()} " +
+                        $"main={body.inventory[23].stack} coin={body.inventory[coinSlot].stack}");
+                    Require(coinWait.State == "waiting" && Silt() == 7 && body.inventory[23].stack == (split ? 1 : 0) &&
+                        body.inventory[coinSlot].stack == (split ? 1 : 2),
+                        "two exact gold items in coin slots or split between inventories keep the extraction waiting");
+                    if (split) body.inventory[23] = new Item();
+                    else body.inventory[coinSlot].stack = 1;
+                    body.inventory[coinSlot + 1] = new Item(ItemID.PlatinumCoin);
+                    Require(chat.Finish(270).TaskId == gold.TaskId && Silt() == 5 && body.inventory[coinSlot].stack == 1 &&
+                        body.inventory[coinSlot + 1].type == ItemID.PlatinumCoin && body.inventory[coinSlot + 1].stack == 1,
+                        "only two Silt are consumed when exactly one Gold remains; Platinum is another item, not converted Gold");
+                }
+                Refill();
+                const string minimumGold = "如果背包里至少2金币，就提炼两块泥沙块";
+                var minimum = Start("", 2, conditioned: true, authored: minimumGold, gateQuantity: 2, gateItem: ItemID.GoldCoin);
+                for (int frame = 0; frame < 24; frame++) tick();
+                Require(chat.TaskSnapshot(minimum.TaskId).State == "waiting" && Silt() == 7,
+                    "one actual gold item cannot satisfy a lower bound of two even alongside a Platinum");
+                body.inventory[coinSlot].stack = 2;
+                Require(chat.Finish(270).TaskId == minimum.TaskId && Silt() == 5 && body.inventory[coinSlot].stack == 2,
+                    "the native coin slot satisfies the lower bound and allows exactly two original Silt debits");
+                body.inventory[coinSlot] = body.inventory[coinSlot + 1] = new Item();
+                Refill();
+                const int ammoSlot = Main.InventoryAmmoSlotsStart;
+                body.inventory[ammoSlot] = new Item(ItemID.WoodenArrow);
+                const string arrowGate = "如果背包里至少2木箭，就提炼两块泥沙块";
+                var arrows = Start("", 2, conditioned: true, authored: arrowGate, gateQuantity: 2, gateItem: ItemID.WoodenArrow);
+                for (int frame = 0; frame < 24; frame++) tick();
+                Require(chat.TaskSnapshot(arrows.TaskId).State == "waiting" && Silt() == 7,
+                    "one wooden arrow in the native ammo slot waits for two");
+                body.inventory[ammoSlot].stack = 2;
+                Require(chat.Finish(270).TaskId == arrows.TaskId && Silt() == 5 && body.inventory[ammoSlot].stack == 2,
+                    "the native ammo slot provides both exact observation items and only the authorized Silt is spent");
+                body.inventory[ammoSlot] = new Item();
+                Console.WriteLine("EFFECT196 AMMO two exact arrows in the ammo-only slot release two Silt debits.");
+                Console.WriteLine("EFFECT196 COINS exact denomination upper and lower waits release two native Silt debits.");
                 foreach (string connector in new[] { "并", "同时" })
                 {
                     Refill();
@@ -361,6 +398,10 @@ namespace NativeWorldTextProbe
                 Require(waitingTail.TaskId != conditionalJob.TaskId && waitingTail.GoalId == conditionalJob.GoalId &&
                     waitingTail.State == "waiting" && waitingTail.Attempts.Count == 0 && Silt() == 5,
                     "the old condition does not retry a settled debit, and the original tail still waits for its own material: " + waitingTail.Detail);
+                var tailAccounts = Accounts(waitingTail.TaskId);
+                Require(tailAccounts?.Length == 1 && tailAccounts[0].Single() == Accounts(conditionalJob.TaskId)[1].Single() &&
+                    tailAccounts[0].Single() != Accounts(conditionalJob.TaskId)[0].Single(),
+                    "original softcore recovery that omits the settled extraction keeps only the original tail account");
                 body.inventory[12] = new Item(ItemID.Gel);
                 var conditionedDone = chat.Finish(100);
                 Require(conditionedDone.State == "succeeded" && conditionedDone.Attempts.Single().Operation == "stand_by" &&
@@ -389,6 +430,13 @@ namespace NativeWorldTextProbe
                     waiting.Attempts[0].State == "succeeded" && waiting.Attempts[0].Completed == 2 &&
                     oldDebit.AttemptId == debitBeforeDeath.AttemptId && oldDebit.Completed == 1 && Silt() == 0,
                     "resume spends only the last unit in the already started iteration, keeping the old receipt");
+                var resumedAccounts = Accounts(waiting.TaskId);
+                var originalAccounts = Accounts(partialCondition.TaskId);
+                Require(resumedAccounts?.Length == 2 && originalAccounts.Length == 2 &&
+                    resumedAccounts[0].SequenceEqual(originalAccounts[0]) && resumedAccounts[1].SequenceEqual(originalAccounts[1]) &&
+                    resumedAccounts[0].Single() != resumedAccounts[1].Single(),
+                    "the actual restarted original iteration and independent tail keep their distinct native accounts");
+                Console.WriteLine("PASS native softcore recovery retains the original extraction and tail accounting rows, skipping only already settled steps.");
                 body.inventory[0] = new Item(ItemID.SiltBlock) { stack = 1 };
                 for (int frame = 0; frame < 22; frame++) tick();
                 Require(Silt() == 1 && chat.Current.Attempts.Count == 1,

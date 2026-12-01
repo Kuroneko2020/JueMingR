@@ -306,6 +306,9 @@ namespace JueMingR.TerrariaHost.Companions
                 installGoalAdmission: next =>
                 {
                     next.StepAnchors = job.StepAnchors.Skip(start).ToList();
+                    // The replacement retains the original iteration index,
+                    // so slice the job rows and keep each row's full accounts.
+                    next.AccountingEffects = job.AccountingEffects?.Skip(start).ToArray();
                     next.Iteration = iteration;
                     next.ExtractionResume = new ExtractionContinuation
                     {

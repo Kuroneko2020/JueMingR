@@ -150,7 +150,7 @@ namespace JueMingR.TerrariaHost.Companions
             RegisterTaskObservation("observe_npcs", "Read nearby observed target names and NPC instance references.", NpcTaskObservation,
                 new TaskField("filter"),new TaskField("around","string",false,1,12,"here","companion"),
                 new TaskField("radius","integer",false,1,100),new TaskField("offset","integer",false,0,200));
-            RegisterTaskObservation("has_item", "Check actual main inventory for the requested quantity.", HasTaskItem,
+            RegisterTaskObservation("has_item", "Count the exact item type in the actual inventory, including the native coin and ammo slots.", HasTaskItem,
                 new TaskField("item_type","integer",true,1,ItemID.Count - 1), new TaskField("quantity","integer",false,1,9999));
             RegisterTaskObservation("observe_settings","查询当前队友的常规与钓鱼设置、可用名称和合法值。", ReadChatSettings);
         }
@@ -284,10 +284,14 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionTaskOutcome HasTaskItem(TaskExecution execution)
         {
-            int count = CountTaskInventory(execution.Actor, execution.Number("item_type"));
+            int type = execution.Number("item_type");
+            // Use the original backpack scope, including dedicated coin
+            // and ammo slots. Denominations remain distinct item types, and
+            // task material and product receipts keep their own scope.
+            int count = execution.Actor.Body.CountItem(type, int.MaxValue);
             bool enough = count >= execution.Number("quantity", 1);
-            return TaskOutcome("succeeded", "当前主背包数量 " + count + "。", count, enough ? "true" : "false",
-                observationEvidence: execution.CaptureObservationEvidence ? ObservationEvidence(execution.Number("item_type"), enough) : null);
+            return TaskOutcome("succeeded", "当前背包中该物品数量 " + count + "。", count, enough ? "true" : "false",
+                observationEvidence: execution.CaptureObservationEvidence ? ObservationEvidence(type, enough) : null);
         }
 
         private static int CountTaskInventory(Actor actor, int type)

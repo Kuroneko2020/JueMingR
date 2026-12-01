@@ -100,6 +100,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal ExtractionContinuation ExtractionResume;
             internal TaskExecution ArrivalStandby;
             internal List<CompanionTaskStep> Steps;
+            internal int?[][] AccountingEffects;
             internal List<FishingAnchor> StepAnchors;
             internal Vector2 Departure;
             internal readonly List<CompanionTaskAttempt> Receipts = new List<CompanionTaskAttempt>();

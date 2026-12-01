@@ -115,6 +115,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool TransientCastFailure;
             internal bool CastConfirmed;
             internal bool CompareSiteCast, RankedAdmissionRequired, RankedAdmissionReceived;
+            internal bool RankedGearReady;
             internal bool SiteWaterExhausted, SiteBiomeMismatch;
             internal bool WaterTerrainPending;
             internal int RequiredSiteLiquid = -1;
@@ -553,6 +554,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var activity = actor.Fishing;
             if (!activity.Hold || activity.SeatPending || activity.Water == null) return;
+            if (activity.RankedAdmissionRequired && RankedFishingGearPending(actor, activity)) return;
             if (activity.RequestTerrain == null)
                 activity.RequestTerrain = point =>
                 {
@@ -632,6 +634,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (activity.RequiredPond.ValidateMinimum(ref budget, activity.ReadWaterTile) != CompanionFishingWater.Result.Ready) return;
                 activity.RequiredPondMeasuring = false;
             }
+            RecheckUnissuedFishingComparison(actor, activity);
             if (activity.Cast?.Found == true)
             {
                 var definitiveRow = activity.RequiredSiteScope?.ClipWetRow(activity.Pond.SurfaceBounds) ?? activity.Pond.SurfaceBounds;
@@ -750,8 +753,8 @@ namespace JueMingR.TerrariaHost.Companions
                     DukeCoastalColumn(entry.Cell.X)) && TryFishingRod(actor, activity.Pond.Liquid, out var rod))
                 {
                     if (activity.Cast == null || !activity.Cast.Matches(actor.Body, rod) ||
-                        activity.Cast.Ranked && !activity.RankedAdmissionReceived && activity.Cast.ReadBounds is Rectangle activeRead &&
-                        SharedWorldMemory?.SiteTerrainChanged(activeRead, activity.Cast.TerrainRevision) == true)
+                        activity.Cast.Ranked && !activity.RankedAdmissionReceived &&
+                        !activity.Cast.ComparisonTerrainCurrent(SharedWorldMemory))
                     {
                         // Uniform angles cover the whole eligible row on
                         // this side. Aim at the reference-facing exposed
@@ -897,13 +900,25 @@ namespace JueMingR.TerrariaHost.Companions
             return valid;
         }
 
+        private void RecheckUnissuedFishingComparison(Actor actor, FishingActivity activity)
+        {
+            if (activity.Cast?.Ranked != true || activity.RankedAdmissionReceived ||
+                FishingCastInFlight(actor, activity) || activity.Cast.ComparisonTerrainCurrent(SharedWorldMemory)) return;
+            // A parent recheck must not be allowed to submit the same Found
+            // cast: its earlier cursor already skipped an expired angle.
+            activity.ResetCandidates();
+            activity.CastSearchBounds = null;
+            activity.CompareSiteCast = true;
+        }
+
         private bool TryFishingAim(Actor actor, Item rod, out Vector2 aim)
         {
             var activity = actor.Fishing;
-            var cast = activity?.Cast;
             aim = default;
             if (activity != null) RefreshSiteCastAdmission(actor, activity);
+            var cast = activity?.Cast;
             if (activity == null || !activity.Hold || activity.SeatPending || activity.AwaitingTile.HasValue || activity.WaterTerrainPending ||
+                activity.RankedAdmissionRequired && RankedFishingGearPending(actor, activity) ||
                 activity.RecheckingPond != null || activity.CompareSiteCast || cast?.Found != true || !CurrentFishingPondEvidence(activity)) return false;
             if (!cast.Matches(actor.Body, rod) || cast.ReusedRejection && !cast.MatchesLaunchPose(actor.Body))
             {
@@ -932,6 +947,15 @@ namespace JueMingR.TerrariaHost.Companions
             if (activity == null || activity.CastConfirmed || !ReferenceEquals(activity, line.CastActivity)) return;
             if (activity.Cast is CompanionFishingCast cast && ReferenceEquals(cast, line.IssuedCast))
             {
+                if (!line.SawNativeBirth && activity.RequiredSiteWater.HasValue)
+                {
+                    // The original receipt window expired with no owned
+                    // projectile. This says nothing about the other angles.
+                    activity.FinishSurface();
+                    activity.RetryUnconfirmedAt = Main.GameUpdateCount + 120;
+                    activity.Status = "未观察到原版浮漂，正在核对下一处机会。";
+                    return;
+                }
                 if (cast.Ranked && !activity.RankedAdmissionReceived)
                 {
                     activity.CompareSiteCast = true;
@@ -943,8 +967,8 @@ namespace JueMingR.TerrariaHost.Companions
                         cast.Reject(traced, SharedWorldMemory?.SiteTerrainStamp ?? 0);
                         return;
                     }
-                    activity.TransientCastFailure = true;
                 }
+                if (activity.RequiredSiteWater.HasValue) activity.TransientCastFailure = true;
                 cast.Reject();
             }
         }

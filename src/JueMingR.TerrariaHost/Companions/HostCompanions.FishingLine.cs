@@ -29,7 +29,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal int RodLiquid = -2;
             internal Vector2 Aim;
             internal uint IssuedAt, NextRodScan, RetryAt, NextPull, LastWet;
-            internal bool Confirmed, Cutting, Ending, RestoreGear, PullReceived, SawWet;
+            internal bool Confirmed, Cutting, Ending, RestoreGear, PullReceived, SawWet, SawNativeBirth;
             internal int DryCutSlot = -1;
             internal FishingCatalog Catalog;
             internal readonly CompanionFishingGear Gear = new CompanionFishingGear();
@@ -149,14 +149,17 @@ namespace JueMingR.TerrariaHost.Companions
             if (a.Body.dead || a.Closing) return false;
             ObserveFishingLine(a);
             int liquid = FishingLiquid(a);
-            var options = a.Preferences.Fishing;
-            int strategy = options.Equipment ? 2 : options.Loadout ? 1 : 0;
+            int strategy = FishingGearStrategy(a);
             bool returnGear = !active || a.Fishing.Defending || line.RestoreGear || line.Gear.Active && strategy != line.Gear.Strategy;
             if (returnGear || line.Ending)
             {
                 // Losing a shot path in the same activity retires its bobber,
                 // but a terrain edit or temporary evasion does not claim armor.
-                if (returnGear && UpdateFishingGear(a, false, liquid)) line.RestoreGear = false;
+                if (returnGear)
+                {
+                    if (active) a.Fishing.RankedGearReady = false;
+                    if (UpdateFishingGear(a, false, liquid)) line.RestoreGear = false;
+                }
                 if ((!active || line.Ending) && !preempt && line.Bobbers.Count != 0 && !line.PullReceived) return CutFishingLine(a);
                 if (line.Bobbers.Count == 0 && line.Issued == FishingHand.None) line.Ending = false;
                 return false;
@@ -206,10 +209,22 @@ namespace JueMingR.TerrariaHost.Companions
                 return StageFishingHand(a, FishingHand.Pull);
             }
             if (line.Issued == FishingHand.Cast || line.Cutting) return false;
-            bool hasRod = TryFishingRod(a, liquid, out var rod);
+            var activity = a.Fishing;
+            // Gear effects become authoritative after the next native body
+            // update. Prepare them on a supported bank before taking a ranked
+            // trajectory, including when the local water cursor is empty.
+            bool prepareRank = activity.RankedAdmissionRequired && !activity.RankedAdmissionReceived;
+            int castLiquid = prepareRank && liquid < 0 ? activity.RequiredSiteLiquid : liquid;
+            bool hasRod = TryFishingRod(a, castLiquid, out var rod);
             FishingActivityBait(a, out int baitPower, out _);
-            FishingNeedsGear(a, !hasRod && liquid != 1, baitPower <= 0);
-            if (!hasRod || baitPower <= 0 || !TryFishingAim(a, rod, out Vector2 aim) || !UpdateFishingGear(a, true, liquid) ||
+            FishingNeedsGear(a, !hasRod && castLiquid != 1, baitPower <= 0);
+            if (!hasRod || baitPower <= 0) return false;
+            if (prepareRank)
+            {
+                activity.RankedGearReady = UpdateFishingGear(a, true, activity.RequiredSiteLiquid);
+                if (!activity.RankedGearReady) return false;
+            }
+            if (!TryFishingAim(a, rod, out Vector2 aim) || !prepareRank && !UpdateFishingGear(a, true, liquid) ||
                 !NativeActorCanFish(p, rod, liquid) || !RefreshActorEnvironment(a) || !FishingHandFree(p))
                 return false;
             line.Aim = aim;
@@ -269,6 +284,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     line.CastActivity = a.Fishing;
                     line.IssuedCast = a.Fishing.Cast;
+                    line.SawNativeBirth = false;
                     line.CastTerrainRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
                     line.CastExactPose = line.IssuedCast?.MatchesLaunchPose(p) == true;
                 }
@@ -360,7 +376,7 @@ namespace JueMingR.TerrariaHost.Companions
             line.CastActivity = null;
             line.IssuedCast = null;
             line.FlightBounds = null;
-            line.RankedWetMismatch = line.CastExactPose = false;
+            line.RankedWetMismatch = line.CastExactPose = line.SawNativeBirth = false;
         }
 
         private void StopFishingLine(Actor a, bool retire = false)
@@ -407,10 +423,14 @@ namespace JueMingR.TerrariaHost.Companions
             // A native delayed birth during stop/teleport belongs to the
             // departing cast. Keep it in the previous tail for normal cut.
             if (!ReferenceEquals(line.CastActivity, a.Fishing)) line.Ending = true;
-            else if (line.IssuedCast?.Ranked == true)
+            else
             {
-                line.CastExactPose &= line.IssuedCast.MatchesLaunchPose(a.Body);
-                TraceFishingFlight(line, b);
+                line.SawNativeBirth = true;
+                if (line.IssuedCast?.Ranked == true)
+                {
+                    line.CastExactPose &= line.IssuedCast.MatchesLaunchPose(a.Body);
+                    TraceFishingFlight(line, b);
+                }
             }
             line.Bobbers.Add(new CompanionBobber { Body = new FishingBobber { Projectile = b, Slot = b.whoAmI, Key = (int)b.key } });
         }

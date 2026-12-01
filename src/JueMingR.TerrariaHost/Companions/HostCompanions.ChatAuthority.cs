@@ -41,9 +41,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal sealed class Cost
             {
                 internal long Copper;
-                internal int CopperLimit = Int32.MaxValue;
+                internal int Account;
                 internal string Denial = Denied;
-                internal readonly Dictionary<(string Domain, int Item), long> Items = new Dictionary<(string, int), long>();
+                internal readonly Dictionary<(int Account, string Domain, int Item), long> Items =
+                    new Dictionary<(int, string, int), long>();
             }
             private static readonly Regex Sentence = new Regex(@"[^。！？?!；;\r\n]+[。！？?!；;]?", RegexOptions.CultureInvariant);
             private static readonly Regex ReadOnly = new Regex(
@@ -150,7 +151,7 @@ namespace JueMingR.TerrariaHost.Companions
             private const string ResourceNumber = @"(?<count>[0-9]+|[零〇一二两兩三四五六七八九十百千]+)";
             private const string ResourceUnit = @"(?:份|块|塊|件|个|個|组|組|支|袋|枚|颗|顆|根|瓶|条|只|把|×)";
             private static readonly Regex ExplicitResourceQuantity = new Regex(
-                @"(?<![A-Za-z0-9])" + ResourceNumber + @"\s*" + ResourceUnit + @"|(?<![A-Za-z0-9])(?<count>[0-9]+)(?![A-Za-z0-9])",
+                @"(?<![A-Za-z0-9])" + ResourceNumber + @"\s*" + ResourceUnit + @"|(?<![A-Za-z0-9])(?<count>[0-9]+)(?![A-Za-z0-9]|\s*次)",
                 RegexOptions.CultureInvariant);
             private static readonly Regex ResourceQuantityAfterName = new Regex(
                 @"^\s*(?:(?:的)?(?:数量|个数|总数)\s*)?(?:(?:至少|至多|最多|有|为|是|剩|留|达|达到|还|不少于|不低于|不超过|少于|低于|等于|超过|(?:at least|at most|equals?|is|are)\b|[x×=<>≤≥])\s*)*" +
@@ -236,7 +237,11 @@ namespace JueMingR.TerrariaHost.Companions
                 @"^(?:\s|[。！!,.，])*?(?:你好(?:呀|啊|哦)?|早上好|晚上好|嗨|哈喽|您好|谢了|谢谢|hi|hello|hey|thanks)(?:\s|[。！!,.，])*$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex BudgetPhrase = new Regex(
-                @"(?:预算(?:是|为)?|花费上限|最多|不超过|at most\b|up to\b|budget(?: of)?\b)\s*[:：]?\s*((?:[0-9一二两三四五六七八九十百零]+\s*(?:个)?(?:铂金币|金币|银币|铜币|铂金|金|银|铜|platinum|gold|silver|copper)(?:\s+coins?)?\s*)+)",
+                @"(?:总预算|合计(?:最多)?|整单(?:预算|最多)?|总共(?:最多)?|预算(?:是|为)?|花费上限|本笔(?:最多)?|最多|不超过|at most\b|up to\b|budget(?: of)?\b)\s*[:：]?\s*((?:[0-9一二两三四五六七八九十百零]+\s*(?:个)?(?:铂金币|金币|银币|铜币|铂金|金|银|铜|platinum|gold|silver|copper)(?:\s+coins?)?\s*)+)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex TotalBudget = new Regex(@"总预算|(?:整单|合计|总共).*(?:铂金|金|银|铜)|\b(?:total|overall) budget\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex LocalBudgetLead = new Regex(@"^(?:这(?:一)?笔|本次|这一项|该项|单笔|这回|for this (?:purchase|visit))\s*$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex NonGrantingBudget = new Regex(
                 @"没有(?:设定|设|定)?预算|没(?:有)?(?:设定|设|定)预算|未(?:设定|设|定)预算|(?:写着|提到|听说|据说).*(?:预算|花费上限|最多|不超过)|\b(?:no budget|without a budget|not the budget)\b",
@@ -261,8 +266,17 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static bool DescribesSale(string clause) => EffectDirection(clause,
                 @"卖(?![家方场])|出售|换(?:成|些|点)?(?:钱|铂金币|金币|银币|铜币)|\b(?:sell|vend)\b");
+            private static bool DescribesReforge(string clause) =>
+                EffectDirection(clause, @"重铸|重锻|\breforge\b");
+            private static readonly Regex ReforgeAttempts = new Regex(ResourceNumber + @"\s*次|(?<one>\bonce\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex QuantityClosesOperand = new Regex(@"^\s*(?:$|[。！!，,；;]|给|交给|\bto\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static bool DescribesPurchase(string clause) => EffectDirection(clause,
                 @"买(?![家方卖])|购入|采购|\b(?:buy|purchase)\b");
+            private static bool DescribesNursing(string clause) =>
+                !DescribesPurchase(clause) && !DescribesSale(clause) && !DescribesReforge(clause) &&
+                EffectDirection(clause, @"治疗|疗伤|回血|找护士|去护士|护士.*补|\b(?:heal|visit the nurse)\b");
             private static bool DescribesContainerOpen(string clause) => EffectDirection(clause,
                 @"打开|拆开|拆袋|开(?:袋|匣|箱)|\bopen\b");
             private static bool DescribesShimmer(string clause) => EffectDirection(clause,
@@ -1170,7 +1184,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             private bool Reserve(Cost cost, string domain, int type, long amount, int cap)
             {
-                var key = (domain, type);
+                var key = (domain == "fishing" ? 0 : cost.Account, domain, type);
                 cost.Items.TryGetValue(key, out long current);
                 committed.Items.TryGetValue(key, out long prior);
                 if (amount <= 0 || prior + current + amount > cap) return false;
@@ -1254,7 +1268,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return new AuthoredEffectPart(from, to, gate, readOnly, Negative.IsMatch(words) || EffectProhibition.IsMatch(words));
             }
 
-            private IEnumerable<(string Directive, string Original, string Gate, bool ReadOnly, bool Prohibited)> AuthoredEffectParts(string source)
+            private IEnumerable<(string Directive, string Original, string Gate, bool ReadOnly, bool Prohibited, int Start)> AuthoredEffectParts(string source)
             {
                 int start = source == null ? 0 : raw.IndexOf(source, StringComparison.Ordinal);
                 if (start < 0 || source != null && (raw.IndexOf(source, start + 1, StringComparison.Ordinal) >= 0 ||
@@ -1273,7 +1287,7 @@ namespace JueMingR.TerrariaHost.Companions
                     string action = raw.Substring(from, to - from).Trim();
                     if (action.Length == 0) continue;
                     string gate = part.Gate is ValueTuple<int, int> span ? raw.Substring(span.Item1, span.Item2 - span.Item1) : null;
-                    yield return (action, raw.Substring(part.Start, part.End - part.Start).Trim(), gate, part.ReadOnly, part.Prohibited);
+                    yield return (action, raw.Substring(part.Start, part.End - part.Start).Trim(), gate, part.ReadOnly, part.Prohibited, part.Start);
                 }
             }
 
@@ -1311,7 +1325,7 @@ namespace JueMingR.TerrariaHost.Companions
                 bool requireCount = false, CompanionTaskCondition condition = null)
             {
                 var directives = EffectSourceClauses(source, condition).Where(clause => acceptsClause == null || acceptsClause(clause)).ToArray();
-                int amount = ItemAmount(type, directives, requireCount);
+                int amount = ItemAmount(type, directives, requireCount, predicate: acceptsClause);
                 if (amount > 0 || condition?.Observation != "has_item" || !Equals(condition.Arguments["item_type"], type)) return amount;
                 // A pronoun may use the unique item identity already verified
                 // in its gate. Its number still comes from the action itself.
@@ -1322,7 +1336,8 @@ namespace JueMingR.TerrariaHost.Companions
                 return subsets.Length == 1 ? subsets[0] : 0;
             }
 
-            private static int ItemAmount(int type, IEnumerable<string> sources, bool requireCount, bool excludeBudget = true)
+            private static int ItemAmount(int type, IEnumerable<string> sources, bool requireCount, bool excludeBudget = true,
+                Func<string, bool> predicate = null)
             {
                 if (!ContentSamples.ItemsByType.TryGetValue(type, out var item)) return 0;
                 var names = new[] { item.Name, ItemID.Search.GetName(type) }.Concat(NativeItemAliases.Names(Lang.GetItemName(type).Key))
@@ -1337,6 +1352,7 @@ namespace JueMingR.TerrariaHost.Companions
                         names.Contains(quote.Value.Substring(1, quote.Length - 2), StringComparer.OrdinalIgnoreCase) ?
                             " " + quote.Value.Substring(1, quote.Length - 2) + " " : " ");
                     if (excludeBudget) instruction = BudgetPhrase.Replace(instruction, " ");
+                    var quantities = ExplicitResourceQuantity.Matches(instruction).Cast<Match>().ToArray();
                     bool mentionsItem = false;
                     var attached = new Dictionary<int, int>();
                     foreach (string name in names)
@@ -1350,13 +1366,23 @@ namespace JueMingR.TerrariaHost.Companions
                             int end = mention.Index + mention.Length;
                             var following = ResourceQuantityAfterName.Match(instruction.Substring(end)).Groups["count"];
                             if (following.Success) attached[end + following.Index] = CoinNumber(following.Value);
+                            // An object-first instruction may put its own action
+                            // between the item and its quantity. A named object
+                            // after that quantity belongs to a different operand.
+                            if (!count.Success && !following.Success && predicate != null && quantities.Length == 1)
+                            {
+                                var quantity = quantities[0];
+                                if (quantity.Index > end && QuantityClosesOperand.IsMatch(instruction.Substring(quantity.Index + quantity.Length)) &&
+                                    predicate(instruction.Substring(end, quantity.Index - end)))
+                                    attached[quantity.Groups["count"].Index] = CoinNumber(quantity.Groups["count"].Value);
+                            }
                             mentionsItem = true;
                         }
                     }
                     // If the authored action includes another unbound amount,
                     // it needs narrower evidence for its operand before we spend.
                     // An explicit but unbound count never authorizes the default of one.
-                    if (ExplicitResourceQuantity.Matches(instruction).Cast<Match>()
+                    if (quantities
                         .Any(quantity => !attached.ContainsKey(quantity.Groups["count"].Index))) continue;
                     amounts.UnionWith(attached.Values);
                     named |= mentionsItem;
@@ -1372,7 +1398,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             internal bool Plan(IReadOnlyList<CompanionTaskStep> steps, out Cost cost, bool declared = false, bool staged = false,
-                bool remainingEffect = false, PlayerSemantics player = null)
+                bool remainingEffect = false, PlayerSemantics player = null, PlayerEffect[][] accounting = null)
             {
                 cost = new Cost();
                 if ((player == null || player.Effects.Count <= 1) && LocalSearchRadius.HasValue &&
@@ -1384,8 +1410,10 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 bool mined = false, returned = false;
                 bool needsWorkReturn = Mine && ReturnsAfterWork;
-                foreach (var step in steps)
+                for (int index = 0; index < steps.Count; index++)
                 {
+                    var step = steps[index];
+                    var bound = accounting?[index];
                     // Returning after a separately authorized mining action
                     // grants one normal owner-bound leg, without granting free travel.
                     if (!returned && (mined && needsWorkReturn || RequestsQuestReturn && (declared || Fish || Move)) &&
@@ -1394,13 +1422,14 @@ namespace JueMingR.TerrariaHost.Companions
                     { returned = true; continue; }
                     if (step.Each.Count == 0)
                     {
-                        if (!Step(step.Operation, step.Arguments, step.Repeat, cost, declared, remainingEffect, player)) return false;
+                        if (!Step(step.Operation, step.Arguments, step.Repeat, cost, declared, remainingEffect, player, bound?.FirstOrDefault())) return false;
                     }
-                    else foreach (var binding in step.Each)
-                        if (!Step(step.Operation, MergeTaskArguments(step.Arguments, binding), 1, cost, declared, remainingEffect, player)) return false;
+                    else for (int iteration = 0; iteration < step.Each.Count; iteration++)
+                        if (!Step(step.Operation, MergeTaskArguments(step.Arguments, step.Each[iteration]), 1, cost, declared,
+                            remainingEffect, player, bound != null && iteration < bound.Length ? bound[iteration] : null)) return false;
                     mined |= step.Operation == "mine_area";
                 }
-                if (!staged && !remainingEffect && cost.Items.TryGetValue(("fishing", 0), out long plannedCatch) &&
+                if (!staged && !remainingEffect && cost.Items.TryGetValue((0, "fishing", 0), out long plannedCatch) &&
                     plannedCatch != Math.Max(1, FishingLimit(player))) return false;
                 if (Mine && steps.Any(step=>step.Operation=="mine_area" || step.Operation=="world_use"))
                 {
@@ -1410,7 +1439,8 @@ namespace JueMingR.TerrariaHost.Companions
                         steps[steps.Count-2].Operation!="move_to" || !steps[steps.Count-2].Arguments.TryGetValue("destination",out var back) ||
                         (back as string)!="owner")) return false;
                 }
-                return cost.Copper == 0 || cost.Copper + committed.Copper <= cost.CopperLimit;
+                int total = WholeOrderBudget;
+                return cost.Copper == 0 || total < 0 || cost.Copper + committed.Copper <= total;
             }
 
             internal void Commit(Cost cost)
@@ -1430,8 +1460,13 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             private bool Step(string operation, IReadOnlyDictionary<string, object> args, int repeats, Cost cost, bool declared,
-                bool remainingEffect, PlayerSemantics player)
+                bool remainingEffect, PlayerSemantics player, PlayerEffect bound)
             {
+                // Accounts belong to the original action, never to the copied
+                // evidence fragment or a new native task created for a later stage.
+                cost.Account = bound == null ? 0 : AuthoredEffectParts(bound.Source ?? player.Evidence)
+                    .Where(part => !part.ReadOnly && !part.Prohibited && (bound.Condition != null) == (part.Gate != null))
+                    .Select(part => part.Start + 1).FirstOrDefault();
                 switch (operation)
                 {
                     case "move_to":
@@ -1538,11 +1573,16 @@ namespace JueMingR.TerrariaHost.Companions
                             return false;
                         }
                         return true;
-                    case "reforge_item": return (Starts("重铸", "重锻", "reforge") || Sealed("budget_copper", "item_type") &&
-                        Acted(@"重铸|重锻|\breforge\b", "budget_copper", "item_type")) && SpendForEffect("budget_copper", "item_type");
+                    case "reforge_item":
+                        int attempts = args.TryGetValue("attempts", out var attemptCount) && attemptCount is int rolls ? rolls : 1;
+                        int maximum = ReforgeLimit();
+                        return args.TryGetValue("item_type", out var reforge) && reforge is int reforgeType &&
+                            ResourceAmount(reforgeType, DescribesReforge, false, "budget_copper") > 0 &&
+                            Reserve(cost, "reforge", reforgeType, (long)attempts * repeats, maximum) &&
+                            SpendForEffect("budget_copper", "item_type");
                     case "nurse_heal": return (Starts("治疗", "找护士", "去找护士", "去护士", "heal", "visit the nurse") ||
-                        Sealed("budget_copper") && Acted(@"治疗|疗伤|回血|护士.*补|\b(?:heal|visit the nurse)\b", "budget_copper")) &&
-                            SpendForEffect("budget_copper");
+                        Sealed("budget_copper")) && BindActionAccount(EffectGrant("budget_copper"), DescribesNursing) &&
+                        SpendForEffect("budget_copper");
                     case "turn_in_angler":
                         return Acted(@"交任务鱼|交鱼|交给渔夫|提交.*(?:任务鱼|渔夫)|(?:任务鱼|渔夫).*(?:提交|交付|交上)|\bturn in\b") &&
                             (!args.ContainsKey("npc") || Sealed("npc") || Starts("交任务", "交鱼", "提交", "找渔夫", "turn in") ||
@@ -1583,25 +1623,42 @@ namespace JueMingR.TerrariaHost.Companions
                 }
 
                 bool Sealed(params string[] fields) => player?.Binds(operation, args, repeats, fields) == true;
-                PlayerEffect EffectGrant(params string[] fields) => player?.BoundEffect(operation, args, repeats, fields) ??
-                    player?.BoundEffect(operation, args, repeats);
+                PlayerEffect EffectGrant(params string[] fields) => bound ?? player?.BoundEffect(operation, args, repeats, fields) ??
+                    (player?.Effects.Count == 1 ? player.BoundEffect(operation, args, repeats) : null);
                 string EffectEvidence(params string[] fields) => EffectGrant(fields)?.Source ?? player?.Evidence;
                 string ResourceGrantSource(params string[] fields) => EffectEvidence(fields.Concat(new[] { "item_type", "amount" }).ToArray());
+                int ReforgeLimit()
+                {
+                    var effect = EffectGrant("item_type", "budget_copper");
+                    var counts = EffectSourceClauses(effect?.Source ?? player?.Evidence, effect?.Condition).Where(DescribesReforge)
+                        .SelectMany(clause => ReforgeAttempts.Matches(QuotedClause.Replace(clause, "")).Cast<Match>())
+                        .Select(row => row.Groups["one"].Success ? 1 : CoinNumber(row.Groups["count"].Value)).Distinct().Take(2).ToArray();
+                    return counts.Length == 1 ? counts[0] : counts.Length == 0 ? 1 : 0;
+                }
                 int ResourceAmount(int type, Func<string, bool> direction, bool requireCount, params string[] fields)
                 {
                     var resourceGrant = EffectGrant(fields.Concat(new[] { "item_type", "amount" }).ToArray());
-                    return NamedResourceAmount(type, direction, resourceGrant?.Source ?? player?.Evidence, requireCount,
-                        resourceGrant?.Condition);
+                    var source = resourceGrant?.Source ?? player?.Evidence;
+                    var gate = resourceGrant?.Condition;
+                    if (resourceGrant != null && !BindActionAccount(resourceGrant, direction)) return 0;
+                    return NamedResourceAmount(type, direction, source, requireCount, gate);
+                }
+                bool BindActionAccount(PlayerEffect effect, Func<string, bool> direction)
+                {
+                    var gate = effect?.Condition;
+                    var roles = AuthoredEffectParts(effect?.Source ?? player?.Evidence).Where(part => !part.ReadOnly && !part.Prohibited &&
+                        (gate != null) == (part.Gate != null) && (gate == null || ConditionMatchesGate(part.Gate, gate)) &&
+                        direction(part.Directive) && direction(part.Original)).Select(part => part.Start + 1).Distinct().Take(2).ToArray();
+                    if (roles.Length != 1) return false;
+                    cost.Account = roles[0];
+                    return true;
                 }
                 bool SpendForEffect(params string[] fields)
                 {
                     var effect = EffectGrant(fields);
-                    int cap = BudgetLimit;
-                    if (effect?.Condition != null)
-                    {
-                        int limited = ReadBudget(EffectSourceClauses(effect.Source ?? player.Evidence, effect.Condition));
-                        if (limited >= 0) cap = cap < 0 ? limited : Math.Min(cap, limited);
-                    }
+                    int cap = ReadEffectBudget(cost.Account, effect?.Condition);
+                    int total = WholeOrderBudget;
+                    if (total >= 0) cap = cap < 0 ? total : Math.Min(cap, total);
                     return Spend(args, repeats, cost, cap);
                 }
                 bool Acted(string pattern, params string[] fields) => pattern != null &&
@@ -1761,7 +1818,8 @@ namespace JueMingR.TerrariaHost.Companions
                     // A name can start with a number without specifying a count (e.g. a timer).
                     if (products.Any(type => NameMatches(type, direction.Item))) continue;
                     if (!products.Any(type => NameMatches(type, direction.CountedItem) &&
-                        cost.Items.TryGetValue(("craft output", type), out long quantity) && quantity >= direction.Amount)) return false;
+                        cost.Items.Where(item => item.Key.Domain == "craft output" && item.Key.Item == type)
+                            .Sum(item => item.Value) >= direction.Amount)) return false;
                 }
                 return true;
             }
@@ -1911,15 +1969,46 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
 
-            private static bool Spend(IReadOnlyDictionary<string, object> args, int repeats, Cost cost, int cap)
+            private bool Spend(IReadOnlyDictionary<string, object> args, int repeats, Cost cost, int cap)
             {
                 if (cap < 0 || !args.TryGetValue("budget_copper", out var value) || !(value is int limit) || limit < 0) return false;
-                cost.CopperLimit = Math.Min(cost.CopperLimit, cap);
-                cost.Copper += (long)limit * repeats;
+                long requested = (long)limit * repeats;
+                if (requested > 0 && !Reserve(cost, "copper", 0, requested, cap)) return false;
+                cost.Copper += requested;
                 return true;
             }
 
-            private int BudgetLimit => budget ?? (budget = ReadBudget(EffectSourceClauses(null))).Value;
+            private int WholeOrderBudget => budget ?? (budget = ReadBudget(EffectSourceClauses(null).Where(word => TotalBudget.IsMatch(word)))).Value;
+
+            private int ReadEffectBudget(int account, CompanionTaskCondition condition)
+            {
+                var spans = AuthoredEffectParts(null).ToArray();
+                int start = Array.FindIndex(spans, part => part.Start + 1 == account);
+                if (start < 0)
+                {
+                    var payable = spans.Where(part => !part.ReadOnly && !part.Prohibited && part.Gate == null &&
+                        (DescribesPurchase(part.Directive) || DescribesReforge(part.Directive) ||
+                            DescribesNursing(part.Directive))).Take(2).ToArray();
+                    if (payable.Length != 1) return -1;
+                    start = Array.FindIndex(spans, part => part.Start == payable[0].Start);
+                }
+                var action = spans[start];
+                if (action.ReadOnly || action.Prohibited || (condition != null) != (action.Gate != null) ||
+                    condition != null && !ConditionMatchesGate(action.Gate, condition)) return -1;
+                var budgetWords = new List<string> { action.Directive };
+                // A trailing standalone cap modifies the nearest authored
+                // purchase/service. A different action starts a different account.
+                for (int next = start + 1; next < spans.Length; next++)
+                {
+                    var clause = spans[next];
+                    if (clause.ReadOnly || clause.Prohibited || clause.Gate != null) break;
+                    var cap = BudgetPhrase.Match(QuotedClause.Replace(clause.Directive, " "));
+                    if (!cap.Success || cap.Index > 0 && !LocalBudgetLead.IsMatch(clause.Directive.Substring(0, cap.Index)))
+                        break;
+                    budgetWords.Add(clause.Directive);
+                }
+                return ReadBudget(budgetWords.Where(word => !TotalBudget.IsMatch(word)));
+            }
 
             private static int ReadBudget(IEnumerable<string> words)
             {

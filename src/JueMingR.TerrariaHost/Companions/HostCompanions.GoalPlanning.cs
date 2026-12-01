@@ -826,11 +826,14 @@ namespace JueMingR.TerrariaHost.Companions
             bool advance = HasFutureStage(goal, job) || goal.AwaitingBody && goal.Stages != null && remaining.Count == 0;
             int completedPrefix = job.Cursor;
             IReadOnlyList<int?> outputSlots = null;
+            PlayerEffect[][] accounting = null;
             bool reselectedSite = !advance && PreservesRemainingSite(run, goal, remaining, steps);
             if (advance)
             {
                 admitted = MatchGoalStages(goal, steps, out outputSlots);
-                if (admitted == 0 || !AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true))
+                accounting = ProjectPlanAccounting(goal, outputSlots);
+                if (admitted == 0 || !AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true,
+                    accounting: accounting))
                 { RejectChatTool(command, cost?.Denial ?? "后续计划须满足尚未完成的阶段要求和原许可。"); return; }
             }
             else if (!reselectedSite && (remaining.Count == 0 || !PreservesStageRequirements(remaining, steps, goal)))
@@ -844,8 +847,10 @@ namespace JueMingR.TerrariaHost.Companions
                 completedPrefix = 0;
                 if (alternateRegisteredStage)
                 {
+                    accounting = ProjectPlanAccounting(goal, outputSlots);
                     if (previousCost != null) { goal.Permission.Release(previousCost); releasedCost = true; }
-                    if (!AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true))
+                    if (!AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true,
+                        accounting: accounting))
                     {
                         if (releasedCost) goal.Permission.Commit(previousCost);
                         RejectChatTool(command, cost.Denial ?? ChatAuthority.Denied);
@@ -860,7 +865,12 @@ namespace JueMingR.TerrariaHost.Companions
                 // budget already committed to a partially completed stage.
                 if (previousCost != null) { goal.Permission.Release(previousCost); releasedCost = true; }
                 bool hasEffects = job.Receipts.Any(row => row.Issued || row.Completed > 0 && HasStageEffect(job, goal, row.StepIndex));
-                bool allowed = AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true, remainingEffect: hasEffects);
+                if (job.GoalOutputMap != null)
+                    outputSlots = MapRemainingGoalOutputs(goal, job, remaining, steps);
+                accounting = ProjectRemainderAccounting(goal, job, steps, outputSlots);
+                bool allowed = (job.GoalOutputMap == null || outputSlots != null) &&
+                    AuthorizeChatPlan(run, steps, out cost, out anchor, declared: true, staged: true,
+                        remainingEffect: hasEffects, accounting: accounting);
                 if (allowed && hasEffects)
                 {
                     allowed = cost.Copper <= (previousCost?.Copper ?? 0) && cost.Items.All(item =>
@@ -930,6 +940,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (result.TaskId != Guid.Empty)
             {
                 taskLedger[result.TaskId].FixedSiteReferences = fixedSites;
+                taskLedger[result.TaskId].AccountingEffects = NativeAccountingOrdinals(goal,
+                    accounting ?? ProjectRemainderAccounting(goal, job, steps, outputSlots));
                 if (!advance) CarryGoalFishingProgress(job, result.TaskId);
                 if (cost != null) goal.Permission.Commit(cost);
                 goal.AwaitingBody = false;
@@ -947,6 +959,46 @@ namespace JueMingR.TerrariaHost.Companions
             else if (releasedCost) goal.Permission.Commit(previousCost);
             CompleteChatQuery(command, FormatTask(result), FormatTaskPublic(result), error: result.TaskId == Guid.Empty, show: false,
                 privateFact: FormatTask(result));
+        }
+
+        private static PlayerEffect[][] ProjectRemainderAccounting(ChatGoal goal, TaskJob job,
+            IReadOnlyList<CompanionTaskStep> steps, IReadOnlyList<int?> slots)
+        {
+            if (slots == null || job.AccountingEffects == null) return ProjectPlanAccounting(goal, slots);
+            var accounts = new Dictionary<int, Queue<int?>>();
+            for (int index = job.Cursor; index < job.Steps.Count; index++)
+            {
+                int? slot = NativeGoalSlot(job, index);
+                var bound = job.AccountingEffects[index];
+                if (!slot.HasValue || bound == null) continue;
+                if (!accounts.TryGetValue(slot.Value, out var queue))
+                    accounts.Add(slot.Value, queue = new Queue<int?>());
+                // A repeat shares one effect; Each owns one per original
+                // binding. Keep the native suffix, even through repeated
+                // replacement or a partial Each split across two job rows.
+                int start = index == job.Cursor ? job.Iteration : 0;
+                if (job.Steps[index].Each.Count == 0)
+                {
+                    for (int iteration = start; iteration < job.Steps[index].Repeat; iteration++) queue.Enqueue(bound[0]);
+                }
+                else foreach (var effect in bound.Skip(start)) queue.Enqueue(effect);
+            }
+            var result = new PlayerEffect[steps.Count][];
+            for (int index = 0; index < steps.Count; index++)
+            {
+                int? slot = slots[index];
+                if (!slot.HasValue || !accounts.TryGetValue(slot.Value, out var queue) || queue.Count == 0) continue;
+                int iterations = steps[index].Each.Count == 0 ? steps[index].Repeat : steps[index].Each.Count;
+                if (queue.Count < iterations) continue;
+                var group = new PlayerEffect[Math.Max(1, steps[index].Each.Count)];
+                for (int iteration = 0; iteration < iterations; iteration++)
+                {
+                    int? effect = queue.Dequeue();
+                    if (iteration < group.Length && effect.HasValue) group[iteration] = goal.PlayerPermission.Effects[effect.Value];
+                }
+                result[index] = group;
+            }
+            return result;
         }
 
         private static Dictionary<int, CompanionTaskAttempt> GoalOutputSlots(TaskJob job, int completedPrefix)
