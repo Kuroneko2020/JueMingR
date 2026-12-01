@@ -62,6 +62,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal float ReadCastSpeed, ReadCastGravity;
             internal string LastFailure, Finish;
             internal long MemoryEpoch;
+            internal FishingSurfaceClosure Closure;
             internal bool SurveyDeparted, PondMeasured, BiomeRejected;
             internal bool FixedOption;
             internal bool CompareFishingBanks;
@@ -326,9 +327,9 @@ namespace JueMingR.TerrariaHost.Companions
                     work.Pond = NewPondObservation(chosen.Point);
                     work.PondMeasured = false;
                 }
+                int budget = CompanionFishingWater.ScanBudget;
                 if (!work.PondMeasured)
                 {
-                    int budget = CompanionFishingWater.ScanBudget;
                     Tile Read(int x, int y)
                     {
                         var tile = ReadFishingTile(x, y);
@@ -346,10 +347,22 @@ namespace JueMingR.TerrariaHost.Companions
                         return RejectSiteCandidate(actor, work, "这一处水量或液体种类不符合原版钓鱼条件。", work.Pond.ProofBounds);
                     }
                     work.PondMeasured = true;
-                    if (fishing && !work.FixedOption && ClosedFishingSurface(work.Pond.SurfaceBounds, out var roof))
+                }
+                if (fishing && !work.FixedOption)
+                {
+                    var closure = work.Closure;
+                    if (closure == null || !ReferenceEquals(closure.Pond, work.Pond) ||
+                        SharedWorldMemory?.SiteTerrainChanged(closure.Bounds, closure.Revision) == true ||
+                        closure.Missing is Point restored && WorldTileKnowledge.CellKnown(restored.X, restored.Y))
+                        work.Closure = closure = new FishingSurfaceClosure(work.Pond, SharedWorldMemory?.SiteTerrainStamp ?? 0);
+                    closure.Revision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
+                    if (!closure.Advance(ref budget))
+                        return TaskOutcome("running", "正在分批核对水面的实际开口。", reason: "search_budget");
+                    if (closure.Missing is Point missing) RegisterSharedTerrainDependency(actor, missing);
+                    if (closure.Enclosed)
                     {
-                        RejectPool(work, roof);
-                        return RejectSiteCandidate(actor, work, "这段水面被完整的实体顶和两侧封住，正在核对其它可抛水面。", roof);
+                        RejectPool(work, closure.Bounds);
+                        return RejectSiteCandidate(actor, work, "这段水面被完整的实体顶和两侧封住，正在核对其它可抛水面。", closure.Bounds);
                     }
                 }
                 pondSurface = fishing ? work.Spec.ClipWetRow(work.Pond.SurfaceBounds) : work.Pond.SurfaceBounds;
@@ -485,22 +498,55 @@ namespace JueMingR.TerrariaHost.Companions
             return TaskOutcome("running", "已核实池边，正在使用队友自己的钓具。");
         }
 
-        private static bool ClosedFishingSurface(Rectangle wet, out Rectangle dependency)
+        private sealed class FishingSurfaceClosure
         {
-            dependency = new Rectangle(wet.Left - 1, wet.Top - 1, wet.Width + 2, 2);
-            if (wet.Width < 1 || wet.Width > 64 || !FullSolid(wet.Left - 1, wet.Top) || !FullSolid(wet.Right, wet.Top)) return false;
-            for (int column = wet.Left - 1; column <= wet.Right; column++)
-                if (!FullSolid(column, wet.Top - 1)) return false;
-            return true;
+            internal readonly CompanionFishingWater.Pond Pond;
+            internal readonly Rectangle Bounds;
+            internal int Revision;
+            internal Point? Missing { get; private set; }
+            internal bool Enclosed { get; private set; }
+            private int next;
+            private bool finished;
 
-            // A closed opening is local irreversibility evidence. Slopes,
-            // platforms or missing terrain still use normal arc and stand
-            // verification, and other exposed rows remain separate choices.
-            bool FullSolid(int x, int y)
+            internal FishingSurfaceClosure(CompanionFishingWater.Pond pond, int revision)
             {
-                var tile = ReadFishingTile(x, y);
-                return tile?.nactive() == true && !tile.halfBrick() && tile.slope() == 0 &&
-                    Main.tileSolid[tile.type] && !Main.tileSolidTop[tile.type];
+                Pond = pond;
+                Revision = revision;
+                var row = pond.SurfaceBounds;
+                Bounds = new Rectangle(row.Left - 1, row.Top - 1, row.Width + 2, 3);
+                finished = row.Width == 0;
+            }
+
+            internal bool Advance(ref int budget)
+            {
+                int total = Bounds.Width * 2 + 2;
+                while (!finished && budget-- > 0 && next < total)
+                {
+                    // Read the roof first for open pools. Then read both
+                    // sides of the native first-wet band and its continuous
+                    // lower liquid row, which excludes an inlet from below.
+                    int side = next - Bounds.Width;
+                    bool cover = side < 0;
+                    bool wall = side >= 0 && side < 4;
+                    int x = cover ? Bounds.Left + next : wall ? (side % 2 == 0 ? Bounds.Left : Bounds.Right - 1) :
+                        Bounds.Left + 1 + side - 4;
+                    int y = cover ? Bounds.Top : wall ? Bounds.Top + 1 + side / 2 : Bounds.Bottom - 1;
+                    var tile = ReadFishingTile(x, y);
+                    next++;
+                    if (tile == null)
+                    {
+                        if (!WorldTileKnowledge.CellKnown(x, y)) Missing = new Point(x, y);
+                        finished = true;
+                    }
+                    else if (cover || wall)
+                        finished = !tile.nactive() || tile.halfBrick() || tile.slope() != 0 ||
+                            !Main.tileSolid[tile.type] || Main.tileSolidTop[tile.type];
+                    else
+                        finished = tile.liquid != byte.MaxValue || tile.liquidType() != Pond.Liquid ||
+                            !CompanionFishingWater.MeasureTile(tile);
+                }
+                if (finished) return true;
+                return Enclosed = finished = next == total;
             }
         }
 
