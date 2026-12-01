@@ -50,6 +50,7 @@ namespace NativeWorldTextProbe
                     { Platform, Ledge, UnsafeLedge, StarboardFlight, Sequence, HoverTransitions, ChangedFallEquipment, ChangedShaftLiquid, ChangedLedgeWall };
                 var terrain = new Action<object, object, Player>[]
                     { NativeCompanionDoorFollowChecks.HalfBrick, LowCeiling, DescendingDetour, RetainedPlan, LiquidEntry,
+                        (h, p, owner) => BroomDoor(context, h, p, owner),
                         NativeCompanionFacilityFollowChecks.PylonFollow, NativeCompanionFacilityFollowChecks.RequiredPylonTask };
                 var practicalFollow = new Action<object, object, Player>[]
                     { AdjacentPlatforms, ControlledDrop, TolerableFalls, TrailFollow, DelayedTrailFollow };

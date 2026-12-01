@@ -808,12 +808,22 @@ namespace JueMingR.TerrariaHost.Companions
             frame.MountTypePlusOne = choice.Type + 1;
         }
 
+        internal static bool CanHoldDoorHeight(Player body, CompanionMobilitySnapshot state, CompanionDoor door) =>
+            state.UnlimitedMountHover && !state.Wet && body.mount.Active && body.gravDir > 0 &&
+            Math.Abs(body.velocity.Y) <= .05f &&
+            body.Top.Y >= door.Aperture.Top && body.Bottom.Y <= door.Aperture.Bottom;
+
         private void Door(Player body, CompanionMobilitySnapshot state, Vector2 feet, bool supported, ref CompanionMobilityFrame frame)
         {
             int horizontal = Math.Sign(Edge.To.X - Edge.From.X);
             if (!CompanionDoor.TryRead(Edge.EntryTile, out var door))
             {
                 if (phase == Phase.Travel) frame.Move = horizontal;
+                return;
+            }
+            if (Edge.Detail == NavigationTraversalDetail.HoverDoor && !CanHoldDoorHeight(body, state, door))
+            {
+                unsafeRelease = true;
                 return;
             }
             bool hatch = door.Family == CompanionDoorFamily.Trapdoor;

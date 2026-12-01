@@ -43,6 +43,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (state.RocketBoots > 0) modes |= NavigationModes.Rocket;
             if (state.Carpet) modes |= NavigationModes.Carpet;
             if (state.WingHover || state.MountHover) modes |= NavigationModes.Hover;
+            if (state.UnlimitedMountHover && !state.Wet) modes |= NavigationModes.StableMountHover;
             if (state.HookRange > 0 || state.GrappleAttached) modes |= NavigationModes.Hook;
             if (state.DashType > 0) modes |= NavigationModes.Dash;
             if (state.CanChangeGravity) modes |= NavigationModes.Gravity;

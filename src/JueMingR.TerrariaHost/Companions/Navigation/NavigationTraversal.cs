@@ -412,13 +412,44 @@ namespace JueMingR.TerrariaHost.Companions
         {
             edge = default;
             float horizontal = target.X - feet.X;
-            if (!start.Grounded ||
-                Math.Abs(horizontal) < 28 || budget.ExpansionsRemaining < 2 || !budget.TryExpand()) return false;
+            if (Math.Abs(horizontal) < 28 || budget.ExpansionsRemaining < 2) return false;
             int direction = Math.Sign(horizontal);
+            if (!start.Grounded)
+                return start.Medium == NavigationMedium.Air && start.MountMode == NavigationTraversalDetail.MountFlight &&
+                    start.Gravity > 0 && caps.Has(NavigationModes.StableMountHover) && budget.TryExpand() &&
+                    LocalHoverDoor(feet, target, start, direction, out edge);
+            if (!budget.TryExpand()) return false;
             if (!Offer(start, direction < 0 ? 2 : 3, out _, out var candidate, out _) ||
                 Math.Abs(candidate.To.X - feet.X) > Math.Abs(horizontal) + 16 ||
                 Math.Abs(candidate.EntryTile.X * 16 + 8 - feet.X) > 36) return false;
             return CanAttach(feet, candidate, out edge);
+        }
+
+        private bool LocalHoverDoor(Vector2 feet, Vector2 target, NavigationNode start, int direction, out NavigationTransition edge)
+        {
+            edge = default;
+            const int columns = 8;
+            float halfWidth = BodyWidth(start.MountMode, start.MountChoice) * .5f;
+            var front = CellAt(feet + new Vector2(direction * halfWidth, -caps.Height * .5f));
+            // The closed leaf can stop a straight flight before its first
+            // input. Offer the approach and crossing together at the body’s
+            // real height, then let the native sweep validate the whole lane.
+            for (int offset = 0; offset < columns; offset++)
+            {
+                var cell = new Point(front.X + direction * offset, front.Y);
+                if (Read(cell).Kind != NavigationCellKind.Door) continue;
+                if (!CompanionDoor.TryRead(cell, out var door) || door.Family != CompanionDoorFamily.Door || door.Open)
+                    return false;
+                var opening = door.Aperture;
+                if (feet.Y > opening.Bottom || feet.Y - caps.Height < opening.Top) return false;
+                float farSide = direction > 0 ? opening.Right : opening.Left;
+                var exit = new Vector2(farSide + direction * (halfWidth + 6f), feet.Y);
+                if ((target.X - exit.X) * direction < 0f) return false;
+                edge = new NavigationTransition(NavigationAction.Door, feet, exit, door.Hinge,
+                    CellAt(exit), world.Revision, detail: NavigationTraversalDetail.HoverDoor);
+                return true;
+            }
+            return false;
         }
 
         internal bool LocalHoik(Vector2 feet, Vector2 target, NavigationNode start, out NavigationTransition edge)

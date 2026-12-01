@@ -490,6 +490,7 @@ namespace JueMingR.TerrariaHost.Companions
             var work = (SiteWork)execution.State;
             var activity = work.Fish?.Activity;
             if (activity != null && !activity.SiteWaterExhausted && !activity.SiteBiomeMismatch &&
+                !(activity.CompareSiteCast && activity.Cast?.Found == true) &&
                 !(activity.WaterTerrainPending && (work.CandidateCount > 0 || work.Arrival?.Reopened?.Count > 0))) return;
             if (!TaskSearchTurn(actor)) return;
             var next = TaskInvestigateSite(execution);

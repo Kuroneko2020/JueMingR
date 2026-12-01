@@ -365,20 +365,23 @@ namespace JueMingR.TerrariaHost.Companions
             int direction = Math.Sign(Edge.To.X - Edge.From.X);
             if (direction == 0 || !door.Open && !door.SwingClear(direction) && !door.SwingClear(-direction))
                 return CompanionRefinementResult.Failed;
+            bool hovering = Edge.Detail == NavigationTraversalDetail.HoverDoor;
+            if (hovering && !CompanionMotionAction.CanHoldDoorHeight(body, state, door))
+                return CompanionRefinementResult.Unavailable;
             var exit = CompanionNativeContact.TopLeft(body, Edge.To);
             using (new CompanionDoorCollision.Fixture(door.Open ? Rectangle.Empty : door.Tiles))
             {
                 float remaining = (exit.X - position.X) * direction;
                 var contact = CompanionNativeContact.PlatformContact.Native(body, false, false);
-                while (remaining > .05f && ticks < 18)
+                while (remaining > .05f && ticks < (hovering ? 40 : 18))
                 {
                     if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
                     float stride = Math.Min(remaining, 4f);
-                    var velocity = new Vector2(direction * stride, Math.Max(.05f, body.gravity) * body.gravDir);
-                    if (!CompanionNativeContact.TryMove(body, position, velocity, contact, true, out var step, throughDoor: !door.Open) ||
+                    var velocity = new Vector2(direction * stride, hovering ? 0f : Math.Max(.05f, body.gravity) * body.gravDir);
+                    if (!CompanionNativeContact.TryMove(body, position, velocity, contact, !hovering, out var step, throughDoor: !door.Open) ||
                         step.Wall || Hazard(body, step.Position))
-                        return CompanionRefinementResult.Failed;
-                    if (!step.Ground && (!CompanionNativeContact.TryMove(body, step.Position,
+                        return hovering ? BlockedSweep(body, velocity, step.Known) : CompanionRefinementResult.Failed;
+                    if (!hovering && !step.Ground && (!CompanionNativeContact.TryMove(body, step.Position,
                             new Vector2(0f, body.gravDir * 2), contact, false, out var support, throughDoor: !door.Open) || !support.Ground))
                         return CompanionRefinementResult.Failed;
                     position = step.Position;
@@ -386,7 +389,7 @@ namespace JueMingR.TerrariaHost.Companions
                     ticks++;
                 }
                 return remaining <= .05f && Math.Abs(exit.Y - position.Y) <= 10f ?
-                    Ready(body, state, position, velocity, true) : CompanionRefinementResult.Failed;
+                    Ready(body, state, position, velocity, !hovering) : CompanionRefinementResult.Failed;
             }
         }
 
