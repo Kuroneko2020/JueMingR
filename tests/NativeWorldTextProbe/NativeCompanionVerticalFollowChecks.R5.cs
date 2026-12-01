@@ -136,12 +136,12 @@ namespace NativeWorldTextProbe
             {
                 CompanionTaskSnapshot task = fixedGoal ? R5SubmitMove(host, run.Actor, human) : null;
                 var nav = Navigator(run.Actor);
-                int firstBack = -1, crossed = -1, stable = 0, traceCount = 0, firstBlocked = -1;
+                int firstBack = -1, crossed = -1, stable = 0, traceCount = 0, firstBlocked = -1, fixedReceipt = -1;
                 bool falseSuccess = false;
                 int lastFailures = 0;
                 long lastAction = 0;
                 int firstExpansion = (int)Get(nav, "AStarWork");
-                for (int frame = 0; frame < 1700 && stable < 12; frame++)
+                for (int frame = 0; frame < 1700 && (stable < 12 || fixedGoal && fixedReceipt < 0); frame++)
                 {
                     run.Step();
                     R5TraceFailure(nav, frame, "wall", ref lastFailures);
@@ -155,10 +155,14 @@ namespace NativeWorldTextProbe
                         Collision.TileCollision(run.Body.position, new Vector2(0, 1), run.Body.width, run.Body.height, false, false).Y < .5f;
                     bool fixedStand = supported && Math.Abs(run.Body.Bottom.X - goal.X) <= run.Body.width &&
                         Math.Abs(run.Body.velocity.X) <= .5f && Math.Abs(run.Body.velocity.Y) <= .5f;
-                    falseSuccess |= fixedGoal && state == "succeeded" && !fixedStand;
-                    bool arrived = fixedGoal ? fixedStand && state == "succeeded" : supported &&
+                    bool arrived = fixedGoal ? fixedStand : supported &&
                         Math.Abs(run.Body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing;
-                    stable = arrived ? stable + 1 : 0;
+                    stable = arrived ? Math.Min(12, stable + 1) : 0;
+                    if (fixedGoal && state == "succeeded" && fixedReceipt < 0)
+                    {
+                        fixedReceipt = frame;
+                        falseSuccess = stable < 12;
+                    }
                     long id = (long)Get(nav, "ActionId");
                     if (frame == 0 || frame == firstBack || frame == crossed || frame == 1699 || id != lastAction && traceCount < 22)
                     {
@@ -171,9 +175,10 @@ namespace NativeWorldTextProbe
                 }
                 int expansions = (int)Get(nav, "AStarWork");
                 Console.WriteLine($"R5 wall fixed={fixedGoal} sealed={sealedPassage} observedBlockedInlet={firstBlocked} reverse={firstBack} " +
-                    $"across={crossed} stable={stable} falseSuccess={falseSuccess} expansions={expansions - firstExpansion} relocations={run.NativeRelocations}");
+                    $"across={crossed} stable={stable} fixedReceipt={fixedReceipt} falseSuccess={falseSuccess} expansions={expansions - firstExpansion} relocations={run.NativeRelocations}");
                 Require(expansions > firstExpansion && run.NativeRelocations == 0 && !falseSuccess &&
-                    (sealedPassage ? crossed < 0 && stable == 0 : firstBack >= 0 && crossed > firstBack && stable == 12),
+                    (sealedPassage ? crossed < 0 && stable == 0 : firstBack >= 0 && crossed > firstBack &&
+                        stable == 12 && (!fixedGoal || fixedReceipt >= 0)),
                     "the real wall blocks direct motion and the independent graph delivers a legal reverse route when its passage exists");
             }
         }
@@ -549,10 +554,10 @@ namespace NativeWorldTextProbe
                     }
                     var task = fixedGoal ? R5SubmitMove(host, run.Actor, human) : null;
                     Console.WriteLine($"R5 base setup trip={trip} outbound={outbound} owner={human.Bottom} body={body.Bottom}/{body.width}x{body.height} target={target}");
-                    for (int frame = 0; frame < 1500 && stable < 12; frame++)
+                    for (int frame = 0; frame < 1500 && (stable < 12 || fixedGoal && firstReceived < 0); frame++)
                     {
                         Vector2 before = body.position;
-                        int direction = firstReceived >= 0
+                        int direction = !fixedGoal && firstReceived >= 0
                             ? NativeAxisTo(human, receivedOwner.X + continuation * (outbound ? 88f : 64f))
                             : walking && (outbound || OnFloor(human, Y(563))) ? NativeAxisTo(human, target.X) : 0;
                         Vector2? aim = (rod || fixedGoal) && frame >= 4 && frame <= 8 && run.NativeRelocations == 0
@@ -580,13 +585,17 @@ namespace NativeWorldTextProbe
                             OnFloor(body, Y(563)) && Math.Abs(body.velocity.X) <= .5f && Math.Abs(body.velocity.Y) <= .5f &&
                             !Collision.SolidCollision(body.position, body.width, body.height) &&
                             Collision.TileCollision(body.position, new Vector2(0, 1), body.width, body.height, false, false).Y < .5f;
-                        if (fixedGoal && state == "succeeded" && !fixedStand) falseSuccess = true;
                         bool followedAfterReceipt = firstReceived < 0 ||
                             (human.Bottom.X - receivedOwner.X) * continuation >= 24f &&
                             (body.Bottom.X - receivedBody.X) * continuation >= 8f;
-                        bool there = receivingSide && (fixedGoal ? fixedStand && state == "succeeded" && nativeRod >= 0 :
+                        bool there = receivingSide && (fixedGoal ? fixedStand && nativeRod >= 0 :
                             contact && followedAfterReceipt && Math.Abs(body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing);
-                        stable = there ? stable + 1 : 0;
+                        stable = there ? Math.Min(12, stable + 1) : 0;
+                        if (fixedGoal && state == "succeeded" && firstReceived < 0)
+                        {
+                            firstReceived = frame;
+                            falseSuccess = stable < 12;
+                        }
                         if (!fixedGoal && stable == 12 && firstReceived < 0)
                         {
                             firstReceived = frame;
@@ -621,7 +630,7 @@ namespace NativeWorldTextProbe
                     $"slot={firstSlot} mouth={firstMouth} opposite={opposite} firstReceived={firstReceived} stable={stable} falseSuccess={falseSuccess} relocations={run.NativeRelocations}");
                 Require(run.NativeRelocations == (rod || fixedGoal ? 1 : 0) && (!(rod || fixedGoal) || nativeRod >= 0) &&
                     firstEntry >= 0 && firstSlot < 0 && firstMouth < 0 && stable == 12 && !falseSuccess &&
-                    (!holdAir || airborneOwner >= 12) && (fixedGoal || firstReceived >= 0),
+                    (!holdAir || airborneOwner >= 12) && firstReceived >= 0,
                     $"the companion traverses the saved base on its own from the original {trip} start and reaches the requested side without entering the pocket ({outbound})");
             }
         }

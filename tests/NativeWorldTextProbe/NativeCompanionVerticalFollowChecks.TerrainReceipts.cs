@@ -154,7 +154,7 @@ namespace NativeWorldTextProbe
             int missing = 0, firstFoot = -1, arrived = -1, stable = 0;
             Vector2 chosen = default;
             bool premature = false, wrong = false;
-            for (int frame = 0; frame < 380 && stable < 12; frame++)
+            for (int frame = 0; frame < 380 && (stable < 12 || arrived < 0); frame++)
             {
                 if (frame == ack) R5ReceiveTerrain(1);
                 run.Step(NativeAxisTo(human, anchor.X - 68f));
@@ -171,12 +171,12 @@ namespace NativeWorldTextProbe
                     Math.Abs(body.velocity.X) <= .5f && Math.Abs(body.velocity.Y) <= .5f;
                 if (frame < ack && (state == "succeeded" || body.Right.X > border * 16f ||
                     Math.Abs(body.Bottom.X - start.X) > 2f)) premature = true;
-                if (state == "succeeded")
+                stable = contact ? Math.Min(12, stable + 1) : 0;
+                if (state == "succeeded" && arrived < 0)
                 {
-                    if (arrived < 0) arrived = frame;
-                    wrong |= !contact;
+                    arrived = frame;
+                    wrong = stable < 12;
                 }
-                stable = contact && state == "succeeded" ? stable + 1 : 0;
             }
             bool requested = r5TerrainRequests.Exists(point => Netplay.GetSectionX(point.X) == 1);
             Console.WriteLine($"R6 fixed terrain anchor={anchor} knownFeet={Main.sectionManager.TileLoaded(border - 1, floor)} " +

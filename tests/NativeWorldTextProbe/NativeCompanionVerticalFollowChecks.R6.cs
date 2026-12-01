@@ -130,14 +130,14 @@ namespace NativeWorldTextProbe
                         if (ownerRod < 0 && run.NativeRelocations == 1 && Math.Abs(human.Bottom.X - ownerExit.X) <= 4f) ownerRod = frame;
                         state = R5MoveState(host, run.Actor, task);
                         bool onAnchor = OnOriginalStand(body);
-                        stable = onAnchor ? stable + 1 : 0;
+                        stable = onAnchor ? Math.Min(12, stable + 1) : 0;
                         var travel = GetOptional(run.Actor, "TaskTravel");
                         if (travel != null && !chosen.HasValue) chosen = (Vector2)Get(travel, "Feet");
                         if (crossed < 0 && body.Left.X >= left - .02f && body.Right.X <= right + .02f) crossed = frame;
                         if (state == "succeeded" && firstAccepted < 0)
                         {
                             firstAccepted = frame;
-                            if (!onAnchor) falseSuccess = frame;
+                            if (stable < 12) falseSuccess = frame;
                         }
                         if (state != previousState || frame == 0 || frame == crossed || frame == ownerRod ||
                             frame == 160 || frame == 480 || !sealedRoom && frame >= 72 && frame <= 110 && (frame & 1) == 0)
@@ -165,7 +165,8 @@ namespace NativeWorldTextProbe
                 if (!sealedRoom && !mirror)
                 {
                     var profile = (CompanionProfile)Get(run.Actor, "Profile");
-                    var stopped = (CompanionTaskSnapshot)Call(host, "StopTask", profile.OwnerId, profile.Id, task.TaskId);
+                    Require((int)Call(host, "EffectiveFollow", profile) == 1,
+                        "a finished move with no standby request returns the saved Follow immediately");
                     int resumed = -1;
                     for (int frame = 0; frame < 280 && resumed < 0; frame++)
                     {
@@ -173,10 +174,10 @@ namespace NativeWorldTextProbe
                         if (body.Left.X >= right && OnFloor(body, floor) &&
                             Math.Abs(body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing) resumed = frame;
                     }
-                    Console.WriteLine($"R6 released standby state={stopped.State} resumedFollow={resumed} feet={body.Bottom} " +
+                    Console.WriteLine($"R6 finished bare MoveTo resumedFollow={resumed} feet={body.Bottom} " +
                         $"owner={human.Bottom} relocations={run.NativeRelocations}");
-                    Require(stopped.State == "cancelled" && resumed >= 0 && run.NativeRelocations == 1,
-                        "stopping the retained MoveTo standby gives ordinary Follow back its body without repeating the Rod");
+                    Require(resumed >= 0 && run.NativeRelocations == 1 && R5MoveState(host, run.Actor, task) == "succeeded",
+                        "ordinary Follow returns to the moved owner after the fixed arrival without replacing the original receipt");
                 }
             }
         }

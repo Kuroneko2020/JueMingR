@@ -70,6 +70,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal ArrivalSearch Destination;
             internal Guid Control;
             internal TaskExecution Attempt;
+            internal int StableArrivalFrames;
+            internal uint StableArrivalAt;
             internal CompanionTravelMethod Method;
             internal Point? SourcePylon, DestinationPylon;
         }
@@ -372,7 +374,10 @@ namespace JueMingR.TerrariaHost.Companions
                 // original destination and current native body before the job
                 // reports success or yields control to its next effect.
                 if (Math.Abs(actor.Body.velocity.X) > .5f || Math.Abs(actor.Body.velocity.Y) > .5f)
+                {
+                    travel.StableArrivalFrames = 0;
                     return TaskTravelProgress(actor, "正在站稳。");
+                }
                 var original = site.StandAnchor;
                 if (explicitDestination && site.OwnerTarget) original = OwnerStandAnchor(owner);
                 else if (explicitDestination && site.Npc != null)
@@ -389,29 +394,28 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     return TaskFootingWait(site);
                 }
+                if (explicitDestination && !site.OwnerTarget && site.Npc == null && !StableTaskArrival(travel))
+                    return TaskTravelProgress(actor, "正在站稳。");
                 actor.TaskLastFeet = original?.Feet ?? travel.Feet;
-                // The final fixed move keeps its actual receiving area as the
-                // task's standby anchor. Otherwise restoring Follow here can
-                // make the body leave as soon as it reports standing there.
-                if (explicitDestination && !site.OwnerTarget && EndsTravelCommission(execution))
-                {
-                    execution.Job.KeepControl = true;
-                    travel.LocalHold = true;
-                    ApplyTaskTravelMethod(actor, execution.Job);
-                }
-                return TaskOutcome("succeeded", "已抵达" + site.Name + "，正在待命。", 1, site.Reference);
+                return TaskOutcome("succeeded", "已抵达" + site.Name + "。", 1, site.Reference);
             }
             return TaskTravelProgress(actor, "正在前往" + site.Name + "。");
         }
 
-        private bool EndsTravelCommission(TaskExecution execution)
+        private static bool StableTaskArrival(TaskTravel travel)
         {
-            var job = execution.Job;
-            if (execution.StepIndex != job.Steps.Count - 1 ||
-                execution.Iteration + 1 < TaskRepeats(job.Steps[execution.StepIndex])) return false;
-            return !chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) ||
-                !(chat.Goal is ChatGoal goal) || goal.TaskId != job.Id || goal.Stages == null ||
-                goal.NextStage + goal.AdmittedStages >= goal.Stages.Count;
+            // Verify consecutive native steps before yielding the fixed
+            // position. The next step owns any requested standby; a bare move
+            // releases its lease so the saved Follow can resume immediately.
+            const int requiredFrames = 12;
+            uint now = Main.GameUpdateCount;
+            if (travel.StableArrivalFrames == 0 || travel.StableArrivalAt != now)
+            {
+                travel.StableArrivalFrames = unchecked(now - travel.StableArrivalAt) == 1 ?
+                    travel.StableArrivalFrames + 1 : 1;
+                travel.StableArrivalAt = now;
+            }
+            return travel.StableArrivalFrames >= requiredFrames;
         }
 
         private bool TryTaskArrival(TaskExecution execution, out ArrivalSearch site, out string error)
