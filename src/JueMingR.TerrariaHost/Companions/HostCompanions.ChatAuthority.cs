@@ -92,6 +92,8 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex EffectProhibition = new Regex(
                 @"不用|(?<![特区分性识辨判差告离送惜辞个级])别(?![的处人家名])",
                 RegexOptions.CultureInvariant);
+            private static readonly Regex EffectContrast = new Regex(@"而是|但是|\bbut\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex FishingVerb = new Regex(@"钓(?!竿|位|点|场|具)|\b(?:fish(?:ing)?|cast)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex FishingEquipment = new Regex(@"竿|浮漂|鱼饵|\b(?:rod|bobber|bait)\b",
@@ -473,10 +475,22 @@ namespace JueMingR.TerrariaHost.Companions
                         int position = statement.Index + clause.Index;
                         if (position > start || position + clause.Length < end) continue;
                         string text = Prefix.Replace(clause.Value.Trim(), "");
+                        if (Narration.IsMatch(text) || IsTextClause(text) ||
+                            QuotedClause.IsMatch(text) && !IsDirectedQuotedObject(text)) return false;
+                        // An explicit contrast starts another effect even when
+                        // the player omits punctuation. Quoted contrast is still text.
+                        int from = 0, to = clause.Length;
+                        foreach (Match turn in EffectContrast.Matches(clause.Value))
+                        {
+                            if (IsQuoted(position + turn.Index)) continue;
+                            int after = turn.Index + turn.Length;
+                            if (position + after <= start) from = after;
+                            else if (position + turn.Index >= end) { to = turn.Index; break; }
+                            else return false;
+                        }
+                        text = Prefix.Replace(clause.Value.Substring(from, to - from).Trim(), "");
                         return !ReadOnly.IsMatch(text) && !Question.IsMatch(text) && !Negative.IsMatch(text) &&
-                            !Advisory.IsMatch(text) && !Narration.IsMatch(text) && !IsTextClause(text) &&
-                            !EffectProhibition.IsMatch(text) &&
-                            (!QuotedClause.IsMatch(text) || IsDirectedQuotedObject(text));
+                            !Advisory.IsMatch(text) && !EffectProhibition.IsMatch(text);
                     }
                 }
                 return false;

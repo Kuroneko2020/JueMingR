@@ -614,7 +614,7 @@ namespace NativeWorldTextProbe
                         StillSame();
 
                         const string last = "在这里等";
-                        const string reviseBoth = first + "，最后不用跟随主人，" + last + "。";
+                        const string reviseBoth = first + "，最后不用跟随主人而是" + last + "。";
                         Send(reviseBoth,
                             _ => Revision(reviseBoth, Fields(("effect", "follow_owner"), ("evidence", first)),
                                 Fields(("effect", "stand_by"), ("evidence", last))),
@@ -737,7 +737,7 @@ namespace NativeWorldTextProbe
                             _ => Revision(reviseBoth, Fields(("effect", "follow_owner"), ("evidence", "一直跟着我")),
                                 Fields(("effect", "stand_by"), ("evidence", last))),
                             _ => Turn(Revise(originalTask.GoalId, Stage("first-finish", followOwner), Stage("last-finish", idle))),
-                            wire => { Require(wire.Contains("已更新后续要求"), "both explicit replacements are accepted together, including waiting after the separate negated clause: " + wire); return Text("两个后续动作已调整。"); });
+                            wire => { Require(wire.Contains("已更新后续要求"), "both explicit replacements are accepted together, including waiting after the explicit contrast in the same clause: " + wire); return Text("两个后续动作已调整。"); });
                         Require((int)Get(goal, "Version") == initialVersion + 2 && ledger.Count == initialLedger &&
                             TaskView().TaskId == originalTask.TaskId && CurrentOperations().SequenceEqual(new[] { "move_to", "follow_owner", "stand_by" }),
                             "one goal version change installs both replacements over the same admitted original job");
