@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using HarmonyLib;
 using JueMingR.Features.Llm;
 using JueMingR.Features.Fishing;
 using JueMingR.Infrastructure.Llm;
@@ -20,6 +21,10 @@ namespace NativeWorldTextProbe
     {
         private const string ShimmerExact = "你去微光等我";
         private const string FishExact = "你去最近的沙漠水池钓鱼";
+        private static List<Task<LlmToolResult>> nearestReceipts;
+
+        private static void ObserveNearestReceipt(object __0) =>
+            nearestReceipts?.Add(((TaskCompletionSource<LlmToolResult>)Get(__0, "Reply")).Task);
 
         internal static void CheckShimmer(object host, Player body, Action step, Rectangle pool)
         {
@@ -687,18 +692,41 @@ namespace NativeWorldTextProbe
                     return goal;
                 }
 
-                IReadOnlyList<LlmToolResult> waitResults = null;
-                chat.Replay(wait, "stand_by", (_, request, round) =>
+                var expectedIds = new[] { "wrong-owner", "wrong-bed", "wrong-finish", "wait-goal", "wait-sites", "wait-task" };
+                LlmToolResult[] waitResults;
+                var audit = new Harmony("JueMingR.Tests.NearestDesertReceipts");
+                audit.Patch(AccessTools.Method(host.GetType(), "DispatchChatTool"),
+                    postfix: new HarmonyMethod(typeof(NativeCompanionFieldChatChecks), nameof(ObserveNearestReceipt)));
+                bool modelRetainedPair = false;
+                int inputBudget = 0;
+                try
                 {
-                    if (round == 1) return NativeCompanionContinuityChecks.ProtocolReply(null,
-                        Wire("wrong-owner", Execute("move_to", ("destination", "owner"))),
-                        Wire("wrong-bed", Execute("move_to", ("destination", "bed"))),
-                        Wire("wrong-finish", Nearest(wait, "arrive", "去")),
-                        Wire("wait-goal", Nearest(wait, "stay", "等我")), Wire("wait-sites", Sites()), Wire("wait-task", Start()));
-                    waitResults = request.Messages.Last(message => message.Kind == LlmMessageKind.ToolResults).Results;
-                    return new LlmTurn("收到。", Array.Empty<LlmToolCall>(), "{}");
-                });
-                Require(waitResults != null && waitResults.Take(3).All(result => result.IsError) && waitResults.Skip(3).All(result => !result.IsError) &&
+                    // Inspect the exact native results before optional history
+                    // compaction. Keep the ordinary connection limits.
+                    nearestReceipts = new List<Task<LlmToolResult>>();
+                    chat.Replay(wait, "stand_by", (connection, request, round) =>
+                    {
+                        inputBudget = connection.InputBudget;
+                        if (round == 1) return NativeCompanionContinuityChecks.ProtocolReply(null,
+                            Wire(expectedIds[0], Execute("move_to", ("destination", "owner"))),
+                            Wire(expectedIds[1], Execute("move_to", ("destination", "bed"))),
+                            Wire(expectedIds[2], Nearest(wait, "arrive", "去")),
+                            Wire(expectedIds[3], Nearest(wait, "stay", "等我")), Wire(expectedIds[4], Sites()), Wire(expectedIds[5], Start()));
+                        modelRetainedPair |= request.Messages.Any(message => message.Results?.Any(result => result.Id == expectedIds[5]) == true);
+                        return new LlmTurn("收到。", Array.Empty<LlmToolCall>(), "{}");
+                    });
+                    waitResults = nearestReceipts.Where(receipt => receipt.Status == TaskStatus.RanToCompletion)
+                        .Select(receipt => receipt.Result).Where(receipt => expectedIds.Contains(receipt.Id)).ToArray();
+                }
+                finally
+                {
+                    nearestReceipts = null;
+                    audit.UnpatchAll(audit.Id);
+                }
+                Console.WriteLine($"NEAREST standby inputBudget={inputBudget} modelRetainedPair={modelRetainedPair} " +
+                    $"native={String.Join("|", waitResults.Select(row => row.Id + ":" + row.IsError + ":" + row.Output))}");
+                Require(waitResults.Select(receipt => receipt.Id).SequenceEqual(expectedIds) &&
+                    waitResults.Take(3).All(result => result.IsError) && waitResults.Skip(3).All(result => !result.IsError) &&
                     chat.TaskIds().Count(id => !before.Contains(id)) == 1 && chat.Current?.State == "accepted" && chat.QueryReceipts > 0,
                     "the exact nearest-water standby receives one ordinary world-backed task: " + chat.Transcript());
                 var waiting = chat.Finish(900);
@@ -1388,14 +1416,15 @@ namespace NativeWorldTextProbe
                         }
                         int round = Interlocked.Increment(ref requests);
                         if (round == 1)
-                            Require(WireRows(request, "messages").Any(message => Equals(message["role"], "tool") &&
-                                message.TryGetValue("tool_call_id", out var callId) && Equals(callId, interpretation.Id)) &&
+                            Require(WireRows(request, "messages").Any(message => message.TryGetValue("role", out var role) &&
+                                Equals(role, "tool") && message.TryGetValue("tool_call_id", out var callId) &&
+                                Equals(callId, interpretation.Id)) &&
                                 offered.Contains("start_local_task"),
                                 "the HTTP request includes the semantic tool receipt before any scripted write proposal, advertised=" +
                                 String.Join(",", offered));
                         return reply(body, round);
                     }
-                    catch (Exception error) { wireFailure = error.Message; throw; }
+                    catch (Exception error) { wireFailure = error.ToString(); throw; }
                 }, stream)))
                 {
                     Set(host, "chatTransport", transport);
