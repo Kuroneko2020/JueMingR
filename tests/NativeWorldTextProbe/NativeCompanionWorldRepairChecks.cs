@@ -178,6 +178,7 @@ namespace NativeWorldTextProbe
                     Require(Silt() == 7, "being in native range never substitutes for the required authoritative two-pylon trip");
                     Call(host, "StopTask", id.OwnerId, id.ProfileId, null);
                     CheckChestBeforeTravel();
+                    CheckMiningBeforeTravel();
                     Main.worldSurface = floor - 16;
                     if (NetManager.Instance.GetModule<NetTeleportPylonModule>() == null) NetManager.Instance.Register<NetTeleportPylonModule>();
                     NativeCompanionFacilityFollowChecks.PlacePylon(source.X, source.Y, TeleportPylonType.Victory);
@@ -279,6 +280,36 @@ namespace NativeWorldTextProbe
                 {
                     RecoverAtStation();
                     NativeCompanionFieldChatChecks.CheckExtractionContinuation(host, body, ObserveStation, tick);
+                }
+
+                void CheckMiningBeforeTravel()
+                {
+                    RecoverAtStation();
+                    var ore = new Point(x - 4, floor - 1);
+                    NativeToolsChecks.Tile(ore.X, ore.Y, TileID.Copper);
+                    var originalPickSlot = body.inventory[1];
+                    body.inventory[1] = new Item(ItemID.CopperPickaxe);
+                    try
+                    {
+                        var mining = new CompanionTaskStep("mine_area", new Dictionary<string, object>
+                        { ["destination"] = "companion", ["tile_type"] = (int)TileID.Copper,
+                            ["amount"] = 1, ["mode"] = "break", ["radius"] = 4 });
+                        var blocked = StartWork("RequirePylon", mining);
+                        for (int frame = 0; frame < 80 && Read(host, id, blocked.TaskId).IsActive; frame++) tick();
+                        Require(Main.tile[ore.X, ore.Y].active() && Main.tile[ore.X, ore.Y].type == TileID.Copper &&
+                            Read(host, id, blocked.TaskId).Attempts.All(row => row.Completed == 0),
+                            "a real in-range ore block remains intact without a required pylon arrival");
+                        Call(host, "StopTask", id.OwnerId, id.ProfileId, null);
+
+                        var normalMining = StartWork("Walk", mining);
+                        for (int frame = 0; frame < 130 && Read(host, id, normalMining.TaskId).IsActive; frame++) tick();
+                        var finished = Read(host, id, normalMining.TaskId);
+                        Require(!Main.tile[ore.X, ore.Y].active() && finished.State == "succeeded" &&
+                            finished.Attempts.Any(row => row.Operation == "mine_area" && row.Completed == 1),
+                            "the same real near ore can be broken through native mining when walking is authorized: " + finished.Detail);
+                        Console.WriteLine("R6 WORK near-ore missing-required-pylon=0 normal-native-break=1");
+                    }
+                    finally { body.inventory[1] = originalPickSlot; }
                 }
 
                 void CheckChestBeforeTravel()

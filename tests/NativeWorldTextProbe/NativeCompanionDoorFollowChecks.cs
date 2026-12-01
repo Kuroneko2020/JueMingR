@@ -252,12 +252,22 @@ namespace NativeWorldTextProbe
     {
         private static void BroomDoor(object context, object host, object profiles, Player human)
         {
+            bool savedStairFall = human.stairFall;
             var failures = new List<Exception>();
-            foreach (int direction in new[] { 1, -1 })
-                foreach (bool companion in new[] { false, true })
-                    foreach (int scene in new[] { 0, 1, 2 })
-                        try { BroomDoorPassage(context, host, profiles, human, direction, companion, scene); }
-                        catch (Exception error) { failures.Add(error); }
+            try
+            {
+                foreach (int direction in new[] { 1, -1 })
+                    foreach (bool companion in new[] { false, true })
+                        foreach (int scene in new[] { 0, 1, 2 })
+                            try { BroomDoorPassage(context, host, profiles, human, direction, companion, scene); }
+                            catch (Exception error) { failures.Add(error); }
+            }
+            finally
+            {
+                // Hovering over solid tiles sets the real owner's stair fall latch.
+                // The later pose-driven tests do not tick that shared native body.
+                human.stairFall = savedStairFall;
+            }
             if (failures.Count != 0) throw new AggregateException(failures);
         }
 
@@ -314,7 +324,7 @@ namespace NativeWorldTextProbe
                     Console.WriteLine($"R6 broom door dir={direction} companion={companion} openStart={openAtStart} blocked={blocked} " +
                         $"open={opened} crossed={crossed} close={closed} continue={resumed} stillHovering={mountedInAir} " +
                         $"feet={body.Bottom}/{body.velocity} action={(companion ? RouteStep(run.Actor) : "native")} relocations={run.NativeRelocations}");
-                    Require(mountedInAir && run.NativeRelocations == 0 && (blocked ? resumed < 0 :
+                    Require(mountedInAir && run.NativeRelocations == 0 && (blocked ? crossed < 0 && resumed < 0 :
                         opened >= 0 && crossed > opened && resumed > crossed && (openAtStart || closed > crossed)),
                         $"the actual broom body follows native clearance through the doorway, remains mounted and resumes on the other side: direction={direction} companion={companion} scene={scene}");
                 }
