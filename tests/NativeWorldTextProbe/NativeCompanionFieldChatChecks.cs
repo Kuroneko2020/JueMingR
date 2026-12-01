@@ -715,7 +715,7 @@ namespace NativeWorldTextProbe
                         modelRetainedPair |= request.Messages.Any(message => message.Results?.Any(result => result.Id == expectedIds[5]) == true);
                         return new LlmTurn("收到。", Array.Empty<LlmToolCall>(), "{}");
                     });
-                    waitResults = nearestReceipts.Where(receipt => receipt.Status == TaskStatus.RanToCompletion)
+                    waitResults = nearestReceipts.Distinct().Where(receipt => receipt.Status == TaskStatus.RanToCompletion)
                         .Select(receipt => receipt.Result).Where(receipt => expectedIds.Contains(receipt.Id)).ToArray();
                 }
                 finally

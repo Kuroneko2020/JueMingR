@@ -20,7 +20,7 @@ namespace NativeWorldTextProbe
         internal static void Run(object context, object host, Player human, Player first, Player second, Action tick, string only = null)
         {
             if (only == null || only == "budget") CheckBudget(context, host, human, first, second);
-            if (only == null || only == "extraction" || only == "pylon" || only == "death" || only == "products") CheckExtraction(host, human, first, tick, only);
+            if (only == null || only == "extraction" || only == "pylon" || only == "death" || only == "products") CheckExtraction(context, host, human, first, tick, only);
             if (only == null || only == "nearest" || only == "nearest-companion" || only == "separated") CheckWater(host, human, first, tick, only);
         }
 
@@ -87,7 +87,7 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void CheckExtraction(object host, Player human, Player body, Action tick, string only)
+        private static void CheckExtraction(object context, object host, Player human, Player body, Action tick, string only)
         {
             var actor = Call(host, "Owned", body);
             var id = Identity(host, actor);
@@ -260,22 +260,41 @@ namespace NativeWorldTextProbe
                 Require(Read(host, id, replacement.TaskId).State == "succeeded" && Silt() == 3 &&
                     (Guid)Get(actor, "TaskControlId") == Guid.Empty,
                     "next legitimate native attempt debits exactly its own two inputs and releases the job's work stance");
-                float formerX = body.Bottom.X;
+                var bodyAtFinish = body.Bottom;
                 var ownerAtFinish = human.Bottom;
-                for (int frame = 0; frame < 170 && body.Bottom.X - formerX < 56; frame++)
+                bool ownerStair = human.stairFall;
+                bool ownerLeft = human.controlLeft, ownerRight = human.controlRight;
+                var input = Get(context, "Input");
+                // The native route may reach the machine from the far side.
+                // Walk away from that actual body so the player creates a
+                // real separation instead of walking back into Follow range.
+                int direction = ownerAtFinish.X <= bodyAtFinish.X ? -1 : 1;
+                float OwnerWalk() => (human.Bottom.X - ownerAtFinish.X) * direction;
+                float FollowWalk() => (body.Bottom.X - bodyAtFinish.X) * direction;
+                try
                 {
-                    if (human.Bottom.X - ownerAtFinish.X < 144)
+                    for (int frame = 0; frame < 240 && (OwnerWalk() < 100 || FollowWalk() < 56); frame++)
                     {
-                        human.velocity = new Vector2(3f, 0f);
-                        human.position += human.velocity;
+                        NativeToolExecutionChecks.Sample(context, input, human.Center, false, OwnerWalk() < 140 ? direction : 0);
+                        human.Update(human.whoAmI);
+                        tick();
                     }
-                    else human.velocity = Vector2.Zero;
-                    tick();
+                    int effectiveFollow = (int)Call(host, "EffectiveFollow", (CompanionProfile)Get(actor, "Profile"));
+                    Require(effectiveFollow == 1 && OwnerWalk() >= 100 && FollowWalk() >= 56,
+                        $"old ordinary Follow walks the body toward the owner after work: owner={ownerAtFinish}->{human.Bottom} " +
+                        $"body={bodyAtFinish}->{body.Bottom} forward={FollowWalk()} effective={effectiveFollow}");
+                    Console.WriteLine($"R6 WORK replacement debit=2 native total=4 held=false follow-real=True " +
+                        $"owner={ownerAtFinish}->{human.Bottom} body={bodyAtFinish}->{body.Bottom}");
                 }
-                Require(body.Bottom.X - formerX >= 56, "old ordinary Follow actually moves the body after work returns the control lease");
-                human.Bottom = ownerAtFinish;
-                human.velocity = Vector2.Zero;
-                Console.WriteLine("R6 WORK replacement debit=2 native total=4 held=false follow-real=True");
+                finally
+                {
+                    human.Bottom = ownerAtFinish;
+                    human.velocity = Vector2.Zero;
+                    human.stairFall = ownerStair;
+                    human.controlLeft = ownerLeft;
+                    human.controlRight = ownerRight;
+                    NativeToolExecutionChecks.Sample(context, input, human.Center, false);
+                }
                 if (only == null)
                 {
                     RecoverAtStation();
