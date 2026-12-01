@@ -94,6 +94,33 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant);
             private static readonly Regex EffectContrast = new Regex(@"而是|但是|\bbut\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex ContrastRoles = new Regex(
+                @"(?<deny>而不是|而非|并非|不是|\bbut not\b)|而是|但是|\bbut\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex ExampleLead = new Regex(@"^(?:例如|比如|举例|举个例子|例句|示例|假设|for example\b|suppose\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex ExplicitConditionLead = new Regex(
+                @"^(?:(?:随后|接着|接下来)\s*)?(?:如果|假如|要是|若|只要|一旦|当(?![前地时然作心])|if\b|when\b|once\b|after\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex GateLead = new Regex(
+                @"^(?:(?:随后|接着|接下来)\s*)?(?:如果|假如|要是|若|只要|一旦|等(?:到|背包|行囊|拿|有|完成|收到)|当|(?:你的|你)?(?:背包|行囊)|(?:拿|取|得|收)到|if\b|when\b|once\b|after\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex GateBoundary = new Regex(
+                @"以后|之后|的时候|时(?=$|[，,。；;]|就|再|才|把|将|先)|(?<!已|再)(?:拿到|取得|完成|收到)[^，,。]+?后|就|才|即可|那么|(?<!一)再(?=把|将|提|卖|开|去|留|站|原地|开始)|\bthen\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex InventoryFact = new Regex(
+                @"(?:背包|行囊).*(?:有|带|剩)|(?:还有|尚有|留有|余有|存有|持有|拥有|剩下|没带)|(?:拿|取|得|收)到|\b(?:has|have|holds|contains|carry|possess|without)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex TemporalBoundary = new Regex(
+                @"以后|之后|的时候|(?<![同及届当平临准按瞬现随])时(?![间钟候代段光机区])", RegexOptions.CultureInvariant);
+            private static readonly Regex ReferencedSubset = new Regex(
+                @"其中\s*(?<count>[0-9]+|[零〇一二两兩三四五六七八九十百千]+)\s*(?:份|块|塊|件|个|個|组|組|支|袋|枚|颗|顆|根|瓶|条|只|把)\s*(?=$|[。！!，,；;]|用|投入)",
+                RegexOptions.CultureInvariant);
+            private static readonly Regex EnsuingAction = new Regex(@"^(?:就|则|那么|那就|then\b)\s*",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex PredictedAction = new Regex(
+                @"^(?:(?:我|他|她|队友|我们|你)\s*)?(?:会(?!同)|可能|也许|大概|应该会)|\b(?:would probably|might)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex FishingVerb = new Regex(@"钓(?!竿|位|点|场|具)|\b(?:fish(?:ing)?|cast)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex FishingEquipment = new Regex(@"竿|浮漂|鱼饵|\b(?:rod|bobber|bait)\b",
@@ -193,6 +220,12 @@ namespace JueMingR.TerrariaHost.Companions
                 @"卖(?![家方场])|出售|换(?:成|些|点)?(?:钱|铂金币|金币|银币|铜币)|\b(?:sell|vend)\b");
             private static bool DescribesPurchase(string clause) => EffectDirection(clause,
                 @"买(?![家方卖])|购入|采购|\b(?:buy|purchase)\b");
+            private static bool DescribesContainerOpen(string clause) => EffectDirection(clause,
+                @"打开|拆开|拆袋|开(?:袋|匣|箱)|\bopen\b");
+            private static bool DescribesShimmer(string clause) => EffectDirection(clause,
+                @"(?:投入|放进|丢进).*(?:微光|shimmer)|(?:微光|shimmer).*(?:投入|放进|丢进)|\bshimmer\b");
+            private static bool DescribesItemUse(string clause) => EffectDirection(clause,
+                @"喝|吃|吞服|使用|挥|用(?:掉|一下|一次)|\b(?:consume|drink|eat|use|swing)\b") || StartsWith(clause, "用");
             private static readonly Regex Coast = new Regex(@"^(?:去|到|在)?(?:左|右)?海(?:岸|边)(?:就)?(?<action>钓|等|待命)",
                 RegexOptions.CultureInvariant);
             private static readonly Regex NamedOcean = new Regex(
@@ -282,6 +315,9 @@ namespace JueMingR.TerrariaHost.Companions
                 clauses = asserted.Select(line => Prefix.Replace(line, ""))
                     .Where(line => !ReadOnly.IsMatch(line) && !Question.IsMatch(line) && !Negative.IsMatch(line)).ToArray();
                 budget = ReadBudget(asserted);
+                if (InventoryFact.IsMatch(gameRequestText) ||
+                    ClauseText.Matches(gameRequestText).Cast<Match>().Any(clause => GateLead.IsMatch(Prefix.Replace(clause.Value.Trim(), ""))))
+                    NativeItemAliases.IsPending(gameRequestText);
                 foreach (var direction in CraftStatements())
                 {
                     // Resolve alternate native language names off the game thread while the model reads the commission.
@@ -466,86 +502,52 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool GroundsPlayerEffectSource(string evidence) => TryGroundPlayerEffectSource(evidence, out _);
             internal bool DeclinesDeparture => StandDown.IsMatch(raw);
 
-            internal bool GroundsSealedEffect(string effect, string source, bool conditional, bool restriction = false,
-                bool? pauseDirection = null)
+            internal bool GroundsSealedEffect(string effect, string source, CompanionTaskCondition condition,
+                bool restriction = false, bool? pauseDirection = null)
             {
                 bool stops = effect == "stop_task" || effect == "stop_activity";
-                bool ceases = effect == "cease_fire";
-                bool taskControl = stops || effect == "set_task_paused";
-                var cue = stops ? StopIntentCue : effect == "set_task_paused" ? (pauseDirection == true ? PauseIntentCue : ResumeIntentCue) :
-                    effect == "extract_item" ? ExtractionMention : null;
                 if (IsSocial || !ContainsRaw(source)) return false;
                 if (stops && StandDown.IsMatch(raw)) return true;
-                if (cue == null && GroundsPlayerEffectSource(source)) return true;
-                int start = raw.IndexOf(source, StringComparison.Ordinal);
-                if (IsQuoted(start) || IsTextObject(start)) return false;
-                int end = start + source.Length;
-                bool hasDirective = false, hasNonActionMention = false;
-                bool? currentPauseDirection = null;
-                // Evidence may cover a condition and its action, or the
-                // whole authored message. Read the role of the actual
-                // surrounding clauses instead of trusting a sliced quote.
-                foreach (Match sentence in Sentence.Matches(raw))
+                bool? observedPause = null;
+                foreach (var part in AuthoredEffectParts(source))
                 {
-                    if (sentence.Index >= end || sentence.Index + sentence.Length <= start) continue;
-                    string speech = sentence.Value.Trim();
-                    bool nonActionSentence = speech.EndsWith("?", StringComparison.Ordinal) || speech.EndsWith("？", StringComparison.Ordinal) ||
-                        speech.TrimEnd('。', '.').EndsWith("吗", StringComparison.Ordinal) ||
-                        !conditional && Hypothesis.IsMatch(Prefix.Replace(speech, ""));
-                    foreach (Match clause in ClauseText.Matches(sentence.Value))
+                    string directive = part.Directive;
+                    if ((condition != null) != (part.Gate != null) || condition != null && !ConditionMatchesGate(part.Gate, condition) ||
+                        QuotedClause.IsMatch(directive) && !IsDirectedQuotedObject(directive)) continue;
+                    bool prohibited = Negative.IsMatch(directive) || EffectProhibition.IsMatch(directive);
+                    if (effect == "cease_fire" && new ChatAuthority(directive).ExplicitCeaseFire) return true;
+                    if (restriction && prohibited) return true;
+                    if (ReadOnly.IsMatch(directive) || Advisory.IsMatch(directive)) continue;
+                    if (pauseDirection.HasValue)
                     {
-                        int position = sentence.Index + clause.Index;
-                        if (position >= end || position + clause.Length <= start) continue;
-                        string directive = Prefix.Replace(clause.Value.Trim(), "");
-                        bool mentionsEffect = cue?.IsMatch(directive) == true &&
-                            (pauseDirection != false || !DeferredResume.IsMatch(directive));
-                        if (nonActionSentence || IsQuoted(Math.Max(position, start)) || IsTextObject(Math.Max(position, start)) ||
-                            Question.IsMatch(directive) || Narration.IsMatch(directive) || IsTextClause(directive) ||
-                            QuotedClause.IsMatch(directive) && !IsDirectedQuotedObject(directive))
-                        {
-                            hasNonActionMention |= mentionsEffect;
-                            continue;
-                        }
-                        if (ceases && new ChatAuthority(directive).ExplicitCeaseFire) return true;
-                        if (ReadOnly.IsMatch(directive))
-                        {
-                            // A genuine directive can explicitly withdraw a
-                            // method without authorizing any positive action.
-                            if (restriction && (Negative.IsMatch(directive) || EffectProhibition.IsMatch(directive)))
-                                return true;
-                            hasNonActionMention |= mentionsEffect;
-                            continue;
-                        }
-                        if (pauseDirection.HasValue)
-                        {
-                            if (!NegatesTaskControl.IsMatch(directive) && !NegatesPauseDirection.IsMatch(directive))
-                            {
-                                var hold = PauseIntentCue.Match(directive);
-                                var resume = ResumeIntentCue.Match(directive);
-                                bool resumesNow = resume.Success && !DeferredResume.IsMatch(directive);
-                                if (resumesNow && (!hold.Success || resume.Index > hold.Index)) currentPauseDirection = false;
-                                else if (hold.Success) currentPauseDirection = true;
-                            }
-                            continue;
-                        }
-                        if (taskControl && mentionsEffect && !NegatesTaskControl.IsMatch(directive)) return true;
-                        if (taskControl) continue;
-                        if (!Advisory.IsMatch(directive) && !Negative.IsMatch(directive) && !EffectProhibition.IsMatch(directive))
-                        {
-                            if (mentionsEffect) return true;
-                            hasDirective = true;
-                        }
-                        else hasNonActionMention |= mentionsEffect;
+                        if (prohibited || NegatesTaskControl.IsMatch(directive) || NegatesPauseDirection.IsMatch(directive)) continue;
+                        var hold = PauseIntentCue.Match(directive);
+                        var resume = ResumeIntentCue.Match(directive);
+                        bool resumesNow = resume.Success && !DeferredResume.IsMatch(directive);
+                        if (resumesNow && (!hold.Success || resume.Index > hold.Index)) observedPause = false;
+                        else if (hold.Success) observedPause = true;
+                        continue;
                     }
+                    if (stops)
+                    {
+                        if (StopIntentCue.IsMatch(directive) && !NegatesTaskControl.IsMatch(directive) &&
+                            (!PauseIntentCue.IsMatch(directive) || DefiniteCancellation.IsMatch(directive)) &&
+                            !new ChatAuthority(directive).ExplicitCeaseFire) return true;
+                        continue;
+                    }
+                    if (!prohibited && (effect != "extract_item" || EffectDirection(directive, ExtractionMention.ToString())))
+                        return true;
                 }
-                return pauseDirection.HasValue ? pauseDirection == currentPauseDirection :
-                    !taskControl && hasDirective && !hasNonActionMention;
+                return pauseDirection.HasValue && pauseDirection == observedPause;
             }
 
             private static readonly Regex ExtractionMention = new Regex(@"提炼|萃取|\bextract(?:ion)?\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex StopIntentCue = new Regex(
-                @"停(?:止|掉|了|下)?|取消|结束|作废|撤销|中止|终止|到此为止|算了|不(?:做|继续)了?|别(?:再|继续)?做|\b(?:stop|cancel|abort|end)\b",
+                @"(?<!暂)停(?:止|掉|了|下)?|取消|结束|作废|撤销|中止|终止|到此为止|算了|不(?:做|继续)了?|别(?:再|继续)?做|\b(?:stop|cancel|abort|end)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex DefiniteCancellation = new Regex(
+                @"停掉|停止(?:任务|活动|钓鱼|采矿)|取消|结束|作废|撤销|中止|终止|到此为止|算了|\b(?:cancel|abort|end)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex PauseIntentCue = new Regex(
                 @"暂停|先停|停一[停下]|搁|缓一缓|稍后|待会|等.+再|\b(?:pause|hold off)\b",
@@ -1021,7 +1023,7 @@ namespace JueMingR.TerrariaHost.Companions
                         ItemTeleportKind(type) == ChatItemTeleport.WorldSpawn) &&
                         (!item.consumable || type == ItemID.RecallPotion || Use && named) && named;
                 }
-                bool boundName = sealedItem && NamedResourceAmount(type) > 0;
+                bool boundName = sealedItem;
                 if (!Use && !boundName) return false;
                 if (EventLabel(type) != null || type == ItemID.MechdusaSummon) return false;
                 // Rare consumables and permanent upgrades need the actual
@@ -1134,34 +1136,127 @@ namespace JueMingR.TerrariaHost.Companions
                 return answer;
             }
 
-            private IEnumerable<string> EffectSourceClauses(string source) => clauses.Where(clause =>
-                !Narration.IsMatch(clause) && !Advisory.IsMatch(clause) && !EffectProhibition.IsMatch(clause) && !IsTextClause(clause) &&
-                (source == null || source.IndexOf(clause.TrimEnd(LocalClauseStops), StringComparison.Ordinal) >= 0 ||
-                    clause.IndexOf(source.TrimEnd(LocalClauseStops), StringComparison.Ordinal) >= 0) &&
-                (!QuotedClause.IsMatch(clause) || IsDirectedQuotedObject(clause)));
+            private IEnumerable<(string Directive, string Gate)> AuthoredEffectParts(string source)
+            {
+                int start = source == null ? 0 : raw.IndexOf(source, StringComparison.Ordinal);
+                if (start < 0 || source != null && (raw.IndexOf(source, start + 1, StringComparison.Ordinal) >= 0 ||
+                    IsQuoted(start) || IsTextObject(start))) yield break;
+                int end = start + (source?.Length ?? raw.Length);
+                foreach (Match sentence in Sentence.Matches(raw))
+                {
+                    if (sentence.Index >= end || sentence.Index + sentence.Length <= start) continue;
+                    string speech = Prefix.Replace(sentence.Value.Trim(), "");
+                    var narration = Narration.Match(speech);
+                    if (speech.EndsWith("?", StringComparison.Ordinal) || speech.EndsWith("？", StringComparison.Ordinal) ||
+                        speech.TrimEnd('。', '.').EndsWith("吗", StringComparison.Ordinal) || ExampleLead.IsMatch(speech) ||
+                        narration.Success && narration.Index == 0) continue;
+                    string pendingGate = null;
+                    foreach (Match clause in ClauseText.Matches(sentence.Value))
+                    {
+                        int position = sentence.Index + clause.Index;
+                        string original = clause.Value;
+                        string directive = Prefix.Replace(original.TrimStart(), "");
+                        position += original.Length - directive.Length;
+                        if (IsQuoted(position) || IsTextObject(position) || Narration.IsMatch(directive) ||
+                            Question.IsMatch(directive) || IsTextClause(directive)) { pendingGate = null; continue; }
+                        var gate = pendingGate;
+                        pendingGate = null;
+                        bool introducedGate = GateLead.IsMatch(directive);
+                        var boundary = (introducedGate ? GateBoundary : TemporalBoundary).Matches(directive).Cast<Match>()
+                            .FirstOrDefault(match => !IsQuoted(position + match.Index) &&
+                                (introducedGate || InventoryFact.IsMatch(directive.Substring(0, match.Index))));
+                        if (boundary != null)
+                        {
+                            int action = boundary.Index + boundary.Length;
+                            gate = directive.Substring(0, boundary.Index);
+                            directive = directive.Substring(action);
+                            position += action;
+                            if (directive.TrimEnd(LocalClauseStops).Trim().Length == 0)
+                            { pendingGate = gate; continue; }
+                        }
+                        else if (introducedGate && ExplicitConditionLead.IsMatch(directive))
+                        { pendingGate = directive; continue; }
+                        var connective = EnsuingAction.Match(directive);
+                        if (connective.Success && gate != null)
+                        { directive = directive.Substring(connective.Length); position += connective.Length; }
+                        if (gate != null && PredictedAction.IsMatch(Prefix.Replace(directive.TrimStart(), ""))) continue;
+
+                        // Each contrasted portion retains its authored role. A quote may
+                        // identify an object, but cannot donate a direction or quantity.
+                        int from = 0;
+                        bool allowed = true;
+                        foreach (Match turn in ContrastRoles.Matches(directive))
+                        {
+                            if (IsQuoted(position + turn.Index)) continue;
+                            if (allowed && position + from < end && position + turn.Index > start && turn.Index > from)
+                                yield return (directive.Substring(from, turn.Index - from).Trim(), gate);
+                            from = turn.Index + turn.Length;
+                            allowed = !turn.Groups["deny"].Success;
+                        }
+                        if (allowed && position + from < end && position + directive.Length > start && from < directive.Length)
+                            yield return (directive.Substring(from).Trim(), gate);
+                    }
+                }
+            }
+
+            private IEnumerable<string> EffectSourceClauses(string source, CompanionTaskCondition condition = null) =>
+                AuthoredEffectParts(source).Where(part => (condition != null) == (part.Gate != null) &&
+                    (condition == null || ConditionMatchesGate(part.Gate, condition)) && !ReadOnly.IsMatch(part.Directive) &&
+                    !Negative.IsMatch(part.Directive) && !Advisory.IsMatch(part.Directive) && !EffectProhibition.IsMatch(part.Directive) &&
+                    (!QuotedClause.IsMatch(part.Directive) || IsDirectedQuotedObject(part.Directive))).Select(part => part.Directive);
+
+            private static bool ConditionMatchesGate(string gate, CompanionTaskCondition condition)
+            {
+                if (condition == null) return false;
+                if (condition.Observation != "has_item") return !InventoryFact.IsMatch(gate);
+                int type = (int)condition.Arguments["item_type"];
+                int quantity = condition.Arguments.TryGetValue("quantity", out var count) ? (int)count : 1;
+                bool absence = EffectDirection(gate, @"没有|没带|不含|\b(?:without|does not have|don't have|no)\b");
+                return condition.Expected != absence && quantity == ItemAmount(type, new[] { gate }, requireCount: false);
+            }
 
             private static bool EffectDirection(string clause, string pattern) => Regex.IsMatch(QuotedClause.Replace(clause, ""), pattern,
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-            private int NamedResourceAmount(int type, Func<string, bool> acceptsClause = null, string source = null, bool requireCount = false)
+            private int NamedResourceAmount(int type, Func<string, bool> acceptsClause = null, string source = null,
+                bool requireCount = false, CompanionTaskCondition condition = null)
+            {
+                var directives = EffectSourceClauses(source, condition).Where(clause => acceptsClause == null || acceptsClause(clause)).ToArray();
+                int amount = ItemAmount(type, directives, requireCount);
+                if (amount > 0 || condition?.Observation != "has_item" || !Equals(condition.Arguments["item_type"], type)) return amount;
+                // A pronoun may use the unique item identity already verified
+                // in its gate. Its number still comes from the action itself.
+                var subsets = directives.SelectMany(clause => ReferencedSubset.Matches(QuotedClause.Replace(clause, "")).Cast<Match>())
+                    .Select(match => CoinNumber(match.Groups["count"].Value)).Distinct().Take(2).ToArray();
+                return subsets.Length == 1 ? subsets[0] : 0;
+            }
+
+            private static int ItemAmount(int type, IEnumerable<string> sources, bool requireCount)
             {
                 if (!ContentSamples.ItemsByType.TryGetValue(type, out var item)) return 0;
-                int amount = 0;
-                foreach (string name in new[] { item.Name, ItemID.Search.GetName(type) }.Concat(NativeItemAliases.Names(Lang.GetItemName(type).Key))
-                    .Where(name => !String.IsNullOrWhiteSpace(name)).Distinct())
+                var names = new[] { item.Name, ItemID.Search.GetName(type) }.Concat(NativeItemAliases.Names(Lang.GetItemName(type).Key))
+                    .Concat(type == ItemID.Wood ? new[] { "木头", "木材" } : Array.Empty<string>())
+                    .Where(name => !String.IsNullOrWhiteSpace(name)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var amounts = new HashSet<int>();
+                bool named = false;
+                foreach (string source in sources)
                 {
-                    string pattern = @"(?<![A-Za-z0-9])(?:(?<count>[0-9]+|[零〇一二两兩三四五六七八九十百千]+)\s*(?:份|块|塊|件|个|個|组|組|支|袋|枚|颗|顆|根|瓶|条|只|把|×)?\s*)?" +
-                        Regex.Escape(name) + "(?![A-Za-z0-9])";
-                    foreach (string directive in EffectSourceClauses(source).Where(clause => acceptsClause == null || acceptsClause(clause)))
+                    string instruction = QuotedClause.Replace(source, quote =>
+                        names.Contains(quote.Value.Substring(1, quote.Length - 2), StringComparer.OrdinalIgnoreCase) ?
+                            " " + quote.Value.Substring(1, quote.Length - 2) + " " : " ");
+                    foreach (string name in names)
                     {
-                        foreach (Match mention in Regex.Matches(directive, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                        string pattern = @"(?<![A-Za-z0-9])(?:(?<count>[0-9]+|[零〇一二两兩三四五六七八九十百千]+)\s*(?:份|块|塊|件|个|個|组|組|支|袋|枚|颗|顆|根|瓶|条|只|把|×)?\s*)?" +
+                            Regex.Escape(name) + "(?![A-Za-z0-9])";
+                        foreach (Match mention in Regex.Matches(instruction, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                         {
                             var count = mention.Groups["count"];
-                            amount = Math.Max(amount, count.Success ? CoinNumber(count.Value) : requireCount ? 0 : 1);
+                            if (count.Success) amounts.Add(CoinNumber(count.Value));
+                            named = true;
                         }
                     }
                 }
-                return amount;
+                return amounts.Count == 1 ? amounts.Single() : amounts.Count == 0 && named && !requireCount ? 1 : 0;
             }
 
             private bool ReserveFishing(IReadOnlyDictionary<string, object> args, Cost cost, int total)
@@ -1259,7 +1354,7 @@ namespace JueMingR.TerrariaHost.Companions
                     case "attack_npc": return (declared || Attack) && !ClearArea;
                     case "guard": return (Attack && !ClearArea || Sealed("destination")) && RadiusWithin(args,"leash_tiles");
                     case "clear_area":
-                        bool clearsTargets = EffectSourceClauses(EffectEvidence("radius")).Any(clause =>
+                        bool clearsTargets = EffectSourceClauses(EffectEvidence("radius"), EffectGrant("radius")?.Condition).Any(clause =>
                             EffectDirection(clause, @"清场|\bclear out\b") ||
                             EffectDirection(clause, @"清掉|清理|杀了|杀掉|打掉|消灭|除掉|解决掉|处理掉|\b(?:defeat|eliminate|kill|remove)\b") &&
                             EffectDirection(clause, @"怪|敌[人怪对军]|生物|\b(?:enemies|monsters|hostiles|mobs|creatures)\b"));
@@ -1276,11 +1371,13 @@ namespace JueMingR.TerrariaHost.Companions
                                 spawnMethod is int requestedItem && Item(requestedItem) && NamesSpawnItem(requestedItem, SpawnDestination)) &&
                             Reserve(cost, "spawn travel", 0, repeats, 1);
                     case "use_item":
-                        bool sealedUse = Sealed("item_type") && Acted(@"喝|吃|吞服|使用|用(?:掉|一下|一次)|\b(?:consume|drink|eat|use)\b", "item_type");
-                        return AuthorizeSpawnInventory(cost) && args.TryGetValue("item_type", out var item) && item is int type && Item(type, sealedUse) &&
+                        if (!AuthorizeSpawnInventory(cost) || !args.TryGetValue("item_type", out var item) || !(item is int type)) return false;
+                        var useGrant = EffectGrant("item_type");
+                        int useAmount = useGrant == null || SpawnDestination != null ? AuthorizedCount(NamedUse, type, 1) :
+                            NamedResourceAmount(type, DescribesItemUse, useGrant.Source ?? player.Evidence, condition: useGrant.Condition);
+                        return Item(type, useGrant != null && useAmount > 0) &&
                             (SpawnDestination == null || Reserve(cost, "spawn travel", 0, repeats, 1)) &&
-                            Reserve(cost, "use", type, repeats, Math.Max(AuthorizedCount(NamedUse, type, 1),
-                                sealedUse ? NamedResourceAmount(type, source: EffectEvidence("item_type")) : 0));
+                            Reserve(cost, "use", type, repeats, useAmount);
                     case "summon_duke": return (Summon || Sealed("destination") && Acted(SummonDirection, "destination")) &&
                         Contains("猪鲨", "duke fishron") && Reserve(cost, "event", 0, repeats, 1);
                     case "trigger_event": return (Summon || Sealed("event") && Acted(SummonDirection, "event") ||
@@ -1322,7 +1419,7 @@ namespace JueMingR.TerrariaHost.Companions
                         args.TryGetValue("item_type", out var purchase) && purchase is int purchasedType &&
                         args.TryGetValue("amount", out var purchaseCount) && purchaseCount is int purchaseUnits &&
                         Reserve(cost, "purchase", purchasedType, (long)purchaseUnits * repeats,
-                            NamedResourceAmount(purchasedType, DescribesPurchase, ResourceGrantSource("budget_copper"))) &&
+                            ResourceAmount(purchasedType, DescribesPurchase, false, "budget_copper")) &&
                         Spend(args, repeats, cost);
                     case "sell_item":
                         // Sale can permanently remove a companion asset. The
@@ -1330,7 +1427,7 @@ namespace JueMingR.TerrariaHost.Companions
                         if (!args.TryGetValue("item_type", out var sold) || !(sold is int saleType) ||
                             !args.TryGetValue("amount", out var saleAmount) || !(saleAmount is int sellCount) ||
                             !Reserve(cost, "sale", saleType, (long)sellCount * repeats,
-                                NamedResourceAmount(saleType, DescribesSale, ResourceGrantSource(), requireCount: true)))
+                                ResourceAmount(saleType, DescribesSale, true)))
                         {
                             cost.Denial = "本条消息没有明确委托出售这一物品或数量。请写明原版物品名和最多可卖数量。";
                             return false;
@@ -1355,21 +1452,18 @@ namespace JueMingR.TerrariaHost.Companions
                             (verb!="place_tile" && verb!="place_wall" || AuthorizedPlacementMaterial(args)) &&
                             Reserve(cost,"world edit",0,repeats,RequestedNumber(WorkCount,1));
                     case "open_container":
-                        return (Starts("打开", "开袋", "开匣", "拆袋", "open") || SealedResource() &&
-                            Acted(@"打开|拆开|开(?:袋|匣|箱)|\bopen\b", "item_type", "amount")) &&
+                        return (Starts("打开", "开袋", "开匣", "拆袋", "open") || Sealed("item_type", "amount")) &&
                             args.TryGetValue("item_type", out var container) && container is int containerType &&
                             args.TryGetValue("amount", out var number) && number is int count &&
                             Reserve(cost, "container", containerType, (long)count * repeats,
-                                Math.Max(AuthorizedCount(NamedUse, containerType, NamedWithoutCount(containerType) ? 1 : 0),
-                                    NamedResourceAmount(containerType))) &&
+                                ResourceAmount(containerType, DescribesContainerOpen, false)) &&
                             (!args.TryGetValue("allow_key", out var key) || key is bool useKey && (!useKey || Contains("钥匙", "key")));
-                    case "extract_item": return SealedResource("target") &&
+                    case "extract_item": return Sealed("target", "item_type", "amount") &&
                         Reserve(cost, operation, (int)args["item_type"], (long)(int)args["amount"] * repeats,
-                            NamedResourceAmount((int)args["item_type"], clause => EffectDirection(clause, ExtractionMention.ToString()),
-                                ResourceGrantSource("target")));
+                            ResourceAmount((int)args["item_type"], clause => EffectDirection(clause, ExtractionMention.ToString()), false, "target"));
                     case "shimmer_item": return AuthorizedShimmer(args,repeats,cost,
-                        (SealedResource("target") || ReferencesHeld && Sealed("target", "amount", "held_at_send")) &&
-                        Acted(@"(?:投入|放进|丢进).*(?:微光|shimmer)|(?:微光|shimmer).*(?:投入|放进|丢进)|\bshimmer the\b", "target"));
+                        Sealed("target", "item_type", "amount") || ReferencesHeld && Sealed("target", "amount", "held_at_send"),
+                        EffectEvidence("target"), EffectGrant("target")?.Condition);
                     case "use_furniture":
                         string furnitureAction = StepText(args, "action");
                         return furnitureAction == "stand" ?
@@ -1384,11 +1478,18 @@ namespace JueMingR.TerrariaHost.Companions
                 }
 
                 bool Sealed(params string[] fields) => player?.Binds(operation, args, repeats, fields) == true;
-                string EffectEvidence(params string[] fields) => (player?.BoundEffect(operation, args, repeats, fields) ??
-                    player?.BoundEffect(operation, args, repeats))?.Source ?? player?.Evidence;
+                PlayerEffect EffectGrant(params string[] fields) => player?.BoundEffect(operation, args, repeats, fields) ??
+                    player?.BoundEffect(operation, args, repeats);
+                string EffectEvidence(params string[] fields) => EffectGrant(fields)?.Source ?? player?.Evidence;
                 string ResourceGrantSource(params string[] fields) => EffectEvidence(fields.Concat(new[] { "item_type", "amount" }).ToArray());
+                int ResourceAmount(int type, Func<string, bool> direction, bool requireCount, params string[] fields)
+                {
+                    var resourceGrant = EffectGrant(fields.Concat(new[] { "item_type", "amount" }).ToArray());
+                    return NamedResourceAmount(type, direction, resourceGrant?.Source ?? player?.Evidence, requireCount,
+                        resourceGrant?.Condition);
+                }
                 bool Acted(string pattern, params string[] fields) => pattern != null &&
-                    EffectSourceClauses(EffectEvidence(fields)).Any(clause => EffectDirection(clause, pattern));
+                    EffectSourceClauses(EffectEvidence(fields), EffectGrant(fields)?.Condition).Any(clause => EffectDirection(clause, pattern));
                 bool SealedResource(params string[] fields) =>
                     Sealed(fields.Concat(new[] { "item_type", "amount" }).ToArray()) &&
                     args.TryGetValue("item_type", out var resource) && resource is int resourceType &&
@@ -1399,15 +1500,20 @@ namespace JueMingR.TerrariaHost.Companions
             private static bool Flag(IReadOnlyDictionary<string,object> args,string name) =>
                 args.TryGetValue(name,out var value) && value is bool flag && flag;
 
-            private bool AuthorizedShimmer(IReadOnlyDictionary<string,object> args,int repeats,Cost cost, bool sealedEffect)
+            private bool AuthorizedShimmer(IReadOnlyDictionary<string,object> args,int repeats,Cost cost, bool sealedEffect,
+                string source, CompanionTaskCondition condition)
             {
-                if (repeats!=1 || !(sealedEffect || Starts("微光","投入微光","丢进微光","shimmer") || Move && Contains("微光") &&
-                    Contains("丢进去","投进去","处理这件")) || !args.TryGetValue("item_type",out var item) || !(item is int type) ||
+                bool implicitPool = Move && Contains("微光");
+                bool Deposits(string clause) => DescribesShimmer(clause) || implicitPool &&
+                    EffectDirection(clause, @"(?:丢|投|放)进去|处理这件|\b(?:put|throw|drop).+\bin(?:side|to)?\b");
+                if (repeats!=1 || !(sealedEffect || Starts("微光","投入微光","丢进微光","shimmer") ||
+                    implicitPool && EffectSourceClauses(source, condition).Any(Deposits)) ||
+                    !args.TryGetValue("item_type",out var item) || !(item is int type) ||
                     !args.TryGetValue("amount",out var raw) || !(raw is int count)) return false;
-                if (ReferencesHeld) return count==1 && Flag(args,"held_at_send") && Reserve(cost,"held shimmer",0,1,1);
+                if (ReferencesHeld) return count==1 && Flag(args,"held_at_send") &&
+                    EffectSourceClauses(source, condition).Any(Deposits) && Reserve(cost,"held shimmer",0,1,1);
                 return !Flag(args,"held_at_send") && Reserve(cost,"shimmer",type,count,
-                    Math.Max(AuthorizedCount(NamedUse,type,Contains(Lang.GetItemNameValue(type),ItemID.Search.GetName(type))?1:0),
-                        NamedResourceAmount(type)));
+                    NamedResourceAmount(type, Deposits, source, condition: condition));
             }
 
             private int RequestedNumber(Regex pattern,int fallback)

@@ -17,11 +17,13 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
-    internal static class NativeCompanionWorldRepairChecks
+    internal static partial class NativeCompanionWorldRepairChecks
     {
         private static Action<object> beforeNativeSiteAim;
+        private static Func<object, bool> allowNativeSiteAim;
 
         private static void NativeSiteAimBefore(object __0) => beforeNativeSiteAim?.Invoke(__0);
+        private static bool NativeSiteAimGate(object __0) => allowNativeSiteAim?.Invoke(__0) != false;
 
         internal static void Run(object context, object host, Player human, Player first, Player second, Action tick, string only = null)
         {
@@ -31,6 +33,8 @@ namespace NativeWorldTextProbe
             if (only == null || only == "nearest-long") CheckWater(host, human, first, tick, "nearest-long");
             if (only == null || only == "reopen-ranked-water") CheckWater(host, human, first, tick, "reopen-ranked-water");
             if (only == null || only == "middle-bank-water") CheckWater(host, human, first, tick, "middle-bank-water");
+            if (only == null || only == "rod-ranking") CheckWater(host, human, first, tick, "rod-ranking");
+            if (only == null || only == "bank-angles") CheckWater(host, human, first, tick, "bank-angles");
         }
 
         private static CompanionTaskIdentity Identity(object host, object actor)
@@ -526,6 +530,14 @@ namespace NativeWorldTextProbe
                         NativeCompanionFishingLineChecks.OwnedBobber(body) == null,
                         "the previous real cast finishes its original native stop before the next pond task");
                     Console.WriteLine($"R6 WATER retired previous native float={key} frames={frames} task={stopped.State}");
+                }
+                if (only == "rod-ranking" || only == "bank-angles")
+                {
+                    var probe = new RankedFishingProbe(host, human, body, actor, id, memory, surface, baseline,
+                        tick, Pool, PlaceStart, Index, Start, RetireMeasuredLine);
+                    if (only == "rod-ranking") probe.CheckFishingRodRank();
+                    else probe.CheckFishingBankAngles();
+                    return;
                 }
                 if (only == "reopen-ranked-water")
                 {

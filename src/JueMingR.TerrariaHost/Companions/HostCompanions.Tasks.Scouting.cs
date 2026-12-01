@@ -58,18 +58,18 @@ namespace JueMingR.TerrariaHost.Companions
             internal Point? Awaiting;
             internal int ProbeOffset;
             internal int ScoutOffset;
-            internal readonly List<(Rectangle Surface, Rectangle Terrain, int Revision)> RejectedPonds =
-                new List<(Rectangle, Rectangle, int)>();
-            internal readonly Dictionary<(Point Point, bool Clue), (SiteCandidate Site, Rectangle Terrain, int Revision, Point? CastPool)>
-                RecheckCandidates = new Dictionary<(Point, bool), (SiteCandidate, Rectangle, int, Point?)>();
+            internal readonly List<(Rectangle Surface, Rectangle Terrain, int Revision, bool CastDependent)> RejectedPonds =
+                new List<(Rectangle, Rectangle, int, bool)>();
+            internal readonly Dictionary<(Point Point, bool Clue), (SiteCandidate Site, Rectangle Terrain, int Revision, Point? CastPool, bool CastDependent)>
+                RecheckCandidates = new Dictionary<(Point, bool), (SiteCandidate, Rectangle, int, Point?, bool)>();
             internal int RecheckRevision;
             internal int BankTerrainRead;
-            internal readonly Dictionary<(Point Pool, Point Stand), (Rectangle Terrain, int Revision, int Rod, int Bobber,
-                float Speed, float Gravity, int Width, int Height)> RejectedCasts =
-                new Dictionary<(Point, Point), (Rectangle, int, int, int, float, float, int, int)>();
+            internal readonly Dictionary<(Point Pool, Point Stand), (Rectangle Terrain, int Revision, FishingCastCapability Capability)> RejectedCasts =
+                new Dictionary<(Point, Point), (Rectangle, int, FishingCastCapability)>();
+            internal readonly FishingArcRejections ArcRejections = new FishingArcRejections();
             internal int Caught;
-            internal int ReadCastRevision = -1, ReadCastRod, ReadCastBobber, ReadCastWidth, ReadCastHeight;
-            internal float ReadCastSpeed, ReadCastGravity;
+            internal int ReadCastRevision = -1;
+            internal FishingCastCapability? ReadCastCapability, RankCapability;
             internal string LastFailure, Finish;
             internal long MemoryEpoch;
             internal FishingSurfaceClosure Closure;
@@ -167,6 +167,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (work.MemoryEpoch != (SharedWorldMemory?.Epoch ?? 0))
                 return TaskOutcome("failed", "世界地形来源已变化，已停止原地点调查。", reason: "evidence_changed");
+            RefreshFishingBankCapability(actor, work);
             if (work.Fish != null) return ReadSiteFishing(execution, work);
             // The same actor turn bounds the expensive page, native support
             // and resource measures. Existing body controls remain live.
@@ -464,11 +465,12 @@ namespace JueMingR.TerrariaHost.Companions
                                 castFailed = true;
                                 footprint = Rectangle.Union(footprint, rejected.Value.Terrain);
                             }
-                        if (work.Pond != null && !work.Arrival.UnprovenRoute && !castFailed) RejectPool(work, footprint);
+                        if (work.Pond != null && !work.Arrival.UnprovenRoute && !castFailed)
+                            RejectPool(work, footprint, castDependent: fishing);
                         return RejectSiteCandidate(actor, work, work.BiomeRejected ? "已核的站位原版没有判定为" + SiteBiomeName(work.Spec.Biome) +
                             "，正在核对其他候选。" :
                             work.Arrival.RejectedRoute ? "已知通路未能抵达这一处可站立的位置，正在核对其他候选。" :
-                            "这一处没有找到可确认的安全落脚点。", footprint, castFailed ? pool : (Point?)null);
+                            "这一处没有找到可确认的安全落脚点。", footprint, castFailed ? pool : (Point?)null, castDependent: fishing);
                     }
                     if (work.Arrival.Awaiting is Point missing && work.CandidateCount != 0)
                         return DeferSiteCandidate(actor, work, missing);
@@ -537,6 +539,7 @@ namespace JueMingR.TerrariaHost.Companions
             work.Fish.Activity.RequiredSiteScope = work.Spec;
             work.Fish.Activity.RequiredPond = work.Pond;
             work.Fish.Activity.RankedAdmissionRequired = work.Fish.Activity.CompareSiteCast = work.CompareFishingBanks;
+            if (work.CompareFishingBanks) work.Fish.Activity.ArcRejections = work.ArcRejections;
             SetTaskTravel(actor, null);
             return TaskOutcome("running", "已核实池边，正在使用队友自己的钓具。");
         }
@@ -792,6 +795,79 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
+        private bool FishingBankCapabilityChanged(Actor actor, SiteWork work, out FishingCastCapability current)
+        {
+            current = default;
+            var activity = work.Fish?.Activity;
+            if (!work.CompareFishingBanks || activity?.RankedAdmissionReceived == true ||
+                FishingCastInFlight(actor, activity) || !TryFishingRod(actor, work.Spec.Liquid, out var rod)) return false;
+            current = new FishingCastCapability(actor.Body, rod);
+            if (!work.RankCapability.HasValue) work.RankCapability = current;
+            return !work.RankCapability.Value.Equals(current);
+        }
+
+        private void RefreshFishingBankCapability(Actor actor, SiteWork work)
+        {
+            if (!FishingBankCapabilityChanged(actor, work, out var current)) return;
+            bool surfaceChanged = !work.RankCapability.Value.SameSurfaceBound(current);
+            work.RankCapability = current;
+            // The selected rod and physical shape own the ranking and the
+            // stand cursors. Pool measurements and terrain-only rejections
+            // survive an equipment change, including completed index pages.
+            if (surfaceChanged) work.SurfaceAccess = null;
+            foreach (var option in work.Observed.ToArray())
+            {
+                if (option.Banks == null && !option.ProvenCastDistance.HasValue &&
+                    !(surfaceChanged && option.MeasuredFishingLower.HasValue)) continue;
+                work.Observed.Remove(option);
+                Invalidate(option);
+                work.Add(option);
+            }
+            foreach (var saved in work.Deferred.Concat(work.Resumable.Values))
+            {
+                Invalidate(saved.Candidate);
+                saved.Arrival = NewArrivalForCapability(saved.Arrival);
+                saved.Travel = null;
+                saved.BankFootings = null;
+                saved.EarlierFishingBank = null;
+                saved.ReturningToFishingBank = false;
+            }
+            foreach (var rejection in work.RecheckCandidates.Values.Where(row => row.CastDependent).ToArray())
+                ReopenSiteCandidate(work, rejection.Site);
+            work.RejectedPonds.RemoveAll(pool => pool.CastDependent);
+            ReopenChangedSiteStands(actor, work);
+            if (work.Chosen == null || work.Chosen.Clue) return;
+            Invalidate(work.Chosen);
+            MoveSiteFishingBank(actor, work, work.Caught + (work.Fish?.Caught ?? 0), NewArrivalForCapability(work.Arrival));
+            work.EarlierFishingBank = null;
+            work.ReturningToFishingBank = false;
+            work.BankFootings = null;
+
+            void Invalidate(SiteCandidate site)
+            {
+                site.Banks = null;
+                site.BankTerrain = null;
+                if (site.ProvenCastDistance.HasValue || site.ComparedReferenceBank) site.Footing = null;
+                site.ProvenCastDistance = null;
+                site.ComparedReferenceBank = false;
+                if (!surfaceChanged) return;
+                site.MeasuredFishingLower = null;
+                site.LowerTerrain = null;
+            }
+        }
+
+        private static ArrivalSearch NewArrivalForCapability(ArrivalSearch prior)
+        {
+            if (prior == null) return null;
+            return new ArrivalSearch
+            {
+                X = prior.X, Y = prior.Y, Name = prior.Name, HorizontalRadius = prior.HorizontalRadius,
+                VerticalRadius = prior.VerticalRadius, ResourceBounds = prior.ResourceBounds, SiteWater = prior.SiteWater,
+                RejectedBiomeOrigins = prior.RejectedBiomeOrigins, RejectedBiomeStands = prior.RejectedBiomeStands,
+                BiomeRevision = prior.BiomeRevision
+            };
+        }
+
         private void SeedSiteSearch(Actor actor, SiteWork work, SiteCandidate suggestion)
         {
             work.CandidatesSeeded = true;
@@ -1002,12 +1078,12 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private CompanionTaskOutcome RejectSiteCandidate(Actor actor, SiteWork work, string reason, Rectangle? dependency = null,
-            Point? castPool = null)
+            Point? castPool = null, bool castDependent = false)
         {
             if (dependency.HasValue && work.Chosen != null)
             {
                 work.RecheckCandidates[(work.Chosen.Point, work.Chosen.Clue)] =
-                    (work.Chosen, dependency.Value, SharedWorldMemory?.SiteTerrainStamp ?? 0, castPool);
+                    (work.Chosen, dependency.Value, SharedWorldMemory?.SiteTerrainStamp ?? 0, castPool, castDependent);
             }
             if (work.Finish == "survey" && work.Spec.Liquid == 3 && work.Chosen?.Memory != null &&
                 SharedWorldMemory?.TryGetPlace(work.Chosen.Memory, out var recorded) == true && !recorded.Invalid)
@@ -1077,7 +1153,6 @@ namespace JueMingR.TerrariaHost.Companions
                 work.Observed.Remove(candidate);
                 candidate.ProvenCastDistance = null;
                 candidate.MeasuredFishingLower = null;
-                candidate.MeasuredFishingPond = null;
                 candidate.LowerTerrain = null;
                 candidate.ComparedReferenceBank = false;
                 candidate.BankTerrain = null;
@@ -1091,15 +1166,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (!activity.RankedAdmissionRequired || activity.RankedAdmissionReceived ||
                 !(CurrentFishingExecution(actor)?.State is SiteWork work) ||
                 !ReferenceEquals(work.Fish?.Activity, activity)) return;
-            if (work.SurfaceAccess != null && TryFishingRod(actor, work.Spec.Liquid, out var rod) && !FishingSurfaceAccess.CanRead(rod))
-            {
-                work.SurfaceAccess = null;
-                work.Chosen.ComparedReferenceBank = false;
-                work.Chosen.ProvenCastDistance = null;
-                work.Chosen.Banks = null;
-                work.BankFootings = null;
-                activity.CompareSiteCast = true;
-            }
+            // The body/cast hook can observe a trade before the parent
+            // survey next receives a turn. Hold native launch in that gap.
+            if (FishingBankCapabilityChanged(actor, work, out _)) activity.CompareSiteCast = true;
             // A valid arc proves only this stance. One newly relevant rival
             // reopens the parent decision without retiring that current arc.
             if (ReopenChangedSiteCandidates(work) | ReopenChangedSiteStands(actor, work) | RefreshFishingBankTerrain(actor, work))
@@ -1140,10 +1209,10 @@ namespace JueMingR.TerrariaHost.Companions
                 TaskOutcome("waiting", "正在等待这处的原版地形。", work.Caught, reason: "waiting_for_world");
         }
 
-        private void RejectPool(SiteWork work, Rectangle? dependency = null)
+        private void RejectPool(SiteWork work, Rectangle? dependency = null, bool castDependent = false)
         {
             var surface = work.Pond.SurfaceBounds;
-            work.RejectedPonds.Add((surface, dependency ?? work.Pond.ProofBounds, SharedWorldMemory?.SiteTerrainStamp ?? 0));
+            work.RejectedPonds.Add((surface, dependency ?? work.Pond.ProofBounds, SharedWorldMemory?.SiteTerrainStamp ?? 0, castDependent));
         }
 
         private static bool SharesDeferredNativeRow(SiteWork work, SiteCandidate site)
@@ -1333,8 +1402,7 @@ namespace JueMingR.TerrariaHost.Companions
                     // Returning to the same bank cannot create a fresh cast.
                     bool firstCastRejection = !work.RejectedCasts.Keys.Any(key => key.Pool == pool);
                     work.RejectedCasts[(pool, stand)] =
-                        (area, SharedWorldMemory?.SiteTerrainStamp ?? 0,
-                        rod.type, CompanionFishingCast.Bobber(body, rod), rod.shootSpeed, body.gravDir, body.width, body.height);
+                        (area, SharedWorldMemory?.SiteTerrainStamp ?? 0, new FishingCastCapability(body, rod));
                     work.ReadCastRevision = -1;
                     if (firstCastRejection)
                     {
@@ -1441,26 +1509,17 @@ namespace JueMingR.TerrariaHost.Companions
         private bool ReopenChangedSiteStands(Actor actor, SiteWork work)
         {
             if (work.RejectedCasts.Count == 0 || !TryFishingRod(actor, work.Spec.Liquid, out var rod)) return false;
-            var body = actor.Body;
-            int bobber = CompanionFishingCast.Bobber(body, rod);
+            var current = new FishingCastCapability(actor.Body, rod);
             int revision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
-            if (work.ReadCastRevision == revision && work.ReadCastRod == rod.type && work.ReadCastBobber == bobber &&
-                work.ReadCastSpeed == rod.shootSpeed && work.ReadCastGravity == body.gravDir &&
-                work.ReadCastWidth == body.width && work.ReadCastHeight == body.height) return false;
+            if (work.ReadCastRevision == revision && work.ReadCastCapability?.Equals(current) == true) return false;
             work.ReadCastRevision = revision;
-            work.ReadCastRod = rod.type;
-            work.ReadCastBobber = bobber;
-            work.ReadCastSpeed = rod.shootSpeed;
-            work.ReadCastGravity = body.gravDir;
-            work.ReadCastWidth = body.width;
-            work.ReadCastHeight = body.height;
+            work.ReadCastCapability = current;
             var currentPool = work.Pond?.SurfaceBounds.Location ?? work.Chosen?.Point;
             bool changed = false;
             foreach (var entry in work.RejectedCasts.ToArray())
             {
                 var failure = entry.Value;
-                if (failure.Rod == rod.type && failure.Bobber == bobber && failure.Speed == rod.shootSpeed &&
-                    failure.Gravity == body.gravDir && failure.Width == body.width && failure.Height == body.height &&
+                if (failure.Capability.Equals(current) &&
                     SharedWorldMemory?.SiteTerrainChanged(failure.Terrain, failure.Revision) != true) continue;
                 work.RejectedCasts.Remove(entry.Key);
                 if (entry.Key.Pool == currentPool && work.Arrival != null)

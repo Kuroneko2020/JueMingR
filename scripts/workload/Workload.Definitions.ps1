@@ -32,6 +32,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionFieldChatChecks.R5.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFieldSiteChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.RankedFishing.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFieldChatChecks.Execution.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionGoalChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionWorldMemoryChecks.cs'=@('native-CompanionFishingLineCpu')

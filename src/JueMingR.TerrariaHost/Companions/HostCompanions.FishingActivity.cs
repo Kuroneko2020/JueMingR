@@ -107,10 +107,12 @@ namespace JueMingR.TerrariaHost.Companions
             internal Queue<(int Index, Point? Missing, CompanionFishingWater.Pond Measuring, CompanionFishingWater.Pond Pond,
                 CompanionFishingWater.PondLink Link, CompanionFishingCast Cast)> DeferredSurfaces;
             internal HashSet<Point> RequestedSections;
-            internal int FailedArcRod, FailedArcBobber;
-            internal float FailedArcSpeed, FailedArcGravity;
+            internal FishingCastCapability? FailedArcCapability;
             internal Vector2 FailedArcOrigin;
             internal CompanionFishingCast Cast;
+            internal FishingArcRejections ArcRejections;
+            internal uint RetryUnconfirmedAt;
+            internal bool TransientCastFailure;
             internal bool CastConfirmed;
             internal bool CompareSiteCast, RankedAdmissionRequired, RankedAdmissionReceived;
             internal bool SiteWaterExhausted, SiteBiomeMismatch;
@@ -169,6 +171,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal void ResetCandidates()
             {
                 Candidate = 0;
+                TransientCastFailure = false;
+                RetryUnconfirmedAt = 0;
                 FailedArcs.Clear();
                 DeferredSurfaces?.Clear();
                 RequestedSections?.Clear();
@@ -359,6 +363,7 @@ namespace JueMingR.TerrariaHost.Companions
                     RequiredPond = activity.RequiredPond,
                     RankedAdmissionRequired = activity.RankedAdmissionRequired,
                     RankedAdmissionReceived = activity.RankedAdmissionReceived,
+                    ArcRejections = activity.ArcRejections,
                     RequiredPondMeasuring = activity.RequiredPondMeasuring
                 };
                 actor.Fishing = replacement;
@@ -605,6 +610,11 @@ namespace JueMingR.TerrariaHost.Companions
                 activity.ResetWater(water.Center);
                 water = activity.Water;
             }
+            if (activity.RetryUnconfirmedAt != 0)
+            {
+                if (unchecked((int)(now - activity.RetryUnconfirmedAt)) < 0) return;
+                activity.ResetCandidates();
+            }
             if (activity.AwaitingTile is Point pending)
             {
                 if (ReadFishingTile(pending.X, pending.Y) == null)
@@ -642,16 +652,12 @@ namespace JueMingR.TerrariaHost.Companions
             if (!TryFishingRod(actor, activity.RequiredSiteLiquid, out var activeRod)) return;
             var body = actor.Body;
             var origin = body.RotatedRelativePoint(body.MountedCenter);
-            int bobber = CompanionFishingCast.Bobber(body, activeRod);
-            if (activity.FailedArcRod != activeRod.type || activity.FailedArcBobber != bobber ||
-                activity.FailedArcSpeed != activeRod.shootSpeed || activity.FailedArcGravity != body.gravDir ||
+            var capability = new FishingCastCapability(body, activeRod);
+            if (activity.FailedArcCapability?.Equals(capability) != true ||
                 Vector2.DistanceSquared(activity.FailedArcOrigin, origin) > 9)
             {
-                if (activity.FailedArcRod != 0) activity.ResetCandidates();
-                activity.FailedArcRod = activeRod.type;
-                activity.FailedArcBobber = bobber;
-                activity.FailedArcSpeed = activeRod.shootSpeed;
-                activity.FailedArcGravity = body.gravDir;
+                if (activity.FailedArcCapability.HasValue) activity.ResetCandidates();
+                activity.FailedArcCapability = capability;
                 activity.FailedArcOrigin = origin;
             }
             activity.Status = "正在寻找可钓水域";
@@ -763,10 +769,12 @@ namespace JueMingR.TerrariaHost.Companions
                         }
                         activity.Cast = new CompanionFishingCast(actor.Body, rod, aimEntry, target,
                             sweepAngles: !activity.FailedArcs.Contains(sector),
-                            reference: activity.CompareSiteCast ? activity.RequiredSiteScope?.Center : null)
+                            reference: activity.CompareSiteCast ? activity.RequiredSiteScope?.Center : null,
+                            rejections: activity.ArcRejections)
                         { TerrainRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0 };
                     }
-                    var castResult = activity.Cast.AdvanceAvailable(ReadFishingTile, activity.RequestTerrain);
+                    var castResult = activity.Cast.AdvanceAvailable(ReadFishingTile, activity.RequestTerrain,
+                        terrain: SharedWorldMemory);
                     if (castResult != CompanionFishingWater.Result.Ready)
                     {
                         if (castResult == CompanionFishingWater.Result.Unknown) activity.DeferSurface();
@@ -803,6 +811,15 @@ namespace JueMingR.TerrariaHost.Companions
                 activity.Scanned = !water.HasGaps;
                 activity.WaterTerrainPending = true;
                 activity.Status = "等待原版水面地形";
+                return;
+            }
+            if (activity.TransientCastFailure)
+            {
+                // No complete proof rules out this bank when a predicted
+                // cast failed to produce a solid native result. Give other
+                // arcs their normal turns first, then retry the free hand.
+                activity.RetryUnconfirmedAt = now + 120;
+                activity.Status = "原版浮漂尚未确认，稍后重试。";
                 return;
             }
             activity.SiteWaterExhausted = activity.RequiredSiteWater.HasValue;
@@ -888,7 +905,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (activity != null) RefreshSiteCastAdmission(actor, activity);
             if (activity == null || !activity.Hold || activity.SeatPending || activity.AwaitingTile.HasValue || activity.WaterTerrainPending ||
                 activity.RecheckingPond != null || activity.CompareSiteCast || cast?.Found != true || !CurrentFishingPondEvidence(activity)) return false;
-            if (!cast.Matches(actor.Body, rod))
+            if (!cast.Matches(actor.Body, rod) || cast.ReusedRejection && !cast.MatchesLaunchPose(actor.Body))
             {
                 activity.Cast = null;
                 activity.CompareSiteCast |= activity.RankedAdmissionRequired && !activity.RankedAdmissionReceived;
@@ -909,13 +926,25 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private void FishingCastUnconfirmed(Actor actor)
+        private void FishingCastUnconfirmed(Actor actor, CompanionFishingLine line)
         {
             var activity = actor.Fishing;
-            if (activity == null || activity.CastConfirmed) return;
-            if (activity.Cast is CompanionFishingCast cast)
+            if (activity == null || activity.CastConfirmed || !ReferenceEquals(activity, line.CastActivity)) return;
+            if (activity.Cast is CompanionFishingCast cast && ReferenceEquals(cast, line.IssuedCast))
             {
-                if (cast.Ranked && !activity.RankedAdmissionReceived) activity.CompareSiteCast = true;
+                if (cast.Ranked && !activity.RankedAdmissionReceived)
+                {
+                    activity.CompareSiteCast = true;
+                    if (line.RankedWetMismatch && line.CastExactPose && line.FlightBounds is Rectangle traced &&
+                        cast.WinningReadBounds is Rectangle predicted &&
+                        SharedWorldMemory?.SiteTerrainChanged(traced, line.CastTerrainRevision) != true &&
+                        SharedWorldMemory?.SiteTerrainChanged(predicted, line.CastTerrainRevision) != true)
+                    {
+                        cast.Reject(traced, SharedWorldMemory?.SiteTerrainStamp ?? 0);
+                        return;
+                    }
+                    activity.TransientCastFailure = true;
+                }
                 cast.Reject();
             }
         }
@@ -933,7 +962,6 @@ namespace JueMingR.TerrariaHost.Companions
             // Ranking describes the first native wet column. A different
             // column does not settle that comparison; the ordinary outlet
             // retires the unconfirmed float and tries another bounded angle.
-            if (activity.Cast.Ranked && !activity.RankedAdmissionReceived && cell.X != activity.Cast.WetCell.X) return false;
             var tile = ReadFishingTile(cell.X, row);
             if (!CompanionFishingWater.MeasureTile(tile)) return false;
             int wetType = bobber.lavaWet ? 1 : bobber.honeyWet ? 2 : 0;
@@ -941,6 +969,11 @@ namespace JueMingR.TerrariaHost.Companions
                 (wetType != activity.RequiredSiteLiquid || tile.liquidType() != activity.RequiredSiteLiquid)) return false;
             if (wetType != activity.Pond.Liquid || !CompanionFishingWater.WithinCircle(activity.Water.Center,
                 new Vector2(bobber.Center.X, (row + 1) * 16 - tile.liquid / 16))) return false;
+            if (activity.Cast.Ranked && !activity.RankedAdmissionReceived && cell.X != activity.Cast.WetCell.X)
+            {
+                actor.FishingLine.RankedWetMismatch = true;
+                return false;
+            }
             activity.CastConfirmed = true;
             activity.RankedAdmissionReceived |= activity.Cast.Ranked;
             var notified = activity.ChatCastConfirmed;

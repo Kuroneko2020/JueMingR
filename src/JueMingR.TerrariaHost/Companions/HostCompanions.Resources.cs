@@ -238,7 +238,11 @@ namespace JueMingR.TerrariaHost.Companions
                 companionChanged |= !change.Owner;
                 backpackChanged |= !change.Owner && change.Area == CompanionInventoryArea.Inventory;
                 if (!change.Owner && change.Area == CompanionInventoryArea.Inventory)
+                {
                     FishingManualItemCommitted(actor, change.Slot, change.After);
+                    if (change.Slot < 50 && (change.Before?.fishingPole > 0 || change.After?.fishingPole > 0))
+                        actor.FishingLine.NextRodScan = 0;
+                }
                 if (!change.Owner && change.Area == CompanionInventoryArea.Armor)
                     InvalidateActorTileReach(actor.Body);
                 if (change.Owner && !change.OwnerTrash)

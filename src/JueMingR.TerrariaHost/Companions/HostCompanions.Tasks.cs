@@ -227,10 +227,10 @@ namespace JueMingR.TerrariaHost.Companions
             int goalStepOffset = 0, IReadOnlyDictionary<int, CompanionTaskAttempt> priorGoalReceipts = null,
             Guid? chatProcess = null, long chatHistoryEpoch = 0, bool requireWorldSpawn = false, bool preferObservedShore = false,
             CompanionTravelMethod travelMethod = CompanionTravelMethod.Automatic, Microsoft.Xna.Framework.Point? sourcePylon = null,
-            Microsoft.Xna.Framework.Point? destinationPylon = null, IReadOnlyList<int?> goalOutputMap = null) =>
+            Microsoft.Xna.Framework.Point? destinationPylon = null, IReadOnlyList<int?> goalOutputMap = null, bool hasLaterCombat = false) =>
             SubmitGoalTaskCore(identity, title, steps, sendAnchor, commandId, goalId, forbidWormhole, exactFirstItem, priorStageReceipt,
                 goalStepOffset, priorGoalReceipts, chatProcess, chatHistoryEpoch, requireWorldSpawn, preferObservedShore,
-                travelMethod, sourcePylon, destinationPylon, goalOutputMap);
+                travelMethod, sourcePylon, destinationPylon, goalOutputMap, hasLaterCombat: hasLaterCombat);
 
         private CompanionTaskSnapshot SubmitGoalTaskCore(CompanionTaskIdentity identity, string title,
             IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor, Guid commandId,
@@ -239,7 +239,7 @@ namespace JueMingR.TerrariaHost.Companions
             Guid? chatProcess = null, long chatHistoryEpoch = 0, bool requireWorldSpawn = false, bool preferObservedShore = false,
             CompanionTravelMethod travelMethod = CompanionTravelMethod.Automatic, Microsoft.Xna.Framework.Point? sourcePylon = null,
             Microsoft.Xna.Framework.Point? destinationPylon = null, IReadOnlyList<int?> goalOutputMap = null,
-            Action<TaskJob> installGoalAdmission = null)
+            Action<TaskJob> installGoalAdmission = null, bool hasLaterCombat = false)
         {
             if (!TaskActor(identity, out var actor)) return TaskRejected(title, "队友未加入、世界已退出或身体已更换。");
             if (commandId == Guid.Empty) return TaskRejected(title, "缺少玩家指令身份。");
@@ -255,10 +255,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (actor.TaskWork != null) EndTask(actor, actor.TaskWork, "cancelled", "任务已被新的行动替换。");
             ClearTaskControl(actor);
             // A combat replacement may still fail before reaching its
-            // worksite or finding a valid target. Keep the prior hold until
-            // a real combat controller takes over this admitted job.
+            // worksite or finding a valid target. A staged goal may admit its
+            // approach first. Keep the hold until its real combat takeover.
             bool carriesCeaseFire = actor.TaskCeaseFire != null &&
-                (goalId != Guid.Empty && actor.TaskCeaseFire.GoalId == goalId || steps.Any(TakesTaskCombat));
+                (goalId != Guid.Empty && actor.TaskCeaseFire.GoalId == goalId || hasLaterCombat || steps.Any(TakesTaskCombat));
             if (!carriesCeaseFire) actor.TaskCeaseFire = null;
             var job = new TaskJob
             {

@@ -186,7 +186,8 @@ namespace NativeWorldTextProbe
                     }
                     if (followup == "combat-takeover")
                     {
-                        CheckCombatTakeover(host, profile, scene, SendPending, TaskView);
+                        CheckCombatTakeover(host, profile, scene, SendPending, TaskView,
+                            handler => Volatile.Write(ref continuationFixture, handler));
                         return;
                     }
                     if (followup == "goal-lifecycle" || followup == "goal-continuation")

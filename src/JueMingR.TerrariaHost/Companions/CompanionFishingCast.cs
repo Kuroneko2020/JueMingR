@@ -6,6 +6,29 @@ using Terraria;
 
 namespace JueMingR.TerrariaHost.Companions
 {
+    internal readonly struct FishingCastCapability : IEquatable<FishingCastCapability>
+    {
+        private readonly (int Rod, int Bobber, float Speed, float Gravity, int Width, int Height, int Mount, bool Seated) state;
+
+        internal FishingCastCapability(Player body, Item rod)
+        {
+            state = (rod.type, CompanionFishingCast.Bobber(body, rod), rod.shootSpeed, body.gravDir, body.width, body.height,
+                body.mount.Active ? body.mount.Type : -1, body.sitting.isSitting);
+        }
+
+        public bool Equals(FishingCastCapability other) => state == other.state;
+        public override bool Equals(object obj) => obj is FishingCastCapability other && Equals(other);
+        public override int GetHashCode() => state.GetHashCode();
+        internal bool SameSurfaceBound(FishingCastCapability other) => state.Speed == other.state.Speed;
+    }
+
+    internal sealed class FishingArcRejections
+    {
+        internal readonly Dictionary<(FishingCastCapability Capability, Vector2 Origin, Vector2 Center, Vector2 Feet,
+            Rectangle Surface, Point? Reference, float Pitch, int Side), (Rectangle Bounds, int Revision)> Angles =
+            new Dictionary<(FishingCastCapability, Vector2, Vector2, Vector2, Rectangle, Point?, float, int), (Rectangle, int)>();
+    }
+
     internal sealed class CompanionFishingCast
     {
         internal const int AnglesPerTurn = 2;
@@ -23,6 +46,8 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly int direction;
         private readonly Vector2 origin, bodyCenter, feet;
         private readonly float speed;
+        private readonly FishingCastCapability capability;
+        private readonly FishingArcRejections rejections;
         private readonly Rectangle targetSurface;
         private int nextAngle;
         private Dictionary<int, Point> missingAngles;
@@ -36,22 +61,27 @@ namespace JueMingR.TerrariaHost.Companions
         internal int Facing { get; private set; }
         internal bool Found { get; private set; }
         internal bool Ranked => reference.HasValue;
+        internal bool ReusedRejection { get; private set; }
         internal int TerrainRevision;
         internal bool Exhausted => nextAngle >= angles.Count && (missingAngles == null || missingAngles.Count == 0);
         internal Rectangle? ReadBounds { get; private set; }
+        internal Rectangle? WinningReadBounds => FootprintBounds(bestFootprint ?? footprint);
         internal int LastSteps { get; private set; }
 
         internal CompanionFishingCast(Player actor, Item rod, CompanionFishingWater.Entry entry) :
             this(actor, rod, entry, new Rectangle(entry.Cell.X, entry.Cell.Y, 1, 1)) { }
 
-        internal CompanionFishingCast(Player actor, Item rod, CompanionFishingWater.Entry entry, Rectangle targetSurface, bool sweepAngles = true, Point? reference = null)
+        internal CompanionFishingCast(Player actor, Item rod, CompanionFishingWater.Entry entry, Rectangle targetSurface,
+            bool sweepAngles = true, Point? reference = null, FishingArcRejections rejections = null)
         {
             RodType = rod.type;
             BobberType = Bobber(actor, rod);
             Gravity = actor.gravDir;
+            capability = new FishingCastCapability(actor, rod);
             Entry = entry;
             this.targetSurface = targetSurface;
             this.reference = reference;
+            this.rejections = rejections;
             if (reference is Point from && targetSurface.Width > 0)
                 lowerBound = Rank(from, new Point(Math.Max(targetSurface.Left, Math.Min(targetSurface.Right - 1, from.X)), targetSurface.Top));
             bodyCenter = actor.Center;
@@ -116,8 +146,11 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        internal bool Matches(Player actor, Item rod) => RodType == rod.type && BobberType == Bobber(actor, rod) &&
-            Gravity == actor.gravDir && speed == rod.shootSpeed && Vector2.DistanceSquared(origin, actor.RotatedRelativePoint(actor.MountedCenter)) <= 9;
+        internal bool Matches(Player actor, Item rod) => capability.Equals(new FishingCastCapability(actor, rod)) &&
+            Vector2.DistanceSquared(origin, actor.RotatedRelativePoint(actor.MountedCenter)) <= 9;
+
+        internal bool MatchesLaunchPose(Player body) => origin == body.RotatedRelativePoint(body.MountedCenter) &&
+            bodyCenter == body.Center && feet == CompanionNativeContact.Feet(body);
 
         internal bool TerrainCurrent(Func<int, int, Tile> read)
         {
@@ -129,8 +162,13 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        internal void Reject()
+        internal void Reject(Rectangle? nativeBounds = null, int nativeRevision = 0)
         {
+            if (nativeBounds is Rectangle actual && bestAngle >= 0 && rejections != null)
+            {
+                if (WinningReadBounds is Rectangle predicted) actual = Rectangle.Union(actual, predicted);
+                rejections.Angles[AngleKey(angles[bestAngle])] = (actual, nativeRevision);
+            }
             Found = false;
             footprint.Clear();
             bestFootprint?.Clear();
@@ -151,6 +189,32 @@ namespace JueMingR.TerrariaHost.Companions
 
         private HashSet<int> rejectedAngles;
 
+        private (FishingCastCapability, Vector2, Vector2, Vector2, Rectangle, Point?, float, int) AngleKey((float Pitch, int Side) angle) =>
+            (capability, origin, bodyCenter, feet, targetSurface, reference, angle.Pitch, angle.Side);
+
+        private bool KnownRejected((float Pitch, int Side) angle, WorldMemory terrain)
+        {
+            if (rejections == null) return false;
+            var key = AngleKey(angle);
+            if (!rejections.Angles.TryGetValue(key, out var proof)) return false;
+            if (terrain?.SiteTerrainChanged(proof.Bounds, proof.Revision) != true)
+                return ReusedRejection = true;
+            rejections.Angles.Remove(key);
+            return false;
+        }
+
+        private static Rectangle? FootprintBounds(Dictionary<Point, int> cells)
+        {
+            Rectangle? bounds = null;
+            foreach (var cell in cells.Keys)
+            {
+                if (bounds?.Contains(cell) == true) continue;
+                var area = new Rectangle(cell.X, cell.Y, 1, 1);
+                bounds = bounds is Rectangle prior ? Rectangle.Union(prior, area) : area;
+            }
+            return bounds;
+        }
+
         private static long Rank(Point from, Point to)
         {
             long x = (long)from.X - to.X, y = (long)from.Y - to.Y;
@@ -169,7 +233,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal CompanionFishingWater.Result Advance(Func<int, int, Tile> read, int anglesPerTurn = AnglesPerTurn) =>
             AdvanceAvailable(read, null, anglesPerTurn);
 
-        internal CompanionFishingWater.Result AdvanceAvailable(Func<int, int, Tile> read, Action<Point> request, int anglesPerTurn = AnglesPerTurn)
+        internal CompanionFishingWater.Result AdvanceAvailable(Func<int, int, Tile> read, Action<Point> request,
+            int anglesPerTurn = AnglesPerTurn, WorldMemory terrain = null)
         {
             unqueuedDependency = null;
             LastSteps = 0;
@@ -187,13 +252,13 @@ namespace JueMingR.TerrariaHost.Companions
                         }
                     if (ready < 0 && nextAngle >= angles.Count) return CompanionFishingWater.Result.Unknown;
                     int index = ready < 0 ? nextAngle : ready;
-                    if (rejectedAngles?.Contains(index) == true)
+                    var angle = angles[index];
+                    if (rejectedAngles?.Contains(index) == true || KnownRejected(angle, terrain))
                     {
                         if (ready >= 0) missingAngles.Remove(index);
                         else nextAngle++;
                         continue;
                     }
-                    var angle = angles[index];
                     var heading = new Vector2((float)Math.Cos(angle.Pitch) * angle.Side, (float)Math.Sin(angle.Pitch));
                     var result = Test(heading, angle.Side, read, out var missing);
                     if (result == CompanionFishingWater.Result.Unknown)

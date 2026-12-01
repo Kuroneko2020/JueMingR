@@ -251,7 +251,7 @@ namespace JueMingR.TerrariaHost.Companions
                         { RejectMeaning(command, "semantic_scope_type", "暂停或继续须在 scope 填写 paused。", "paused"); return; }
                         pauseDirection = paused;
                     }
-                    if (act != "read" && !run.Authority.GroundsSealedEffect(effectId, effectSource ?? evidence, condition != null,
+                    if (act != "read" && !run.Authority.GroundsSealedEffect(effectId, effectSource ?? evidence, condition,
                         pauseDirection: pauseDirection))
                     {
                         RejectMeaning(command, "semantic_effect_source", "这项效果须来自本条真实委托。询问、引述和改写不受理游戏动作。");
@@ -285,7 +285,7 @@ namespace JueMingR.TerrariaHost.Companions
                     clearSource != true && clearDestination != true)
             { RejectMeaning(command, "semantic_effect", "read 不附带委托。commission 要写实际效果；revise 写明确变化，只改做法时可提交 effects=[]。"); return; }
             if (act == "revise" && effects.Count == 0 &&
-                !run.Authority.GroundsSealedEffect("move_to", evidence, conditional: false,
+                !run.Authority.GroundsSealedEffect("move_to", evidence, condition: null,
                     restriction: wormhole == "forbid" && run.Authority.ForbidsWormhole ||
                         (travel == CompanionTravelMethod.ForbidPylon || clearSource == true || clearDestination == true) &&
                         (run.Authority.ContainsRaw("晶塔") || evidence.IndexOf("pylon", StringComparison.OrdinalIgnoreCase) >= 0)))

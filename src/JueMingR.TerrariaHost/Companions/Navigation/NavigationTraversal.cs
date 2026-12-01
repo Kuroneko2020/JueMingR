@@ -145,9 +145,33 @@ namespace JueMingR.TerrariaHost.Companions
         internal NavigationNode Anchor(Vector2 feet, bool supported, bool actual = false) =>
             AnchorPose(feet, supported, actual, false);
 
-        internal NavigationNode AnchorUnmounted(Vector2 feet) => AnchorPose(feet, true, false, true);
+        private const float StableContactTolerance = 3f;
 
-        private NavigationNode AnchorPose(Vector2 feet, bool supported, bool actual, bool unmounted, NavigationNode? plannedShape = null)
+        internal NavigationNode AnchorStableStand(Vector2 feet)
+        {
+            var observed = AnchorPose(feet, true, false, false, exactSupport: true);
+            if (observed.Grounded || Pending) return observed;
+            if (caps.Mounted)
+            {
+                var ordinary = AnchorPose(feet, true, false, true, exactSupport: true);
+                if (ordinary.Grounded || Pending) return ordinary;
+            }
+            // These are observed native shapes. Their anchor only identifies
+            // the receiving plane; a route must still earn the mount edge.
+            if (caps.Gravity > 0 && caps.MountChoices != null)
+                foreach (var choice in caps.MountChoices)
+                {
+                    if (!choice.Compact || !choice.Valid || caps.Mounted && choice.Type == caps.ActiveMountType) continue;
+                    var shape = new NavigationNode(CellAt(feet), NavigationMedium.Ground, caps.Gravity, true,
+                        0, NavigationTraversalDetail.MountNarrow, mountChoice: choice);
+                    var compact = AnchorPose(feet, true, false, false, shape, exactSupport: true);
+                    if (compact.Grounded || Pending) return compact;
+                }
+            return observed;
+        }
+
+        private NavigationNode AnchorPose(Vector2 feet, bool supported, bool actual, bool unmounted,
+            NavigationNode? plannedShape = null, bool exactSupport = false)
         {
             var point = CellAt(feet);
             int energy = Energy(caps.FlightTicks);
@@ -168,7 +192,7 @@ namespace JueMingR.TerrariaHost.Companions
             var medium = MediumAt(point, caps.Gravity);
             if (supported)
             {
-                float distance = 18f;
+                float distance = exactSupport ? StableContactTolerance + .001f : 18f;
                 Point floor = default;
                 bool skipsPlatforms = mounted &&
                     CompanionNativeContact.AlwaysIgnoresMountPlatforms(choice.Valid ? choice.Type : caps.ActiveMountType);
@@ -186,7 +210,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (point.X + offset <= right)
                         found |= FindGroundAnchor(new Point(point.X + offset, point.Y), feet, skipsPlatforms, width, ref distance, ref floor);
                 }
-                if (found && unmounted && !Clear(feet, caps.Gravity, mount, 0, default, false, choice: choice)) found = false;
+                if (found && (unmounted || exactSupport) &&
+                    !Clear(feet, caps.Gravity, mount, 0, default, false, choice: choice)) found = false;
                 if (found) return SupportedAnchor(feet, floor, mount, Energy(caps.MaxFlightTicks), actual, mounted, choice);
             }
             // A centered airborne node may place both shoulders in solid
@@ -343,7 +368,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (node.Grounded)
             {
                 if (acceptance.Kind != NavigationGoalKind.Follow)
-                    return node.Cell == goal.Cell && Vector2.DistanceSquared(feet, target) <= 3f * 3f &&
+                    return node.Cell == goal.Cell && Vector2.DistanceSquared(feet, target) <= StableContactTolerance * StableContactTolerance &&
                         GroundPoseLink(node, feet, target);
                 if (!acceptance.Near(feet, target) || Math.Abs(feet.Y - target.Y) > 5f ||
                     !ConnectGround(node, goal.Cell.X, out var connected) || connected.Cell != goal.Cell)

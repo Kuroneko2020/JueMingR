@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Collections.Generic;
 using JueMingR.Features.MapMarkers;
 using JueMingR.Platform.Companions;
@@ -143,7 +144,7 @@ namespace NativeWorldTextProbe
             float boundary = wall * 16;
             var first = new Vector2(boundary - 11, floor * 16);
             var second = new Vector2(boundary + 27, floor * 16);
-            using (var run = new NativeFollowWorld(context, host, profiles, human, airborne ? "owner-wall-air" : "owner-wall", second + new Vector2(5, 0), first, () =>
+            using (var run = new NativeFollowWorld(context, host, profiles, human, airborne ? "owner-wall-air" : "owner-wall", second + new Vector2(3, 0), first, () =>
             {
                 Fill(60, 110, floor, TileID.Stone);
                 for (int y = 42; y < floor; y++) Fill(wall, wall, y, TileID.Stone);
@@ -243,6 +244,133 @@ namespace NativeWorldTextProbe
                 Require(reached >= 100 && human.Bottom.X - ownerStart.X >= 100f && distinct > 1 && distinct < 20 &&
                     NativeStanding(run.Body, human.Bottom, 20) && run.NativeRelocations == 0,
                     "a walking owner's real position converges without recreating a route every frame");
+            }
+        }
+
+        private static void FixedPlatformAfterNativeDismount(object context, object host, object profiles, Player human,
+            bool startsMounted = true, bool upperPlatform = true)
+        {
+            const int deck = 88;
+            var start = new Vector2(69 * 16 + 8, deck * 16);
+            var target = new Vector2(83 * 16 + 5, deck * 16);
+            using (var run = new NativeFollowWorld(context, host, profiles, human, $"deck-{startsMounted}-{upperPlatform}", start, start, () =>
+            {
+                Fill(62, 75, deck, TileID.Stone);
+                Fill(76, 95, deck, upperPlatform ? TileID.Platforms : TileID.Stone);
+                Fill(62, 96, deck + 1, TileID.Stone);
+            }))
+            {
+                var body = run.Body;
+                if (startsMounted)
+                {
+                    body.miscEquips[3] = new Item(ItemID.CosmicCarKey);
+                    body.mount.SetMount(MountID.UFO, body);
+                }
+                run.Step();
+                Require(body.mount.Active == startsMounted && (!startsMounted || body.mount.Type == MountID.UFO) &&
+                    NativeStanding(body, start, 2), "the original starting body stands on the known solid approach");
+                var assembly = host.GetType().Assembly;
+                var motion = NavigationType(assembly, "CompanionMotionProfile");
+                var observedBody = Get(Get(run.Actor, "Mobility"), "Observed");
+                var capabilities = motion.GetMethod("Read", ReflectionMembers)
+                    .Invoke(null, new[] { body, observedBody, (object)true });
+                var route = Make(NavigationType(assembly, "NavigationRoute"), Make(NavigationType(assembly, "NavigationWorld")));
+                var acceptance = Make(NavigationType(assembly, "NavigationAcceptance"),
+                    Enum.Parse(NavigationType(assembly, "NavigationGoalKind"), "FixedStand"), 20f, 10f);
+                Call(route, "SetAcceptance", acceptance);
+                Call(route, "Advance", body.Bottom, target, capabilities, Make(NavigationType(assembly, "NavigationBudget"), 400, 0, 0));
+                var query = Get(route, "query");
+                var planned = Get(query, "Goal");
+                var support = (Point)Get(planned, "Cell");
+                bool goalMounted = (bool)Get(planned, "Mounted");
+                bool requiresDismount = startsMounted && upperPlatform;
+                Console.WriteLine($"DEEP196 PLATFORM control={startsMounted}/{upperPlatform} graph support={support} " +
+                    $"grounded={Get(planned, "Grounded")} mounted={goalMounted} intended={target} plannedPose={GetOptional(query, "GoalPose")}");
+                bool graphCorrect = (bool)Get(planned, "Grounded") && support.Y == deck &&
+                    goalMounted == (startsMounted && !upperPlatform) && (Vector2)Get(query, "GoalPose") == target;
+                var marker = new MarkerRecord(Guid.NewGuid().ToString("N"), target.X / 16f, target.Y / 16f, 8, "指定平台上表面");
+                var before = Get(host, "TaskMarkers");
+                Set(host, "TaskMarkers", (Func<IReadOnlyList<MarkerRecord>>)(() => new[] { marker }));
+                try
+                {
+                    var task = SubmitDestination(host, run.Actor, human, "marker", marker.Id);
+                    string state = task.State;
+                    int dismount = -1, below = -1, done = -1, stable = 0;
+                    Vector2? offered = null;
+                    for (int frame = 0; frame < 700; frame++)
+                    {
+                        run.Step();
+                        if (GetOptional(run.Actor, "TaskTravel") is object travel) offered = (Vector2)Get(travel, "Feet");
+                        if (startsMounted && dismount < 0 && !body.mount.Active) dismount = frame;
+                        if (below < 0 && body.Left.X >= 76 * 16 && Math.Abs(body.Bottom.Y - (deck + 1) * 16) < .2f) below = frame;
+                        stable = (!requiresDismount || !body.mount.Active) && NativeStanding(body, target, body.width * .5f) ? stable + 1 : 0;
+                        state = R5MoveState(host, run.Actor, task);
+                        if (frame % 120 == 0 || frame == dismount || frame == below || state == "succeeded")
+                            Console.WriteLine($"DEEP196 PLATFORM f={frame} receivedGoal={offered} feet={body.Bottom}/{body.velocity} mounted={body.mount.Type} state={state} act={RouteStep(run.Actor)}");
+                        if (state == "succeeded") { done = frame; break; }
+                        if (state == "failed" || state == "cancelled") break;
+                    }
+                    Console.WriteLine($"DEEP196 PLATFORM control={startsMounted}/{upperPlatform} offered={offered} dismount={dismount} lowerContact={below} done={done} stable={stable} nativeWarps={run.NativeRelocations}");
+                    Require(graphCorrect && offered?.Y == target.Y && (!requiresDismount || dismount >= 0 && done > dismount) &&
+                        done >= 0 && stable >= 12 &&
+                        run.NativeRelocations == 0, "turn the preflight platform into the delivered native standing contact after a legal dismount");
+                }
+                finally { Set(host, "TaskMarkers", before); }
+            }
+        }
+
+        private static void OwnerLandsAcrossSolidLip(object context, object host, object profiles, Player human)
+        {
+            const int floor = 90, wall = 80;
+            float boundary = wall * 16f;
+            var first = new Vector2(boundary - 11, floor * 16f);
+            var second = new Vector2(boundary + 25, floor * 16f);
+            using (var run = new NativeFollowWorld(context, host, profiles, human, "owner-natural-side", second + new Vector2(3, 0), first, () =>
+            {
+                Fill(60, 108, floor, TileID.Stone);
+                Fill(wall, wall, floor - 1, TileID.Stone);
+                Fill(wall, wall, floor - 2, TileID.Stone);
+            }))
+            {
+                run.Step();
+                for (int rising = 0; rising < 5; rising++) run.Step(jump: true);
+                Vector2 offeredFrom = human.Bottom;
+                Require(offeredFrom.X < boundary && human.velocity.Y < -.5f && offeredFrom.Y < first.Y - 5f,
+                    "the owner sends the destination while rising on the old side");
+                var task = SubmitDestination(host, run.Actor, human, "owner");
+                Point origin = offeredFrom.ToTileCoordinates();
+                int onRight = -1, reroute = -1, receipt = -1, changedX = 0, changedY = 0;
+                bool received = false, oldWasAirborne = false;
+                for (int frame = 0; frame < 150; frame++)
+                {
+                    run.Step(NativeAxisTo(human, second.X), jump: frame < 3);
+                    var ownerCell = human.Bottom.ToTileCoordinates();
+                    changedX = Math.Max(changedX, Math.Abs(ownerCell.X - origin.X));
+                    changedY = Math.Max(changedY, Math.Abs(ownerCell.Y - origin.Y));
+                    bool ground = human.Left.X >= boundary + 16 && Math.Abs(human.Bottom.Y - second.Y) < .15f &&
+                        Collision.TileCollision(human.position, new Vector2(0, 1), human.width, human.height, false, false).Y < .1f;
+                    if (ground && onRight < 0) onRight = frame;
+                    object travel = GetOptional(run.Actor, "TaskTravel");
+                    Vector2? travelGoal = travel == null ? (Vector2?)null : (Vector2)Get(travel, "Feet");
+                    if (frame == 0 && travel != null && GetOptional(travel, "Destination") is object previous &&
+                        GetOptional(previous, "StandAnchor") is object stand)
+                        oldWasAirborne = GetOptional(stand, "Grounded") is bool grounded && !grounded;
+                    if (reroute < 0 && travelGoal?.X >= boundary + 16 && Math.Abs(travelGoal.Value.Y - second.Y) < .1f) reroute = frame;
+                    var state = R5MoveState(host, run.Actor, task);
+                    if (frame % 20 == 0 || frame == onRight || frame == reroute || state == "succeeded")
+                        Console.WriteLine($"DEEP196 OWNER NATURAL f={frame} player={human.Bottom}/{human.velocity} body={run.Body.Bottom}/{run.Body.velocity} travel={travelGoal} state={state}");
+                    if (state == "succeeded")
+                    {
+                        receipt = frame;
+                        received = ground && run.Body.Left.X >= boundary + 16 && NativeStanding(run.Body, human.Bottom, 20);
+                        break;
+                    }
+                    if (state == "failed" || state == "cancelled") break;
+                }
+                Console.WriteLine($"DEEP196 OWNER NATURAL issued={offeredFrom} genuineOldAir={oldWasAirborne} changedCols={changedX} changedRows={changedY} planted={onRight} rerouted={reroute} receipt={receipt} sameSide={received} warps={run.NativeRelocations}");
+                Require(oldWasAirborne && onRight >= 0 && reroute >= onRight && reroute <= onRight + 2 && receipt >= reroute &&
+                    changedX <= 2 && changedY <= 2 && received && run.NativeRelocations == 0,
+                    "a genuine small natural jump to the other support chooses the new side on time without a warp");
             }
         }
     }

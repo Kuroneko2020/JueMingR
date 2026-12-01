@@ -531,7 +531,7 @@ namespace NativeWorldTextProbe
                 long firstAction = 0, lastAction = 0;
                 int traceCount = 0, lastFailures = 0;
                 bool opposite = false, falseSuccess = false;
-                int firstReceived = -1, firstMouth = -1;
+                int firstReceived = -1, firstMouth = -1, mouthPressure = 0, longestMouthPressure = 0;
                 Vector2 receivedOwner = default, receivedBody = default;
                 int continuation = outbound ? 1 : -1;
                 var slopedMouthAir = new List<Rectangle>();
@@ -541,6 +541,8 @@ namespace NativeWorldTextProbe
                         slopedMouthAir.Add(new Rectangle(x, y, 1, 1));
                 try
                 {
+                    Require(!(bool)Get(Get(run.Actor, "Preferences"), "AutoTeleportEnabled"),
+                        "saved-base route must not spend an automatic Wormhole Potion");
                     if (holdAir)
                     {
                         human.mount.SetMount(MountID.WitchBroom, human);
@@ -583,6 +585,15 @@ namespace NativeWorldTextProbe
                         if (firstSlot < 0 && R5SweptInto(before, body.position, body.width, body.height, slot)) firstSlot = frame;
                         if (firstMouth < 0 && slopedMouthAir.Exists(cell => R5SweptInto(before, body.position, body.width, body.height, cell)))
                             firstMouth = frame;
+                        // Compare the full photographed opening and the actual
+                        // directed input, speed, and sweep at its exterior lip.
+                        bool touchesMouthHeight = body.Bottom.Y > mouth.Top && body.Top.Y < mouth.Bottom;
+                        float exteriorGap = body.Left.X - mouth.Right;
+                        bool pressesMouth = touchesMouthHeight && exteriorGap >= -.1f && exteriorGap <= 3f &&
+                            body.controlLeft && Math.Abs(body.position.X - before.X) <= .15f &&
+                            Math.Abs(body.velocity.X) <= .15f && Math.Abs(body.velocity.Y) <= .5f;
+                        mouthPressure = pressesMouth ? mouthPressure + 1 : 0;
+                        longestMouthPressure = Math.Max(longestMouthPressure, mouthPressure);
                         bool rightSide = body.Left.X > X(4247) * 16;
                         bool inside = body.Right.X < X(4225) * 16 && body.Left.X > X(4180) * 16;
                         bool receivingSide = outbound ? rightSide : inside;
@@ -644,7 +655,7 @@ namespace NativeWorldTextProbe
                     if (chaos >= 0) human.DelBuff(chaos);
                 }
                 Console.WriteLine($"R5 base trip={trip} outbound={outbound} rod={nativeRod} airOwnerFrames={airborneOwner} entry={firstEntry} " +
-                    $"slot={firstSlot} mouth={firstMouth} opposite={opposite} firstReceived={firstReceived} stable={stable} falseSuccess={falseSuccess} relocations={run.NativeRelocations}");
+                    $"slot={firstSlot} mouth={firstMouth} mouthPressureMax={longestMouthPressure} autoWormhole=false opposite={opposite} firstReceived={firstReceived} stable={stable} falseSuccess={falseSuccess} relocations={run.NativeRelocations}");
                 Require(run.NativeRelocations == (rod || fixedGoal ? 1 : 0) && (!(rod || fixedGoal) || nativeRod >= 0) &&
                     firstEntry >= 0 && firstSlot < 0 && firstMouth < 0 && stable == 12 && !falseSuccess &&
                     (!holdAir || airborneOwner >= 12) && firstReceived >= 0,

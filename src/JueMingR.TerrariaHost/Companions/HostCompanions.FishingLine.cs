@@ -17,6 +17,11 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly List<CompanionBobber> Bobbers = new List<CompanionBobber>(4);
             internal FishingHand Staged, Issued;
             internal FishingActivity CastActivity;
+            internal CompanionFishingCast IssuedCast;
+            internal Rectangle? FlightBounds;
+            internal int CastTerrainRevision;
+            internal bool RankedWetMismatch;
+            internal bool CastExactPose;
             internal TaskExecution PullAttempt;
             internal TaskFish PullTally;
             internal Item Rod;
@@ -116,6 +121,13 @@ namespace JueMingR.TerrariaHost.Companions
             return line.RodSlot >= 0 && ReferenceEquals(p.inventory[line.RodSlot], line.Rod) &&
                 line.Rod != null && !line.Rod.IsAir && line.Rod.fishingPole > 0 &&
                 SupplyAdmitted(a, p.inventory, 0, line.RodSlot, ownsSelected: true);
+        }
+
+        private static bool FishingCastInFlight(Actor actor, FishingActivity activity)
+        {
+            var line = actor.FishingLine;
+            return activity != null && ReferenceEquals(line.CastActivity, activity) &&
+                (line.Issued == FishingHand.Cast || line.Bobbers.Count != 0);
         }
 
         private static bool FishingHandFree(Player p) => FreeHand(p) && !p.selectedItemState.HasBufferedChange &&
@@ -241,7 +253,13 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 line.Issued = line.Staged;
                 line.IssuedAt = Main.GameUpdateCount;
-                if (line.Issued == FishingHand.Cast) line.CastActivity = a.Fishing;
+                if (line.Issued == FishingHand.Cast)
+                {
+                    line.CastActivity = a.Fishing;
+                    line.IssuedCast = a.Fishing.Cast;
+                    line.CastTerrainRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
+                    line.CastExactPose = line.IssuedCast?.MatchesLaunchPose(p) == true;
+                }
             }
             else p.controlUseItem = false;
             line.Staged = FishingHand.None;
@@ -275,6 +293,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var b = line.Bobbers[i];
                 if (!FishingObservation.Live(b.Body, p)) { line.Bobbers.RemoveAt(i); continue; }
                 if (line.Ending || line.Cutting || line.PullReceived || !ReferenceEquals(line.CastActivity, a.Fishing)) continue;
+                if (!line.Confirmed && line.IssuedCast?.Ranked == true) TraceFishingFlight(line, b.Body.Projectile);
                 if (!b.Body.InLiquid) continue;
                 line.SawWet = true;
                 // Pool edits or a newly selected target invalidate the last
@@ -299,12 +318,12 @@ namespace JueMingR.TerrariaHost.Companions
             if (!line.Confirmed && !line.Ending && !line.PullReceived && FishingActive(a))
             {
                 line.RetryAt = Main.GameUpdateCount + 20;
-                FishingCastUnconfirmed(a);
+                FishingCastUnconfirmed(a, line);
             }
             line.Cutting = line.PullReceived = line.Confirmed = line.SawWet = false;
             line.DryCutSlot = -1;
             line.Issued = FishingHand.None;
-            line.CastActivity = null;
+            ClearFishingCastReceipt(line);
             ReleaseFishingPull(line);
             line.Catalog?.Clear();
         }
@@ -314,6 +333,22 @@ namespace JueMingR.TerrariaHost.Companions
             if (line.PullAttempt != null) line.PullAttempt.Job.FishingPullPending = false;
             line.PullAttempt = null;
             line.PullTally = null;
+        }
+
+        private static void TraceFishingFlight(CompanionFishingLine line, Projectile projectile)
+        {
+            var start = projectile.position.ToTileCoordinates();
+            var end = (projectile.position + new Vector2(projectile.width, projectile.height)).ToTileCoordinates();
+            var bounds = new Rectangle(start.X - 1, start.Y - 1, end.X - start.X + 3, end.Y - start.Y + 3);
+            line.FlightBounds = line.FlightBounds is Rectangle prior ? Rectangle.Union(prior, bounds) : bounds;
+        }
+
+        private static void ClearFishingCastReceipt(CompanionFishingLine line)
+        {
+            line.CastActivity = null;
+            line.IssuedCast = null;
+            line.FlightBounds = null;
+            line.RankedWetMismatch = line.CastExactPose = false;
         }
 
         private void StopFishingLine(Actor a, bool retire = false)
@@ -333,7 +368,7 @@ namespace JueMingR.TerrariaHost.Companions
             line.Bobbers.Clear();
             line.Ending = line.Cutting = line.PullReceived = line.Confirmed = line.SawWet = false;
             line.Issued = FishingHand.None;
-            line.CastActivity = null;
+            ClearFishingCastReceipt(line);
             ReleaseFishingPull(line);
             line.DryCutSlot = -1;
             line.Rod = null;
@@ -360,6 +395,11 @@ namespace JueMingR.TerrariaHost.Companions
             // A native delayed birth during stop/teleport belongs to the
             // departing cast. Keep it in the previous tail for normal cut.
             if (!ReferenceEquals(line.CastActivity, a.Fishing)) line.Ending = true;
+            else if (line.IssuedCast?.Ranked == true)
+            {
+                line.CastExactPose &= line.IssuedCast.MatchesLaunchPose(a.Body);
+                TraceFishingFlight(line, b);
+            }
             line.Bobbers.Add(new CompanionBobber { Body = new FishingBobber { Projectile = b, Slot = b.whoAmI, Key = (int)b.key } });
         }
 

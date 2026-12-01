@@ -434,7 +434,9 @@ namespace JueMingR.TerrariaHost.Companions
                          steps.Count == 1 && steps[0].Operation == "investigate_site" && RunsSiteFishing(steps[0]) &&
                          StepText(steps[0].Arguments, "relative_to") == "here"),
                     travelMethod: goal.TravelMethod, sourcePylon: goal.SourcePylon, destinationPylon: goal.DestinationPylon,
-                    goalOutputMap: outputSlots);
+                    goalOutputMap: outputSlots,
+                    hasLaterCombat: goal.Stages?.Skip(goal.NextStage + stageCount)
+                        .Any(stage => stage.Options.Any(option => option.Any(TakesTaskCombat))) == true);
             }
             finally { if (replacesSameGoal) prior.ReplacingTask = Guid.Empty; }
             if (result.TaskId != Guid.Empty)

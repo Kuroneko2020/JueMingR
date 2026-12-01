@@ -398,11 +398,12 @@ namespace JueMingR.TerrariaHost.Companions
             }
             traversal.Begin(current, budget);
             NavigationNode start = traversal.Anchor(feet, current.Supported, actual: true);
-            var observed = traversal.Anchor(target, !targetAirborne);
-            if (acceptance.RequiresStableSupport && !observed.Grounded && current.Mounted)
-                observed = traversal.AnchorUnmounted(target);
+            // A selected stand already has a receiving plane. The current
+            // mount may pass through it, but a lower floor cannot replace it.
+            var observed = acceptance.RequiresStableSupport ? traversal.AnchorStableStand(target) :
+                traversal.Anchor(target, !targetAirborne);
             bool unavailable = traversal.Unknown;
-            NavigationNode goal = traversal.FallingGoal(target, targetMotion, start, observed);
+            NavigationNode goal = acceptance.RequiresStableSupport ? observed : traversal.FallingGoal(target, targetMotion, start, observed);
             Vector2? goalPose = goal.EqualsRegion(observed) ? target : (Vector2?)null;
             if (traversal.Pending)
             {
