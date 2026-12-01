@@ -59,30 +59,31 @@ namespace NativeWorldTextProbe
                 { ["liquid"] = "water", ["purpose"] = "fish", ["relative_to"] = "here", ["radius"] = 40 });
                 var hook = new Harmony("JueMingR.Tests.FishingAngleReceipt");
                 var outlet = AccessTools.Method(host.GetType(), "TryFishingAim");
-                allowNativeSiteAim = candidate => !ReferenceEquals(candidate, actor);
+                object admitOneActivity = null;
+                allowNativeSiteAim = candidate => !ReferenceEquals(candidate, actor) || admitOneActivity != null &&
+                    ReferenceEquals(admitOneActivity, GetOptional(actor, "Fishing"));
                 hook.Patch(outlet, prefix: new HarmonyMethod(typeof(NativeCompanionWorldRepairChecks), nameof(NativeSiteAimGate)));
                 try
                 {
-                    var initial = AwaitForecast(null, 4300);
+                    var initial = AwaitForecast(null, 4300, fullyCompared: true);
                     var work = Get(Get(Get(actor, "TaskWork"), "Current"), "State");
                     var firstCast = Get(initial, "Cast");
                     var firstAim = (Vector2)Get(firstCast, "Aim");
                     var initialOrigin = (Vector2)Get(firstCast, "origin");
                     var firstFeet = (Vector2)Get(firstCast, "feet");
                     var line = Get(actor, "FishingLine");
-                    var fixedRevision = (int)Get(memory, "SiteTerrainStamp");
                     var cached = GetOptional(GetOptional(work, "ArcRejections") ?? work, "Angles") as IDictionary;
-                    SimulatedReceipt(false);
-                    Require(cached?.Count != 1, "a temporary missing confirmation has no reusable negative proof");
+                    UnconfirmedWithoutBirth();
+                        Require((cached?.Count ?? 0) == 0, "a temporary missing confirmation has no reusable negative proof");
 
                     // Restore the fixture's identical initial native
                     // pose for the deterministic known-mismatch input.
                     RebuildAt(firstFeet);
-                    var proofActivity = AwaitForecast(initial, 1000);
+                    var proofActivity = AwaitForecast(initial, 3300, fullyCompared: true);
                     var proofCast = Get(proofActivity, "Cast");
                     Require((Vector2)Get(proofCast, "Aim") == firstAim && (Vector2)Get(proofCast, "origin") == initialOrigin,
                         "a new activity may retry the temporarily unconfirmed angle at the same actual launch pose");
-                    SimulatedReceipt(true);
+                    RecordWrongNativeWet(proofActivity, proofCast);
 
                     int firstColumn = firstFeet.ToTileCoordinates().X;
                     int opposite = firstColumn < 225 ? 238 : 208;
@@ -104,9 +105,10 @@ namespace NativeWorldTextProbe
                     var replay = AwaitForecast(returned, 1400);
                     var replacement = Get(replay, "Cast");
                     var replacementAim = (Vector2)Get(replacement, "Aim");
-                    Console.WriteLine($"DEEP196 ANGLES deterministic=transient+wrong-wet A={firstFeet} origin={initialOrigin} B={acrossFeet} " +
+                    Console.WriteLine($"DEEP196 ANGLES deterministic=missing-birth+wrong-wet A={firstFeet} origin={initialOrigin} B={acrossFeet} " +
                         $"nativeReturn={nativeReturn} replayOrigin={Get(replacement, "origin")} first={firstAim} next={replacementAim} proof={cached?.Count ?? 0}");
-                    Require((Vector2)Get(replacement, "origin") == initialOrigin && replacementAim != firstAim && cached?.Count == 1,
+                        Require((Vector2)Get(replacement, "origin") == initialOrigin && replacementAim != firstAim && cached?.Count == 1 &&
+                            GetOptional(replacement, "ReusedRejection") is bool reused && reused,
                         "different activities at identical physical launch conditions reuse the proved negative, despite an unrelated edit");
                     allowNativeSiteAim = null;
                     Projectile wet = null;
@@ -126,7 +128,7 @@ namespace NativeWorldTextProbe
                         "an alternative real ItemCheck cast wets an owned native projectile on the same commission");
                     RetireMeasuredLine(task, wet);
 
-                    void SimulatedReceipt(bool knownWrongWet)
+                    void UnconfirmedWithoutBirth()
                     {
                         var current = Get(actor, "Fishing");
                         var arc = Get(current, "Cast");
@@ -136,23 +138,62 @@ namespace NativeWorldTextProbe
                         if (exact)
                         {
                             Set(line, "IssuedCast", arc);
-                            Set(line, "FlightBounds", Get(arc, "ReadBounds"));
-                            Set(line, "CastTerrainRevision", fixedRevision);
-                            Set(line, "RankedWetMismatch", knownWrongWet);
-                            if (AccessTools.Field(line.GetType(), "CastExactPose") != null) Set(line, "CastExactPose", true);
                         }
                         method.Invoke(host, exact ? new[] { actor, line } : new[] { actor });
                         if (exact) AccessTools.Method(host.GetType(), "ClearFishingCastReceipt").Invoke(null, new[] { line });
                         else Set(line, "CastActivity", null);
                     }
 
-                    object AwaitForecast(object previous, int limit)
+                    void RecordWrongNativeWet(object activity, object cast)
+                    {
+                        var expected = (Point)Get(cast, "WetCell");
+                        int displaced = expected.X < 235 ? expected.X + 1 : expected.X - 1;
+                        Projectile spawned = null;
+                        bool nativeWet = false;
+                        var beforeProjectiles = NativeCompanionFishingLineChecks.BeforeProjectileUpdates;
+                        // Move a genuinely born and already owned float just
+                        // before its original Update. Original collision sets
+                        // its wet bit, then the host accepts or rejects it.
+                        NativeCompanionFishingLineChecks.BeforeProjectileUpdates = () =>
+                        {
+                            beforeProjectiles?.Invoke();
+                            if (spawned != null || !(NativeCompanionFishingLineChecks.OwnedBobber(body) is Projectile candidate) ||
+                                !ReferenceEquals(GetOptional(line, "CastActivity"), activity)) return;
+                            spawned = candidate;
+                            admitOneActivity = null;
+                            candidate.Center = new Vector2(displaced * 16 + 8, expected.Y * 16 + 9);
+                            candidate.velocity = Vector2.Zero;
+                        };
+                        admitOneActivity = activity;
+                        try
+                        {
+                            for (int i = 0; i < 400 && Read(host, id, task.TaskId).IsActive; i++)
+                            {
+                                tick();
+                                if (spawned == null) continue;
+                                nativeWet |= spawned.wet && spawned.Center.ToTileCoordinates().X == displaced;
+                                if (!spawned.active && GetOptional(line, "CastActivity") == null) break;
+                            }
+                        }
+                        finally
+                        {
+                            admitOneActivity = null;
+                            NativeCompanionFishingLineChecks.BeforeProjectileUpdates = beforeProjectiles;
+                        }
+                        Console.WriteLine($"DEEP196 ANGLES receipt deterministic-position expected={expected.X} actual={displaced} " +
+                            $"nativeWet={nativeWet} owner={spawned?.owner} retired={spawned?.active == false} proof={cached?.Count ?? 0}");
+                        Require(spawned != null && spawned.owner == body.whoAmI && nativeWet && !spawned.active &&
+                            GetOptional(line, "CastActivity") == null, "the wrong-column native float is observed and retired through the actual line owner");
+                    }
+
+                    object AwaitForecast(object previous, int limit, bool fullyCompared = false)
                     {
                         for (int i = 0; i < limit && Read(host, id, task.TaskId).IsActive; i++)
                         {
                             tick();
                             var current = GetOptional(actor, "Fishing");
                             if (current != null && !ReferenceEquals(previous, current) &&
+                                (!fullyCompared || !(bool)Get(current, "CompareSiteCast")) &&
                                 GetOptional(current, "Cast") is object arc && (bool)Get(arc, "Found")) return current;
                         }
                         throw new InvalidOperationException("a real stance did not prepare a next forecast: " +
@@ -193,18 +234,17 @@ namespace NativeWorldTextProbe
 
             internal void CheckFishingRodRank()
             {
-                Pool(new Rectangle(174, surface, 63, 30));
+                Pool(new Rectangle(210, surface, 27, 6));
                 Pool(new Rectangle(256, surface, 14, 7));
                 // From the east, water A is closer to the reference but
-                // its only candidate stands are east of a tall bank.
-                // The west bank and pool bottom are outside the search.
+                // its cast from the eastern approach must clear a tall bank.
                 for (int x = 236; x <= 237; x++)
-                    for (int y = 116; y < baseline; y++) NativeToolsChecks.Tile(x, y, TileID.Stone);
+                    for (int y = 117; y < baseline; y++) NativeToolsChecks.Tile(x, y, TileID.Stone);
                 var scope = new Dictionary<string, object>
                 { ["liquid"] = "water", ["purpose"] = "fish", ["relative_to"] = "here", ["radius"] = 40 };
                 var oldItem = human.inventory[24];
                 var oldMouse = Main.mouseItem;
-                var anchor = PlaceStart(240, 246);
+                var anchor = PlaceStart(245, 246);
                 Index();
                 Main.mouseItem = new Item();
                 try
@@ -220,12 +260,14 @@ namespace NativeWorldTextProbe
                     var floatKey = oldWet.key;
                     Trade(ItemID.SittingDucksFishingRod);
                     for (int i = 0; i < 28; i++) tick();
-                    Require((bool)Get(oldLine, "Confirmed") && ReferenceEquals(Get(oldLine, "CastActivity"), oldActivity) &&
-                        ReferenceEquals(Get(oldLine, "Rod"), oldRod) && NativeCompanionFishingLineChecks.WetBobber(body)?.key.Equals(floatKey) == true,
+                    bool sameOldLine = (bool)Get(oldLine, "Confirmed") && ReferenceEquals(Get(oldLine, "CastActivity"), oldActivity) &&
+                        ReferenceEquals(Get(oldLine, "Rod"), oldRod) && NativeCompanionFishingLineChecks.WetBobber(body)?.key.Equals(floatKey) == true;
+                    Console.WriteLine($"DEEP196 ROD live handoff retained-projectile-activity-and-rod={sameOldLine} ticks=28");
+                    Require(sameOldLine,
                         "a genuine stronger rod handoff does not reassign the native live old float");
                     RetireMeasuredLine(before, oldWet);
 
-                    anchor = PlaceStart(240, 246);
+                    anchor = PlaceStart(245, 246);
                     var next = Start("留原任务重新比较已交接的实物渔具", anchor, scope);
                     var outlet = AccessTools.Method(host.GetType(), "TryFishingAim");
                     var hook = new Harmony("JueMingR.Tests.RankedSiteRodTrade");
@@ -233,6 +275,7 @@ namespace NativeWorldTextProbe
                     object originalPond = null;
                     object unchangedWork = null;
                     object originalCast = null;
+                    object originalCandidate = null;
                     uint dirtAt = 0;
                     allowNativeSiteAim = onActor =>
                     {
@@ -249,6 +292,7 @@ namespace NativeWorldTextProbe
                             originalPond = Get(work, "Pond");
                             unchangedWork = work;
                             originalCast = arc;
+                            originalCandidate = Get(work, "Chosen");
                             Trade(ItemID.DirtBlock);
                             dirtAt = Main.GameUpdateCount;
                             return false;
@@ -269,9 +313,10 @@ namespace NativeWorldTextProbe
                         var newWet = FirstWet(next, 8000, out int newFrames);
                         int newX = newWet?.Center.ToTileCoordinates().X ?? -1;
                         var after = Read(host, id, next.TaskId);
-                        Console.WriteLine($"DEEP196 ROD old={oldX} pretrade={pendingB} new={newX} frames={newFrames} task={after.TaskId} " +
-                            $"oldOwner={ReferenceEquals(Get(oldLine, "CastActivity"), oldActivity)} detail={after.Detail}");
+                        Console.WriteLine($"DEEP196 ROD old={oldX} pretrade={pendingB} new={newX} frames={newFrames} " +
+                            $"sameTask={after.TaskId == next.TaskId} samePondMeasurement={ReferenceEquals(originalPond, GetOptional(originalCandidate ?? actor, "MeasuredFishingPond"))} detail={after.Detail}");
                         Require(handoffAt >= 0 && unchangedWork != null && after.TaskId == next.TaskId && newX >= 211 && newX <= 235 &&
+                            ReferenceEquals(originalPond, GetOptional(originalCandidate, "MeasuredFishingPond")) &&
                             ((Item)Get(oldLine, "Rod")).type == ItemID.SittingDucksFishingRod,
                             "changing between supported rods reopens the former A candidate before the first own native wet float");
                         RetireMeasuredLine(next, newWet);
@@ -297,7 +342,8 @@ namespace NativeWorldTextProbe
                     for (frames = 0; frames < limit && Read(host, id, task.TaskId).IsActive; frames++)
                     {
                         tick();
-                        if (NativeCompanionFishingLineChecks.WetBobber(body) is Projectile real) return real;
+                            if ((bool)Get(Get(actor, "FishingLine"), "Confirmed") &&
+                                NativeCompanionFishingLineChecks.WetBobber(body) is Projectile real) return real;
                         if (frames > 0 && frames % 1200 == 0)
                         {
                             var work = GetOptional(Get(Get(actor, "TaskWork"), "Current"), "State");

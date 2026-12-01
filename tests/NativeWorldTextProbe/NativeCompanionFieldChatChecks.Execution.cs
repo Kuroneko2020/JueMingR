@@ -36,7 +36,7 @@ namespace NativeWorldTextProbe
                 }
                 CompanionTaskSnapshot Start(string suffix, int units, bool conditioned = false, bool materialMinimum = false,
                     int repeat = 1, string namedMaterial = null, string authored = null, int? gateQuantity = null, bool acceptedByChat = true,
-                    bool substituteUnrelatedEvent = false)
+                    bool substituteUnrelatedEvent = false, bool expectPresent = true, int nativeMaterial = ItemID.SiltBlock)
                 {
                     string material = namedMaterial ?? Lang.GetItemNameValue(ItemID.SiltBlock);
                     string extraction = (materialMinimum ? "背包至少还有两份" + material + "时，" : conditioned ? "背包有木头时，" : "") +
@@ -44,7 +44,7 @@ namespace NativeWorldTextProbe
                         (repeat == 2 ? "，分两轮每轮两块" : "");
                     extraction = authored ?? extraction;
                     string raw = extraction + suffix + "。";
-                    var arguments = Tool("arguments", ("target", observeStation()), ("item_type", (int)ItemID.SiltBlock), ("amount", units)).Arguments;
+                    var arguments = Tool("arguments", ("target", observeStation()), ("item_type", nativeMaterial), ("amount", units)).Arguments;
                     int conditionItem = materialMinimum ? ItemID.SiltBlock : ItemID.Wood;
                     int conditionAmount = gateQuantity ?? (materialMinimum ? 2 : 1);
                     var scope = arguments.ToDictionary(pair => pair.Key, pair => pair.Value);
@@ -83,7 +83,7 @@ namespace NativeWorldTextProbe
                         var input = new Dictionary<string, object> { ["item_type"] = type };
                         if (amount > 1) input["quantity"] = amount;
                         var fields = new Dictionary<string, object> { ["observation"] = "has_item",
-                            ["arguments"] = input, ["expected"] = true, ["wait"] = true };
+                            ["arguments"] = input, ["expected"] = expectPresent, ["wait"] = true };
                         if (substituteUnrelatedEvent)
                         {
                             fields["observation"] = "event_status";
@@ -96,12 +96,13 @@ namespace NativeWorldTextProbe
                 }
 
                 IReadOnlyList<LlmRequest> Control(string raw, string operation, Guid taskId, bool? paused = null,
-                    Guid? requestedTask = null)
+                    Guid? requestedTask = null, string source = null)
                 {
-                    var args = new Dictionary<string, object> { ["task_id"] = (requestedTask ?? taskId).ToString("N") };
+                    var args = new Dictionary<string, object>();
+                    if (operation != "cease_fire") args["task_id"] = (requestedTask ?? taskId).ToString("N");
                     var scope = new Dictionary<string, object>();
                     if (paused.HasValue) scope["paused"] = args["paused"] = paused.Value;
-                    var effect = Tool("effect", ("effect", operation), ("scope", scope), ("evidence", raw)).Arguments;
+                    var effect = Tool("effect", ("effect", operation), ("scope", scope), ("evidence", source ?? raw)).Arguments;
                     var seal = NativeCompanionContinuityChecks.ProtocolReply(null,
                         Wire("control-request", Tool("interpret_player_request", ("act", "commission"), ("evidence", raw), ("effects", new[] { effect }))));
                     return chat.Replay(raw, null, (_, request, round) => round == 1 ? NativeCompanionContinuityChecks.ProtocolReply(null,
@@ -185,6 +186,47 @@ namespace NativeWorldTextProbe
                     Require(chat.Finish(270).TaskId == smallDebit.TaskId && Silt() == 8,
                         "the literal operand or its same-condition pronoun spends only two of ten materials");
                 }
+                foreach (bool atLeast in new[] { false, true })
+                {
+                    string comparator = atLeast ? "不少于" : "少于";
+                    string wording = "如果背包里" + comparator + "10块泥沙块，就把这两块泥沙块用这台提炼机提炼一下";
+                    int firstQuantity = atLeast ? 9 : 10;
+                    body.inventory[0] = new Item(ItemID.SiltBlock) { stack = firstQuantity };
+                    var before = chat.TaskIds();
+                    Start("", 2, conditioned: true, materialMinimum: true, authored: wording, gateQuantity: 10,
+                        acceptedByChat: false, expectPresent: !atLeast);
+                    for (int frame = 0; frame < 12; frame++) tick();
+                    Require(chat.TaskIds().SetEquals(before) && Silt() == firstQuantity,
+                        "forged opposite inventory threshold cannot run at the boundary");
+                    var opposite = Start("", 2, conditioned: true, materialMinimum: true, authored: wording,
+                        gateQuantity: 10, expectPresent: atLeast);
+                    for (int frame = 0; frame < 12; frame++) tick();
+                    Require(Silt() == firstQuantity && chat.TaskSnapshot(opposite.TaskId).IsActive,
+                        "the real false inventory threshold does not debit the material");
+                    int satisfiedQuantity = atLeast ? 10 : 9;
+                    body.inventory[0] = new Item(ItemID.SiltBlock) { stack = satisfiedQuantity };
+                    Require(chat.Finish(270).TaskId == opposite.TaskId && Silt() == satisfiedQuantity - 2,
+                        "the correctly interpreted threshold triggers exactly two original debits when crossed");
+                }
+                const string equality = "如果背包里泥沙块的数量等于10块泥沙块，就把这两块泥沙块用这台提炼机提炼一下";
+                body.inventory[0] = new Item(ItemID.SiltBlock) { stack = 11 };
+                var beforeEquality = chat.TaskIds();
+                Start("", 2, conditioned: true, materialMinimum: true, authored: equality, gateQuantity: 10, acceptedByChat: false);
+                for (int frame = 0; frame < 12; frame++) tick();
+                Require(chat.TaskIds().SetEquals(beforeEquality) && Silt() == 11,
+                    "an exact authored equality cannot be played as the native at-least observation");
+                Refill();
+                body.inventory[19] = new Item(ItemID.SlushBlock) { stack = 10 };
+                const string retainSlush = "把十块雪泥留在背包里并用这台提炼机提炼两块泥沙块";
+                var priorMaterials = chat.TaskIds();
+                Start("", 10, authored: retainSlush, acceptedByChat: false, nativeMaterial: ItemID.SlushBlock);
+                for (int frame = 0; frame < 12; frame++) tick();
+                Require(chat.TaskIds().SetEquals(priorMaterials) && Silt() == 7 && body.inventory[19].stack == 10,
+                    "the coordinated 'leave Slush in inventory' role cannot supply the extraction operand");
+                var extractOnlySilt = Start("", 2, authored: retainSlush);
+                Require(chat.Finish(270).TaskId == extractOnlySilt.TaskId && Silt() == 5 && body.inventory[19].stack == 10,
+                    "only the two Silt attached to extraction are debited by the native station");
+                body.inventory[19] = new Item();
                 Console.WriteLine("PASS authored gate false waits, true and equivalent forms each debit two; false role, quote, prediction and forged ten-unit extraction do not act.");
                 Refill();
                 var exactChinese = Start("", 2, namedMaterial: "泥沙块");
@@ -194,12 +236,21 @@ namespace NativeWorldTextProbe
                 Refill();
                 var stopped = Start("，然后在这儿等我", 2);
                 WaitHandReleased(6, stopped.TaskId);
-                Control("这项任务先搁一搁，等我回来再做。", "set_task_paused", stopped.TaskId, paused: true);
+                const string firstClause = "先停止任务";
+                const string temporaryStop = firstClause + "，等我回来再继续。";
+                Control(temporaryStop, "stop_task", stopped.TaskId, source: firstClause);
+                Require(chat.TaskSnapshot(stopped.TaskId).IsActive && Silt() == 6 &&
+                    chat.TaskSnapshot(stopped.TaskId).Attempts.Last().Completed == 1,
+                    "quoting only the stop-looking clause cannot cancel the live job with an authored deferred continuation");
+                Control(temporaryStop, "set_task_paused", stopped.TaskId, paused: true, source: firstClause);
                 Require(chat.TaskSnapshot(stopped.TaskId).State == "paused", "natural-word pause reaches the original admitted world work");
                 Control("这个任务暂停一下。", "stop_task", stopped.TaskId);
+                var wrongCeaseFire = Control("这个任务暂停一下。", "cease_fire", stopped.TaskId);
                 Require(chat.TaskSnapshot(stopped.TaskId).State == "paused" &&
-                    chat.TaskSnapshot(stopped.TaskId).Attempts.Last().Completed == 1 && Silt() == 6,
-                    "mislabeling a pause as cancellation cannot retire the original task or progress");
+                    chat.TaskSnapshot(stopped.TaskId).Attempts.Last().Completed == 1 && Silt() == 6 &&
+                    wrongCeaseFire.SelectMany(request => request.Messages).Any(message => message.Results?.Any(row =>
+                        row.Output.Contains("semantic_effect_source")) == true),
+                    "labeling the pause cancellation or a new cease-fire cannot replace the original paused work");
                 Control("这项任务先搁一搁，等我回来再做。", "set_task_paused", stopped.TaskId, paused: false);
                 Control("这个任务先别恢复。", "set_task_paused", stopped.TaskId, paused: false);
                 Control("这项委托不要继续。", "set_task_paused", stopped.TaskId, paused: false);

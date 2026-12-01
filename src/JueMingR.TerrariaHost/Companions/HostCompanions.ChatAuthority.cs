@@ -26,6 +26,18 @@ namespace JueMingR.TerrariaHost.Companions
             private readonly string gameRequestText;
             private readonly int budget;
             private readonly Cost committed = new Cost();
+            private AuthoredEffectPart[] authoredEffects;
+
+            private readonly struct AuthoredEffectPart
+            {
+                internal readonly int Start, End;
+                internal readonly (int Start, int End)? Gate;
+                internal readonly bool ReadOnly, Prohibited;
+
+                internal AuthoredEffectPart(int start, int end, (int, int)? gate, bool readOnly, bool prohibited)
+                { Start = start; End = end; Gate = gate; ReadOnly = readOnly; Prohibited = prohibited; }
+            }
+
             internal sealed class Cost
             {
                 internal long Copper;
@@ -94,8 +106,8 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant);
             private static readonly Regex EffectContrast = new Regex(@"而是|但是|\bbut\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-            private static readonly Regex ContrastRoles = new Regex(
-                @"(?<deny>而不是|而非|并非|不是|\bbut not\b)|而是|但是|\bbut\b",
+            private static readonly Regex EffectRoleBoundary = new Regex(
+                @"(?<deny>而不是|而非|并非|不是|\bbut not\b)|而是|但是|并且|(?<![合兼吞归可连])并(?=\p{IsCJKUnifiedIdeographs})|然后|随后|接着(?!做|干|继续)|\b(?:but|and then|and|then)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex ExampleLead = new Regex(@"^(?:例如|比如|举例|举个例子|例句|示例|假设|for example\b|suppose\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -106,10 +118,25 @@ namespace JueMingR.TerrariaHost.Companions
                 @"^(?:(?:随后|接着|接下来)\s*)?(?:如果|假如|要是|若|只要|一旦|等(?:到|背包|行囊|拿|有|完成|收到)|当|(?:你的|你)?(?:背包|行囊)|(?:拿|取|得|收)到|if\b|when\b|once\b|after\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex GateBoundary = new Regex(
-                @"以后|之后|的时候|时(?=$|[，,。；;]|就|再|才|把|将|先)|(?<!已|再)(?:拿到|取得|完成|收到)[^，,。]+?后|就|才|即可|那么|(?<!一)再(?=把|将|提|卖|开|去|留|站|原地|开始)|\bthen\b",
+                @"以后|之后|的时候|时(?=$|[，,。；;]|就|再|才|把|将|先)|(?<![随然之以最前稍背向其而])后(?![天日方期])|就|才|即可|那么|(?<!一)再(?=把|将|提|卖|开|去|留|站|原地|开始)|\bthen\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex InventoryFact = new Regex(
-                @"(?:背包|行囊).*(?:有|带|剩)|(?:还有|尚有|留有|余有|存有|持有|拥有|剩下|没带)|(?:拿|取|得|收)到|\b(?:has|have|holds|contains|carry|possess|without)\b",
+                @"背包|行囊|(?:还有|尚有|留有|余有|存有|持有|拥有|剩下|没带)|(?:拿|取|得|收)到|\b(?:inventory|backpack|has|have|holds|contains|carry|possess|without)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex BelowInventoryLimit = new Regex(
+                @"没有|没带|不含|(?<!不)(?:少于|低于|小于)|不足|不到|不满|\b(?:without|does not have|don't have|no(?! more)|less than|fewer than|below|under)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex AtMostInventoryLimit = new Regex(
+                @"至多|最多|不超过|不多于|不大于|小于(?:或)?等于|≤|<=|\b(?:at most|up to|no more than)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex AtLeastInventoryLimit = new Regex(
+                @"至少|不少于|不低于|不小于|大于(?:或)?等于|≥|>=|\b(?:at least|no fewer than)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex AboveInventoryLimit = new Regex(
+                @"(?<!不)(?:多于|大于|超过)|(?<!no )\b(?:more than|greater than|over)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex ExactInventoryLimit = new Regex(
+                @"刚好|正好|恰好|恰有|恰恰|只有|等于|(?<![<>])={1,2}|\b(?:exactly|only|equals?)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex TemporalBoundary = new Regex(
                 @"以后|之后|的时候|(?<![同及届当平临准按瞬现随])时(?![间钟候代段光机区])", RegexOptions.CultureInvariant);
@@ -508,34 +535,39 @@ namespace JueMingR.TerrariaHost.Companions
                 bool stops = effect == "stop_task" || effect == "stop_activity";
                 if (IsSocial || !ContainsRaw(source)) return false;
                 if (stops && StandDown.IsMatch(raw)) return true;
+                bool deferredContinuation = (stops || pauseDirection.HasValue) && AuthoredEffectParts(null).Any(part =>
+                    !part.ReadOnly && !part.Prohibited && DeferredTaskContinuation.IsMatch(part.Directive));
                 bool? observedPause = null;
                 foreach (var part in AuthoredEffectParts(source))
                 {
                     string directive = part.Directive;
-                    if ((condition != null) != (part.Gate != null) || condition != null && !ConditionMatchesGate(part.Gate, condition) ||
-                        QuotedClause.IsMatch(directive) && !IsDirectedQuotedObject(directive)) continue;
-                    bool prohibited = Negative.IsMatch(directive) || EffectProhibition.IsMatch(directive);
-                    if (effect == "cease_fire" && new ChatAuthority(directive).ExplicitCeaseFire) return true;
-                    if (restriction && prohibited) return true;
-                    if (ReadOnly.IsMatch(directive) || Advisory.IsMatch(directive)) continue;
+                    if ((condition != null) != (part.Gate != null) || condition != null && !ConditionMatchesGate(part.Gate, condition)) continue;
+                    if (effect == "cease_fire")
+                    {
+                        if (new ChatAuthority(directive).ExplicitCeaseFire) return true;
+                        continue;
+                    }
+                    if (restriction && part.Prohibited) return true;
+                    if (part.ReadOnly) continue;
                     if (pauseDirection.HasValue)
                     {
-                        if (prohibited || NegatesTaskControl.IsMatch(directive) || NegatesPauseDirection.IsMatch(directive)) continue;
+                        if (part.Prohibited || NegatesTaskControl.IsMatch(part.Original) || NegatesPauseDirection.IsMatch(part.Original)) continue;
                         var hold = PauseIntentCue.Match(directive);
                         var resume = ResumeIntentCue.Match(directive);
                         bool resumesNow = resume.Success && !DeferredResume.IsMatch(directive);
                         if (resumesNow && (!hold.Success || resume.Index > hold.Index)) observedPause = false;
-                        else if (hold.Success) observedPause = true;
+                        else if (hold.Success || deferredContinuation && StopIntentCue.IsMatch(directive)) observedPause = true;
                         continue;
                     }
                     if (stops)
                     {
-                        if (StopIntentCue.IsMatch(directive) && !NegatesTaskControl.IsMatch(directive) &&
-                            (!PauseIntentCue.IsMatch(directive) || DefiniteCancellation.IsMatch(directive)) &&
-                            !new ChatAuthority(directive).ExplicitCeaseFire) return true;
+                        if (StopIntentCue.IsMatch(directive) && !NegatesTaskControl.IsMatch(part.Original) &&
+                            (!deferredContinuation || FinalCancellation.IsMatch(directive)) &&
+                            (!PauseIntentCue.IsMatch(part.Original) || DefiniteCancellation.IsMatch(directive)) &&
+                            !new ChatAuthority(part.Original).ExplicitCeaseFire) return true;
                         continue;
                     }
-                    if (!prohibited && (effect != "extract_item" || EffectDirection(directive, ExtractionMention.ToString())))
+                    if (!part.Prohibited && (effect != "extract_item" || EffectDirection(directive, ExtractionMention.ToString())))
                         return true;
                 }
                 return pauseDirection.HasValue && pauseDirection == observedPause;
@@ -549,14 +581,21 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex DefiniteCancellation = new Regex(
                 @"停掉|停止(?:任务|活动|钓鱼|采矿)|取消|结束|作废|撤销|中止|终止|到此为止|算了|\b(?:cancel|abort|end)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex FinalCancellation = new Regex(
+                @"取消|结束|作废|撤销|中止|终止|到此为止|算了|\b(?:cancel|abort|end|abandon)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex PauseIntentCue = new Regex(
-                @"暂停|先停|停一[停下]|搁|缓一缓|稍后|待会|等.+再|\b(?:pause|hold off)\b",
+                @"暂停|先停|停一(?:停|下|会儿?)|搁|缓一缓|稍后|待会|等.+再|\b(?:pause|hold off|stop (?:briefly|for now))\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex ResumeIntentCue = new Regex(
                 @"继续|接着做|恢复|接上|接下来做|\b(?:resume|continue|carry on)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex DeferredResume = new Regex(
                 @"等.+(?:再|才能)|回来(?:后|再)|(?:稍后|待会|晚点|下次|之后)\s*(?:再)?(?:继续|接着|恢复)|\b(?:later|after|until|when I)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex DeferredTaskContinuation = new Regex(
+                @"(?:等.+(?:再|才能)|回来(?:后|再)|(?:稍后|待会|晚点|下次|之后)\s*(?:再)?)\s*(?:继续|恢复|接着)(?:做|钓鱼|提炼|这(?:个|项)任务|原来的任务)?[吧呀。！!.\s]*$|" +
+                @"\b(?:resume|continue|carry on)(?: the (?:task|work))? (?:later|when I (?:get back|return))[.!\s]*$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex NegatesTaskControl = new Regex(
                 @"(?:不要|不用|无需|别|不必|do not\b|don't\b)\s*(?:再\s*)?(?:停|暂停|取消|中止|结束|作废|搁置|stop\b|pause\b|cancel\b)",
@@ -1136,21 +1175,16 @@ namespace JueMingR.TerrariaHost.Companions
                 return answer;
             }
 
-            private IEnumerable<(string Directive, string Gate)> AuthoredEffectParts(string source)
+            private IEnumerable<AuthoredEffectPart> ReadAuthoredEffects()
             {
-                int start = source == null ? 0 : raw.IndexOf(source, StringComparison.Ordinal);
-                if (start < 0 || source != null && (raw.IndexOf(source, start + 1, StringComparison.Ordinal) >= 0 ||
-                    IsQuoted(start) || IsTextObject(start))) yield break;
-                int end = start + (source?.Length ?? raw.Length);
                 foreach (Match sentence in Sentence.Matches(raw))
                 {
-                    if (sentence.Index >= end || sentence.Index + sentence.Length <= start) continue;
                     string speech = Prefix.Replace(sentence.Value.Trim(), "");
                     var narration = Narration.Match(speech);
                     if (speech.EndsWith("?", StringComparison.Ordinal) || speech.EndsWith("？", StringComparison.Ordinal) ||
                         speech.TrimEnd('。', '.').EndsWith("吗", StringComparison.Ordinal) || ExampleLead.IsMatch(speech) ||
                         narration.Success && narration.Index == 0) continue;
-                    string pendingGate = null;
+                    (int Start, int End)? pendingGate = null;
                     foreach (Match clause in ClauseText.Matches(sentence.Value))
                     {
                         int position = sentence.Index + clause.Index;
@@ -1168,42 +1202,70 @@ namespace JueMingR.TerrariaHost.Companions
                         if (boundary != null)
                         {
                             int action = boundary.Index + boundary.Length;
-                            gate = directive.Substring(0, boundary.Index);
+                            gate = (position, position + boundary.Index);
                             directive = directive.Substring(action);
                             position += action;
                             if (directive.TrimEnd(LocalClauseStops).Trim().Length == 0)
                             { pendingGate = gate; continue; }
                         }
                         else if (introducedGate && ExplicitConditionLead.IsMatch(directive))
-                        { pendingGate = directive; continue; }
+                        { pendingGate = (position, position + directive.Length); continue; }
                         var connective = EnsuingAction.Match(directive);
                         if (connective.Success && gate != null)
                         { directive = directive.Substring(connective.Length); position += connective.Length; }
                         if (gate != null && PredictedAction.IsMatch(Prefix.Replace(directive.TrimStart(), ""))) continue;
 
-                        // Each contrasted portion retains its authored role. A quote may
-                        // identify an object, but cannot donate a direction or quantity.
                         int from = 0;
                         bool allowed = true;
-                        foreach (Match turn in ContrastRoles.Matches(directive))
+                        foreach (Match turn in EffectRoleBoundary.Matches(directive))
                         {
                             if (IsQuoted(position + turn.Index)) continue;
-                            if (allowed && position + from < end && position + turn.Index > start && turn.Index > from)
-                                yield return (directive.Substring(from, turn.Index - from).Trim(), gate);
+                            if (allowed && turn.Index > from)
+                                yield return MakeAuthoredEffect(position + from, position + turn.Index, gate);
                             from = turn.Index + turn.Length;
                             allowed = !turn.Groups["deny"].Success;
                         }
-                        if (allowed && position + from < end && position + directive.Length > start && from < directive.Length)
-                            yield return (directive.Substring(from).Trim(), gate);
+                        if (allowed && from < directive.Length)
+                            yield return MakeAuthoredEffect(position + from, position + directive.Length, gate);
                     }
+                }
+            }
+
+            private AuthoredEffectPart MakeAuthoredEffect(int from, int to, (int Start, int End)? gate)
+            {
+                string words = raw.Substring(from, to - from).Trim();
+                bool readOnly = words.Length == 0 || ReadOnly.IsMatch(words) || Advisory.IsMatch(words) || Narration.IsMatch(words) ||
+                    IsTextClause(words) || QuotedClause.IsMatch(words) && !IsDirectedQuotedObject(words);
+                return new AuthoredEffectPart(from, to, gate, readOnly, Negative.IsMatch(words) || EffectProhibition.IsMatch(words));
+            }
+
+            private IEnumerable<(string Directive, string Original, string Gate, bool ReadOnly, bool Prohibited)> AuthoredEffectParts(string source)
+            {
+                int start = source == null ? 0 : raw.IndexOf(source, StringComparison.Ordinal);
+                if (start < 0 || source != null && (raw.IndexOf(source, start + 1, StringComparison.Ordinal) >= 0 ||
+                    IsQuoted(start) || IsTextObject(start))) yield break;
+                int end = start + (source?.Length ?? raw.Length);
+                // The immutable message owns the role spans. Both the seal and
+                // subsequent resource decisions use the same roles; clipping to
+                // a model's verbatim evidence never drops the role of its context.
+                var parts = authoredEffects ?? (authoredEffects = ReadAuthoredEffects().ToArray());
+                foreach (var part in parts)
+                {
+                    int from = Math.Max(start, part.Start), to = Math.Min(end, part.End);
+                    if (from >= to || (from != part.Start || to != part.End) &&
+                        QuotedClause.Matches(raw).Cast<Match>().Any(quote => quote.Index < to && quote.Index + quote.Length > from &&
+                            (quote.Index < from || quote.Index + quote.Length > to))) continue;
+                    string action = raw.Substring(from, to - from).Trim();
+                    if (action.Length == 0) continue;
+                    string gate = part.Gate is ValueTuple<int, int> span ? raw.Substring(span.Item1, span.Item2 - span.Item1) : null;
+                    yield return (action, raw.Substring(part.Start, part.End - part.Start).Trim(), gate, part.ReadOnly, part.Prohibited);
                 }
             }
 
             private IEnumerable<string> EffectSourceClauses(string source, CompanionTaskCondition condition = null) =>
                 AuthoredEffectParts(source).Where(part => (condition != null) == (part.Gate != null) &&
-                    (condition == null || ConditionMatchesGate(part.Gate, condition)) && !ReadOnly.IsMatch(part.Directive) &&
-                    !Negative.IsMatch(part.Directive) && !Advisory.IsMatch(part.Directive) && !EffectProhibition.IsMatch(part.Directive) &&
-                    (!QuotedClause.IsMatch(part.Directive) || IsDirectedQuotedObject(part.Directive))).Select(part => part.Directive);
+                    (condition == null || ConditionMatchesGate(part.Gate, condition)) && !part.ReadOnly &&
+                    !part.Prohibited).Select(part => part.Directive);
 
             private static bool ConditionMatchesGate(string gate, CompanionTaskCondition condition)
             {
@@ -1211,8 +1273,19 @@ namespace JueMingR.TerrariaHost.Companions
                 if (condition.Observation != "has_item") return !InventoryFact.IsMatch(gate);
                 int type = (int)condition.Arguments["item_type"];
                 int quantity = condition.Arguments.TryGetValue("quantity", out var count) ? (int)count : 1;
-                bool absence = EffectDirection(gate, @"没有|没带|不含|\b(?:without|does not have|don't have|no)\b");
-                return condition.Expected != absence && quantity == ItemAmount(type, new[] { gate }, requireCount: false);
+                // Native has_item means count >= threshold. A strict lower
+                // bound inverts that result; an inclusive upper bound uses
+                // the inverse of the next threshold. Equality needs two tests.
+                string predicate = QuotedClause.Replace(gate, "");
+                bool atMost = AtMostInventoryLimit.IsMatch(predicate);
+                bool atLeast = AtLeastInventoryLimit.IsMatch(predicate);
+                if (ExactInventoryLimit.IsMatch(predicate) && !atMost && !atLeast) return false;
+                bool below = !atMost && !atLeast && BelowInventoryLimit.IsMatch(predicate);
+                bool above = !atMost && !atLeast && AboveInventoryLimit.IsMatch(predicate);
+                if (atMost && atLeast || above && below) return false;
+                int threshold = ItemAmount(type, new[] { gate }, requireCount: false);
+                return threshold > 0 && condition.Expected == !(atMost || below) &&
+                    quantity == (long)threshold + (atMost || above ? 1 : 0);
             }
 
             private static bool EffectDirection(string clause, string pattern) => Regex.IsMatch(QuotedClause.Replace(clause, ""), pattern,
@@ -1235,7 +1308,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!ContentSamples.ItemsByType.TryGetValue(type, out var item)) return 0;
                 var names = new[] { item.Name, ItemID.Search.GetName(type) }.Concat(NativeItemAliases.Names(Lang.GetItemName(type).Key))
-                    .Concat(type == ItemID.Wood ? new[] { "木头", "木材" } : Array.Empty<string>())
+                    .Concat(type == ItemID.Wood ? new[] { "木头", "木材" } :
+                        type == ItemID.SlushBlock ? new[] { "雪泥" } : Array.Empty<string>())
                     .Where(name => !String.IsNullOrWhiteSpace(name)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 var amounts = new HashSet<int>();
                 bool named = false;

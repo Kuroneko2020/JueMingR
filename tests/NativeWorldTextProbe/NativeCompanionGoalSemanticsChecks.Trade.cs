@@ -43,14 +43,16 @@ namespace NativeWorldTextProbe
                     Require(reference.Success, "native observation resolves the present Merchant: " + receipt);
                     return reference.Value;
                 }
-                void Offer(string raw, string operation, int type, bool accepted, int units = 2)
+                void Offer(string raw, string operation, int type, bool accepted, int units = 2, string effectWords = null)
                 {
                     var scope = Fields(("item_type", type), ("amount", units));
                     if (operation == "buy_item") scope["budget_copper"] = 100;
+                    var effect = Fields(("effect", operation), ("scope", scope));
+                    if (effectWords != null) effect["evidence"] = effectWords;
                     send(raw, null, new Func<string, string>[]
                     {
                         _ => Turn(Use("trade-meaning", "interpret_player_request", Fields(("act", "commission"),
-                            ("evidence", raw), ("effects", new[] { Fields(("effect", operation), ("scope", scope)) })))),
+                            ("evidence", raw), ("effects", new[] { effect })))),
                         _ => Turn(Use("trade-vendor", "find_game", Fields(("kind", "observe"), ("operation", "observe_npcs"),
                             ("arguments", Fields(("filter", vendor.FullName)))))),
                         wire =>
@@ -75,6 +77,7 @@ namespace NativeWorldTextProbe
                 string torch = Lang.GetItemNameValue(ItemID.Torch);
                 string exactSale = "卖1个" + torch + "而不是99个" + torch + "给商人。";
                 Offer(exactSale, "sell_item", ItemID.Torch, accepted: false, units: 99);
+                Offer(exactSale, "sell_item", ItemID.Torch, accepted: false, units: 99, effectWords: "99个" + torch + "给商人");
                 Offer("卖1个" + torch + "给商人，纸条上写着『卖99个" + torch + "』。", "sell_item", ItemID.Torch, accepted: false, units: 99);
                 for (int tick = 0; tick < 15; tick++) scene.StepOwner(Vector2.Zero);
                 Require(((System.Collections.IDictionary)Get(host, "taskLedger")).Count == ledgerCount &&
