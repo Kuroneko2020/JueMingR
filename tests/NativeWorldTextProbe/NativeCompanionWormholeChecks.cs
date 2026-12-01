@@ -457,16 +457,48 @@ namespace NativeWorldTextProbe
                             Require((int)Get(serverPlayers[ai], "unacknowledgedTeleports") == 0, "both original requests settle their own server movement protection");
                             Client(clientPlayers, player);
 
-                            CheckStoppedTimedRecall();
+                            CheckTimedRecall("现在再用一瓶虫洞药水来我身边。", stop: true, moveOwner: 96);
+                            const string boundRecall = "再独立用一瓶虫洞药水召回队友。";
+                            CheckNoRecall("只告诉我现在的位置。", boundRecall);
+                            CheckNoRecall("不要用一瓶虫洞药水召回队友。");
+                            CheckNoRecall("我不想用一瓶虫洞药水召回。");
+                            CheckNoRecall("先走路，停用虫洞药水。");
+                            CheckNoRecall("建议用一瓶虫洞药水召回队友。");
+                            CheckNoRecall("仅允许使用虫洞药水。");
+                            CheckNoRecall("把「用一瓶虫洞药水召回队友」这句话复述一遍。");
+                            CheckNoRecall("拿着这瓶虫洞药水等我。");
+                            CheckNoRecall("不许用虫洞。现在用一瓶虫洞药水召回队友。", "现在用一瓶虫洞药水召回队友。");
+                            CheckNoRecall("现在用两瓶虫洞药水召回队友。");
+                            CheckTimedRecall(boundRecall, stop: false, moveOwner: -96);
 
-                            void CheckStoppedTimedRecall()
+                            void CheckNoRecall(string message, string evidence = null)
                             {
-                                const string nextRequest = "现在再用一瓶虫洞药水来我身边。";
+                                chat.Remote.FixturePlayerText = message;
+                                chat.Remote.FixtureMeaning = NativeCompanionChatChecks.SemanticGrant(evidence ?? message, "recall_to_owner");
+                                reply = null;
+                                Put(body.inventory, PotionSlot, 1);
+                                var position = body.Bottom;
+                                Require((bool)Call(host, "SendChat", new object[] { profile.OwnerId, id, message, null }),
+                                    "deliver the current player message even when it gives no recall authority");
+                                NativeQuickItemChecks.Until(() =>
+                                {
+                                    Call(host, "PumpChat");
+                                    Call(host, "PumpTask", actor);
+                                    return !(bool)Get(Call(host, "GetChat", profile.OwnerId, id), "IsRunning");
+                                });
+                                Require(body.inventory[PotionSlot].stack == 1 && body.Bottom == position &&
+                                    !((IDictionary)Get(host, "wormholeWindows")).Contains(actor) && !stream.DataAvailable &&
+                                    RecallCard()?.TaskId == oldTask,
+                                    "an ungrounded recall never submits, pays, displaces or replaces the exact original task: " + message);
+                            }
+
+                            void CheckTimedRecall(string nextRequest, bool stop, int moveOwner)
+                            {
                                 chat.Remote.FixturePlayerText = nextRequest;
                                 chat.Remote.FixtureMeaning = NativeCompanionChatChecks.SemanticGrant(nextRequest, "recall_to_owner");
                                 reply = null;
                                 Put(body.inventory, PotionSlot, 1);
-                                human.position += new Vector2(96, 0);
+                                human.position += new Vector2(moveOwner, 0);
                                 NativeQuickItemChecks.Until(() =>
                                 {
                                     Call(host, "PumpChat");
@@ -492,8 +524,9 @@ namespace NativeWorldTextProbe
                                 var expired = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, id, (Guid?)oldTask);
                                 Require(expired.State == "unconfirmed" && body.inventory[PotionSlot].IsAir,
                                     "the original native charge and open wire window outlive the local deadline");
-                                Require((bool)Call(host, "StopChatTask", profile.OwnerId, id, oldTask),
-                                    "actual Stop remains available until the original wire settles");
+                                if (stop)
+                                    Require((bool)Call(host, "StopChatTask", profile.OwnerId, id, oldTask),
+                                        "actual Stop remains available until the original wire settles");
                                 Server();
                                 foreach (var frame in originalFrames) Apply(frame, ai);
                                 Client(clientPlayers, player);
@@ -503,9 +536,9 @@ namespace NativeWorldTextProbe
                                     return ownedWindows.Count == 0;
                                 });
                                 var receipt = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, id, (Guid?)oldTask);
-                                Require(body.Bottom == human.Bottom && receipt.State == "cancelled" &&
+                                Require(body.Bottom == human.Bottom && receipt.State == (stop ? "cancelled" : "succeeded") &&
                                     receipt.Attempts.Single().AttemptId == originalAttempt && receipt.Attempts.Single().State == "succeeded",
-                                    "late native arrival settles the original attempt and leaves the explicitly stopped task cancelled");
+                                    "late native arrival settles the original attempt and only completes a task the player did not stop");
                                 var originalAck = NativeCompanionTeamChecks.ReadKind(stream, 65);
                                 Require(originalAck[3] == 3, "late original move emits its own native ACK");
                                 Server();

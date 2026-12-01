@@ -520,7 +520,7 @@ namespace JueMingR.TerrariaHost.Companions
                 SubmitChatTask(command, TaskIdentity(run.Boundary), "召回队友", steps);
                 return;
             }
-            if (!run.Authority.Plan(steps, out var cost))
+            if (!run.Authority.Plan(steps, out var cost, player: run.Semantics))
             { RejectChatTool(command, cost.Denial); return; }
             if (!QueryManualRecall(actor.Profile.Id, out var failure))
             { RejectChatTool(command, failure); return; }

@@ -181,6 +181,14 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex NamedUse = new Regex(QuantityPattern + @"(?<name>[^。！？]+?)[。.!]?$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex WormholePayment = new Regex(
+                @"(?:使用|用|喝下?)\s*(?:(?:我|你|队友|玩家)的\s*)?(?:" + QuantityPattern +
+                @")?(?:(?:这|那)(?:瓶|个)?\s*)?虫洞(?:药水)?|\b(?:use|drink)\s+(?:(?<count>[0-9]+)|one|a|an|the|your)?\s*wormhole(?:\s+potion)?\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly char[] PaymentNegation = { '不', '未', '没', '别', '禁', '停' };
+            private static readonly Regex PermissionOrAdvice = new Regex(
+                @"允许|准许|建议|考虑|\b(?:allow|permit|suggest|recommend|consider)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex Sale = new Regex(@"^(?:去)?(?:卖(?:掉|出)?|出售|sell)\s*" + QuantityPattern +
                 @"(?<name>[^。！？]+?)(?:给商人)?[。.!]?$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex Coast = new Regex(@"^(?:去|到|在)?(?:左|右)?海(?:岸|边)(?:就)?(?<action>钓|等|待命)",
@@ -453,8 +461,11 @@ namespace JueMingR.TerrariaHost.Companions
                 return position >= 0 && !IsQuoted(position) && !IsTextObject(position);
             }
 
-            internal bool GroundsPlayerEffectSource(string evidence)
+            internal bool GroundsPlayerEffectSource(string evidence) => TryGroundPlayerEffectSource(evidence, out _);
+
+            private bool TryGroundPlayerEffectSource(string evidence, out string directive)
             {
+                directive = null;
                 if (String.IsNullOrWhiteSpace(evidence) || !GroundGoalSource(evidence)) return false;
                 // One occurrence in one authored clause preserves the clause's
                 // role. Stripping a prohibition from the quote cannot make it
@@ -489,8 +500,10 @@ namespace JueMingR.TerrariaHost.Companions
                             else return false;
                         }
                         text = Prefix.Replace(clause.Value.Substring(from, to - from).Trim(), "");
-                        return !ReadOnly.IsMatch(text) && !Question.IsMatch(text) && !Negative.IsMatch(text) &&
-                            !Advisory.IsMatch(text) && !EffectProhibition.IsMatch(text);
+                        if (ReadOnly.IsMatch(text) || Question.IsMatch(text) || Negative.IsMatch(text) ||
+                            Advisory.IsMatch(text) || EffectProhibition.IsMatch(text)) return false;
+                        directive = text;
+                        return true;
                     }
                 }
                 return false;
@@ -589,7 +602,9 @@ namespace JueMingR.TerrariaHost.Companions
 
             internal bool ForbidsWormhole => Sentence.Matches(raw).Cast<Match>().Any(statement =>
                 !IsQuoted(statement.Index) && statement.Value.Split('，', ',', '、').Any(clause =>
-                    Negative.IsMatch(clause.Trim()) && (clause.IndexOf("虫洞", StringComparison.Ordinal) >= 0 ||
+                    (Negative.IsMatch(clause.Trim()) ||
+                        StartsWith(Prefix.Replace(clause.Trim(), ""), "禁用") || StartsWith(Prefix.Replace(clause.Trim(), ""), "停用")) &&
+                    (clause.IndexOf("虫洞", StringComparison.Ordinal) >= 0 ||
                         clause.IndexOf("wormhole", StringComparison.OrdinalIgnoreCase) >= 0)));
 
             private static bool IsDirectedQuotedObject(string clause)
@@ -772,6 +787,43 @@ namespace JueMingR.TerrariaHost.Companions
             private bool Transfer => Deliver || Starts("转移", "搬", "存", "取", "拿", "从", "transfer", "store", "take", "withdraw");
             private bool SpendNearby => Contains("附近箱", "旁边的箱", "附近储存", "nearby chest", "nearby storage");
             internal bool Recall => (Starts("召回", "传送到我", "回我身边", "recall") || Use) && Contains("虫洞", "wormhole");
+
+            private bool GroundsWormholePayment(PlayerSemantics player)
+            {
+                if (player == null || player.Act == "read" || player.WormholePermission == "forbid") return false;
+                foreach (var effect in player.Effects)
+                {
+                    if (effect.Effect != "recall_to_owner" || effect.Condition != null) continue;
+                    string source = effect.Source ?? player.Evidence;
+                    if (!ContainsRaw(source)) continue;
+                    var payment = WormholePayment.Match(source);
+                    if (payment.Success)
+                    {
+                        // The sealed effect already identifies the action and
+                        // destination. Verify just its actual single-bottle
+                        // authority in the player's original authored clause.
+                        if (payment.NextMatch().Success || !TryGroundPlayerEffectSource(payment.Value, out var clause)) continue;
+                        int at = clause.IndexOf(payment.Value, StringComparison.Ordinal);
+                        if (at < 0) continue;
+                        // A named potion in a permission, recommendation,
+                        // or disabled-use directive cannot authorize payment.
+                        string lead = clause.Substring(0, at);
+                        if (lead.IndexOfAny(PaymentNegation) >= 0 || PermissionOrAdvice.IsMatch(lead) ||
+                            NonCommissionEffect.IsMatch(clause) || StartsWith(clause, "取消") || StartsWith(clause, "cancel")) continue;
+                        var count = payment.Groups["count"];
+                        if (!count.Success || CoinNumber(count.Value) == 1) return true;
+                    }
+                    else if (GroundsPlayerEffectSource(source))
+                    {
+                        // Keep established direct recall requests that name
+                        // Wormhole as the native method instead of saying use.
+                        var original = effect.SourceAuthority ?? new ChatAuthority(source);
+                        if (original.Starts("召回", "传送到我", "回我身边", "recall") &&
+                            original.Contains("虫洞", "wormhole")) return true;
+                    }
+                }
+                return false;
+            }
             internal bool FishActivity => Fish && GroundsFishingDirective() && (!Move || Contains("这里", "这儿", "here")) && !LocalSearchRadius.HasValue;
             internal bool ReferencesHeld => Contains("这件物品", "这件东西", "手里这件", "手上这件", "this item");
             internal bool NamesActorHand => Contains("你手里", "你手上", "你拿着", "you are holding");
@@ -1080,7 +1132,9 @@ namespace JueMingR.TerrariaHost.Companions
                         return ClearArea && repeats==1 && RadiusWithin(args,"radius",require:true) &&
                             Flag(args,"include_friendly")==IncludeFriendly && Reserve(cost,"area clear",0,1,1);
                     case "cease_fire": return Stop || ExplicitCeaseFire;
-                    case "recall_to_owner": return SpawnDestination == null && !ForbidsWormhole && Recall && Reserve(cost, "recall", 0, repeats, 1);
+                    case "recall_to_owner":
+                        return SpawnDestination == null && !ForbidsWormhole && GroundsWormholePayment(player) &&
+                            Reserve(cost, "recall", 0, repeats, 1);
                     case "return_to_spawn":
                         return SpawnDestination != null && StepText(args, "destination") == SpawnDestination &&
                             AuthorizeSpawnInventory(cost) &&
