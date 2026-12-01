@@ -452,6 +452,23 @@ namespace NativeWorldTextProbe
                     return (CompanionTaskSnapshot)Call(host, "SubmitTask", id, title,
                         new[] { new CompanionTaskStep("investigate_site", args) }, anchor, Guid.NewGuid());
                 }
+                void RetireMeasuredLine(CompanionTaskSnapshot task, Projectile witnessed)
+                {
+                    var key = witnessed.key;
+                    var stopped = (CompanionTaskSnapshot)Call(host, "StopTask", id.OwnerId, id.ProfileId, task.TaskId);
+                    bool OldLineRemains() => Main.projectile.Any(shot => shot.active && shot.bobber &&
+                        shot.owner == body.whoAmI && shot.key == key);
+                    int frames = 0;
+                    while (OldLineRemains() && frames < 160)
+                    {
+                        tick();
+                        frames++;
+                    }
+                    Require(stopped.TaskId == task.TaskId && stopped.State == "cancelled" && !OldLineRemains() &&
+                        NativeCompanionFishingLineChecks.OwnedBobber(body) == null,
+                        "the previous real cast finishes its original native stop before the next pond task");
+                    Console.WriteLine($"R6 WATER retired previous native float={key} frames={frames} task={stopped.State}");
+                }
                 if (only == null || only == "nearest" || only == "nearest-companion")
                 {
                     Pool(new Rectangle(210, surface, 27, 4));
@@ -473,10 +490,9 @@ namespace NativeWorldTextProbe
                     Console.WriteLine("R6 NEAREST origin=245 old-seed=34/12 actual-row=10/12 wet=" + wetX + " body=" + body.Bottom +
                         " work=" + Read(host, id, nearest.TaskId).Detail);
                     Require(wetX >= 211 && wetX <= 235, "the first real bobber is in the nearest originally authorized surface, not the farther seed");
-                    Call(host, "StopTask", id.OwnerId, id.ProfileId, nearest.TaskId);
+                    RetireMeasuredLine(nearest, wet);
                     if (only != "nearest")
                     {
-                        for (int i = 0; i < 24; i++) tick();
                         for (int column = 210; column <= 236; column++) NativeToolsChecks.Tile(column, surface - 1, TileID.Stone);
                         Call(memory, "Mark", new Rectangle(210, surface - 1, 27, 1), true);
                         anchor = PlaceStart(245, 245);
@@ -492,7 +508,7 @@ namespace NativeWorldTextProbe
                             " work=" + Read(host, id, grounded.TaskId).Detail);
                         Require(wetX >= 257 && wetX <= 268,
                             "a nearer indexed wet row with no legal cast cannot beat the actual farther open water surface");
-                        Call(host, "StopTask", id.OwnerId, id.ProfileId, grounded.TaskId);
+                        RetireMeasuredLine(grounded, wet);
                     }
                 }
                 if (only == null || only == "separated")
@@ -519,7 +535,10 @@ namespace NativeWorldTextProbe
                         measured = true;
                         break;
                     }
-                    Require(measured && NativeCompanionFishingLineChecks.WetBobber(body) == null,
+                    var beforeSplit = NativeCompanionFishingLineChecks.OwnedBobber(body);
+                    Console.WriteLine($"R6 WATER pre-split measured={measured} nativeFloat={beforeSplit?.key} " +
+                        $"task={Read(host, id, fixedTask.TaskId).State} feet={body.Bottom}");
+                    Require(measured && beforeSplit == null,
                         "the native parent measured the old lake and set a travel goal while no cast existed");
                     const int divider = 124;
                     for (int y = surface; y < surface + 7; y++)
