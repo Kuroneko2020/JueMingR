@@ -329,6 +329,11 @@ namespace JueMingR.TerrariaHost.Companions
                         return RejectSiteCandidate(actor, work, "这一处水量或液体种类不符合原版钓鱼条件。", work.Pond.ProofBounds);
                     }
                     work.PondMeasured = true;
+                    if (fishing && !work.FixedOption && ClosedFishingSurface(work.Pond.SurfaceBounds, out var roof))
+                    {
+                        RejectPool(work, roof);
+                        return RejectSiteCandidate(actor, work, "这段水面被完整的实体顶和两侧封住，正在核对其它可抛水面。", roof);
+                    }
                 }
                 pondSurface = fishing ? work.Spec.ClipWetRow(work.Pond.SurfaceBounds) : work.Pond.SurfaceBounds;
             }
@@ -452,6 +457,25 @@ namespace JueMingR.TerrariaHost.Companions
             work.Fish.Activity.CompareSiteCast = !work.FixedOption && !execution.Job.PreferObservedShore;
             SetTaskTravel(actor, null);
             return TaskOutcome("running", "已核实池边，正在使用队友自己的钓具。");
+        }
+
+        private static bool ClosedFishingSurface(Rectangle wet, out Rectangle dependency)
+        {
+            dependency = new Rectangle(wet.Left - 1, wet.Top - 1, wet.Width + 2, 2);
+            if (wet.Width < 1 || wet.Width > 64 || !FullSolid(wet.Left - 1, wet.Top) || !FullSolid(wet.Right, wet.Top)) return false;
+            for (int column = wet.Left - 1; column <= wet.Right; column++)
+                if (!FullSolid(column, wet.Top - 1)) return false;
+            return true;
+
+            // A closed opening is local irreversibility evidence. Slopes,
+            // platforms or missing terrain still use normal arc and stand
+            // verification, and other exposed rows remain separate choices.
+            bool FullSolid(int x, int y)
+            {
+                var tile = ReadFishingTile(x, y);
+                return tile?.nactive() == true && !tile.halfBrick() && tile.slope() == 0 &&
+                    Main.tileSolid[tile.type] && !Main.tileSolidTop[tile.type];
+            }
         }
 
         private void PumpContinuousSiteFishing(Actor actor)
