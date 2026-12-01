@@ -501,6 +501,39 @@ namespace NativeWorldTextProbe
                             Console.WriteLine("PASS R6 composed native " + (combined ? "investigate_site stay" : "move_to + observation + stand_by") +
                                 ": cease-fire first, movement protected, dry local hold and preference unchanged.");
                         }
+
+                        const string courtesy = "别打扰护士，去微光池等我。";
+                        player.Bottom = resident.Bottom = new Vector2(source * 16 + 8, floor * 16);
+                        player.velocity = resident.velocity = Vector2.Zero;
+                        Call(Get(scene.Actor, "Behavior"), "PositionChanged", resident);
+                        var moveOnlyGrant = Fields(("effect", "move_to"), ("evidence", "去微光池等我"),
+                            ("scope", Fields(("destination", "site"), ("liquid", "shimmer"), ("purpose", "stand"), ("finish", "stay"))));
+                        Send(courtesy, _ => Meaning(courtesy, moveOnlyGrant),
+                            _ => Turn(FindInitial("r6-stand-site", ("liquid", "shimmer"), ("purpose", "stand"))),
+                            wire =>
+                            {
+                                string reference = Site(wire);
+                                return Turn(Task("r6-courtesy-no-fire", stop, Inspect(reference)), Task("r6-courtesy-arrive", Inspect(reference)));
+                            },
+                            wire =>
+                            {
+                                Require(ToolReceipt(wire, "r6-courtesy-no-fire").Contains("rejected") &&
+                                    ToolReceipt(wire, "r6-courtesy-arrive").Contains("accepted"),
+                                    "a request not to bother a nurse cannot require or authorize cease-fire");
+                                return Text("去微光池等候。");
+                            });
+                        var courtesyTask = TaskView();
+                        for (int tick = 0; tick < 1100 && TaskView().IsActive; tick++)
+                        {
+                            Call(siteMemory, "Update", (ulong)Main.GameUpdateCount + 1);
+                            scene.StepOwner(Vector2.Zero);
+                            Require(!HoldingFire(), "an unwarranted stop cannot gain native control while travelling");
+                        }
+                        var courtesyResult = TaskView();
+                        Require(courtesyResult.TaskId == courtesyTask.TaskId && courtesyResult.State == "succeeded" &&
+                            courtesyResult.Attempts.All(row => row.Operation != "cease_fire") && !HoldingFire() && !resident.wet,
+                            "the ordinary courtesy request completes on the dry shore and never alters combat control");
+                        Console.WriteLine("PASS R6 courtesy clause: actual dry waiting without a cease-fire lease.");
                     }
 
 
@@ -591,7 +624,8 @@ namespace NativeWorldTextProbe
 
                         const string said = "把最后一步换成“跟着我”的另一种说法，原任务继续。";
                         const string denied = "别把收尾换成一直跟着我，原任务继续。";
-                        foreach (string invalid in new[] { said, denied })
+                        const string trailingDenial = "照原计划走，收尾别跟着我。";
+                        foreach (string invalid in new[] { said, denied, trailingDenial })
                         {
                             Send(invalid,
                                 _ => Revision(invalid, Fields(("effect", "follow_owner"), ("evidence", "跟着我"))),

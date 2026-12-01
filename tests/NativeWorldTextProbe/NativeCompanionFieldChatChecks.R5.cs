@@ -137,6 +137,11 @@ namespace NativeWorldTextProbe
                 var late = Submit("再单独接一单，在这里给我钓两条" + species + "。");
                 FeedOne();
                 bool stoppedAtGrant = false;
+                var actorsInWorld = ((System.Collections.IDictionary)Get(host, "actors")).Values.Cast<object>()
+                    .Where(role => (bool)Get(role, "Ready") && ((Player)Get(role, "Body")).active && !((Player)Get(role, "Body")).dead)
+                    .Select(role => (Role: role, Body: (Player)Get(role, "Body"))).ToArray();
+                var priorFrozen = actorsInWorld.Select(role => role.Body.frozen).ToArray();
+                bool zeroGrantWhileReceiptArrives = false;
                 NativeCompanionFishingLineChecks.BeforeProjectileUpdates = () =>
                 {
                     var line = Get(chat.Actor, "FishingLine");
@@ -154,14 +159,25 @@ namespace NativeWorldTextProbe
                         false, true, null, null, null, null);
                     Require(blocked.TaskId == Guid.Empty && blocked.Detail.Contains("等待原版渔获回执"),
                         "a same-goal replacement cannot spend its old unadjusted quota in the native reel window");
+                    // The original reel is already accepted. Freeze every
+                    // real body before the vanilla projectile awards it so
+                    // the same physical tick has no eligible search owner.
+                    foreach (var role in actorsInWorld) role.Body.frozen = true;
+                    zeroGrantWhileReceiptArrives = actorsInWorld.Length >= 2 && actorsInWorld.All(role =>
+                        role.Body.CCed && !(bool)Call(host, "TaskSearchTurn", role.Role));
                 };
                 try
                 {
                     for (int i = 0; i < 240 && !stoppedAtGrant; i++) step();
+                    Require(zeroGrantWhileReceiptArrives && Bass() == initial + 4 &&
+                        chat.TaskSnapshot(late.TaskId).Attempts.Last().Completed == 1,
+                        "all in-world bodies lost search eligibility while the already issued native reel still delivered and settled in this tick");
+                    Console.WriteLine("R6 BUDGET actual-roles=" + actorsInWorld.Length + " eligible=0 native-reel-pickup=1 original-attempt=1");
                 }
                 finally
                 {
                     NativeCompanionFishingLineChecks.BeforeProjectileUpdates = null;
+                    for (int i = 0; i < actorsInWorld.Length; i++) actorsInWorld[i].Body.frozen = priorFrozen[i];
                 }
                 for (int i = 0; i < 240 && Bass() != initial + 4; i++) step();
                 var settledLate = chat.TaskSnapshot(late.TaskId);

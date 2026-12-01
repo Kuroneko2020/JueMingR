@@ -152,9 +152,10 @@ namespace NativeWorldTextProbe
                     System.Reflection.BindingFlags.NonPublic).GetParameters()[15].ParameterType;
                 var source = new Point(46, floor - 4);
                 var destination = new Point(65, floor - 4);
-                CompanionTaskSnapshot Start(string method, int amount = 2) => (CompanionTaskSnapshot)Call(host, "SubmitGoalTask", id,
-                    "按原任务真实提炼", new[] { Extract(amount) }, anchor, Guid.NewGuid(), Guid.NewGuid(), true, null, null, 0, null,
+                CompanionTaskSnapshot StartWork(string method, CompanionTaskStep operation) => (CompanionTaskSnapshot)Call(host, "SubmitGoalTask", id,
+                    "按原任务真实作业", new[] { operation }, anchor, Guid.NewGuid(), Guid.NewGuid(), true, null, null, 0, null,
                     null, 0L, false, false, Enum.Parse(methodType, method), source, destination, null);
+                CompanionTaskSnapshot Start(string method, int amount = 2) => StartWork(method, Extract(amount));
                 int Silt() => body.inventory.Where(item => item.type == ItemID.SiltBlock).Sum(item => item.stack);
                 void RecoverAtStation()
                 {
@@ -176,6 +177,7 @@ namespace NativeWorldTextProbe
                     Console.WriteLine("R6 WORK required-pylon-without-match debit=" + (7 - Silt()));
                     Require(Silt() == 7, "being in native range never substitutes for the required authoritative two-pylon trip");
                     Call(host, "StopTask", id.OwnerId, id.ProfileId, null);
+                    CheckChestBeforeTravel();
                     Main.worldSurface = floor - 16;
                     if (NetManager.Instance.GetModule<NetTeleportPylonModule>() == null) NetManager.Instance.Register<NetTeleportPylonModule>();
                     NativeCompanionFacilityFollowChecks.PlacePylon(source.X, source.Y, TeleportPylonType.Victory);
@@ -277,6 +279,47 @@ namespace NativeWorldTextProbe
                 {
                     RecoverAtStation();
                     NativeCompanionFieldChatChecks.CheckExtractionContinuation(host, body, ObserveStation, tick);
+                }
+
+                void CheckChestBeforeTravel()
+                {
+                    int index = Array.FindIndex(Main.chest, entry => entry == null);
+                    var spot = new Point(46, floor - 2);
+                    for (int column = 0; column < 2; column++)
+                        for (int row = 0; row < 2; row++)
+                        {
+                            var tile = Main.tile[spot.X + column, spot.Y + row];
+                            tile.active(true); tile.type = TileID.Containers;
+                            tile.frameX = (short)(column * 18); tile.frameY = (short)(row * 18);
+                        }
+                    var chest = Chest.CreateWorldChest(index, spot.X, spot.Y);
+                    try
+                    {
+                        chest.item[0] = new Item(ItemID.Gel) { stack = 2 };
+                        var visible = (CompanionTaskOutcome)Call(host, "TryGetTaskObservation", id, "resource_sources",
+                            new Dictionary<string, object> { ["item_type"] = (int)ItemID.Gel }, anchor);
+                        string prefix = "chest:" + index + ":" + spot.X + ":" + spot.Y + ":";
+                        string chestToken = visible.Detail.Split('，').FirstOrDefault(row => row.StartsWith(prefix, StringComparison.Ordinal))?.Split(' ')[0];
+                        Require(chestToken != null && (bool)Call(host, "TaskChestReachable", actor, chest, true),
+                            "the real registered chest is natively reachable before any travel: " + visible.Detail);
+                        var withdrawal = new CompanionTaskStep("transfer_item", new Dictionary<string, object>
+                        { ["source"] = chestToken, ["destination"] = "self_inventory", ["item_type"] = (int)ItemID.Gel, ["amount"] = 1 });
+                        int Bag() => body.inventory.Where(slot => slot.type == ItemID.Gel).Sum(slot => slot.stack);
+                        var blocked = StartWork("RequirePylon", withdrawal);
+                        for (int frame = 0; frame < 24 && Read(host, id, blocked.TaskId).IsActive; frame++) tick();
+                        Require(chest.item[0].stack == 2 && Bag() == 0, "without the required route the two real transfer endpoints remain unchanged");
+                        Call(host, "StopTask", id.OwnerId, id.ProfileId, null);
+                        var normalChest = StartWork("Walk", withdrawal);
+                        for (int frame = 0; frame < 120 && Read(host, id, normalChest.TaskId).IsActive; frame++) tick();
+                        Require(chest.item[0].stack == 1 && Bag() == 1, "a normal near world chest moves only the one authorized unit between real slots");
+                        Console.WriteLine("R6 WORK world-chest near-missing-required-transfer=0 normal-transfer=1");
+                    }
+                    finally
+                    {
+                        Chest.RemoveChest(index);
+                        for (int column = 0; column < 2; column++)
+                            for (int row = 0; row < 2; row++) Main.tile[spot.X + column, spot.Y + row] = new Tile();
+                    }
                 }
             }
             finally

@@ -129,7 +129,7 @@ namespace JueMingR.TerrariaHost.Companions
             // the source in the player's original context, regardless of how
             // much of the clause the model cited.
             if (!PlayerAllowsPlan(run, changedEffects) || run.Semantics.Effects.Any(grant =>
-                !run.Authority.GroundsPlayerEffectSource(grant.Source ?? run.Semantics.Evidence)))
+                !run.Authority.GroundsPlayerEffectSource(grant.Source ?? run.Semantics.Evidence, grant.Effect)))
             { denial = "调整须按顺序落实本条消息明确改变的全部效果；原有任务继续。"; return false; }
             revision = new FutureRequirementsRevision { Stages = stages, ChangedEffects = changedEffects, Ids = changedIds };
             denial = null;

@@ -84,10 +84,13 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly string[] AttackDirectives =
                 { "攻击", "打", "战斗", "守", "保卫", "attack", "fight", "guard", "defend" };
+            private static readonly string[] ProhibitedAttackVerbs = { "攻击", "战斗", "attack", "fight" };
             private static readonly Regex CeaseFireProhibition = new Regex(
                 @"^(?:别|不要|不许|do not\b|don't\b)\s*(?:再\s*)?(?<action>.*)$",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly string[] FollowDirectives = { "跟我", "跟着我", "跟随我", "跟随主人", "跟上", "follow", "come with me" };
+            private static readonly Regex NegatedFollow = new Regex(@"别\s*(?:再\s*|一直\s*)*(?:跟我|跟着我|跟随我|跟随主人|跟上)",
+                RegexOptions.CultureInvariant);
             private static readonly Regex FishingVerb = new Regex(@"钓(?!竿|位|点|场|具)|\b(?:fish(?:ing)?|cast)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex FishingEquipment = new Regex(@"竿|浮漂|鱼饵|\b(?:rod|bobber|bait)\b",
@@ -447,7 +450,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return position >= 0 && !IsQuoted(position) && !IsTextObject(position);
             }
 
-            internal bool GroundsPlayerEffectSource(string evidence)
+            internal bool GroundsPlayerEffectSource(string evidence, string effect)
             {
                 if (String.IsNullOrWhiteSpace(evidence) || !GroundGoalSource(evidence)) return false;
                 // One occurrence in one authored clause preserves the clause's
@@ -470,6 +473,7 @@ namespace JueMingR.TerrariaHost.Companions
                         string text = Prefix.Replace(clause.Value.Trim(), "");
                         return !ReadOnly.IsMatch(text) && !Question.IsMatch(text) && !Negative.IsMatch(text) &&
                             !Advisory.IsMatch(text) && !Narration.IsMatch(text) && !IsTextClause(text) &&
+                            (effect != "follow_owner" || !NegatedFollow.IsMatch(text)) &&
                             (!QuotedClause.IsMatch(text) || IsDirectedQuotedObject(text));
                     }
                 }
@@ -734,7 +738,9 @@ namespace JueMingR.TerrariaHost.Companions
                         string directive = Prefix.Replace(clause.Value.Trim(), "");
                         if (Question.IsMatch(directive) || QuotedClause.IsMatch(directive)) return false;
                         var prohibit = CeaseFireProhibition.Match(directive);
-                        return prohibit.Success && AttackDirectives.Any(word => StartsWith(prohibit.Groups["action"].Value, word));
+                        // A negative request to avoid bothering someone does
+                        // not give the independent combat-control authority.
+                        return prohibit.Success && ProhibitedAttackVerbs.Any(word => StartsWith(prohibit.Groups["action"].Value, word));
                     });
                 });
             private bool ClearArea => Contains("清场","clear out") || Contains("怪","敌人","生物") &&
