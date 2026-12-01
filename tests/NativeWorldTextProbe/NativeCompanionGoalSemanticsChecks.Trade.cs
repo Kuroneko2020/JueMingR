@@ -69,11 +69,13 @@ namespace NativeWorldTextProbe
                     });
                 }
                 Offer("把这两块泥沙块用这台提炼机提炼一下。", "sell_item", ItemID.SiltBlock, accepted: false);
+                Offer("这两块泥沙块不要卖，拿去提炼。", "sell_item", ItemID.SiltBlock, accepted: false);
+                Offer("这两块泥沙块能卖吗？把它们提炼。", "sell_item", ItemID.SiltBlock, accepted: false);
                 Offer("把这两块泥沙块用这台提炼机提炼一下，最多1银币。", "buy_item", ItemID.SiltBlock, accepted: false);
                 for (int tick = 0; tick < 15; tick++) scene.StepOwner(Vector2.Zero);
                 Require(((System.Collections.IDictionary)Get(host, "taskLedger")).Count == ledgerCount &&
                     Stock(ItemID.SiltBlock) == 2 && Cash() == cash,
-                    "a real nearby merchant cannot sell or buy the same named and counted resource under the extraction commission");
+                    "the merchant cannot spend a resource named and counted for extraction, a prohibition or a question");
                 Offer("这两支" + Lang.GetItemNameValue(ItemID.Torch) + "给商人换成钱。", "sell_item", ItemID.Torch, accepted: true);
                 for (int tick = 0; tick < 180 && taskView().IsActive; tick++) scene.StepOwner(Vector2.Zero);
                 Require(taskView().State == "succeeded" && Stock(ItemID.Torch) == 2 && Stock(ItemID.SiltBlock) == 2 &&
@@ -81,7 +83,7 @@ namespace NativeWorldTextProbe
                     "object-first sale actually debits two torches and increases the companion wallet: " + taskView().Detail);
                 Console.WriteLine("PASS a present merchant does not turn extracted Silt into authority to sell or buy it; a real object-first sale pays the companion.");
 
-                void RunDefault(string raw, string operation, Dictionary<string, object> args)
+                void RunDefault(string raw, string operation, Dictionary<string, object> args, bool accepted = true)
                 {
                     send(raw, null, new Func<string, string>[]
                     {
@@ -91,12 +93,15 @@ namespace NativeWorldTextProbe
                         wire =>
                         {
                             string receipt = ToolReceipt(wire, "default-submit");
-                            Require(receipt.Contains("accepted"), "native default is admitted: " + receipt);
+                            Require(receipt.Contains(accepted ? "accepted" : "rejected"), "native admission matches the request: " + receipt);
                             return Text("按实际动作处理。");
                         }
                     });
-                    for (int tick = 0; tick < 150 && taskView().IsActive; tick++) scene.StepOwner(Vector2.Zero);
-                    Require(taskView().State == "succeeded", "the original default consumer settles: " + taskView().Detail);
+                    if (accepted)
+                    {
+                        for (int tick = 0; tick < 150 && taskView().IsActive; tick++) scene.StepOwner(Vector2.Zero);
+                        Require(taskView().State == "succeeded", "the original default consumer settles: " + taskView().Detail);
+                    }
                 }
 
                 var point = body.Bottom.ToTileCoordinates();
@@ -114,6 +119,11 @@ namespace NativeWorldTextProbe
                     Main.tile[point.X, point.Y - 1] = topChair;
                     body.sitting.SitDown(body, point.X, point.Y);
                     Require(body.sitting.isSitting, "native fixture seats the body on the actual chair");
+                    int settledCount = ((System.Collections.IDictionary)Get(host, "taskLedger")).Count;
+                    RunDefault("这把椅子给我看看。", "use_furniture", Fields(("action", "stand")), accepted: false);
+                    RunDefault("搜索我周围50格的怪。", "clear_area", Fields(("radius", 50)), accepted: false);
+                    Require(body.sitting.isSitting && ((System.Collections.IDictionary)Get(host, "taskLedger")).Count == settledCount,
+                        "mere inspection never stands the body up or submits a combat task");
                     RunDefault("这把椅子上已经坐够了，现在请站起来。", "use_furniture", Fields(("action", "stand")));
                     Require(!body.sitting.isSitting, "stand releases the real seat without requiring a target");
                 }

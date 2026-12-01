@@ -100,7 +100,7 @@ namespace NativeWorldTextProbe
                 {
                     try
                     {
-                        if ((followup == "goal-lifecycle" || followup == "goal-continuation") &&
+                        if ((followup == "goal-lifecycle" || followup == "goal-continuation" || followup == "combat-takeover") &&
                             body.Contains("\"role\":\"user\",\"content\":\"本机事件："))
                             return Volatile.Read(ref continuationFixture)?.Invoke(body) ?? Text("等待玩家选择交通办法。");
                         Func<string, string> exchange;

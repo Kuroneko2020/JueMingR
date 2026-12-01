@@ -18,9 +18,8 @@ namespace NativeWorldTextProbe
             PopupText.popupText = Enumerable.Range(0, 20).Select(_ => new PopupText()).ToArray();
             NativeCompanionCommandSemanticsChecks.PrepareAreaCombatDrops();
             Player worker = scene.Body;
+            for (int i = 0; i < 58; i++) worker.inventory[i] = new Item();
             worker.inventory[41] = new Item(ItemID.VenusMagnum);
-            worker.inventory[54] = new Item();
-            worker.inventory[12] = new Item();
             Require((bool)Call(host, "SetBehavior", profile.Id, new CompanionBehavior
             {
                 Follow = true,
@@ -110,7 +109,9 @@ namespace NativeWorldTextProbe
                     var controller = GetOptional(scene.Actor, "TaskCombat");
                     consideredReachable |= controller != null && ReferenceEquals(GetOptional(controller, "Target"), reachable);
                     Require(!AttackEnabled() && !worker.controlUseItem,
-                        "an invulnerable first receiver and a valid receiver with no ammo both preserve the cease-fire");
+                        "both candidates preserve cease-fire without ammo: frame=" + frame + ", enabled=" + AttackEnabled() +
+                        ", used=" + worker.controlUseItem + ", held=" + worker.HeldItem.type + ", ready=" + consideredReachable +
+                        ", task=" + taskView().Detail);
                 }
                 var failed = taskView();
                 Require(consideredReachable && failed.TaskId == accepted.TaskId && failed.State == "partial" && reachable.life == 55 &&

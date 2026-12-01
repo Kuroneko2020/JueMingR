@@ -191,6 +191,8 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static bool DescribesSale(string clause) => EffectDirection(clause,
                 @"卖(?![家方场])|出售|换(?:成|些|点)?(?:钱|铂金币|金币|银币|铜币)|\b(?:sell|vend)\b");
+            private static bool DescribesPurchase(string clause) => EffectDirection(clause,
+                @"买(?![家方卖])|购入|采购|\b(?:buy|purchase)\b");
             private static readonly Regex Coast = new Regex(@"^(?:去|到|在)?(?:左|右)?海(?:岸|边)(?:就)?(?<action>钓|等|待命)",
                 RegexOptions.CultureInvariant);
             private static readonly Regex NamedOcean = new Regex(
@@ -516,7 +518,7 @@ namespace JueMingR.TerrariaHost.Companions
                         }
                         if (pauseDirection.HasValue)
                         {
-                            if (!NegatesTaskControl.IsMatch(directive))
+                            if (!NegatesTaskControl.IsMatch(directive) && !NegatesPauseDirection.IsMatch(directive))
                             {
                                 var hold = PauseIntentCue.Match(directive);
                                 var resume = ResumeIntentCue.Match(directive);
@@ -556,6 +558,10 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex NegatesTaskControl = new Regex(
                 @"(?:不要|不用|无需|别|不必|do not\b|don't\b)\s*(?:再\s*)?(?:停|暂停|取消|中止|结束|作废|搁置|stop\b|pause\b|cancel\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex NegatesPauseDirection = new Regex(
+                @"(?:不要|不用|无需|不必|不再|禁止|不许|别)\s*(?:再\s*)?(?:继续|接着做|恢复|接上|接下来做|暂停|搁一搁|停一停)|" +
+                @"\b(?:do not|don't|never)\s+(?:resume|continue|carry on)\b",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
             private bool TryGroundPlayerEffectSource(string evidence, out string directive)
@@ -1129,7 +1135,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             private IEnumerable<string> EffectSourceClauses(string source) => clauses.Where(clause =>
-                !Narration.IsMatch(clause) && !Advisory.IsMatch(clause) && !EffectProhibition.IsMatch(clause) &&
+                !Narration.IsMatch(clause) && !Advisory.IsMatch(clause) && !EffectProhibition.IsMatch(clause) && !IsTextClause(clause) &&
                 (source == null || source.IndexOf(clause.TrimEnd(LocalClauseStops), StringComparison.Ordinal) >= 0 ||
                     clause.IndexOf(source.TrimEnd(LocalClauseStops), StringComparison.Ordinal) >= 0) &&
                 (!QuotedClause.IsMatch(clause) || IsDirectedQuotedObject(clause)));
@@ -1253,7 +1259,11 @@ namespace JueMingR.TerrariaHost.Companions
                     case "attack_npc": return (declared || Attack) && !ClearArea;
                     case "guard": return (Attack && !ClearArea || Sealed("destination")) && RadiusWithin(args,"leash_tiles");
                     case "clear_area":
-                        return (ClearArea || Sealed("radius")) && repeats==1 && RadiusWithin(args,"radius",require:true) &&
+                        bool clearsTargets = EffectSourceClauses(EffectEvidence("radius")).Any(clause =>
+                            EffectDirection(clause, @"清场|\bclear out\b") ||
+                            EffectDirection(clause, @"清掉|清理|杀了|杀掉|打掉|消灭|除掉|解决掉|处理掉|\b(?:defeat|eliminate|kill|remove)\b") &&
+                            EffectDirection(clause, @"怪|敌[人怪对军]|生物|\b(?:enemies|monsters|hostiles|mobs|creatures)\b"));
+                        return clearsTargets && (ClearArea || Sealed("radius")) && repeats==1 && RadiusWithin(args,"radius",require:true) &&
                             Flag(args,"include_friendly")==IncludeFriendly && Reserve(cost,"area clear",0,1,1);
                     case "cease_fire": return Stop || ExplicitCeaseFire || Sealed();
                     case "recall_to_owner":
@@ -1308,9 +1318,12 @@ namespace JueMingR.TerrariaHost.Companions
                                 NamedResourceAmount((int)args["item_type"], source: ResourceGrantSource())) :
                             (Use || Transfer) && Contains("制作", "合成", "craft") || Prepare && PreparationSupply(args)) &&
                             (!args.TryGetValue("allow_nearby", out var nearby) || nearby is bool permitted && (!permitted || SpendNearby));
-                    case "buy_item": return (Starts("买", "购买", "buy", "purchase") || SealedResource("budget_copper") &&
-                        Acted(@"买(?![家方卖])|购入|采购|\b(?:buy|purchase)\b", "item_type", "amount", "budget_copper")) &&
-                            Spend(args, repeats, cost);
+                    case "buy_item": return (Starts("买", "购买", "buy", "purchase") || Sealed("item_type", "amount", "budget_copper")) &&
+                        args.TryGetValue("item_type", out var purchase) && purchase is int purchasedType &&
+                        args.TryGetValue("amount", out var purchaseCount) && purchaseCount is int purchaseUnits &&
+                        Reserve(cost, "purchase", purchasedType, (long)purchaseUnits * repeats,
+                            NamedResourceAmount(purchasedType, DescribesPurchase, ResourceGrantSource("budget_copper"))) &&
+                        Spend(args, repeats, cost);
                     case "sell_item":
                         // Sale can permanently remove a companion asset. The
                         // NPC payout does not authorize changing type or selling more.
@@ -1350,15 +1363,18 @@ namespace JueMingR.TerrariaHost.Companions
                                 Math.Max(AuthorizedCount(NamedUse, containerType, NamedWithoutCount(containerType) ? 1 : 0),
                                     NamedResourceAmount(containerType))) &&
                             (!args.TryGetValue("allow_key", out var key) || key is bool useKey && (!useKey || Contains("钥匙", "key")));
-                    case "extract_item": return SealedResource("target") && Acted(ExtractionMention.ToString(), "target", "item_type", "amount") &&
+                    case "extract_item": return SealedResource("target") &&
                         Reserve(cost, operation, (int)args["item_type"], (long)(int)args["amount"] * repeats,
-                            NamedResourceAmount((int)args["item_type"], source: ResourceGrantSource("target")));
+                            NamedResourceAmount((int)args["item_type"], clause => EffectDirection(clause, ExtractionMention.ToString()),
+                                ResourceGrantSource("target")));
                     case "shimmer_item": return AuthorizedShimmer(args,repeats,cost,
                         (SealedResource("target") || ReferencesHeld && Sealed("target", "amount", "held_at_send")) &&
                         Acted(@"(?:投入|放进|丢进).*(?:微光|shimmer)|(?:微光|shimmer).*(?:投入|放进|丢进)|\bshimmer the\b", "target"));
                     case "use_furniture":
                         string furnitureAction = StepText(args, "action");
-                        return furnitureAction == "stand" ? Starts("起身", "stand up") || Sealed("action") :
+                        return furnitureAction == "stand" ?
+                            (Starts("起身", "stand up") || Sealed("action")) &&
+                            Acted(@"起身|站(?:起|起来)|离(?:开|了)(?:座位|椅子|凳子|床)|从.+(?:下来|起来)|下床|\b(?:stand up|get up|rise|leave (?:the|your) seat)\b", "action") :
                             Starts("坐", "睡", "设置床", "sit", "sleep", "set spawn") || Sealed("action", "target");
                     case "catch_critter": return declared || Starts("捕捉", "捉", "抓", "catch");
                     case "query_sites": case "observe_tiles": case "observe_npcs": case "observe_destinations":
