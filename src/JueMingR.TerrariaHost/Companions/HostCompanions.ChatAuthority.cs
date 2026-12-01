@@ -36,7 +36,7 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex ReadOnly = new Regex(
                 @"^(?:请问|想知道|我想知道|去查|去看一下|查|看看|看一下|告诉我|说明|介绍|如果|假如|假设|例如|比如|只是|先别|别|不要|不许|无需|不必|不用|能否|能不能|可以吗|是否|怎么|怎样|如何|要不要|会不会|为什么|什么|how\b|what\b|why\b|if\b|suppose\b|tell me\b|show me\b|check\b|do not\b|don't\b|can\b|could\b|would\b)",
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-            private const string TextChangeVerb = @"(?:翻译|译[成为]|改写|重写|润色|复述|转述|解释|总结|引用)";
+            private const string TextChangeVerb = @"(?:翻译|译[成为]|改写|重写|润色|复述|转述|解释|总结|引用|换(?:另)?一种(?:说法|措辞|表达(?:方式)?))";
             private const string TextMaterial = @"(?:攻略|指南|文章|文案|原话|引文|句子|语句|译文|文字|台词|说法|措辞|方法|印象|(?:这|那)(?:段话|句话|段|句))";
             private static readonly Regex TextRequest = new Regex(
                 @"^(?:(?:劳驾|替我|给我)\s*)*(?:写|撰写|起草|拟写|描述|模拟|" + TextChangeVerb +
@@ -462,6 +462,79 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             internal bool GroundsPlayerEffectSource(string evidence) => TryGroundPlayerEffectSource(evidence, out _);
+            internal bool DeclinesDeparture => StandDown.IsMatch(raw);
+
+            internal bool GroundsSealedEffect(string effect, string source, bool conditional, bool restriction = false)
+            {
+                bool stops = effect == "stop_task" || effect == "stop_activity";
+                bool ceases = effect == "cease_fire";
+                bool taskControl = stops || effect == "set_task_paused";
+                var cue = stops ? StopIntentCue : effect == "set_task_paused" ? PauseIntentCue :
+                    effect == "extract_item" ? ExtractionMention : null;
+                if (IsSocial || !ContainsRaw(source)) return false;
+                if (stops && StandDown.IsMatch(raw)) return true;
+                if (cue == null && GroundsPlayerEffectSource(source)) return true;
+                int start = raw.IndexOf(source, StringComparison.Ordinal);
+                if (IsQuoted(start) || IsTextObject(start)) return false;
+                int end = start + source.Length;
+                bool hasDirective = false, hasNonActionMention = false;
+                // Evidence may cover a condition and its action, or the
+                // whole authored message. Read the role of the actual
+                // surrounding clauses instead of trusting a sliced quote.
+                foreach (Match sentence in Sentence.Matches(raw))
+                {
+                    if (sentence.Index >= end || sentence.Index + sentence.Length <= start) continue;
+                    string speech = sentence.Value.Trim();
+                    bool nonActionSentence = speech.EndsWith("?", StringComparison.Ordinal) || speech.EndsWith("？", StringComparison.Ordinal) ||
+                        speech.TrimEnd('。', '.').EndsWith("吗", StringComparison.Ordinal) ||
+                        !conditional && Hypothesis.IsMatch(Prefix.Replace(speech, ""));
+                    foreach (Match clause in ClauseText.Matches(sentence.Value))
+                    {
+                        int position = sentence.Index + clause.Index;
+                        if (position >= end || position + clause.Length <= start) continue;
+                        string directive = Prefix.Replace(clause.Value.Trim(), "");
+                        bool mentionsEffect = cue?.IsMatch(directive) == true;
+                        if (nonActionSentence || IsQuoted(Math.Max(position, start)) || IsTextObject(Math.Max(position, start)) ||
+                            Question.IsMatch(directive) || Narration.IsMatch(directive) || IsTextClause(directive) ||
+                            QuotedClause.IsMatch(directive) && !IsDirectedQuotedObject(directive))
+                        {
+                            hasNonActionMention |= mentionsEffect;
+                            continue;
+                        }
+                        if (ceases && new ChatAuthority(directive).ExplicitCeaseFire) return true;
+                        if (ReadOnly.IsMatch(directive))
+                        {
+                            // A genuine directive can explicitly withdraw a
+                            // method without authorizing any positive action.
+                            if (restriction && (Negative.IsMatch(directive) || EffectProhibition.IsMatch(directive)))
+                                return true;
+                            hasNonActionMention |= mentionsEffect;
+                            continue;
+                        }
+                        if (taskControl && mentionsEffect && !NegatesTaskControl.IsMatch(directive)) return true;
+                        if (taskControl) continue;
+                        if (!Advisory.IsMatch(directive) && !Negative.IsMatch(directive) && !EffectProhibition.IsMatch(directive))
+                        {
+                            if (mentionsEffect) return true;
+                            hasDirective = true;
+                        }
+                        else hasNonActionMention |= mentionsEffect;
+                    }
+                }
+                return !taskControl && hasDirective && !hasNonActionMention;
+            }
+
+            private static readonly Regex ExtractionMention = new Regex(@"提炼|萃取|\bextract(?:ion)?\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex StopIntentCue = new Regex(
+                @"停(?:止|掉|了|下)?|取消|结束|作废|撤销|中止|终止|到此为止|算了|不(?:做|继续)了?|别(?:再|继续)?做|\b(?:stop|cancel|abort|end)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex PauseIntentCue = new Regex(
+                @"暂停|先停|搁|缓一缓|稍后|待会|等.+再|继续|接着做|恢复|\b(?:pause|resume|continue|hold off)\b",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            private static readonly Regex NegatesTaskControl = new Regex(
+                @"(?:不要|不用|无需|别|不必|do not\b|don't\b)\s*(?:再\s*)?(?:停|暂停|取消|中止|结束|作废|搁置|stop\b|pause\b|cancel\b)",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
             private bool TryGroundPlayerEffectSource(string evidence, out string directive)
             {
@@ -684,7 +757,6 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool RequestsQuestWait => Wait;
             internal bool WaitAfterReturn => Contains("回来等我", "回到我身边等", "come back and wait", "return and wait", "return to me and wait");
             internal bool RequestsReturn => CanInterpretLocalAction && ReturnDirective.IsMatch(raw);
-            internal bool DeclinesDeparture => StandDown.IsMatch(raw);
 
             internal bool GroundsSurvey(string evidence, string cue, string finish, string finishCue, out bool stays)
             {
@@ -748,7 +820,6 @@ namespace JueMingR.TerrariaHost.Companions
                     clause.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0));
 
             internal bool Stop => Starts("停", "取消", "结束", "收线", "stop", "cancel", "end") || StandDown.IsMatch(raw);
-            internal bool Pause(bool paused) => paused ? Starts("暂停", "先停一下", "pause") : Starts("恢复", "继续", "resume", "continue");
             private bool CoastAction(string action) => clauses.Any(clause => Coast.Match(clause).Groups["action"].Value == action);
             private bool Fish => Starts("钓", "fish", "cast", "去钓", "到这里钓") || CoastAction("钓") ||
                 Contains("改成钓鱼", "到了就钓", "到了钓", "在这里钓", "在这钓", "开始钓");
@@ -912,7 +983,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool GroundsFutureFinish(string operation) => operation == "follow_owner" ? Follow :
                 operation == "stand_by" && (Wait || clauses.Any(WaitEffect.IsMatch));
 
-            internal bool Item(int type)
+            internal bool Item(int type, bool sealedItem = false)
             {
                 if (!ContentSamples.ItemsByType.TryGetValue(type, out var item)) return false;
                 if (SpawnDestination is string destination)
@@ -922,11 +993,12 @@ namespace JueMingR.TerrariaHost.Companions
                         ItemTeleportKind(type) == ChatItemTeleport.WorldSpawn) &&
                         (!item.consumable || type == ItemID.RecallPotion || Use && named) && named;
                 }
-                if (!Use) return false;
+                bool boundName = sealedItem && NamedResourceAmount(type) > 0;
+                if (!Use && !boundName) return false;
                 if (EventLabel(type) != null || type == ItemID.MechdusaSummon) return false;
                 // Rare consumables and permanent upgrades need the actual
                 // item name, rather than an inferred item or substitute.
-                return !IsRareUse(item) ||
+                return !IsRareUse(item) || boundName ||
                     Contains(item.Name, ItemID.Search.GetName(type)) ||
                     clauses.Any(clause => NameMatches(type, NamedUse.Match(clause).Groups["name"].Value)) ||
                     type == ItemID.LifeCrystal && Contains("生命水晶", "life crystal") ||
@@ -1034,6 +1106,32 @@ namespace JueMingR.TerrariaHost.Companions
                 return answer;
             }
 
+            private int NamedResourceAmount(int type, Func<string, bool> acceptsClause = null, string source = null)
+            {
+                if (!ContentSamples.ItemsByType.TryGetValue(type, out var item)) return 0;
+                int amount = 0;
+                foreach (string name in new[] { item.Name, ItemID.Search.GetName(type) }.Concat(NativeItemAliases.Names(Lang.GetItemName(type).Key))
+                    .Where(name => !String.IsNullOrWhiteSpace(name)).Distinct())
+                {
+                    string pattern = @"(?<![A-Za-z0-9])(?:(?<count>[0-9]+|[零〇一二两兩三四五六七八九十百千]+)\s*(?:份|块|塊|件|个|個|组|組|支|袋|枚|颗|顆|×)?\s*)?" +
+                        Regex.Escape(name) + "(?![A-Za-z0-9])";
+                    foreach (string directive in clauses.Where(clause => !Narration.IsMatch(clause) && !Advisory.IsMatch(clause) &&
+                        !EffectProhibition.IsMatch(clause) &&
+                        (acceptsClause == null || acceptsClause(clause)) &&
+                        (source == null || source.IndexOf(clause.TrimEnd(LocalClauseStops), StringComparison.Ordinal) >= 0 ||
+                            clause.IndexOf(source.TrimEnd(LocalClauseStops), StringComparison.Ordinal) >= 0) &&
+                        (!QuotedClause.IsMatch(clause) || IsDirectedQuotedObject(clause))))
+                    {
+                        foreach (Match mention in Regex.Matches(directive, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                        {
+                            var count = mention.Groups["count"];
+                            amount = Math.Max(amount, count.Success ? CoinNumber(count.Value) : 1);
+                        }
+                    }
+                }
+                return amount;
+            }
+
             private bool ReserveFishing(IReadOnlyDictionary<string, object> args, Cost cost, int total)
             {
                 int requested = args.TryGetValue("quantity", out var count) && count is int quantity ? quantity : 0;
@@ -1127,11 +1225,11 @@ namespace JueMingR.TerrariaHost.Companions
                                 (remainingEffect || ReserveFishing(args, cost, FishingLimit(player)));
                         return declared && (siteFinish == "observe" || player?.Act != null && player.Act != "read");
                     case "attack_npc": return (declared || Attack) && !ClearArea;
-                    case "guard": return Attack && !ClearArea && RadiusWithin(args,"leash_tiles");
+                    case "guard": return (Attack && !ClearArea || Sealed("destination")) && RadiusWithin(args,"leash_tiles");
                     case "clear_area":
-                        return ClearArea && repeats==1 && RadiusWithin(args,"radius",require:true) &&
+                        return (ClearArea || Sealed("radius")) && repeats==1 && RadiusWithin(args,"radius",require:true) &&
                             Flag(args,"include_friendly")==IncludeFriendly && Reserve(cost,"area clear",0,1,1);
-                    case "cease_fire": return Stop || ExplicitCeaseFire;
+                    case "cease_fire": return Stop || ExplicitCeaseFire || Sealed();
                     case "recall_to_owner":
                         return SpawnDestination == null && !ForbidsWormhole && GroundsWormholePayment(player) &&
                             Reserve(cost, "recall", 0, repeats, 1);
@@ -1142,87 +1240,106 @@ namespace JueMingR.TerrariaHost.Companions
                                 spawnMethod is int requestedItem && Item(requestedItem) && NamesSpawnItem(requestedItem, SpawnDestination)) &&
                             Reserve(cost, "spawn travel", 0, repeats, 1);
                     case "use_item":
-                        return AuthorizeSpawnInventory(cost) && args.TryGetValue("item_type", out var item) && item is int type && Item(type) &&
+                        return AuthorizeSpawnInventory(cost) && args.TryGetValue("item_type", out var item) && item is int type && Item(type, Sealed("item_type")) &&
                             (SpawnDestination == null || Reserve(cost, "spawn travel", 0, repeats, 1)) &&
-                            Reserve(cost, "use", type, repeats, AuthorizedCount(NamedUse, type, 1));
-                    case "summon_duke": return Summon && Contains("猪鲨", "duke fishron") && Reserve(cost, "event", 0, repeats, 1);
-                    case "trigger_event": return Summon && Event(args) && Reserve(cost, "event", 0, repeats, 1);
+                            Reserve(cost, "use", type, repeats, Math.Max(AuthorizedCount(NamedUse, type, 1),
+                                Sealed("item_type") ? NamedResourceAmount(type) : 0));
+                    case "summon_duke": return (Summon || Sealed("destination")) && Contains("猪鲨", "duke fishron") && Reserve(cost, "event", 0, repeats, 1);
+                    case "trigger_event": return (Summon || Sealed("event") || Sealed("item_type")) && Event(args) && Reserve(cost, "event", 0, repeats, 1);
                     case "transfer_item":
                         if (!args.TryGetValue("source", out var source) || !(source is string from) ||
                             !args.TryGetValue("destination", out var destination) || !(destination is string to)) return false;
-                        if (!declared && !Transfer)
+                        if (!declared && !Transfer && !SealedResource("source", "destination"))
                             return Prepare && from.StartsWith("self_", StringComparison.Ordinal) && to == "self_inventory" && PreparationSupply(args);
                         if (from == "owner_inventory" &&
                             (!args.TryGetValue("item_type", out var transferred) || !(transferred is int transferType) ||
                              !args.TryGetValue("amount", out var quantity) || !(quantity is int requested) ||
-                             !Reserve(cost, "owner", transferType, (long)repeats * requested, AuthorizedCount(OwnerTake, transferType))))
+                             !Reserve(cost, "owner", transferType, (long)repeats * requested,
+                                 Math.Max(AuthorizedCount(OwnerTake, transferType), SealedResource("source", "destination")
+                                     ? NamedResourceAmount(transferType, OwnerSpawnInventory.IsMatch) : 0))))
                         {
                             cost.Denial = "本条消息没有明确委托取用这一物品或数量。请写明主人背包中的原版物品名和最多可取数量。";
                             return false;
                         }
                         return !from.StartsWith("$", StringComparison.Ordinal) && !to.StartsWith("$", StringComparison.Ordinal) &&
                             (to != "owner_inventory" || Deliver || declared && args.TryGetValue("item_type", out var delivery) &&
-                                delivery is int deliveryType && NamedItem(deliveryType));
-                    case "equip_item": return ScopedEquipment(args, equip: true);
-                    case "unequip_item": return ScopedEquipment(args, equip: false);
+                                delivery is int deliveryType && (NamedItem(deliveryType) || SealedResource("source", "destination")));
+                    case "equip_item": return ScopedEquipment(args, equip: true) || SealedEquipment(args, player, equip: true);
+                    case "unequip_item": return ScopedEquipment(args, equip: false) || SealedEquipment(args, player, equip: false);
                     case "switch_loadout":
                         return args.TryGetValue("loadout", out var loadout) && loadout is int group &&
-                            clauses.Any(clause => (StartsWith(clause, "切换配装") || StartsWith(clause, "切换到") ||
+                            clauses.Any(clause => (Sealed("loadout") || StartsWith(clause, "切换配装") || StartsWith(clause, "切换到") ||
                                 StartsWith(clause, "switch loadout")) && EquipmentGroup(clause) == group);
                     case "craft_item":
-                        return (declared || Starts(CraftVerbs) ? ScopedCraft(args, repeats, cost) :
+                        return (declared || Starts(CraftVerbs) ? ScopedCraft(args, repeats, cost) ||
+                            SealedResource() && Reserve(cost, "craft output", (int)args["item_type"], (long)(int)args["amount"] * repeats,
+                                NamedResourceAmount((int)args["item_type"])) :
                             (Use || Transfer) && Contains("制作", "合成", "craft") || Prepare && PreparationSupply(args)) &&
                             (!args.TryGetValue("allow_nearby", out var nearby) || nearby is bool permitted && (!permitted || SpendNearby));
-                    case "buy_item": return Starts("买", "购买", "buy", "purchase") && Spend(args, repeats, cost);
+                    case "buy_item": return (Starts("买", "购买", "buy", "purchase") || SealedResource("budget_copper")) && Spend(args, repeats, cost);
                     case "sell_item":
                         // Sale can permanently remove a companion asset. The
                         // NPC payout does not authorize changing type or selling more.
                         if (!args.TryGetValue("item_type", out var sold) || !(sold is int saleType) ||
                             !args.TryGetValue("amount", out var saleAmount) || !(saleAmount is int sellCount) ||
-                            !Reserve(cost, "sale", saleType, (long)sellCount * repeats, AuthorizedCount(Sale, saleType)))
+                            !Reserve(cost, "sale", saleType, (long)sellCount * repeats, Math.Max(AuthorizedCount(Sale, saleType),
+                                SealedResource() ? NamedResourceAmount(saleType) : 0)))
                         {
                             cost.Denial = "本条消息没有明确委托出售这一物品或数量。请写明原版物品名和最多可卖数量。";
                             return false;
                         }
                         return true;
-                    case "reforge_item": return Starts("重铸", "重锻", "reforge") && Spend(args, repeats, cost);
-                    case "nurse_heal": return Starts("治疗", "找护士", "去找护士", "去护士", "heal", "visit the nurse") && Spend(args, repeats, cost);
-                    case "turn_in_angler": return Starts("交任务", "交鱼", "提交", "找渔夫", "turn in") || Contains("交给渔夫", "提交给渔夫");
-                    case "build_projection": return Starts("建", "施工", "照蓝图", "按蓝图", "build", "construct");
+                    case "reforge_item": return (Starts("重铸", "重锻", "reforge") || Sealed("budget_copper", "item_type")) && Spend(args, repeats, cost);
+                    case "nurse_heal": return (Starts("治疗", "找护士", "去找护士", "去护士", "heal", "visit the nurse") || Sealed("budget_copper")) && Spend(args, repeats, cost);
+                    case "turn_in_angler": return Starts("交任务", "交鱼", "提交", "找渔夫", "turn in") || Contains("交给渔夫", "提交给渔夫") || Sealed("npc");
+                    case "build_projection": return Starts("建", "施工", "照蓝图", "按蓝图", "build", "construct") || Sealed("reference");
                     case "mine_area": return AuthorizedMining(args,repeats,cost,declared,remainingEffect);
                     case "world_use":
-                        return args.TryGetValue("action",out var action) && action is string verb && World(verb) &&
+                        return args.TryGetValue("action",out var action) && action is string verb && (World(verb) || Sealed("action", "target")) &&
                             (verb!="place_tile" && verb!="place_wall" || AuthorizedPlacementMaterial(args)) &&
                             Reserve(cost,"world edit",0,repeats,RequestedNumber(WorkCount,1));
                     case "open_container":
-                        return Starts("打开", "开袋", "开匣", "拆袋", "open") &&
+                        return (Starts("打开", "开袋", "开匣", "拆袋", "open") || SealedResource()) &&
                             args.TryGetValue("item_type", out var container) && container is int containerType &&
                             args.TryGetValue("amount", out var number) && number is int count &&
                             Reserve(cost, "container", containerType, (long)count * repeats,
-                                AuthorizedCount(NamedUse, containerType, NamedWithoutCount(containerType) ? 1 : 0)) &&
+                                Math.Max(AuthorizedCount(NamedUse, containerType, NamedWithoutCount(containerType) ? 1 : 0),
+                                    NamedResourceAmount(containerType))) &&
                             (!args.TryGetValue("allow_key", out var key) || key is bool useKey && (!useKey || Contains("钥匙", "key")));
-                    case "extract_item": return Starts("提炼", "萃取", "extract");
-                    case "shimmer_item": return AuthorizedShimmer(args,repeats,cost);
-                    case "use_furniture": return Starts("坐", "睡", "起身", "设置床", "sit", "sleep", "set spawn", "stand up");
+                    case "extract_item": return SealedResource("target") &&
+                        Reserve(cost, operation, (int)args["item_type"], (long)(int)args["amount"] * repeats,
+                            NamedResourceAmount((int)args["item_type"], source: ResourceGrantSource("target")));
+                    case "shimmer_item": return AuthorizedShimmer(args,repeats,cost, SealedResource("target") || ReferencesHeld && Sealed("target", "amount", "held_at_send"));
+                    case "use_furniture": return Starts("坐", "睡", "起身", "设置床", "sit", "sleep", "set spawn", "stand up") || Sealed("action", "target");
                     case "catch_critter": return declared || Starts("捕捉", "捉", "抓", "catch");
                     case "query_sites": case "observe_tiles": case "observe_npcs": case "observe_destinations":
                     case "has_item": case "shop_quote": case "craft_availability": case "resource_sources": case "event_status":
                     case "housing_status": case "observe_blueprints": case "observe_settings": return declared;
                     default: return false;
                 }
+
+                bool Sealed(params string[] fields) => player?.Binds(operation, args, repeats, fields) == true;
+                string ResourceGrantSource(params string[] fields) => player?.BoundEffect(operation, args, repeats,
+                    fields.Concat(new[] { "item_type", "amount" }).ToArray())?.Source ?? player?.Evidence;
+                bool SealedResource(params string[] fields) =>
+                    Sealed(fields.Concat(new[] { "item_type", "amount" }).ToArray()) &&
+                    args.TryGetValue("item_type", out var resource) && resource is int resourceType &&
+                    args.TryGetValue("amount", out var units) && units is int requestedUnits &&
+                    (long)requestedUnits * repeats <= NamedResourceAmount(resourceType, source: ResourceGrantSource(fields));
             }
 
             private static bool Flag(IReadOnlyDictionary<string,object> args,string name) =>
                 args.TryGetValue(name,out var value) && value is bool flag && flag;
 
-            private bool AuthorizedShimmer(IReadOnlyDictionary<string,object> args,int repeats,Cost cost)
+            private bool AuthorizedShimmer(IReadOnlyDictionary<string,object> args,int repeats,Cost cost, bool sealedEffect)
             {
-                if (repeats!=1 || !(Starts("微光","投入微光","丢进微光","shimmer") || Move && Contains("微光") &&
+                if (repeats!=1 || !(sealedEffect || Starts("微光","投入微光","丢进微光","shimmer") || Move && Contains("微光") &&
                     Contains("丢进去","投进去","处理这件")) || !args.TryGetValue("item_type",out var item) || !(item is int type) ||
                     !args.TryGetValue("amount",out var raw) || !(raw is int count)) return false;
                 if (ReferencesHeld) return count==1 && Flag(args,"held_at_send") && Reserve(cost,"held shimmer",0,1,1);
                 return !Flag(args,"held_at_send") && Reserve(cost,"shimmer",type,count,
-                    AuthorizedCount(NamedUse,type,Contains(Lang.GetItemNameValue(type),ItemID.Search.GetName(type))?1:0));
+                    Math.Max(AuthorizedCount(NamedUse,type,Contains(Lang.GetItemNameValue(type),ItemID.Search.GetName(type))?1:0),
+                        NamedResourceAmount(type)));
             }
 
             private int RequestedNumber(Regex pattern,int fallback)
@@ -1255,6 +1372,8 @@ namespace JueMingR.TerrariaHost.Companions
             private static readonly Regex LoadoutNumber = new Regex(@"第?\s*(?<group>[123一二三])\s*(?:组|套)|配装\s*(?:第\s*)?(?<group>[123一二三])|\bloadout\s+(?<group>[123])\b",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             private static readonly Regex EquipmentSlot = new Regex(@"^(?:装备|护甲|armor\s+)?(?:槽位?|slot)\s*(?<slot>[0-9]{1,2})$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            private static readonly Regex EquipmentSlotMention = new Regex(@"(?:槽位?|\bslot)\s*(?<slot>[0-9]{1,2})\b",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
             private static int EquipmentGroup(string directive)
@@ -1289,6 +1408,18 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 // General combat preparation may choose appropriate equipment, but it grants no removal or loadout switch.
                 return equip && !explicitEquipment && Prepare;
+            }
+
+            private bool SealedEquipment(IReadOnlyDictionary<string, object> args, PlayerSemantics player, bool equip)
+            {
+                if (player?.Binds(equip ? "equip_item" : "unequip_item", args, 1, args.Keys.ToArray()) != true) return false;
+                if (args.TryGetValue("loadout", out var loadout) && !clauses.Any(clause => Equals(EquipmentGroup(clause), loadout)))
+                    return false;
+                if (equip) return args.TryGetValue("item_type", out var item) && item is int type && NamedResourceAmount(type) > 0;
+                if (!args.TryGetValue("slot", out var selected) || !(selected is int slot)) return false;
+                return clauses.Any(clause => EquipmentSlotMention.Matches(clause).Cast<Match>()
+                    .Any(match => Int32.TryParse(match.Groups["slot"].Value, out int namedSlot) && slot == namedSlot)) ||
+                    slot == 0 && (!args.TryGetValue("area", out var area) || Equals(area, "armor")) && Contains("头盔", "helmet");
             }
 
             private static readonly string[] CraftVerbs = { "制作", "合成", "制造", "做", "craft", "make" };

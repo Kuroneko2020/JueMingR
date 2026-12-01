@@ -31,19 +31,26 @@ namespace NativeWorldTextProbe
                     for (int i = 0; i < body.inventory.Length; i++) if (body.inventory[i].type == ItemID.SiltBlock) body.inventory[i] = new Item();
                     body.inventory[0] = new Item(ItemID.SiltBlock) { stack = 7 };
                 }
-                CompanionTaskSnapshot Start(string suffix, int units, bool conditioned = false)
+                CompanionTaskSnapshot Start(string suffix, int units, bool conditioned = false, bool materialMinimum = false,
+                    int repeat = 1, string namedMaterial = null)
                 {
-                    string material = Lang.GetItemNameValue(ItemID.SiltBlock);
-                    string extraction = (conditioned ? "背包有木头时，" : "") +
-                        (units == 2 ? "提炼两份" : "提炼一份") + material + "，用这台提炼机";
+                    string material = namedMaterial ?? Lang.GetItemNameValue(ItemID.SiltBlock);
+                    string extraction = (materialMinimum ? "背包至少还有两份" + material + "时，" : conditioned ? "背包有木头时，" : "") +
+                        (repeat == 2 ? "把这四块" : units == 2 ? "把这两块" : "把这一块") + material + "用这台提炼机提炼一下" +
+                        (repeat == 2 ? "，分两轮每轮两块" : "");
                     string raw = extraction + suffix + "。";
                     var arguments = Tool("arguments", ("target", observeStation()), ("item_type", (int)ItemID.SiltBlock), ("amount", units)).Arguments;
+                    int conditionItem = materialMinimum ? ItemID.SiltBlock : ItemID.Wood;
+                    int conditionAmount = materialMinimum ? 2 : 1;
+                    var scope = arguments.ToDictionary(pair => pair.Key, pair => pair.Value);
+                    scope["amount"] = units * repeat;
                     var operations = new List<object> { conditioned ?
-                        Tool("step", ("operation", "extract_item"), ("arguments", arguments), ("condition", ItemCondition(ItemID.Wood, execution: true))).Arguments :
+                        Tool("step", ("operation", "extract_item"), ("arguments", arguments), ("repeat", repeat),
+                            ("condition", ItemCondition(conditionItem, conditionAmount, execution: true))).Arguments :
                         Tool("step", ("operation", "extract_item"), ("arguments", arguments)).Arguments };
                     var effects = new List<object> { conditioned ?
-                        Tool("effect", ("effect", "extract_item"), ("scope", arguments), ("evidence", extraction),
-                            ("condition", ItemCondition(ItemID.Wood))).Arguments :
+                        Tool("effect", ("effect", "extract_item"), ("scope", scope), ("evidence", extraction),
+                            ("condition", ItemCondition(conditionItem, conditionAmount))).Arguments :
                         Tool("effect", ("effect", "extract_item"), ("scope", arguments)).Arguments };
                     if (suffix.Length != 0)
                     {
@@ -65,13 +72,29 @@ namespace NativeWorldTextProbe
                         "the ordinary chat entry admitted the actual extraction and optional tail: " + chat.Transcript());
                     return accepted;
 
-                    object ItemCondition(int type, bool execution = false)
+                    object ItemCondition(int type, int amount = 1, bool execution = false)
                     {
+                        var input = new Dictionary<string, object> { ["item_type"] = type };
+                        if (amount > 1) input["quantity"] = amount;
                         var fields = new Dictionary<string, object> { ["observation"] = "has_item",
-                            ["arguments"] = Tool("item", ("item_type", type)).Arguments, ["expected"] = true, ["wait"] = true };
+                            ["arguments"] = input, ["expected"] = true, ["wait"] = true };
                         if (execution) fields["timeout_ticks"] = 1200;
                         return fields;
                     }
+                }
+
+                IReadOnlyList<LlmRequest> Control(string raw, string operation, Guid taskId, bool? paused = null,
+                    Guid? requestedTask = null)
+                {
+                    var args = new Dictionary<string, object> { ["task_id"] = (requestedTask ?? taskId).ToString("N") };
+                    var scope = new Dictionary<string, object>();
+                    if (paused.HasValue) scope["paused"] = args["paused"] = paused.Value;
+                    var effect = Tool("effect", ("effect", operation), ("scope", scope), ("evidence", raw)).Arguments;
+                    var seal = NativeCompanionContinuityChecks.ProtocolReply(null,
+                        Wire("control-request", Tool("interpret_player_request", ("act", "commission"), ("evidence", raw), ("effects", new[] { effect }))));
+                    return chat.Replay(raw, null, (_, request, round) => round == 1 ? NativeCompanionContinuityChecks.ProtocolReply(null,
+                        Wire("control-apply", Tool("start_local_task", ("operation", operation), ("arguments", args)))) :
+                        new LlmTurn("按游戏实际回执处理。", Array.Empty<LlmToolCall>(), "{}"), meaning: seal);
                 }
 
                 void WaitHandReleased(int remaining, Guid task)
@@ -82,9 +105,44 @@ namespace NativeWorldTextProbe
                 }
 
                 Refill();
+                var names = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.NativeItemAliases")
+                    .GetMethod("IsPending", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                NativeQuickItemChecks.Until(() => !(bool)names.Invoke(null, new object[] { "泥沙块" }));
+                var forbiddenArguments = Tool("args", ("target", observeStation()), ("item_type", (int)ItemID.SiltBlock), ("amount", 2)).Arguments;
+                var originalLedger = chat.TaskIds();
+                foreach (string raw in new[] { "不要把这两块泥沙块提炼，先原地待命。", "请改写『把这两块泥沙块用这台提炼机提炼一下』。" })
+                {
+                    var forgedEffect = Tool("effect", ("effect", "extract_item"), ("scope", forbiddenArguments), ("evidence", raw)).Arguments;
+                    var seal = NativeCompanionContinuityChecks.ProtocolReply(null,
+                        Wire("forged-meaning", Tool("interpret_player_request", ("act", "commission"), ("evidence", raw), ("effects", new[] { forgedEffect }))));
+                    chat.Replay(raw, null, (_, request, round) => round == 1 ? NativeCompanionContinuityChecks.ProtocolReply(null,
+                        Wire("forged-debit", Tool("start_local_task", ("operation", "extract_item"), ("arguments", forbiddenArguments)))) :
+                        new LlmTurn("仅回应这句话。", Array.Empty<LlmToolCall>(), "{}"), meaning: seal);
+                    Require(chat.TaskIds().SetEquals(originalLedger) && Silt() == 7,
+                        "a negated or quoted extraction cannot borrow another clause to spend real inventory");
+                }
+                var exactChinese = Start("", 2, namedMaterial: "泥沙块");
+                Require(chat.Finish(270).TaskId == exactChinese.TaskId && Silt() == 5,
+                    "the exact object-first Chinese request spends two authentic silt blocks through chat and native action");
+
+                Refill();
                 var stopped = Start("，然后在这儿等我", 2);
+                WaitHandReleased(6, stopped.TaskId);
+                Control("这项任务先搁一搁，等我回来再做。", "set_task_paused", stopped.TaskId, paused: true);
+                Require(chat.TaskSnapshot(stopped.TaskId).State == "paused", "natural-word pause reaches the original admitted world work");
+                for (int i = 0; i < 12; i++) tick();
+                Require(Silt() == 6, "the pause suppresses the next real native debit");
+                Control("这个任务稍后接着做，现在继续吧。", "set_task_paused", stopped.TaskId, paused: false);
                 WaitHandReleased(5, stopped.TaskId);
-                Call(host, "StopTask", profile.OwnerId, profile.Id, stopped.TaskId);
+                var forged = Control("这项任务会自己结束吗？", "stop_task", stopped.TaskId);
+                Require(chat.TaskSnapshot(stopped.TaskId).IsActive && forged.SelectMany(request => request.Messages)
+                    .Any(message => message.Results?.Any(row => row.Output.Contains("semantic_effect_source")) == true),
+                    "a forged structured stop from an explicit question never reaches the native job");
+                Control("帮我改写『这项委托作废吧，余下的都别做了』。", "stop_task", stopped.TaskId);
+                Require(chat.TaskSnapshot(stopped.TaskId).IsActive, "a quotation in a rewriting request does not stop native work");
+                Control("这项委托作废吧，余下的都别做了。", "stop_task", stopped.TaskId, requestedTask: Guid.NewGuid());
+                Require(chat.TaskSnapshot(stopped.TaskId).IsActive, "a valid stop instruction cannot name another task ID");
+                Control("这项委托作废吧，余下的都别做了。", "stop_task", stopped.TaskId);
                 for (int i = 0; i < 70; i++) tick();
                 var stop = chat.TaskSnapshot(stopped.TaskId);
                 Require(stop.State == "cancelled" && stop.Attempts.Count == 1 && stop.Attempts[0].Completed == 2 && Silt() == 5,
@@ -93,7 +151,7 @@ namespace NativeWorldTextProbe
                 var done = chat.Finish(260);
                 Require(done.TaskId == next.TaskId && done.State == "succeeded" && Silt() == 4,
                     "the same chat can independently admit a new extraction with exactly its one debit");
-                Console.WriteLine("R6 WORK CHAT stop=2 tail=0 new-command-debit=1");
+                Console.WriteLine("PASS object-first native extraction, actual named-task pause and resume, forged inquiry and wrong task rejected, natural-word cancel leaves tail unexecuted.");
 
                 for (int bookedAtDeath = 1; bookedAtDeath <= 2; bookedAtDeath++)
                 {
@@ -148,6 +206,43 @@ namespace NativeWorldTextProbe
                     "only the original tail settles after its actual material appears, keeping the original debit and attempt");
                 Console.WriteLine("PASS FOLLOWUP extraction conditional debit=2, old condition now false, original tail waited then succeeded, paid again=0.");
                 Call(host, "StopTask", profile.OwnerId, profile.Id, conditionedDone.TaskId);
+
+                Refill();
+                body.inventory[0].stack = 2;
+                body.inventory[12] = new Item();
+                var partialCondition = Start("，然后等背包里有凝胶再原地等我", 2, conditioned: true, materialMinimum: true, repeat: 2);
+                WaitHandReleased(1, partialCondition.TaskId);
+                var debitBeforeDeath = chat.TaskSnapshot(partialCondition.TaskId).Attempts.Single();
+                body.KillMe(PlayerDeathReason.ByCustomReason("验证实际耗料改变提炼开工条件"), 999, 0);
+                Require(body.dead && Silt() == 1 && debitBeforeDeath.Completed == 1,
+                    "real debit changes the original condition from two available units to one");
+                body.respawnTimer = 1;
+                NativeQuickItemChecks.Until(() => { tick(); return !body.dead; });
+                for (int frame = 0; frame < 320 && (Silt() != 0 || chat.Current.Attempts.Count < 1 ||
+                    chat.Current.Attempts[0].State != "succeeded"); frame++) tick();
+                var waiting = chat.Current;
+                var oldDebit = chat.TaskSnapshot(partialCondition.TaskId).Attempts.Single();
+                Require(waiting.TaskId != partialCondition.TaskId && waiting.GoalId == partialCondition.GoalId &&
+                    waiting.IsActive && waiting.Attempts.Count == 1 && waiting.Attempts[0].Operation == "extract_item" &&
+                    waiting.Attempts[0].State == "succeeded" && waiting.Attempts[0].Completed == 2 &&
+                    oldDebit.AttemptId == debitBeforeDeath.AttemptId && oldDebit.Completed == 1 && Silt() == 0,
+                    "resume spends only the last unit in the already started iteration, keeping the old receipt");
+                body.inventory[0] = new Item(ItemID.SiltBlock) { stack = 1 };
+                for (int frame = 0; frame < 22; frame++) tick();
+                Require(Silt() == 1 && chat.Current.Attempts.Count == 1,
+                    "an untouched later iteration still requires its original two-unit condition");
+                body.inventory[0].stack = 2;
+                for (int frame = 0; frame < 350 && (Silt() != 0 || chat.Current.Attempts.Count < 2 ||
+                    chat.Current.Attempts[1].State != "succeeded"); frame++) tick();
+                Require(chat.Current.Attempts.Count == 2 && chat.Current.Attempts[1].Iteration == 1 &&
+                    chat.Current.Attempts[1].Completed == 2 && Silt() == 0,
+                    "the next native iteration starts after its own gate and reports no debit carried from the earlier iteration");
+                body.inventory[12] = new Item(ItemID.Gel);
+                var partialFinished = chat.Finish(100);
+                Require(partialFinished.State == "succeeded" && partialFinished.Attempts.Last().Operation == "stand_by" && Silt() == 0,
+                    "the original independent tail still needs its own material before completing");
+                Console.WriteLine("PASS native debit changes start condition; softcore revival spends only its remaining one, new iteration and tail keep their own conditions.");
+                Call(host, "StopTask", profile.OwnerId, profile.Id, partialFinished.TaskId);
 
                 Refill();
                 var interrupted = Start("，然后原地等我", 2);

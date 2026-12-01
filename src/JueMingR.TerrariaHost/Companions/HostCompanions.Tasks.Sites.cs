@@ -48,8 +48,17 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool ComparedReferenceBank;
             internal long ObservedAt;
             internal long? ProvenCastDistance;
+            internal long? MeasuredFishingLower;
+            internal CompanionFishingWater.Pond MeasuredFishingPond;
+            internal Rectangle? LowerTerrain;
+            internal int LowerRevision;
+            internal Rectangle? BankTerrain;
+            internal int BankRevision;
+            internal FishingBankKnowledge Banks;
             internal string Name, Evidence;
             internal string Memory;
+
+            internal SiteCandidate ForTask() => (SiteCandidate)MemberwiseClone();
         }
 
         private sealed class SiteWitness

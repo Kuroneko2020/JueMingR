@@ -154,8 +154,13 @@ namespace JueMingR.TerrariaHost.Companions
                         if (!(stop ? ChatFields(args, "mode") : ChatFields(args, "mode", "attack")) ||
                             !ChatString(args, "mode", 8, out var mode) || mode != null && mode != "follow" && mode != "stay" ||
                             !ChatBool(args, "attack", out var attack) || !stop && mode == null && !attack.HasValue) break;
-                        if (stop && !run.Authority.Stop || !run.Authority.Mode(mode, attack) || !stop && mode == "stay" && !run.Authority.StandHere ||
-                            !stop && mode!=null && run.Authority.WorldSite!=null)
+                        if (stop && (!ReadBoundTaskControl(run, null, out var activityTask) ||
+                                !activityTask.HasValue && run.ActivityAtSend != ReadManualChatActivity(actor) ||
+                                mode != null && run.Semantics.Effects.Count != 2 &&
+                                    !run.Semantics.Binds("stop_activity", args, 1, "mode")) ||
+                            !stop && (!run.Authority.Mode(mode, attack) &&
+                                run.Semantics?.Binds("set_behavior", args, 1, args.Keys.ToArray()) != true ||
+                                mode == "stay" && !run.Authority.StandHere || mode != null && run.Authority.WorldSite != null))
                         { RejectChatTool(command, ChatAuthority.Denied); return; }
                         ChangeChatBehavior(command, actor, mode, attack, stop);
                         return;

@@ -11,6 +11,14 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions
     {
+        private sealed class FishingBankKnowledge
+        {
+            internal ArrivalSearch Footings;
+            internal Vector2? Winner;
+            internal readonly Dictionary<Vector2, long> Confirmed = new Dictionary<Vector2, long>();
+            internal readonly Dictionary<Vector2, long> Pruned = new Dictionary<Vector2, long>();
+        }
+
         private sealed class SiteContinuation
         {
             internal SiteCandidate Candidate, Scout;
@@ -24,6 +32,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskTravel Travel;
             internal (Vector2 Feet, long Distance)? EarlierFishingBank;
             internal bool ReturningToFishingBank;
+            internal ArrivalSearch BankFootings;
         }
 
         private sealed class SiteWork
@@ -54,6 +63,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly Dictionary<(Point Point, bool Clue), (SiteCandidate Site, Rectangle Terrain, int Revision, Point? CastPool)>
                 RecheckCandidates = new Dictionary<(Point, bool), (SiteCandidate, Rectangle, int, Point?)>();
             internal int RecheckRevision;
+            internal int BankTerrainRead;
+            internal SiteCandidate BankTerrainChoice;
             internal readonly Dictionary<(Point Pool, Point Stand), (Rectangle Terrain, int Revision, int Rod, int Bobber,
                 float Speed, float Gravity, int Width, int Height)> RejectedCasts =
                 new Dictionary<(Point, Point), (Rectangle, int, int, int, float, float, int, int)>();
@@ -63,11 +74,13 @@ namespace JueMingR.TerrariaHost.Companions
             internal string LastFailure, Finish;
             internal long MemoryEpoch;
             internal FishingSurfaceClosure Closure;
+            internal FishingSurfaceAccess SurfaceAccess;
             internal bool SurveyDeparted, PondMeasured, BiomeRejected;
             internal bool FixedOption;
             internal bool CompareFishingBanks;
             internal (Vector2 Feet, long Distance)? EarlierFishingBank;
             internal bool ReturningToFishingBank;
+            internal ArrivalSearch BankFootings;
             internal bool CandidatesSeeded, LocalWaterTried;
             internal bool ReferenceWaterRead;
             internal CompanionFishingWater ReferenceWater;
@@ -86,6 +99,8 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     int distance = SiteSearchRank(spec, left).CompareTo(SiteSearchRank(spec, right));
                     if (distance != 0) return distance;
+                    int available = right.ProvenCastDistance.HasValue.CompareTo(left.ProvenCastDistance.HasValue);
+                    if (available != 0) return available;
                     int biome = right.BiomeClue.CompareTo(left.BiomeClue);
                     if (biome != 0) return biome;
                     int row = left.Point.Y.CompareTo(right.Point.Y);
@@ -143,9 +158,9 @@ namespace JueMingR.TerrariaHost.Companions
                     SurveyJob = finish == "survey" ? execution.Job : null,
                     FixedOption = witness != null && (witness.FixedOption || execution.Operation != "investigate_site" ||
                         execution.Job.FixedSiteReferences?.Contains(reference) == true),
-                    Suggested = witness?.Candidate, LocalWaterTried = !execution.Job.PreferObservedShore };
+                    Suggested = witness?.Candidate.ForTask(), LocalWaterTried = !execution.Job.PreferObservedShore };
                 work.CompareFishingBanks = finish == "fish" && !work.FixedOption && !execution.Job.PreferObservedShore;
-                if (work.FixedOption) work.Add(witness.Candidate);
+                if (work.FixedOption) work.Add(work.Suggested);
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 SetTaskTravel(actor, null);
                 actor.TaskControlId = execution.Job.Id;
@@ -163,6 +178,7 @@ namespace JueMingR.TerrariaHost.Companions
                     ? TaskTravelProgress(actor, "正在前往已知候选地点。", work.Caught)
                     : TaskOutcome("running", "正在分批核对已知资源和站位。", work.Caught, reason: "search_budget");
             ReopenChangedSiteCandidates(work);
+            RefreshFishingBankTerrain(actor, work);
             if (finish == "fish" && actor.TaskTravel == null) ReopenChangedSiteStands(actor, work);
             if (work.FixedOption && work.ContinuousStarted && work.Chosen != null &&
                 work.RecheckCandidates.ContainsKey((work.Chosen.Point, work.Chosen.Clue)))
@@ -267,6 +283,7 @@ namespace JueMingR.TerrariaHost.Companions
                         work.ScoutOffset = resume.ScoutOffset;
                         work.EarlierFishingBank = resume.EarlierFishingBank;
                         work.ReturningToFishingBank = resume.ReturningToFishingBank;
+                        work.BankFootings = resume.BankFootings;
                         if (resume.Travel != null)
                         {
                             resume.Travel.Arrived = resume.Travel.Temporary = false;
@@ -297,6 +314,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             var chosen = work.Chosen;
+            RefreshFishingBankTerrain(actor, work);
             bool fishing = finish == "fish";
             bool needsResource = work.Spec.NeedsResource;
             if (needsResource && !chosen.Clue && !ActualSiteResource(chosen.Point, work.Spec, fishing, out var missingResource))
@@ -322,10 +340,14 @@ namespace JueMingR.TerrariaHost.Companions
                         work.Arrival = null;
                         work.EarlierFishingBank = null;
                         work.ReturningToFishingBank = chosen.ComparedReferenceBank = false;
+                        work.BankFootings = null;
+                        chosen.BankTerrain = null;
+                        chosen.ProvenCastDistance = null;
+                        chosen.Banks = null;
                         SetTaskTravel(actor, null);
                     }
-                    work.Pond = NewPondObservation(chosen.Point);
-                    work.PondMeasured = false;
+                    work.PondMeasured = work.CompareFishingBanks && PondObservationCurrent(chosen.MeasuredFishingPond);
+                    work.Pond = work.PondMeasured ? chosen.MeasuredFishingPond : NewPondObservation(chosen.Point);
                 }
                 int budget = CompanionFishingWater.ScanBudget;
                 if (!work.PondMeasured)
@@ -366,6 +388,39 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                 }
                 pondSurface = fishing ? work.Spec.ClipWetRow(work.Pond.SurfaceBounds) : work.Pond.SurfaceBounds;
+                if (work.CompareFishingBanks && pondSurface is Rectangle supported &&
+                    !ReadFishingSurfaceAccess(actor, work, supported, ref budget))
+                    return TaskOutcome("running", "正在分批核对可用入水列。", reason: "search_budget");
+                if (work.CompareFishingBanks && pondSurface is Rectangle rankedRow && !rankedRow.IsEmpty)
+                {
+                    long lower = FishingBankLowerBound(work, rankedRow, rankedRow.Left, rankedRow.Right - 1);
+                    chosen.MeasuredFishingLower = lower;
+                    chosen.MeasuredFishingPond = work.Pond;
+                    chosen.LowerTerrain = work.SurfaceAccess == null ? work.Pond.ProofBounds :
+                        Rectangle.Union(work.Pond.ProofBounds, work.SurfaceAccess.Bounds);
+                    chosen.LowerRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
+                    var comparedRow = work.Observed.FirstOrDefault(other => other.ComparedReferenceBank &&
+                        other.MeasuredFishingPond is CompanionFishingWater.Pond pond &&
+                        pond.SurfaceBounds == work.Pond.SurfaceBounds && pond.Liquid == work.Pond.Liquid);
+                    if (comparedRow != null)
+                    {
+                        // A different sample of this same measured row may
+                        // reuse the completed full stand comparison. Keep
+                        // the sample's dependencies so a later split can
+                        // make it an independent candidate again.
+                        var dependency = comparedRow.BankTerrain is Rectangle counted ?
+                            Rectangle.Union(chosen.LowerTerrain.Value, counted) : chosen.LowerTerrain.Value;
+                        return RejectSiteCandidate(actor, work, "已复核该处是同一水面，继续使用已经核实的站位。", dependency);
+                    }
+                    // The page clue is only an optimistic rank. Use the
+                    // measured row before asking the body to travel there.
+                    if (!chosen.ProvenCastDistance.HasValue && work.Observed.Any(other =>
+                        other.ProvenCastDistance is long proved && proved <= lower))
+                    {
+                        YieldRankedSite(actor, work);
+                        return TaskOutcome("running", "该水面已核实，正在接续可用的更近抛点。", work.Caught, reason: "search_budget");
+                    }
+                }
             }
             if (work.Arrival == null)
             {
@@ -374,9 +429,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var preferred = chosen.Footing;
                 if (pondSurface is Rectangle span && span.Width > 0)
                 {
-                    x = ClosestSiteColumn(span, work.CompareFishingBanks ? work.Spec.Center.X : bodyFeet.X);
-                    if (work.CompareFishingBanks && preferred is Point previous && !FishingBankCanSeeNearestColumn(previous.X, x))
-                        preferred = null;
+                    x = work.CompareFishingBanks ? BestFishingApproachColumn(work, span) : ClosestSiteColumn(span, bodyFeet.X);
                 }
                 work.Arrival = new ArrivalSearch { X = x, Y = chosen.Point.Y, HorizontalRadius = fishing ? 20 : 8,
                     VerticalRadius = 12, Name = chosen.Name, ResourceBounds = pondSurface,
@@ -407,12 +460,16 @@ namespace JueMingR.TerrariaHost.Companions
             if (actor.TaskTravel == null)
             {
                 if (!FindTaskFooting(actor, work.Arrival, out var feet, out bool exhausted,
-                    fishing ? (Func<Vector2, bool>)(point => !SiteCastRejected(work, point) && ReferenceFacingFishingStand(work, point)) : null))
+                    fishing ? (Func<Vector2, bool>)(point => !SiteCastRejected(work, point) && CanImproveFishingBank(actor.Body, work, point)) : null))
                 {
                     if (exhausted)
                     {
                         if (work.EarlierFishingBank.HasValue)
+                        {
+                            if (work.Arrival.UnprovenRoute)
+                                return TaskOutcome("blocked", "可能更近的站位仍缺通路证据。", work.Caught, reason: "site_coverage_incomplete");
                             return ReturnToEarlierFishingBank(actor, work, work.Caught);
+                        }
                         var footprint = work.BiomeRejected ? SiteSceneSearchBounds(actor.Body, work.Arrival) : SiteStandSearchBounds(actor.Body, work.Arrival);
                         var pool = work.Pond?.SurfaceBounds.Location ?? chosen.Point;
                         bool castFailed = false;
@@ -480,7 +537,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!SiteFishingReady(actor, work.Spec.Liquid, out string reason, out bool noBaitAtBank))
                 return SiteFishingBlocked(execution, reason, noBaitAtBank, work.Caught);
             execution.FishingBaitNotice = false;
-            var fishingSite = new FishingAnchor(CompanionNativeContact.Feet(actor.Body), actor.Body.gravDir);
+            var fishingSite = new FishingAnchor(work.ReturningToFishingBank ? actor.TaskTravel.Feet :
+                CompanionNativeContact.Feet(actor.Body), actor.Body.gravDir);
             work.Fish = new TaskFish
             {
                 Site = work.Arrival, Quantity = Math.Max(0, execution.Number("quantity") - work.Caught), Type = execution.Number("item_type"),
@@ -539,8 +597,7 @@ namespace JueMingR.TerrariaHost.Companions
                         finished = true;
                     }
                     else if (cover || wall)
-                        finished = !tile.nactive() || tile.halfBrick() || tile.slope() != 0 ||
-                            !Main.tileSolid[tile.type] || Main.tileSolidTop[tile.type];
+                        finished = !FishingFullSolid(tile);
                     else
                         finished = tile.liquid != byte.MaxValue || tile.liquidType() != Pond.Liquid ||
                             !CompanionFishingWater.MeasureTile(tile);
@@ -589,6 +646,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static long SiteSearchRank(SiteSpec spec, SiteCandidate site)
         {
+            if (!site.ProvenCastDistance.HasValue && site.MeasuredFishingLower is long lower) return lower;
             if (site.ProvenCastDistance.HasValue || spec.Purpose != "fish" || site.Clue ||
                 !(site.ProbeBounds is Rectangle page) || page.IsEmpty) return SiteRank(spec, site);
             // A sample is one wet cell, not a lower bound for its page.
@@ -635,18 +693,124 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private static bool FishingBankCanSeeNearestColumn(int stand, int column) =>
-            Math.Abs(stand - column) < CompanionFishingWater.Radius / 16;
-
-        private static bool ReferenceFacingFishingStand(SiteWork work, Vector2 feet)
+        private static bool CanImproveFishingBank(Player body, SiteWork work, Vector2 feet)
         {
+            if (work.SurfaceAccess?.Pond == work.Pond && work.SurfaceAccess?.Separates(body, feet) == true) return false;
             if (!work.EarlierFishingBank.HasValue) return true;
+            var earlier = work.EarlierFishingBank.Value;
             var row = work.Spec.ClipWetRow(work.Pond.SurfaceBounds);
-            int column = ClosestSiteColumn(row, work.Spec.Center.X);
-            // A dry standing platform can be above an interior column.
-            // Keep every observed support that is within cast reach of
-            // the reference-facing row instead of requiring a land edge.
-            return FishingBankCanSeeNearestColumn(feet.ToTileCoordinates().X, column);
+            // An admitted wet entry is inside the native water search
+            // circle. Allow extra local arrival/stance adjustment and use
+            // just the horizontal projection for a conservative bound.
+            const int arrivalAllowance = 32;
+            const int reach = CompanionFishingWater.Radius + arrivalAllowance;
+            int left = Math.Max(row.Left, (int)Math.Floor((feet.X - reach) / 16));
+            int right = Math.Min(row.Right - 1, (int)Math.Floor((feet.X + reach) / 16));
+            if (left > right) return false;
+            long lower = FishingBankLowerBound(work, row, left, right);
+            if (lower < earlier.Distance) return true;
+            if (lower != long.MaxValue && work.Chosen.Banks != null) work.Chosen.Banks.Pruned[feet] = lower;
+            return false;
+        }
+
+        private static long FishingBankLowerBound(SiteWork work, Rectangle row, int left, int right)
+        {
+            int? column = work.SurfaceAccess?.Closest(work.Spec.Center.X, left, right);
+            if (work.SurfaceAccess == null || work.SurfaceAccess.Pond != work.Pond)
+                column = Math.Max(left, Math.Min(right, work.Spec.Center.X));
+            return column.HasValue ? SiteDistance(work.Spec.Center, new Point(column.Value, row.Top)) : long.MaxValue;
+        }
+
+        private bool ReadFishingSurfaceAccess(Actor actor, SiteWork work, Rectangle row, ref int budget)
+        {
+            if (row.IsEmpty || !TryFishingRod(actor, work.Spec.Liquid, out var rod) || !FishingSurfaceAccess.CanRead(rod))
+            {
+                work.SurfaceAccess = null;
+                return true;
+            }
+            var memory = SharedWorldMemory;
+            var access = work.SurfaceAccess;
+            if (access == null || !ReferenceEquals(access.Pond, work.Pond) || access.Speed != rod.shootSpeed ||
+                memory?.SiteTerrainChanged(access.Bounds, access.Revision) == true)
+                work.SurfaceAccess = access = new FishingSurfaceAccess(work.Pond, row, rod.shootSpeed, memory?.SiteTerrainStamp ?? 0);
+            access.Revision = memory?.SiteTerrainStamp ?? 0;
+            return access.Advance(ref budget);
+        }
+
+        private ArrivalSearch NewFishingBankFootings(SiteWork work)
+        {
+            var row = work.Spec.ClipWetRow(work.Pond.SurfaceBounds);
+            return new ArrivalSearch
+            {
+                X = BestFishingApproachColumn(work, row), Y = row.Top, HorizontalRadius = 20, VerticalRadius = 12,
+                Name = work.Chosen.Name, ResourceBounds = row, SiteWater = work.Chosen.Point
+            };
+        }
+
+        private static int BestFishingApproachColumn(SiteWork work, Rectangle row) =>
+            work.SurfaceAccess != null && ReferenceEquals(work.SurfaceAccess.Pond, work.Pond) ?
+                work.SurfaceAccess.Closest(work.Spec.Center.X, row.Left, row.Right - 1) ?? ClosestSiteColumn(row, work.Spec.Center.X) :
+                ClosestSiteColumn(row, work.Spec.Center.X);
+
+        private void RememberFishingBankTerrain(Actor actor, SiteWork work, FishingActivity activity)
+        {
+            var site = work.Chosen;
+            var bounds = activity.CastSearchBounds ?? work.Pond.ProofBounds;
+            if (work.SurfaceAccess != null && work.SurfaceAccess.Pond == work.Pond)
+                bounds = Rectangle.Union(bounds, work.SurfaceAccess.Bounds);
+            if (work.BankFootings != null)
+                bounds = Rectangle.Union(bounds, SiteStandSearchBounds(actor.Body, work.BankFootings));
+            site.BankTerrain = site.BankTerrain is Rectangle previous ? Rectangle.Union(previous, bounds) : bounds;
+            site.BankRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
+        }
+
+        private bool RefreshFishingBankTerrain(Actor actor, SiteWork work)
+        {
+            var memory = SharedWorldMemory;
+            if (!work.CompareFishingBanks || memory == null) return false;
+            bool newRevision = work.BankTerrainRead != memory.SiteTerrainStamp;
+            if (!newRevision && ReferenceEquals(work.BankTerrainChoice, work.Chosen)) return false;
+            work.BankTerrainRead = memory.SiteTerrainStamp;
+            work.BankTerrainChoice = work.Chosen;
+            bool changed = false;
+            if (newRevision)
+            {
+                foreach (var option in work.Observed.Where(site => Stale(site)).ToArray())
+                {
+                    work.Observed.Remove(option); // Rank is part of its set ordering.
+                    Invalidate(option);
+                    work.CandidateVersions.Remove((option.Point, option.Clue));
+                    work.Add(option);
+                    changed = true;
+                }
+            }
+            if (work.Chosen != null && Stale(work.Chosen))
+            {
+                Invalidate(work.Chosen);
+                work.SurfaceAccess = null;
+                work.EarlierFishingBank = null;
+                work.ReturningToFishingBank = false;
+                work.BankFootings = null;
+                work.Arrival = work.PondMeasured && work.Pond != null ? NewFishingBankFootings(work) : null;
+                if (work.Fish == null) SetTaskTravel(actor, null);
+                changed = true;
+            }
+            return changed;
+
+            bool Stale(SiteCandidate site) => site.BankTerrain is Rectangle bounds &&
+                memory.SiteTerrainChanged(bounds, site.BankRevision) || site.LowerTerrain is Rectangle lower &&
+                memory.SiteTerrainChanged(lower, site.LowerRevision);
+
+            void Invalidate(SiteCandidate site)
+            {
+                site.BankTerrain = null;
+                site.ProvenCastDistance = null;
+                site.MeasuredFishingLower = null;
+                site.MeasuredFishingPond = null;
+                site.LowerTerrain = null;
+                site.ComparedReferenceBank = false;
+                site.Banks = null;
+            }
         }
 
         private void SeedSiteSearch(Actor actor, SiteWork work, SiteCandidate suggestion)
@@ -890,6 +1054,7 @@ namespace JueMingR.TerrariaHost.Companions
             work.Pond = null;
             work.EarlierFishingBank = null;
             work.ReturningToFishingBank = false;
+            work.BankFootings = null;
             work.PondMeasured = work.BiomeRejected = false;
             work.Chosen = work.Scout;
             work.Scout = null;
@@ -907,16 +1072,19 @@ namespace JueMingR.TerrariaHost.Companions
             return TaskOutcome("running", reason, work.Caught);
         }
 
-        private void ReopenChangedSiteCandidates(SiteWork work)
+        private bool ReopenChangedSiteCandidates(SiteWork work)
         {
             var memory = SharedWorldMemory;
-            if (memory == null || work.RecheckCandidates.Count == 0 || work.RecheckRevision == memory.SiteTerrainStamp) return;
+            if (memory == null || work.RecheckCandidates.Count == 0 || work.RecheckRevision == memory.SiteTerrainStamp) return false;
+            bool changed = false;
             foreach (var entry in work.RecheckCandidates.ToArray())
             {
                 if (!memory.SiteTerrainChanged(entry.Value.Terrain, entry.Value.Revision)) continue;
                 ReopenSiteCandidate(work, entry.Value.Site);
+                changed = true;
             }
             work.RecheckRevision = memory.SiteTerrainStamp;
+            return changed;
         }
 
         private static void ReopenSiteCandidate(SiteWork work, SiteCandidate candidate)
@@ -925,7 +1093,38 @@ namespace JueMingR.TerrariaHost.Companions
             work.RecheckCandidates.Remove(key);
             work.CandidateVersions.Remove(key);
             work.Tried.Remove(candidate.Point);
-            if (candidate != work.Chosen) work.Add(candidate);
+            if (candidate != work.Chosen)
+            {
+                work.Observed.Remove(candidate);
+                candidate.ProvenCastDistance = null;
+                candidate.MeasuredFishingLower = null;
+                candidate.MeasuredFishingPond = null;
+                candidate.LowerTerrain = null;
+                candidate.ComparedReferenceBank = false;
+                candidate.BankTerrain = null;
+                candidate.Banks = null;
+                work.Add(candidate);
+            }
+        }
+
+        private void RefreshSiteCastAdmission(Actor actor, FishingActivity activity)
+        {
+            if (!activity.RankedAdmissionRequired || activity.RankedAdmissionReceived ||
+                !(CurrentFishingExecution(actor)?.State is SiteWork work) ||
+                !ReferenceEquals(work.Fish?.Activity, activity)) return;
+            if (work.SurfaceAccess != null && TryFishingRod(actor, work.Spec.Liquid, out var rod) && !FishingSurfaceAccess.CanRead(rod))
+            {
+                work.SurfaceAccess = null;
+                work.Chosen.ComparedReferenceBank = false;
+                work.Chosen.ProvenCastDistance = null;
+                work.Chosen.Banks = null;
+                work.BankFootings = null;
+                activity.CompareSiteCast = true;
+            }
+            // A valid arc proves only this stance. One newly relevant rival
+            // reopens the parent decision without retiring that current arc.
+            if (ReopenChangedSiteCandidates(work) | ReopenChangedSiteStands(actor, work) | RefreshFishingBankTerrain(actor, work))
+                activity.CompareSiteCast = true;
         }
 
         private CompanionTaskOutcome DeferSiteCandidate(Actor actor, SiteWork work, Point missing)
@@ -942,13 +1141,15 @@ namespace JueMingR.TerrariaHost.Companions
                     PondMeasured = work.PondMeasured, BiomeRejected = work.BiomeRejected, Missing = missing,
                     ProbeOffset = work.ProbeOffset, ProbeWater = work.ProbeWater, ProbeGaps = work.ProbeGaps,
                     ScoutOffset = work.ScoutOffset, Travel = actor.TaskTravel,
-                    EarlierFishingBank = work.EarlierFishingBank, ReturningToFishingBank = work.ReturningToFishingBank
+                    EarlierFishingBank = work.EarlierFishingBank, ReturningToFishingBank = work.ReturningToFishingBank,
+                    BankFootings = work.BankFootings
                 });
                 work.Chosen = work.Scout = null;
                 work.Arrival = null;
                 work.Pond = null;
                 work.EarlierFishingBank = null;
                 work.ReturningToFishingBank = false;
+                work.BankFootings = null;
                 work.PondMeasured = work.BiomeRejected = false;
                 work.ProbeOffset = 0;
                 work.ProbeWater = null;
@@ -996,6 +1197,7 @@ namespace JueMingR.TerrariaHost.Companions
             int caught = work.Caught + work.Fish.Caught;
             int total = FishingDisplayCount(execution, caught);
             if (!ReferenceEquals(actor.Fishing, activity)) return TaskOutcome("cancelled", "原钓鱼活动已结束。", caught);
+            RefreshSiteCastAdmission(actor, activity);
             int quantity = execution.Number("quantity");
             if (quantity > 0 && caught >= quantity)
             {
@@ -1020,34 +1222,78 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!TaskSearchTurn(actor)) return TaskOutcome("running", "正在核对可用入水点与地点范围。", caught, reason: "search_budget");
                 long upper = SiteDistance(work.Spec.Center, activity.Cast.WetCell);
                 var row = work.Spec.ClipWetRow(work.Pond.SurfaceBounds);
-                if (work.EarlierFishingBank.HasValue)
+                var launchFeet = activity.Cast.LaunchFeet;
+                int accessBudget = CompanionFishingWater.ScanBudget;
+                if (!ReadFishingSurfaceAccess(actor, work, row, ref accessBudget))
+                    return TaskOutcome("running", "正在核对已变化的可用入水列。", caught, reason: "search_budget");
+                var chosen = work.Chosen;
+                var banks = chosen.Banks ?? (chosen.Banks = new FishingBankKnowledge());
+                if (chosen.ComparedReferenceBank && chosen.ProvenCastDistance.HasValue && chosen.ProvenCastDistance.Value < upper)
                 {
-                    var earlier = work.EarlierFishingBank.Value;
-                    if (upper >= earlier.Distance)
-                        return ReturnToEarlierFishingBank(actor, work, caught);
-                    work.EarlierFishingBank = null;
+                    // The stored winner could not reproduce its prior arc.
+                    // Only that result expires. Other stances and the
+                    // cursor remain valid under the same terrain and gear.
+                    if (banks.Winner is Vector2 prior) banks.Confirmed.Remove(prior);
+                    banks.Winner = null;
+                    chosen.ComparedReferenceBank = false;
+                    work.ReturningToFishingBank = false;
                 }
-                if (!work.Chosen.ComparedReferenceBank && row.Width > 1 &&
-                    upper > SiteDistance(work.Spec.Center, new Point(ClosestSiteColumn(row, work.Spec.Center.X), row.Top)))
+                banks.Confirmed[launchFeet] = upper;
+                if (!chosen.ComparedReferenceBank && row.Width > 1 &&
+                    upper > FishingBankLowerBound(work, row, row.Left, row.Right - 1))
                 {
-                    work.Chosen.ComparedReferenceBank = true;
-                    work.EarlierFishingBank = (activity.FeetGoal, upper);
-                    int column = ClosestSiteColumn(row, work.Spec.Center.X);
-                    var desired = new Point(column, row.Top);
-                    MoveSiteFishingBank(actor, work, caught, new ArrivalSearch
+                    var best = banks.Confirmed.OrderBy(pair => pair.Value).First();
+                    work.EarlierFishingBank = (best.Key, best.Value);
+                    var footings = work.BankFootings = banks.Footings ?? (banks.Footings = NewFishingBankFootings(work));
+                    footings.Offered.Add(activity.FeetGoal);
+                    footings.Offered.Add(launchFeet);
+                    foreach (var deferred in banks.Pruned.Where(pair => pair.Value < best.Value).ToArray())
                     {
-                        X = column, Y = row.Top, HorizontalRadius = 16, VerticalRadius = work.Arrival.VerticalRadius,
-                        Name = work.Chosen.Name, ResourceBounds = new Rectangle(column, row.Top, 1, 1), SiteWater = desired
-                    });
-                    work.Arrival.Offered.Add(activity.FeetGoal);
-                    return TaskOutcome("running", "这一岸可以下竿，正在核对同一水面的另一处站位。", caught,
-                        reason: "search_budget");
+                        banks.Pruned.Remove(deferred.Key);
+                        ReopenSiteFooting(footings, deferred.Key.ToTileCoordinates());
+                    }
+                    RememberFishingBankTerrain(actor, work, activity);
+                    if (FindTaskFooting(actor, footings, out var betterFeet, out bool exhausted,
+                        point => !SiteCastRejected(work, point) && CanImproveFishingBank(actor.Body, work, point)))
+                    {
+                        MoveSiteFishingBank(actor, work, caught, footings);
+                        SetTaskTravel(actor, new TaskTravel { Feet = betterFeet, Name = chosen.Name });
+                        return TaskOutcome("running", "正在核对同一水面仍可能更近的站位。", caught, reason: "search_budget");
+                    }
+                    if (!exhausted) return TaskFootingWait(footings, caught);
+                    if (footings.UnprovenRoute)
+                        return TaskOutcome("blocked", "可能更近的站位仍缺通路证据。", caught, reason: "site_coverage_incomplete");
+                    if (best.Value < upper) return ReturnToEarlierFishingBank(actor, work, caught);
                 }
+                chosen.ComparedReferenceBank = true;
+                chosen.ProvenCastDistance = upper;
+                banks.Winner = launchFeet;
+                RememberFishingBankTerrain(actor, work, activity);
+                work.EarlierFishingBank = null;
+                work.BankFootings = null;
                 if (SharedWorldMemory?.HasSiteSearchWork(work.Index) == true &&
                     SharedWorldMemory.UnreadSitePagesMayBeCloser(work.Index, work.Spec.Center, work.Spec.Radius, upper))
                 {
                     foreach (var candidate in ReadSiteCandidates(actor, work.Spec, work.Index, local: false)) work.Add(candidate);
                     return TaskOutcome("running", "正在比较更近的候选水面。", caught, reason: "search_budget");
+                }
+                foreach (var waiting in work.Deferred)
+                {
+                    if (SiteSearchRank(work.Spec, waiting.Candidate) >= upper) continue;
+                    RegisterSharedTerrainDependency(actor, waiting.Missing);
+                    if (WorldTileKnowledge.CellKnown(waiting.Missing.X, waiting.Missing.Y))
+                    {
+                        // Let the normal deferred selector restore this
+                        // pool's cursor while keeping this valid arc as an upper bound.
+                        work.CandidateVersions.Remove((waiting.Candidate.Point, waiting.Candidate.Clue));
+                        work.Add(waiting.Candidate);
+                        work.Resumable[waiting.Candidate] = waiting;
+                        work.Deferred.Remove(waiting);
+                        break;
+                    }
+                    return TerrainDependencyExhausted(waiting.Missing) ?
+                        TaskOutcome("blocked", "可能更近的水面仍缺原版地形。", caught, reason: "site_coverage_incomplete") :
+                        TaskOutcome("waiting", "正在等待可能更近的水面地形。", caught, reason: "waiting_for_world");
                 }
                 if (work.Observed.Any(candidate => SiteSearchRank(work.Spec, candidate) < upper &&
                     !work.Pond.Contains(candidate.Point.X, candidate.Point.Y) &&
@@ -1060,16 +1306,8 @@ namespace JueMingR.TerrariaHost.Companions
                     var choice = work.Chosen;
                     choice.ProvenCastDistance = upper;
                     choice.Footing = activity.FeetGoal.ToTileCoordinates();
-                    work.CandidateVersions.Remove((choice.Point, false));
-                    work.Add(choice);
                     work.Caught = caught;
-                    EndFishingActivity(actor, movingFishingTask: true);
-                    work.Fish = null;
-                    work.Chosen = null;
-                    work.Pond = null;
-                    work.ReturningToFishingBank = false;
-                    work.PondMeasured = false;
-                    work.Arrival = null;
+                    YieldRankedSite(actor, work);
                     return TaskOutcome("running", "这处可以下竿，正在核对另一个可能更近的水面。", caught, reason: "search_budget");
                 }
                 activity.CompareSiteCast = false;
@@ -1164,6 +1402,9 @@ namespace JueMingR.TerrariaHost.Companions
             var earlier = work.EarlierFishingBank.Value;
             work.EarlierFishingBank = null;
             work.ReturningToFishingBank = true;
+            work.Chosen.ComparedReferenceBank = true;
+            work.Chosen.ProvenCastDistance = earlier.Distance;
+            if (work.Chosen.Banks != null) work.Chosen.Banks.Winner = earlier.Feet;
             var stand = earlier.Feet.ToTileCoordinates();
             MoveSiteFishingBank(actor, work, caught, new ArrivalSearch
             {
@@ -1171,6 +1412,7 @@ namespace JueMingR.TerrariaHost.Companions
                 HorizontalRadius = 20, VerticalRadius = 12, PreferredFooting = stand,
                 ResourceBounds = work.Spec.ClipWetRow(work.Pond.SurfaceBounds), SiteWater = work.Chosen.Point
             });
+            SetTaskTravel(actor, new TaskTravel { Feet = earlier.Feet, Name = work.Chosen.Name });
             return TaskOutcome("running", "正在返回已核实的原版抛竿站位。", caught, reason: "search_budget");
         }
 
@@ -1182,6 +1424,19 @@ namespace JueMingR.TerrariaHost.Companions
             work.Fish = null;
             work.Arrival = arrival;
             SetTaskTravel(actor, null);
+        }
+
+        private void YieldRankedSite(Actor actor, SiteWork work)
+        {
+            work.CandidateVersions.Remove((work.Chosen.Point, work.Chosen.Clue));
+            work.Add(work.Chosen);
+            MoveSiteFishingBank(actor, work, work.Caught, null);
+            work.Chosen = null;
+            work.Pond = null;
+            work.PondMeasured = false;
+            work.EarlierFishingBank = null;
+            work.ReturningToFishingBank = false;
+            work.BankFootings = null;
         }
 
         private static bool SiteCastRejected(SiteWork work, Vector2 feet)
@@ -1206,15 +1461,15 @@ namespace JueMingR.TerrariaHost.Companions
             arrival.Reopened.Enqueue(stand);
         }
 
-        private void ReopenChangedSiteStands(Actor actor, SiteWork work)
+        private bool ReopenChangedSiteStands(Actor actor, SiteWork work)
         {
-            if (work.RejectedCasts.Count == 0 || !TryFishingRod(actor, work.Spec.Liquid, out var rod)) return;
+            if (work.RejectedCasts.Count == 0 || !TryFishingRod(actor, work.Spec.Liquid, out var rod)) return false;
             var body = actor.Body;
             int bobber = CompanionFishingCast.Bobber(body, rod);
             int revision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
             if (work.ReadCastRevision == revision && work.ReadCastRod == rod.type && work.ReadCastBobber == bobber &&
                 work.ReadCastSpeed == rod.shootSpeed && work.ReadCastGravity == body.gravDir &&
-                work.ReadCastWidth == body.width && work.ReadCastHeight == body.height) return;
+                work.ReadCastWidth == body.width && work.ReadCastHeight == body.height) return false;
             work.ReadCastRevision = revision;
             work.ReadCastRod = rod.type;
             work.ReadCastBobber = bobber;
@@ -1223,6 +1478,7 @@ namespace JueMingR.TerrariaHost.Companions
             work.ReadCastWidth = body.width;
             work.ReadCastHeight = body.height;
             var currentPool = work.Pond?.SurfaceBounds.Location ?? work.Chosen?.Point;
+            bool changed = false;
             foreach (var entry in work.RejectedCasts.ToArray())
             {
                 var failure = entry.Value;
@@ -1231,10 +1487,22 @@ namespace JueMingR.TerrariaHost.Companions
                     SharedWorldMemory?.SiteTerrainChanged(failure.Terrain, failure.Revision) != true) continue;
                 work.RejectedCasts.Remove(entry.Key);
                 if (entry.Key.Pool == currentPool && work.Arrival != null)
+                {
                     ReopenSiteFooting(work.Arrival, entry.Key.Stand);
+                    if (work.CompareFishingBanks)
+                    {
+                        work.Chosen.ComparedReferenceBank = false;
+                        work.Chosen.ProvenCastDistance = null;
+                        changed = true;
+                    }
+                }
                 foreach (var candidate in work.RecheckCandidates.Values.Where(row => row.CastPool == entry.Key.Pool).ToArray())
+                {
                     ReopenSiteCandidate(work, candidate.Site);
+                    changed = true;
+                }
             }
+            return changed;
         }
 
         private CompanionTaskOutcome SiteFishingBlocked(TaskExecution execution, string reason, bool noBait, int caught)

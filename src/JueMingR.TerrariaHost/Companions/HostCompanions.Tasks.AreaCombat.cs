@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.Combat;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -68,9 +69,12 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (work.Intent==null)
                 {
-                    actor.Combat.Reset();
-                    actor.TaskCombat=work.Intent=new TaskCombat { Target=targetNow,Generation=item.Generation,Center=work.Center,
-                        Radius=work.Radius,AreaFriendly=ProtectedAreaKind(targetNow) };
+                    bool friendly = ProtectedAreaKind(targetNow);
+                    if (!friendly && (!CombatSelection.Receives(targetNow, false) || !ObservedNpcCombatReady(targetNow)))
+                        return TaskOutcome("waiting", "正在等待目标进入可受击阶段。", work.Killed);
+                    work.Intent=new TaskCombat { Target=targetNow,Generation=item.Generation,Center=work.Center,
+                        Radius=work.Radius,AreaFriendly=friendly };
+                    TakeTaskCombat(actor, work.Intent);
                     work.TargetSince=Main.GameUpdateCount;
                 }
                 return TaskOutcome("running","正在处理本次范围内的目标："+targetNow.FullName,work.Killed);

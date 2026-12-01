@@ -389,10 +389,10 @@ namespace JueMingR.TerrariaHost.Companions
                 if (Vector2.DistanceSquared(body.Center, target.Center) > leash * leash)
                     return TaskOutcome("failed", "指定敌人已超出授权追击范围。");
                 intent = new TaskCombat { Target = target, Generation = target.generation, Center = body.Center, Radius = leash };
-                actor.TaskCeaseFire = null;
-                actor.TaskCombat = intent;
-                actor.Combat.Reset();
                 execution.State = intent;
+                // An ordinary attack order can narrow targeting while its
+                // receiver is invulnerable. An existing cease-fire waits.
+                if (actor.TaskCeaseFire == null) TakeTaskCombat(actor, intent);
             }
             var npc = intent.Target;
             if (!ReferenceEquals(TaskNpcTable?[npc.whoAmI], npc) || npc.generation != intent.Generation)
@@ -404,10 +404,11 @@ namespace JueMingR.TerrariaHost.Companions
             if (Vector2.DistanceSquared(intent.Center, npc.Center + npc.netOffset) > intent.Radius * intent.Radius ||
                 Main.GameUpdateCount - execution.StartedAt > 36000)
             { CancelCombatTask(execution); return TaskOutcome("failed", "目标超出追击范围或本次交战已超时，队友停止追击。"); }
-            return !TaskNpcObserved(npc) ? TaskOutcome("waiting", "正在等待目标的有效观察。") :
-                CombatSelection.Receives(npc, false) && ObservedNpcCombatReady(npc) ?
-                TaskOutcome("running", "正在交战：" + npc.FullName) :
-                TaskOutcome("waiting", "正在等待目标进入可受击阶段。");
+            if (!TaskNpcObserved(npc)) return TaskOutcome("waiting", "正在等待目标的有效观察。");
+            if (!CombatSelection.Receives(npc, false) || !ObservedNpcCombatReady(npc))
+                return TaskOutcome("waiting", "正在等待目标进入可受击阶段。");
+            if (!ReferenceEquals(actor.TaskCombat, intent)) TakeTaskCombat(actor, intent);
+            return TaskOutcome("running", "正在交战：" + npc.FullName);
         }
 
         private CompanionTaskOutcome GuardTask(TaskExecution execution)
@@ -444,10 +445,9 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (actor.Fishing != null) EndFishingActivity(actor);
             actor.TaskControlId = execution.Job.Id;
-            actor.TaskCeaseFire = null;
             execution.Job.KeepControl = true;
-            actor.TaskCombat = new TaskCombat { GuardOwner = guardOwner, Center = point, Radius = execution.Number("leash_tiles", 18) * 16f };
-            actor.Combat.Reset();
+            TakeTaskCombat(actor, new TaskCombat
+                { GuardOwner = guardOwner, Center = point, Radius = execution.Number("leash_tiles", 18) * 16f });
             SetTaskTravel(actor, new TaskTravel { Feet = point, FollowOwner = guardOwner, Arrived = !guardOwner, Name = guardOwner ? "保护主人" : "守卫指定地点" });
             return TaskOutcome("succeeded", guardOwner ? "已开始保护主人。" : "已到达并开始守卫指定地点。");
         }
@@ -459,6 +459,16 @@ namespace JueMingR.TerrariaHost.Companions
             actor.TaskCombat = null;
             actor.Combat.Reset();
             return TaskOutcome("succeeded", "已停止主动出手，正常避险与补给继续。");
+        }
+
+        private static void TakeTaskCombat(Actor actor, TaskCombat intent)
+        {
+            // Preparation, route search and temporary safety do not replace
+            // an explicit cease-fire. The admitted receiver does that here.
+            if (actor.TaskCeaseFire != null && ReferenceEquals(actor.TaskCeaseFire, actor.TaskWork))
+                actor.TaskCeaseFire = null;
+            actor.TaskCombat = intent;
+            actor.Combat.Reset();
         }
 
         private void CancelCombatTask(TaskExecution execution)
@@ -485,8 +495,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (target?.type != NPCID.EmpressButterfly || !TaskNpcObserved(target) || !SupplyActorReady(actor) ||
                 target.life<=0 || target.dontTakeDamage || target.immortal) return;
             intent = new TaskCombat { Target=target,Generation=target.generation,Center=actor.Body.Center,Radius=28f*16f,LacewingEvent=true };
-            actor.TaskCombat = intent;
-            actor.Combat.Reset();
+            TakeTaskCombat(actor, intent);
         }
 
         private static bool TaskLacewingTarget(Actor actor,NPC target,int generation) => target.type == NPCID.EmpressButterfly &&

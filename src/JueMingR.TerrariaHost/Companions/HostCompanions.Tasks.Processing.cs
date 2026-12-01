@@ -46,12 +46,18 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal sealed class ExtractionContinuation
         {
-            internal string Reference;
+            internal CompanionTaskStep Step;
+            internal int Iteration;
             internal TargetTile Target;
             internal int SettledBefore;
-            internal Dictionary<int, int> SettledProducts;
+            internal IReadOnlyDictionary<string, object> RemainingArguments;
             internal Dictionary<string, TargetTile> Tiles;
         }
+
+        private static ExtractionContinuation ResumingExtractionIteration(TaskJob job, int step, int iteration) =>
+            step == 0 && job.ExtractionResume is ExtractionContinuation resume &&
+                ReferenceEquals(job.Steps[step], resume.Step) && resume.Iteration == iteration &&
+                resume.RemainingArguments != null ? resume : null;
 
         partial void RegisterTaskProcessing()
         {
@@ -72,8 +78,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 string reference = execution.Text("target");
                 TargetTile target;
-                var resume = execution.StepIndex == 0 && execution.Job.ExtractionResume?.Reference == reference ?
-                    execution.Job.ExtractionResume : null;
+                var resume = ResumingExtractionIteration(execution.Job, execution.StepIndex, execution.Iteration);
                 if (resume != null)
                     target = resume.Target;
                 else if (!TryTaskExecutionTile(execution, reference, out target))
@@ -83,8 +88,6 @@ namespace JueMingR.TerrariaHost.Companions
                     return TaskOutcome("failed", "指定材料或已观察到的提炼机不符合原版条件。");
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 execution.State = work = new TaskExtraction { Target = target };
-                if (resume?.SettledProducts != null)
-                    foreach (var entry in resume.SettledProducts) work.PickedUp.Add(entry.Key, entry.Value);
             }
             if (work.Failure is CompanionTaskOutcome failure)
             {
@@ -106,7 +109,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static string ExtractionDebited(int count) => "已确认原版提炼消耗 " + count + " 份材料。";
 
         private static int ConfirmedExtraction(TaskExecution execution, TaskExtraction work) =>
-            work.Processed + (execution.StepIndex == 0 ? execution.Job.ExtractionResume?.SettledBefore ?? 0 : 0);
+            work.Processed + (ResumingExtractionIteration(execution.Job, execution.StepIndex, execution.Iteration)?.SettledBefore ?? 0);
 
         private static string ExtractionReceipt(TaskExecution execution, TaskExtraction work) =>
             ExtractionDebited(ConfirmedExtraction(execution, work)) + (work.PickedUp.Count == 0 ? "" :
@@ -271,19 +274,19 @@ namespace JueMingR.TerrariaHost.Companions
             var first = job.Steps[job.Cursor];
             int amount = retired.Number("amount");
             bool finished = work.Processed >= amount;
-            // A fully debited iteration already satisfied its original
-            // condition. Continue untouched iterations from their real index.
-            // A complex partial iteration still uses the ordinary replanner.
-            if (!finished && TaskRepeats(first) != 1) return false;
+            // Keep the original node and its output slot. An already debited
+            // iteration resumes with its resolved inputs and unpaid amount;
+            // subsequent iterations still resolve and test their own inputs.
             int start = job.Cursor;
             int iteration = job.Iteration + (finished ? 1 : 0);
             if (iteration >= TaskRepeats(first)) { start++; iteration = 0; }
             var remaining = job.Steps.Skip(start).ToArray();
-            if (!finished)
+            int settledBefore = finished ? 0 : ConfirmedExtraction(retired, work);
+            Dictionary<string, object> remainingArguments = null;
+            if (settledBefore > 0)
             {
-                var args = retired.Arguments.ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
-                args["amount"] = amount - work.Processed;
-                remaining[0] = new CompanionTaskStep(first.Operation, args, condition: first.Condition);
+                remainingArguments = retired.Arguments.ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
+                remainingArguments["amount"] = amount - work.Processed;
             }
             if (remaining.Length == 0)
             {
@@ -306,9 +309,9 @@ namespace JueMingR.TerrariaHost.Companions
                     next.Iteration = iteration;
                     next.ExtractionResume = new ExtractionContinuation
                     {
-                        Reference = finished ? null : retired.Text("target"), Target = work.Target,
-                        SettledBefore = finished ? 0 : ConfirmedExtraction(retired, work),
-                        SettledProducts = finished ? null : new Dictionary<int, int>(work.PickedUp),
+                        Step = first, Iteration = iteration, Target = work.Target,
+                        SettledBefore = settledBefore,
+                        RemainingArguments = remainingArguments,
                         Tiles = work.ResumeTiles
                     };
                     actor.Behavior.Navigator.CarryPylonReceipt(job.Id, next.Id);

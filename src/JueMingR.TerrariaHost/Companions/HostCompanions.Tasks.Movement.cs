@@ -87,7 +87,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal sealed class ArrivalSearch
         {
-            internal int X, Y, Next;
+            internal int X, Y, Next, OwnerTrailSegment;
             internal NavigationStandAnchor? StandAnchor;
             internal Queue<(int Sample, Point Missing)> DeferredStands;
             internal int HorizontalRadius, VerticalRadius, Side;
@@ -326,10 +326,21 @@ namespace JueMingR.TerrariaHost.Companions
             if (site.OwnerTarget)
             {
                 if (owner?.active != true || owner.dead) return TaskOutcome("waiting","正在等主人重新出现。");
-                var latest = CompanionNativeContact.Feet(owner).ToTileCoordinates();
-                if (Math.Abs(latest.X-site.X) > 2 || Math.Abs(latest.Y-site.Y) > 2)
+                var ownerFeet = CompanionNativeContact.Feet(owner);
+                var latest = ownerFeet.ToTileCoordinates();
+                int segment = ownerTrail?.Segment ?? 0;
+                bool contactChanged = explicitDestination && site.StandAnchor is NavigationStandAnchor previous &&
+                    (previous.Gravity != owner.gravDir ||
+                     previous.Grounded == true && Vector2.DistanceSquared(ownerFeet, previous.Feet) >= 8f * 8f &&
+                     CompanionNativeContact.TryOwnerSupport(owner, out bool ownerSupported, out _) && ownerSupported &&
+                     !CompanionGroundRun.ConnectGroundTarget(owner, previous.Feet));
+                // The native warp breaks the owner's trail even across an
+                // adjacent wall. Ordinary movement on one support retains
+                // the existing route until the usual positional threshold.
+                if (segment != site.OwnerTrailSegment || contactChanged ||
+                    Math.Abs(latest.X - site.X) > 2 || Math.Abs(latest.Y - site.Y) > 2)
                 {
-                    UpdateOwnerDestination(site, owner);
+                    UpdateOwnerDestination(site, owner, segment);
                     if (!explicitDestination) site.StandAnchor = null;
                     SetTaskTravel(actor,null);
                 }
@@ -396,7 +407,8 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (explicitDestination && !site.OwnerTarget && site.Npc == null && !StableTaskArrival(travel))
                     return TaskTravelProgress(actor, "正在站稳。");
-                actor.TaskLastFeet = original?.Feet ?? travel.Feet;
+                // Reuse the verified contact plane, including a marker whose input is inside its floor.
+                actor.TaskLastFeet = travel.Feet;
                 return TaskOutcome("succeeded", "已抵达" + site.Name + "。", 1, site.Reference);
             }
             return TaskTravelProgress(actor, "正在前往" + site.Name + "。");
@@ -439,6 +451,7 @@ namespace JueMingR.TerrariaHost.Companions
                     feet = CompanionNativeContact.Feet(owner);
                     site.Name = "玩家所在位置";
                     site.OwnerTarget = true;
+                    site.OwnerTrailSegment = ownerTrail?.Segment ?? 0;
                     break;
                 case "departure":
                     if (execution.Job == null) return false;
@@ -531,8 +544,10 @@ namespace JueMingR.TerrariaHost.Companions
                 if (site.PreferredFooting is Point witnessed) feet = witnessed.ToWorldCoordinates(8, 0);
                 site.StandAnchor = site.OwnerTarget ? OwnerStandAnchor(owner) :
                     new NavigationStandAnchor(feet, destination == "here" ? execution.Anchor.Gravity : body.gravDir,
-                        destination == "here" ? execution.Anchor.GroundedAtSend : null, observedPose: destination == "here",
-                        mapMarker: site.Reference?.StartsWith("marker:", StringComparison.Ordinal) == true);
+                        destination == "here" ? execution.Anchor.GroundedAtSend : destination == "task_target" ? (bool?)true : null,
+                        observedPose: destination == "here" || destination == "task_target",
+                        mapMarker: site.Reference?.StartsWith("marker:", StringComparison.Ordinal) == true,
+                        sameColumn: destination == "task_target");
             }
             return WorldGen.InWorld(site.X, site.Y, 4);
         }
@@ -544,11 +559,12 @@ namespace JueMingR.TerrariaHost.Companions
                 observedPose: true);
         }
 
-        private static void UpdateOwnerDestination(ArrivalSearch area, Player owner)
+        private static void UpdateOwnerDestination(ArrivalSearch area, Player owner, int segment)
         {
             var anchor = OwnerStandAnchor(owner);
             MoveArrivalCenter(area, anchor.Feet.ToTileCoordinates());
             area.StandAnchor = anchor;
+            area.OwnerTrailSegment = segment;
         }
 
         private static int AlternatingOffset(int index) => index == 0 ? 0 : ((index + 1) / 2) * (index % 2 == 0 ? -1 : 1);
@@ -685,7 +701,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 candidate = Vector2.Zero;
                 if (!WorldGen.InWorld(point.X, point.Y, 5)) return false;
-                if (TryFooting(actor.Body, area, point, out candidate, out var unknown)) return accept?.Invoke(candidate) ?? true;
+                if (TryFooting(actor.Body, actor.Mobility.Observed, area, point, out candidate, out var unknown)) return accept?.Invoke(candidate) ?? true;
                 if (unknown is Point missing)
                 {
                     var key = TaskFootingSection(missing);
@@ -734,11 +750,14 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var body = actor.Body;
                 float x = anchor.Feet.X + AlternatingOffset(sample);
-                var state = actor.Mobility.Observed;
-                if (anchor.TryFooting(body, x, out point, out var unknown) ||
-                    !unknown.HasValue && body.gravDir > 0 && body.height > body.DefaultSize.Y &&
-                    (state.MountFly || state.MountHover) && anchor.TryFooting(body, x, out point, out unknown, dismounted: true))
-                    return area.Offered.Add(point);
+                Point? unknown = null;
+                var shapes = new NavigationFootingShapes(body, actor.Mobility.Observed);
+                while (shapes.TryNext(out var shape))
+                {
+                    if (anchor.TryFooting(body, x, out point, out var missingCell, shape)) return area.Offered.Add(point);
+                    unknown = unknown ?? missingCell;
+                }
+                point = default;
                 if (unknown is Point missing) WaitFor(sample, missing);
                 return false;
             }
@@ -761,7 +780,7 @@ namespace JueMingR.TerrariaHost.Companions
             return center - start > paired ? center - (index - paired) : center + (index - paired);
         }
 
-        private static bool TryFooting(Player body, ArrivalSearch area, Point point, out Vector2 feet, out Point? unknown)
+        private static bool TryFooting(Player body, CompanionMobilitySnapshot mobility, ArrivalSearch area, Point point, out Vector2 feet, out Point? unknown)
         {
             feet = Vector2.Zero;
             unknown = null;
@@ -777,22 +796,39 @@ namespace JueMingR.TerrariaHost.Companions
             if (tile?.active() != true || tile.inActive() || !Main.tileSolid[tile.type] ||
                 reversed && Main.tileSolidTop[tile.type]) return false;
             var baseFeet = new Vector2(point.X * 16 + 8, (point.Y + (reversed ? 1 : 0)) * 16);
-            // Resolve a future landing with the native contact sweep. The
-            // current grapple/cart/carpet state belongs to route handoff.
-            var start = CompanionNativeContact.TopLeft(body, baseFeet);
-            const float border = 640f; // Player.BordersMovement
-            if (start.X < Main.leftWorld + border || start.X + body.width > Main.rightWorld - border ||
-                start.Y < Main.topWorld + border || start.Y + body.height > Main.bottomWorld - border) return false;
-            var sweep = new Vector2(0, reversed ? -18 : 18);
-            unknown = CompanionNativeContact.FirstUnknownFootprint(body, start, sweep);
-            if (unknown.HasValue || !CompanionNativeContact.TryMove(body, start, sweep,
-                CompanionNativeContact.PlatformContact.Geometry(!reversed), false, out var contact) || !contact.Ground) return false;
-            feet = contact.Position + new Vector2(body.width / 2f, reversed ? 0 : body.height);
-            if (area.RejectedBiomeOrigins?.Contains(SiteBiomeScanOrigin(body, feet)) == true) return false;
-            if (area.NearWater && !CoastalWaterNear(point.X, point.Y, area.Side, out unknown)) return false;
-            if (area.SiteWater.HasValue && !SiteFootingNearWater(body, feet, area.SiteWater.Value, area.ResourceBounds,
-                out unknown)) return false;
-            return area.Offered.Add(feet);
+            var shapes = new NavigationFootingShapes(body, mobility);
+            while (shapes.TryNext(out var size))
+            {
+                var half = new Vector2(size.X * .5f, reversed ? 0 : size.Y);
+                var start = baseFeet - half;
+                const float border = 640f; // Player.BordersMovement
+                if (start.X < Main.leftWorld + border || start.X + size.X > Main.rightWorld - border ||
+                    start.Y < Main.topWorld + border || start.Y + size.Y > Main.bottomWorld - border) continue;
+                var sweep = new Vector2(0, reversed ? -18 : 18);
+                if (!CompanionNativeContact.TryMoveShape(body, (int)size.X, (int)size.Y, start, sweep,
+                    CompanionNativeContact.PlatformContact.Geometry(!reversed), false, out var contact) || !contact.Ground)
+                {
+                    unknown = unknown ?? contact.MissingCell;
+                    continue;
+                }
+                var candidate = contact.Position + half;
+                if (area.RejectedBiomeOrigins?.Contains((contact.Position + size * .5f).ToTileCoordinates()) == true) continue;
+                if (area.NearWater && !CoastalWaterNear(point.X, point.Y, area.Side, out var waterUnknown))
+                {
+                    unknown = unknown ?? waterUnknown;
+                    continue;
+                }
+                if (area.SiteWater.HasValue && !SiteFootingNearWater(body, candidate, area.SiteWater.Value, area.ResourceBounds,
+                    out var siteUnknown, size))
+                {
+                    unknown = unknown ?? siteUnknown;
+                    continue;
+                }
+                if (!area.Offered.Add(candidate)) continue;
+                feet = candidate;
+                return true;
+            }
+            return false;
         }
 
         private static Point SiteBiomeScanOrigin(Player body, Vector2 feet) =>
@@ -830,18 +866,19 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool IsSiteDestination(string destination, string reference) => destination == "site" ||
             destination == "reference" && reference?.StartsWith("site:", StringComparison.Ordinal) == true;
 
-        private static bool SiteFootingNearWater(Player body, Vector2 feet, Point water, Rectangle? resource, out Point? unknown)
+        private static bool SiteFootingNearWater(Player body, Vector2 feet, Point water, Rectangle? resource, out Point? unknown, Vector2? shape = null)
         {
             unknown = null;
             if (resource is Rectangle span) water.X = Math.Max(span.Left, Math.Min(span.Right - 1, (int)(feet.X / 16)));
             var surface = water.ToWorldCoordinates();
             if (!CompanionFishingWater.WithinCircle(feet, surface)) return false;
-            var topLeft = CompanionNativeContact.TopLeft(body, feet);
+            var size = shape ?? body.Size;
+            var topLeft = feet - new Vector2(size.X * .5f, body.gravDir < 0 ? 0 : size.Y);
             // The navigation sweep checks the body's whole width. A dry
             // center tile can still place its shoulder in the pool and
             // leave the navigator stopped just short of the chosen footing.
             var first = topLeft.ToTileCoordinates();
-            var last = (topLeft + new Vector2(body.width - .01f, body.height - .01f)).ToTileCoordinates();
+            var last = (topLeft + size - new Vector2(.01f)).ToTileCoordinates();
             for (int x = first.X; x <= last.X; x++)
                 for (int y = first.Y; y <= last.Y; y++)
                 {

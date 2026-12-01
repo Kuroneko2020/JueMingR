@@ -179,6 +179,11 @@ namespace NativeWorldTextProbe
                     object Task(string id, params object[] steps) => Use(id, "start_local_task", Fields(("title", id), ("steps", steps)));
                     object Fish(int quantity) => Fields(("operation", "fish_at"),
                         ("arguments", Fields(("destination", "here"), ("quantity", quantity))));
+                    if (followup == "combat-takeover")
+                    {
+                        CheckCombatTakeover(host, profile, scene, SendPending, TaskView);
+                        return;
+                    }
                     if (followup == "goal-lifecycle" || followup == "goal-continuation")
                     {
                         CheckGoalLifecycle(host, profile, player, scene, source, exit, floor, SendPending, TaskView,

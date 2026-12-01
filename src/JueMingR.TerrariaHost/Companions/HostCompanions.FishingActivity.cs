@@ -885,6 +885,7 @@ namespace JueMingR.TerrariaHost.Companions
             var activity = actor.Fishing;
             var cast = activity?.Cast;
             aim = default;
+            if (activity != null) RefreshSiteCastAdmission(actor, activity);
             if (activity == null || !activity.Hold || activity.SeatPending || activity.AwaitingTile.HasValue || activity.WaterTerrainPending ||
                 activity.RecheckingPond != null || activity.CompareSiteCast || cast?.Found != true || !CurrentFishingPondEvidence(activity)) return false;
             if (!cast.Matches(actor.Body, rod))
@@ -922,8 +923,9 @@ namespace JueMingR.TerrariaHost.Companions
         private bool FishingEnteredLiquid(Actor actor, Projectile bobber)
         {
             var activity = actor.Fishing;
+            if (activity != null) RefreshSiteCastAdmission(actor, activity);
             if (activity?.Pond == null || activity.Cast?.Found != true || !bobber.wet || bobber.shimmerWet ||
-                !CurrentFishingPondEvidence(activity)) return false;
+                activity.CompareSiteCast || !CurrentFishingPondEvidence(activity)) return false;
             var cell = bobber.Center.ToTileCoordinates();
             int row = activity.Pond.Row;
             if (Math.Abs(cell.Y - row) > 1 || !activity.Pond.Contains(cell.X, row)) return false;

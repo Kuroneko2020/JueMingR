@@ -253,7 +253,13 @@ namespace NativeWorldTextProbe
             PylonFollowBeyondQueryCapacity(host, profiles, human);
         }
 
-        internal static void RequiredPylonTask(object host, object profiles, Player human)
+        internal static void RequiredPylonTask(object host, object profiles, Player human) =>
+            RequiredPylonTaskCore(host, profiles, human, mounted: false);
+
+        internal static void TallMountPylonTask(object host, object profiles, Player human) =>
+            RequiredPylonTaskCore(host, profiles, human, mounted: true);
+
+        private static void RequiredPylonTaskCore(object host, object profiles, Player human, bool mounted)
         {
             const int source = 46, destination = 65, goal = 74, floor = 73, row = floor - 4;
             var savedSystem = Main.PylonSystem;
@@ -266,9 +272,15 @@ namespace NativeWorldTextProbe
                 Main.worldSurface = row - 12;
                 if (NetManager.Instance.GetModule<NetTeleportPylonModule>() == null) NetManager.Instance.Register<NetTeleportPylonModule>();
                 using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human,
-                    "同一站位改乘晶塔", source * 16 + 8, floor, () => Floor(40, 104, floor)))
+                    mounted ? "下车后晶塔" : "同一站位改乘晶塔", source * 16 + 8, floor, () => Floor(40, 104, floor)))
                 {
                     human.Bottom = new Vector2(goal * 16 + 8, floor * 16);
+                    if (mounted)
+                    {
+                        run.Body.miscEquips[3] = new Item(ItemID.BlessedApple);
+                        run.Body.mount.SetMount(MountID.Unicorn, run.Body);
+                        Require(run.Body.mount.Active && run.Body.HeightOffsetBoost > 0, "the live ground mount raises the pylon top-left");
+                    }
                     var profile = (CompanionProfile)Get(run.Actor, "Profile");
                     var identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
                         (long)Get(run.Actor, "Generation"), profile.DataEpoch);
@@ -285,7 +297,15 @@ namespace NativeWorldTextProbe
                     PlacePylon(destination, row, TeleportPylonType.Underground);
                     Main.npc[0] = PylonResident(NPCID.Guide, 0, destination + 3, floor);
                     Main.npc[1] = PylonResident(NPCID.Merchant, 1, destination + 4, floor);
-                    VerifyPylonExitDependency(host, run.Body, run.Actor, new Point(source, row), new Point(destination, row));
+                    if (mounted)
+                    {
+                        Floor(destination - 1, destination + 2, row - 1);
+                        var nativeTopLeft = new Vector2(destination * 16, row * 16 - run.Body.HeightOffsetBoost);
+                        Require(Collision.SolidCollision(nativeTopLeft, run.Body.width, run.Body.height) &&
+                            !Collision.SolidCollision(new Vector2(destination * 16, row * 16), 20, 42),
+                            "the original pylon exit fits the ordinary native body and clips the mounted body");
+                    }
+                    else VerifyPylonExitDependency(host, run.Body, run.Actor, new Point(source, row), new Point(destination, row));
                     Set(job, "TravelMethod", Enum.Parse(method, "RequirePylon"));
                     Set(job, "SourcePylon", new Point(source, row));
                     Set(job, "DestinationPylon", new Point(destination, row));
@@ -295,12 +315,13 @@ namespace NativeWorldTextProbe
 
                     var navigation = Get(Get(run.Actor, "Behavior"), "Navigator");
                     bool compared = false;
-                    int receipt = -1, arrivals = 0;
+                    int receipt = -1, arrivals = 0, exitMount = -1;
                     Vector2 actualExit = default;
                     for (int tick = 0; tick < 750 && task.IsActive; tick++)
                     {
                         Vector2 before = run.Body.Bottom;
                         run.StepOwner(Vector2.Zero);
+                        if (mounted && exitMount < 0 && !run.Body.mount.Active) exitMount = tick;
                         compared |= (int)Get(navigation, "PylonCandidates") == 1;
                         if ((bool)Get(navigation, "PylonConfirmed") && receipt < 0)
                         {
@@ -310,8 +331,8 @@ namespace NativeWorldTextProbe
                         if (Vector2.DistanceSquared(before, run.Body.Bottom) > 100f * 100f) arrivals++;
                         task = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, task.TaskId);
                     }
-                    Console.WriteLine($"R4 fixed pylon compared={compared} receipt={receipt} transfers={arrivals} exit={actualExit} goal={feet} actual={run.Body.Bottom} task={task.State}/{task.Detail}");
-                    Require(compared && receipt >= 0 && arrivals == 1 && task.State == "succeeded" &&
+                    Console.WriteLine($"CONT2 fixed pylon mounted={mounted} dismount={exitMount} compared={compared} receipt={receipt} transfers={arrivals} exit={actualExit} goal={feet} actual={run.Body.Bottom} task={task.State}/{task.Detail}");
+                    Require(compared && receipt >= 0 && (!mounted || exitMount >= 0 && exitMount < receipt) && arrivals == 1 && task.State == "succeeded" &&
                         Math.Abs(actualExit.X - (destination * 16 + 18)) < 3f && run.Body.Bottom.X > actualExit.X + 72f &&
                         Math.Abs(run.Body.Bottom.Y - feet.Y) < 3f,
                         "the same fixed task consumes the native pylon receipt before completing the remainder on supported ground");

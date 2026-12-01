@@ -117,10 +117,16 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     else
                     {
-                        if (!run.Authority.Stop) { RejectChatTool(command, ChatAuthority.Denied); return true; }
-                        bool cancelledPending = run.Conversation.PendingGoal?.Cancelled == false;
-                        CancelUnstartedGoal(run.Conversation, "玩家已停止这次委托，队友还没出发。");
+                        if (!ReadBoundTaskControl(run, taskId, out var boundStop))
+                        { RejectChatTool(command, "发话时的任务已变化。请先查看当前任务。", code: "goal_stale"); return true; }
+                        // A direct refusal of the pending departure targets
+                        // that offer even if a different admitted job is live.
                         if (!taskId.HasValue && run.Proposal != null && run.Authority.DeclinesDeparture)
+                            boundStop = null;
+                        bool cancelledPending = !boundStop.HasValue && run.PendingGoalAtSend?.Cancelled == false &&
+                            ReferenceEquals(run.PendingGoalAtSend, run.Conversation.PendingGoal);
+                        if (cancelledPending) CancelUnstartedGoal(run.Conversation, "玩家已停止这次委托，队友还没出发。");
+                        if (!boundStop.HasValue && run.Proposal != null && !run.Proposal.DepartureDeclined)
                         {
                             run.Proposal.DepartureDeclined = true;
                             const string cancelled = "这次调查已取消，队友还没出发。";
@@ -128,9 +134,14 @@ namespace JueMingR.TerrariaHost.Companions
                             CompleteChatQuery(command, cancelled);
                             return true;
                         }
-                        var stopped = StopTask(run.Boundary.Owner, run.Boundary.Profile, taskId);
+                        var stopped = boundStop.HasValue ? StopTask(run.Boundary.Owner, run.Boundary.Profile, boundStop) : null;
                         if (stopped != null && stopped.State != "rejected") run.Conversation.ControlEpoch++;
                         if (cancelledPending || stopped != null && stopped.State != "rejected") MarkChatEffectAccepted(run);
+                        if (cancelledPending && stopped == null)
+                        {
+                            CompleteChatQuery(command, "已取消，还未出发。");
+                            return true;
+                        }
                         CompleteChatQuery(command, FormatTask(stopped), FormatTaskPublic(stopped), error: stopped == null || stopped.State == "rejected");
                     }
                     return true;
@@ -161,6 +172,8 @@ namespace JueMingR.TerrariaHost.Companions
                 case "replace_task_tail":
                     if (!ChatFields(args, "task_id", "steps") || !ReadTaskGuid(args, out var existing) || !existing.HasValue ||
                         !ReadTaskSteps(args, out var extra)) break;
+                    if (!ReadBoundTaskControl(run, existing, out _))
+                    { RejectChatTool(command, "发话时的任务已变化。请先查看当前任务。", code: "goal_stale"); return true; }
                     if (run.Conversation.Goal?.TaskId == existing.Value)
                     { RejectChatTool(command, "此任务属于已登记的目标。请通过 revise 保留已结算进度并登记调整。"); return true; }
                     if (!PlayerAllowsPlan(run, extra))
@@ -189,8 +202,10 @@ namespace JueMingR.TerrariaHost.Companions
                 case "set_task_paused":
                     if (!ChatFields(args, "task_id", "paused") || !ReadTaskGuid(args, out var pauseId) || !pauseId.HasValue ||
                         !ChatBool(args, "paused", out bool? paused) || !paused.HasValue) break;
-                    if (!run.Authority.Pause(paused.Value)) { RejectChatTool(command, ChatAuthority.Denied); return true; }
-                    bool changed = SetChatTaskPaused(run.Boundary.Owner, run.Boundary.Profile, pauseId.Value, paused.Value);
+                    if (run.Semantics?.Binds("set_task_paused", args, 1, "paused") != true ||
+                        !ReadBoundTaskControl(run, pauseId, out var boundPause) || !boundPause.HasValue)
+                    { RejectChatTool(command, "请按本条判读调整发话时的任务。若任务已变化，请先查看当前进度。", code: "goal_stale"); return true; }
+                    bool changed = SetChatTaskPaused(run.Boundary.Owner, run.Boundary.Profile, boundPause.Value, paused.Value);
                     if (changed) MarkChatEffectAccepted(run);
                     var state = CurrentGoalTask(run.Conversation, GetTask(run.Boundary.Owner, run.Boundary.Profile, pauseId));
                     CompleteChatQuery(command, FormatTask(state), FormatTaskPublic(state), error: !changed);
@@ -198,6 +213,20 @@ namespace JueMingR.TerrariaHost.Companions
                 default: return false;
             }
             RejectChatTool(command, "任务参数不完整或超出范围。");
+            return true;
+        }
+
+        private bool ReadBoundTaskControl(ChatRun run, Guid? requested, out Guid? task)
+        {
+            task = null;
+            if (run.ResumeGoal != null || run.Conversation.ControlEpoch != run.StartingControlEpoch ||
+                requested.HasValue && requested.Value != run.TaskAtSend) return false;
+            var current = CurrentGoalTask(run.Conversation);
+            if (run.TaskAtSend == Guid.Empty)
+                return current == null || !CanStopTask(run.Boundary.Owner, run.Boundary.Profile, current.TaskId);
+            if (current?.TaskId != run.TaskAtSend || !CanStopTask(run.Boundary.Owner, run.Boundary.Profile, run.TaskAtSend))
+                return false;
+            task = run.TaskAtSend;
             return true;
         }
 

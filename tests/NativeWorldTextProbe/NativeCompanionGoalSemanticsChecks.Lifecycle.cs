@@ -274,6 +274,19 @@ namespace NativeWorldTextProbe
                 Require(ReferenceEquals(originalStages, Get(goal, "Stages")) && (int)Get(goal, "Version") == version &&
                     (long)Get(conversation, "ControlEpoch") == epoch && Get(nativeJob, "TravelMethod").ToString() == "Automatic",
                     "neither the new transport nor the new tail applies to the other iteration");
+                const string quotedChange = "请把『改走陆路』换一种说法。";
+                Send(quotedChange,
+                    _ => Turn(Use("quoted-route-meaning", "interpret_player_request",
+                        Fields(("act", "revise"), ("evidence", quotedChange), ("travel", "walk")))),
+                    wire =>
+                    {
+                        string receipt = ToolReceipt(wire, "quoted-route-meaning");
+                        Require(receipt.Contains("semantic_effect_source"), "text rewrite cannot seal a live route revision: " + receipt);
+                        return Text("这是文字改写。");
+                    });
+                Require(taskView().IsActive && taskView().TaskId == task.TaskId &&
+                    Get(nativeJob, "TravelMethod").ToString() == "Automatic" && (int)Get(goal, "Version") == version,
+                    "the active native B leg still uses the original route after the quoted instruction");
                 Send(changeText, Replies("same-leg", true));
                 Require((int)Get(goal, "Version") == version + 1 && (long)Get(conversation, "ControlEpoch") == epoch + 1 &&
                     Get(nativeJob, "TravelMethod").ToString() == "RequirePylon" && !ReferenceEquals(originalStages, Get(goal, "Stages")),

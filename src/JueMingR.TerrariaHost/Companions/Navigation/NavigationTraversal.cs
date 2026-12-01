@@ -147,16 +147,16 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal NavigationNode AnchorUnmounted(Vector2 feet) => AnchorPose(feet, true, false, true);
 
-        private NavigationNode AnchorPose(Vector2 feet, bool supported, bool actual, bool unmounted)
+        private NavigationNode AnchorPose(Vector2 feet, bool supported, bool actual, bool unmounted, NavigationNode? plannedShape = null)
         {
             var point = CellAt(feet);
             int energy = Energy(caps.FlightTicks);
-            bool mounted = caps.Mounted && !unmounted;
+            bool mounted = plannedShape?.Mounted ?? (caps.Mounted && !unmounted);
             var mount = !mounted ? NavigationTraversalDetail.None :
-                caps.MountCanFly ? NavigationTraversalDetail.MountFlight : caps.ActiveMount;
-            var choice = mounted ? CurrentMountChoice() : default;
+                plannedShape?.MountMode ?? (caps.MountCanFly ? NavigationTraversalDetail.MountFlight : caps.ActiveMount);
+            var choice = mounted ? plannedShape?.MountChoice ?? CurrentMountChoice() : default;
             int width = BodyWidth(mount, choice);
-            if (actual && caps.Geometry.RidingTrack)
+            if (actual && (plannedShape.HasValue ? plannedShape.Value.Medium == NavigationMedium.Track : caps.Geometry.RidingTrack))
             {
                 Vector2 magnet = feet + caps.Geometry.CartMagnetFromFeet;
                 var rail = CellAt(magnet);
@@ -283,9 +283,22 @@ namespace JueMingR.TerrariaHost.Companions
             return landing;
         }
 
-        internal NavigationNode FacilityExit(Vector2 actualExit, NavigationNode source)
+        internal bool TryPylonExit(Point pylon, NavigationNode source, out Vector2 feet)
         {
-            var exit = Anchor(actualExit, true);
+            int mountType = source.Mounted ? (source.MountChoice.Valid ? source.MountChoice.Type : caps.ActiveMountType) : -1;
+            int boost = CompanionMobilityState.MountData(mountType)?.heightBoost ?? 0;
+            int width = BodyWidth(source.MountMode, source.MountChoice);
+            int height = BodyHeight(source.MountMode, source.MountChoice);
+            // Native RequestTeleportation subtracts the current mount boost
+            // from the registered top-left. Check this graph node's actual
+            // prospective shape before adding a teleport from the inlet.
+            feet = pylon.ToWorldCoordinates() + new Vector2(width * .5f, (source.Gravity > 0 ? height : 0) - boost);
+            return Clear(feet, source.Gravity, source.MountMode, 0, default, false, choice: source.MountChoice);
+        }
+
+        internal NavigationNode FacilityExit(Vector2 actualExit, NavigationNode source, bool pylon = false)
+        {
+            var exit = pylon ? AnchorPose(actualExit, true, true, !source.Mounted, source) : Anchor(actualExit, true);
             if (exit.Medium != NavigationMedium.Air || Pending || Unknown) return exit;
             // A pylon places the top-left of the body, often above its
             // eventual floor. A short unobstructed fall can connect the
@@ -1941,10 +1954,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Alternate bodies use the selected native mount's dimensions.
             // Dismount always tests the ordinary body, including from a Rat.
             int width = BodyWidth(mount, choice);
-            int height = choice.Valid ? caps.Mounted && choice.Type == caps.ActiveMountType ? caps.Height : choice.Height
-                : mount == NavigationTraversalDetail.None
-                ? caps.Geometry.BaseHeight > 0 ? caps.Geometry.BaseHeight : !caps.Mounted ? caps.Height : 0
-                : mount == CurrentMount && caps.Mounted ? caps.Height : caps.Geometry.MountHeight(mount);
+            int height = BodyHeight(mount, choice);
             if (width <= 0 || height <= 0) return false;
             float bodyLeft = feet.X - width * .5f + .125f, bodyRight = feet.X + width * .5f - .125f;
             int left = (int)Math.Floor(bodyLeft / 16f), right = (int)Math.Floor(bodyRight / 16f);
@@ -1977,6 +1987,12 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             return true;
         }
+
+        private int BodyHeight(NavigationTraversalDetail mount, CompanionMountChoice choice) =>
+            choice.Valid ? caps.Mounted && choice.Type == caps.ActiveMountType ? caps.Height : choice.Height
+                : mount == NavigationTraversalDetail.None
+                ? caps.Geometry.BaseHeight > 0 ? caps.Geometry.BaseHeight : !caps.Mounted ? caps.Height : 0
+                : mount == CurrentMount && caps.Mounted ? caps.Height : caps.Geometry.MountHeight(mount);
 
         private int BodyWidth(NavigationTraversalDetail mount, CompanionMountChoice choice = default)
         {

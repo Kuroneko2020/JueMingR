@@ -594,7 +594,14 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!KnowsFacilityTile(edge, edge.EntryTile) || !KnowsFacilityTile(edge, edge.ExitTile)) return false;
             if (!traversal.KnownClear(feet, edge.From, from.Gravity, from.MountMode, 3, from.MountChoice)) return false;
-            to = traversal.FacilityExit(edge.To, from);
+            bool pylon = edge.Detail == NavigationTraversalDetail.Pylon;
+            if (pylon)
+            {
+                if (!traversal.TryPylonExit(edge.ExitTile, from, out var arrival)) return false;
+                edge = new NavigationTransition(edge.Kind, edge.From, arrival, edge.EntryTile, edge.ExitTile,
+                    edge.TerrainVersion, edge.Irreversible, edge.Detail, edge.InteractionPosition);
+            }
+            to = traversal.FacilityExit(edge.To, from, pylon);
             cost = preferPylon && edge.Detail == NavigationTraversalDetail.Pylon ? 1f : 12f;
             return true;
         }

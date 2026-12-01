@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -75,6 +76,16 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 if (dictionary != null && dictionary.Exists(localizationKey) &&
                     String.Equals(dictionary.GetTextValue(localizationKey), name, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
+        }
+
+        internal static IEnumerable<string> Names(string localizationKey)
+        {
+            if (localizationKey?.StartsWith("ItemName.", StringComparison.Ordinal) != true) yield break;
+            var loading = Prepared.Value;
+            if (loading.Status != TaskStatus.RanToCompletion) yield break;
+            foreach (var dictionary in loading.GetAwaiter().GetResult())
+                if (dictionary != null && dictionary.Exists(localizationKey))
+                    yield return dictionary.GetTextValue(localizationKey);
         }
     }
 }

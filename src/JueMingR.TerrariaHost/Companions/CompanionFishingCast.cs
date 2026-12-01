@@ -31,6 +31,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal readonly float Gravity;
         internal readonly CompanionFishingWater.Entry Entry;
         internal Point WetCell { get; private set; }
+        internal Vector2 LaunchFeet => feet;
         internal int Side => direction;
         internal Vector2 Aim { get; private set; }
         internal int Facing { get; private set; }
@@ -82,6 +83,14 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal static int Bobber(Player actor, Item rod) => actor.overrideFishingBobber >= 0 ? actor.overrideFishingBobber : rod.shoot;
+
+        internal static float UpwardTravelBound(float speed)
+        {
+            // The native step adds .2 downward velocity and caps falling
+            // speed at 15.9. A .3 reflection does not regain its fall height.
+            float upward = Math.Max(speed, 15.9f * .3f);
+            return upward * upward / .4f + upward + Size * 2;
+        }
 
         private void AddBallisticAngles(Vector2 delta, int side)
         {

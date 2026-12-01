@@ -1425,7 +1425,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Compare the same complete floor lane with both native shapes.
             // A lower endpoint alone cannot justify dropping a mount in
             // front of a solid wall, over a gap, or on the wrong floor.
-            if (!state.CanDismount || state.Wet || !(state.MountFly || state.MountHover) ||
+            if (!state.CanDismount || state.Wet || !body.mount.Active || !supported && !(state.MountFly || state.MountHover) ||
                 body.gravDir < 0 || targetAirborne || body.height <= body.DefaultSize.Y ||
                 acceptance.Kind != NavigationGoalKind.Follow && !acceptance.RequiresStableSupport ||
                 Math.Abs(body.velocity.X) > 1.25f || Math.Abs(body.velocity.Y) > 1.25f) return null;

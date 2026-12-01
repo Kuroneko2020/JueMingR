@@ -254,8 +254,12 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskRejected(title, "上一竿已经收线，正在等待原版渔获回执。");
             if (actor.TaskWork != null) EndTask(actor, actor.TaskWork, "cancelled", "任务已被新的行动替换。");
             ClearTaskControl(actor);
-            bool sameCeaseFireGoal = goalId != Guid.Empty && actor.TaskCeaseFire?.GoalId == goalId;
-            if (!sameCeaseFireGoal) actor.TaskCeaseFire = null;
+            // A combat replacement may still fail before reaching its
+            // worksite or finding a valid target. Keep the prior hold until
+            // a real combat controller takes over this admitted job.
+            bool carriesCeaseFire = actor.TaskCeaseFire != null &&
+                (goalId != Guid.Empty && actor.TaskCeaseFire.GoalId == goalId || steps.Any(TakesTaskCombat));
+            if (!carriesCeaseFire) actor.TaskCeaseFire = null;
             var job = new TaskJob
             {
                 Command = commandId, GoalId = goalId, ForbidWormhole = forbidWormhole, Identity = identity, ExactFirstItem = exactFirstItem,
@@ -271,7 +275,7 @@ namespace JueMingR.TerrariaHost.Companions
             };
             if (job.Title.Length > 100) job.Title = job.Title.Substring(0, 100);
             actor.TaskWork = job;
-            if (sameCeaseFireGoal) actor.TaskCeaseFire = job;
+            if (carriesCeaseFire) actor.TaskCeaseFire = job;
             if (job.Independent)
             {
                 // Suppress Follow from admission through substeps. A model
@@ -296,6 +300,11 @@ namespace JueMingR.TerrariaHost.Companions
             step.Operation == "fish_at" ||
             step.Operation == "mine_area" || step.Operation == "clear_area" || step.Operation == "world_use" || step.Operation == "extract_item" ||
             step.Operation == "build_projection" || step.Operation == "shimmer_item" || step.Operation == "catch_critter";
+
+        private static bool TakesTaskCombat(CompanionTaskStep step) =>
+            step.Operation == "attack_npc" || step.Operation == "guard" || step.Operation == "clear_area" ||
+                step.Operation == "trigger_event" && (StepText(step.Arguments, "event") == "empress" ||
+                    step.Each.Any(binding => StepText(binding, "event") == "empress"));
 
         internal CompanionTaskSnapshot AppendTask(CompanionTaskIdentity identity, Guid taskId,
             IReadOnlyList<CompanionTaskStep> steps, FishingAnchor sendAnchor) =>
@@ -611,12 +620,16 @@ namespace JueMingR.TerrariaHost.Companions
             CompanionTaskOutcome outcome;
             try
             {
-                if (job.Current == null && !TaskConditionReady(actor, job, node.Condition)) return;
                 var operation = taskOperations[node.Operation];
                 if (job.Current == null)
                 {
-                    var args = ResolveTaskArguments(job, operation, node.Each.Count == 0 ? node.Arguments :
-                        MergeTaskArguments(node.Arguments, node.Each[job.Iteration]), out string missingReceipt);
+                    var resumed = ResumingExtractionIteration(job, job.Cursor, job.Iteration);
+                    // A settled native debit proves this iteration already
+                    // passed its start condition. Its debit may make it false.
+                    if (resumed == null && !TaskConditionReady(actor, job, node.Condition)) return;
+                    string missingReceipt = null;
+                    var args = resumed?.RemainingArguments ?? ResolveTaskArguments(job, operation, node.Each.Count == 0 ? node.Arguments :
+                        MergeTaskArguments(node.Arguments, node.Each[job.Iteration]), out missingReceipt);
                     if (missingReceipt != null) { EndTask(actor, job, "failed", missingReceipt); return; }
                     if (!TaskArgumentsValid(operation, args, false, out var reason))
                     { EndTask(actor, job, "failed", reason); return; }

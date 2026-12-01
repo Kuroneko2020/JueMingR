@@ -21,6 +21,20 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionCommandSemanticsChecks
     {
+        internal static void PrepareAreaCombatDrops()
+        {
+            for (int i = 0; i < Main.gore.Length; i++) Main.gore[i] = new Gore();
+            Main.BestiaryTracker = new BestiaryUnlocksTracker();
+            Main.BestiaryDB = new BestiaryDatabase();
+            var populate = new BestiaryDatabaseNPCsPopulator();
+            populate.Populate(Main.BestiaryDB);
+            Main.ItemDropsDB = new ItemDropDatabase();
+            Main.ItemDropsDB.Populate();
+            Main.ItemDropSolver = new ItemDropResolver(Main.ItemDropsDB);
+            Main.BestiaryDB.Merge(Main.ItemDropsDB);
+            populate.AddDropOverrides(Main.BestiaryDB);
+        }
+
         internal static LlmTurn PlayerMeaning(string raw, string effect, params (string Key, object Value)[] scope) =>
             PlayerMeaning(raw, "commission", new[] { (effect, scope) });
 
@@ -683,16 +697,7 @@ namespace NativeWorldTextProbe
                 for(int i=0;i<50;i++) body.inventory[i]=new Item();
                 // The CPU base fixture has no NPC death presentation state.
                 // Native kill, drops, damage, and Bestiary registration still run.
-                for(int i=0;i<Main.gore.Length;i++) Main.gore[i]=new Gore();
-                Main.BestiaryTracker=new BestiaryUnlocksTracker();
-                Main.BestiaryDB=new BestiaryDatabase();
-                var populate=new BestiaryDatabaseNPCsPopulator();
-                populate.Populate(Main.BestiaryDB);
-                Main.ItemDropsDB=new ItemDropDatabase();
-                Main.ItemDropsDB.Populate();
-                Main.ItemDropSolver=new ItemDropResolver(Main.ItemDropsDB);
-                Main.BestiaryDB.Merge(Main.ItemDropsDB);
-                populate.AddDropOverrides(Main.BestiaryDB);
+                PrepareAreaCombatDrops();
                 body.inventory[0]=new Item(ItemID.Flymeal);
                 body.inventory[49]=new Item(4767); // Vanilla Guide to Critter Companionship is a carried item.
                 Put(body,58); Put(human,58);

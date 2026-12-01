@@ -205,6 +205,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal Guid GoalAtSend;
             internal int GoalVersionAtSend;
             internal Guid GoalTaskAtSend;
+            internal Guid TaskAtSend;
+            internal ChatGoal PendingGoalAtSend;
+            internal CompanionManualActivity ActivityAtSend;
             internal GoalLeg GoalLegAtSend;
             internal ChatGoal Goal;
             internal CompanionTaskOutcome SiteLookup;
@@ -491,6 +494,10 @@ namespace JueMingR.TerrariaHost.Companions
                 Authority = authority, PlayerText = text, Proposal = proposal, StartingControlEpoch = chat.ControlEpoch,
                 GoalAtSend = chat.Goal?.Id ?? Guid.Empty, GoalVersionAtSend = chat.Goal?.Version ?? 0,
                 GoalTaskAtSend = boundGoalJob?.Id ?? Guid.Empty, GoalLegAtSend = CurrentGoalLeg(boundGoalJob),
+                TaskAtSend = currentTask != null && CanStopTask(chat.Owner, chat.Profile, currentTask.TaskId) ?
+                    currentTask.TaskId : Guid.Empty,
+                PendingGoalAtSend = chat.PendingGoal,
+                ActivityAtSend = ReadManualChatActivity(sendActor),
                 OnsiteRequested = onsiteRequested, FieldWorkCandidate = onsiteRequested || authority.MayPresentFieldWork,
                 RequestedStandbySite = standbySite,
                 OnsiteUnavailable = offered.Count == 0 ? actionReason : null,

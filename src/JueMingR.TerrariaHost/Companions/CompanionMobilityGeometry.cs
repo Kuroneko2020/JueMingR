@@ -175,8 +175,9 @@ namespace JueMingR.TerrariaHost.Companions
                 Vector2 end = PylonTopLeft(body, exit) + new Vector2(body.width * .5f, body.gravDir > 0 ? body.height : 0);
                 bool exitKnown = Known(exitTile.X, exitTile.Y);
                 if (exitKnown && !PylonPresent(exit)) continue;
-                if (exitKnown && KnownBox(PylonTopLeft(body, exit), PylonTopLeft(body, exit) + body.Size) &&
-                    !PylonExit(body, exit)) continue;
+                // The exit has a different native footprint for every
+                // lawful graph stance. The actual PylonAt check still uses
+                // the current actor when its transport input is dispatched.
                 foreach (var entry in pylons)
                 {
                     if (entry.PositionInTiles == exit.PositionInTiles) continue;

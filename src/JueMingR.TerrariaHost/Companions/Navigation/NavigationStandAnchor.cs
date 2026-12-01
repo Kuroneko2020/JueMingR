@@ -11,18 +11,18 @@ namespace JueMingR.TerrariaHost.Companions
         internal readonly Vector2 Feet;
         internal readonly float Gravity;
         internal readonly bool? Grounded;
-        private readonly bool observedPose, mapMarker;
+        private readonly bool observedPose, mapMarker, sameColumn;
 
-        internal NavigationStandAnchor(Vector2 feet, float gravity, bool? grounded, bool observedPose = false, bool mapMarker = false)
-        { Feet = feet; Gravity = gravity; Grounded = grounded; this.observedPose = observedPose; this.mapMarker = mapMarker; }
+        internal NavigationStandAnchor(Vector2 feet, float gravity, bool? grounded, bool observedPose = false, bool mapMarker = false, bool sameColumn = false)
+        { Feet = feet; Gravity = gravity; Grounded = grounded; this.observedPose = observedPose; this.mapMarker = mapMarker; this.sameColumn = sameColumn || mapMarker; }
 
         internal int WidthSamples(Player body) => Math.Max(0, (int)Math.Min(body.width * .5f - .1f, 12f)) * 2 + 1;
 
-        internal bool TryFooting(Player body, float x, out Vector2 feet, out Point? missing, bool dismounted = false)
+        internal bool TryFooting(Player body, float x, out Vector2 feet, out Point? missing, Vector2? projectedShape = null)
         {
             feet = default;
             missing = null;
-            var shape = dismounted ? body.DefaultSize : body.Size;
+            var shape = projectedShape ?? body.Size;
             int width = (int)shape.X, height = (int)shape.Y;
             // Every alternative body still occupies the original point's
             // column. A nearby wall cannot substitute a pose on its far side.
@@ -118,7 +118,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         // Keep the original map column inside the actual body even if the
         // route approaches an allowed neighboring position at its margin.
-        internal float TravelSpacing(Player body, Vector2 selected) => mapMarker
+        internal float TravelSpacing(Player body, Vector2 selected) => sameColumn
             ? Math.Max(.5f, body.width * .5f - Math.Abs(selected.X - Feet.X) - .5f)
             : body.width;
 
@@ -126,7 +126,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!TryFooting(body, selected.X, out var current, out missing) ||
                 Vector2.DistanceSquared(current, selected) > .25f) return false;
-            if (mapMarker)
+            if (sameColumn)
             {
                 var actual = CompanionNativeContact.Feet(body);
                 if (Math.Abs(actual.X - Feet.X) >= body.width * .5f) return false;

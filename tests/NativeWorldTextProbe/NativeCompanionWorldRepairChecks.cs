@@ -19,12 +19,18 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionWorldRepairChecks
     {
+        private static Action<object> beforeNativeSiteAim;
+
+        private static void NativeSiteAimBefore(object __0) => beforeNativeSiteAim?.Invoke(__0);
+
         internal static void Run(object context, object host, Player human, Player first, Player second, Action tick, string only = null)
         {
             if (only == null || only == "budget") CheckBudget(context, host, human, first, second);
             if (only == null || only == "extraction" || only == "pylon" || only == "death" || only == "products") CheckExtraction(context, host, human, first, tick, only);
             if (only == null || only == "nearest" || only == "nearest-companion" || only == "separated") CheckWater(host, human, first, tick, only);
             if (only == null || only == "nearest-long") CheckWater(host, human, first, tick, "nearest-long");
+            if (only == null || only == "reopen-ranked-water") CheckWater(host, human, first, tick, "reopen-ranked-water");
+            if (only == null || only == "middle-bank-water") CheckWater(host, human, first, tick, "middle-bank-water");
         }
 
         private static CompanionTaskIdentity Identity(object host, object actor)
@@ -521,6 +527,145 @@ namespace NativeWorldTextProbe
                         "the previous real cast finishes its original native stop before the next pond task");
                     Console.WriteLine($"R6 WATER retired previous native float={key} frames={frames} task={stopped.State}");
                 }
+                if (only == "reopen-ranked-water")
+                {
+                    Pool(new Rectangle(210, surface, 27, 6));
+                    Pool(new Rectangle(256, surface, 14, 7));
+                    var opening = new Rectangle(210, surface - 1, 27, 1);
+                    for (int x = opening.Left; x < opening.Right; x++)
+                        NativeToolsChecks.Tile(x, opening.Y, TileID.Stone);
+                    var anchor = PlaceStart(245, 278);
+                    Index();
+                    var scope = new Dictionary<string, object>
+                    { ["liquid"] = "water", ["purpose"] = "fish", ["relative_to"] = "here", ["radius"] = 70 };
+                    var task = Start("优先比较实际可抛水面", anchor, scope);
+                    object work = null;
+                    object castB = null;
+                    for (int frame = 0; frame < 4200 && castB == null && Read(host, id, task.TaskId).IsActive; frame++)
+                    {
+                        tick();
+                        if (GetOptional(GetOptional(actor, "TaskWork") ?? actor, "Current") is object execution)
+                            work = GetOptional(execution, "State");
+                        if (GetOptional(actor, "Fishing") is object activity &&
+                            GetOptional(activity, "RequiredSiteWater") is Point pool && pool.X >= 257 &&
+                            GetOptional(activity, "Cast") is object && (bool)Get(activity, "CompareSiteCast"))
+                            castB = activity;
+                    }
+                    var rejects = GetOptional(work, "RecheckCandidates") as System.Collections.IDictionary;
+                    bool ARejected() => rejects != null && rejects.Keys.Cast<(Point Point, bool Clue)>()
+                        .Any(key => key.Point.X >= 211 && key.Point.X <= 235);
+                    var before = NativeCompanionFishingLineChecks.OwnedBobber(body);
+                    Console.WriteLine($"CONT2 REOPEN before edit ARejected={ARejected()} preparingB={castB != null} float={before?.key} " +
+                        $"feet={body.Bottom} task={Read(host, id, task.TaskId).Detail}");
+                    Require(ARejected() && castB != null && before == null,
+                        "same active task rejected enclosed A and prepared B before any original cast");
+
+                    NativeToolsChecks.Tile(72, 84, TileID.Stone);
+                    Call(memory, "Mark", new Rectangle(72, 84, 1, 1), true);
+                    tick();
+                    Require(ARejected() && ReferenceEquals(GetOptional(actor, "Fishing"), castB) &&
+                        NativeCompanionFishingLineChecks.OwnedBobber(body) == null,
+                        "unrelated edited terrain does not reopen A or restart B's current pre-cast evidence");
+
+                    var outlet = AccessTools.Method(host.GetType(), "TryFishingAim");
+                    var editHook = new Harmony("JueMingR.Tests.RankedSiteAimEdit");
+                    int bProof = -1;
+                    beforeNativeSiteAim = owner =>
+                    {
+                        if (bProof >= 0 || !ReferenceEquals(owner, actor) ||
+                            !(GetOptional(actor, "Fishing") is object current) ||
+                            !(GetOptional(current, "RequiredSiteWater") is Point pool) || pool.X < 257 ||
+                            !(GetOptional(current, "Cast") is object arc) || !(bool)Get(arc, "Found") ||
+                            (bool)Get(current, "CompareSiteCast")) return;
+                        Require(ARejected() && NativeCompanionFishingLineChecks.OwnedBobber(body) == null,
+                            "the chosen B arc is about to issue its first original fishing use with A still rejected");
+                        bProof = ((Point)Get(arc, "WetCell")).X;
+                        for (int x = opening.Left; x < opening.Right; x++) Main.tile[x, opening.Y] = new Tile();
+                        Call(memory, "Mark", opening, true);
+                        Console.WriteLine($"CONT2 REOPEN before native aim B={bProof}, original A's roof opened");
+                    };
+                    Projectile wet = null;
+                    editHook.Patch(outlet, prefix: new HarmonyMethod(typeof(NativeCompanionWorldRepairChecks), nameof(NativeSiteAimBefore)));
+                    try
+                    {
+                        for (int i = 0; i < 6700 && wet == null && Read(host, id, task.TaskId).IsActive; i++)
+                        { tick(); wet = NativeCompanionFishingLineChecks.WetBobber(body); }
+                    }
+                    finally
+                    {
+                        beforeNativeSiteAim = null;
+                        editHook.Unpatch(outlet, HarmonyPatchType.Prefix, editHook.Id);
+                    }
+                    int xWet = wet?.Center.ToTileCoordinates().X ?? -1;
+                    Console.WriteLine($"CONT2 REOPEN sameTask={Read(host, id, task.TaskId).TaskId == task.TaskId} " +
+                        $"ARejected={ARejected()} executableB={bProof} firstWet={xWet} feet={body.Bottom}");
+                    Require(bProof >= 257 && bProof <= 268 && wet != null && xWet >= 211 && xWet <= 235 && !ARejected(),
+                        "a related opening during B's native cast check reranks the same task before its first wet bobber");
+                    var held = wet.key;
+                    for (int i = 0; i < 3; i++) tick();
+                    NativeToolsChecks.Tile(268, surface - 1, TileID.Stone);
+                    Call(memory, "Mark", new Rectangle(268, surface - 1, 1, 1), true);
+                    for (int i = 0; i < 24; i++) tick();
+                    Require(NativeCompanionFishingLineChecks.WetBobber(body)?.key.Equals(held) == true,
+                        "later terrain change at B leaves the already confirmed A line in place");
+                    RetireMeasuredLine(task, wet);
+                    return;
+                }
+                if (only == "middle-bank-water")
+                {
+                    Pool(new Rectangle(154, surface, 83, 6));
+                    Pool(new Rectangle(284, surface, 14, 7));
+                    for (int x = 158; x <= 200; x++)
+                        NativeToolsChecks.Tile(x, surface - 4, TileID.Platforms);
+                    // The reference end of this pool is under high, solid
+                    // terrain. The traversable platform stops before the
+                    // old end-of-row stand window.
+                    for (int x = 218; x <= 257; x++)
+                        for (int y = 104; y < surface; y++)
+                            NativeToolsChecks.Tile(x, y, TileID.Stone);
+                    var anchor = PlaceStart(245, 150);
+                    Index();
+                    var scope = new Dictionary<string, object>
+                    { ["liquid"] = "water", ["purpose"] = "fish", ["relative_to"] = "here", ["radius"] = 112 };
+                    var task = Start("比较长水池中段和另一可抛水面", anchor, scope);
+                    Projectile wetA = null;
+                    int frames = 0;
+                    for (; frames < 6700 && wetA == null && Read(host, id, task.TaskId).IsActive; frames++)
+                    {
+                        tick();
+                        wetA = NativeCompanionFishingLineChecks.WetBobber(body);
+                        if (frames % 1200 == 0)
+                        {
+                            var execution = GetOptional(GetOptional(actor, "TaskWork") ?? actor, "Current");
+                            var work = execution == null ? null : GetOptional(execution, "State");
+                            var bank = work == null ? null : GetOptional(work, "BankFootings");
+                            var upper = work == null ? null : GetOptional(work, "EarlierFishingBank");
+                            var travel = GetOptional(actor, "TaskTravel");
+                            Console.WriteLine($"CONT2 MIDDLE step={frames} feet={body.Bottom} state={Read(host, id, task.TaskId).Detail} " +
+                                $"travel={(travel == null ? null : GetOptional(travel, "Feet"))} cursor={(bank == null ? null : GetOptional(bank, "Next"))} best={upper}");
+                        }
+                    }
+                    int xA = wetA?.Center.ToTileCoordinates().X ?? -1;
+                    int stance = body.Bottom.ToTileCoordinates().X;
+                    Console.WriteLine($"CONT2 MIDDLE owner=245 start=150 stance={stance} wetA={xA} frames={frames}");
+                    Require(wetA != null && xA >= 206 && xA <= 217 && stance >= 185 && stance <= 201,
+                        "the first actual self-owned wet float uses the middle platform outside the old end window");
+                    RetireMeasuredLine(task, wetA);
+
+                    anchor = PlaceStart(283, 277);
+                    scope["radius"] = 22;
+                    task = Start("独立核对另一池可实际投竿", anchor, scope);
+                    Projectile wetB = null;
+                    for (int i = 0; i < 3200 && wetB == null && Read(host, id, task.TaskId).IsActive; i++)
+                    { tick(); wetB = NativeCompanionFishingLineChecks.WetBobber(body); }
+                    int xB = wetB?.Center.ToTileCoordinates().X ?? -1;
+                    Console.WriteLine($"CONT2 MIDDLE independent B wet={xB} with earlier A={xA}");
+                    Require(wetB != null && xB >= 285 && xB <= 296 &&
+                        Math.Abs(xA - 245) < Math.Abs(xB - 245) && Math.Abs(xB - 245) < 245 - 155,
+                        "the middle A cast beats a physically fishable independent B that beats A's initial shore");
+                    RetireMeasuredLine(task, wetB);
+                    return;
+                }
                 if (only == "nearest-long")
                 {
                     Pool(new Rectangle(154, surface, 83, 6)); // A x=155..235.
@@ -542,7 +687,9 @@ namespace NativeWorldTextProbe
                     {
                         tick();
                         var task = Read(host, id, ordered.TaskId);
-                        consideredAnotherShore |= task.Detail.Contains("同一水面的另一处站位");
+                        var current = GetOptional(GetOptional(actor, "TaskWork") ?? actor, "Current");
+                        var comparison = current == null ? null : GetOptional(current, "State");
+                        consideredAnotherShore |= comparison != null && GetOptional(comparison, "EarlierFishingBank") != null;
                         if (GetOptional(actor, "Fishing") is object fish && GetOptional(fish, "Cast") is object arc &&
                             (bool)Get(arc, "Found")) predictedEntry = (Point)Get(arc, "WetCell");
                         var position = body.Bottom.ToTileCoordinates().X;

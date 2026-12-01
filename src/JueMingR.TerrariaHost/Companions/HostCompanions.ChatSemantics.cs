@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Llm;
+using JueMingR.TerrariaHost.ItemBrowser;
 
 namespace JueMingR.TerrariaHost.Companions
 {
@@ -38,7 +39,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static LlmToolDefinition PlayerSemanticsTool => ChatTool("interpret_player_request",
             "只判读最新真实玩家消息及它所指的当前目标，不执行、登记或提出方案。说明、引述、否定假想行为、纯查询和不确定请求用 read。" +
             "让队友停火或停止主动出手用 cease_fire，可放在前往、等候及其他效果之前，不改变保存的战斗偏好。" +
-            "明确要求结束当前实际任务或活动才用 stop_task 或 stop_activity。" +
+            "明确要求结束当前实际任务或活动才用 stop_task 或 stop_activity。暂停或继续当前任务用 set_task_paused，在 scope 明确 paused 的真假。" +
             "确实委托新效果用 commission；修改现目标用 revise，effects 只列玩家明确调整的效果，未调整的效果自动保留。只改后续做法并保留相同效果时，提交 effects=[]。" +
             "commission 和 revise 必须提供 evidence，逐字复制本条玩家消息中一段连续原文或整条原文。不要转述、拼接、补引号或使用前文。read 可省略 evidence。" +
             "委托用 effects 写需要实际完成的效果：站在当前点 stand_by，跟随 follow_owner，移动 move_to，钓鱼 fish_at，勘察 investigate_site。走回玩家用 move_to 和 destination=owner。明确用虫洞才用 recall_to_owner。" +
@@ -136,6 +137,20 @@ namespace JueMingR.TerrariaHost.Companions
                 return values.Length == 1 ? values[0] : null;
             }
 
+            // Written actions without an independently verified parameter
+            // must carry that parameter in their sealed effect.
+            internal bool Binds(string effect, IReadOnlyDictionary<string, object> actual, int repeats, params string[] fields) =>
+                BoundEffect(effect, actual, repeats, fields) != null;
+
+            internal PlayerEffect BoundEffect(string effect, IReadOnlyDictionary<string, object> actual, int repeats, params string[] fields)
+            {
+                if (Act == "read") return null;
+                return Effects.FirstOrDefault(grant => grant.Effect == effect && fields.All(grant.Scope.ContainsKey) &&
+                    fields.All(field => actual.TryGetValue(field, out var value) &&
+                        (field == "amount" && value is int quantity ? Equals((long)quantity * repeats,
+                            grant.Scope[field] is int allowed ? (long)allowed : -1L) : Equals(value, grant.Scope[field]))));
+            }
+
             internal static bool ScopeMatches(IReadOnlyDictionary<string, object> scope, IReadOnlyDictionary<string, object> facts) =>
                 scope.All(pair => facts.TryGetValue(pair.Key, out var value) && Equals(value, pair.Value));
         }
@@ -223,11 +238,19 @@ namespace JueMingR.TerrariaHost.Companions
                         { RejectMeaning(command, "semantic_scope_type", "scope 必须是由有限长度文本、整数或布尔值组成的对象。"); return; }
                         if (!ReadPlayerSiteScope(command, effect, map)) return;
                         scope = map;
+                        if (map.TryGetValue("item_type", out var item) && item is int type &&
+                            type > 0 && type < Terraria.ID.ItemID.Count)
+                            NativeItemAliases.IsPending(Terraria.Lang.GetItemNameValue(type));
                     }
                     string effectId = effect == "use_item_once" ? "use_item" : effect == "manual_recall" ? "recall_to_owner" :
                         ProposedEffect(effect, scope);
-                    if (stagedMethod && (effectId == "follow_owner" || effectId == "stand_by") && effectSource == null &&
-                        !run.Authority.GroundsPlayerEffectSource(evidence))
+                    if (act != "read" && !run.Authority.GroundsSealedEffect(effectId, effectSource ?? evidence, condition != null))
+                    {
+                        RejectMeaning(command, "semantic_effect_source", "这项效果须来自本条真实委托。询问、引述和改写不受理游戏动作。");
+                        return;
+                    }
+                    if (stagedMethod && (effectId == "follow_owner" || effectId == "stand_by") &&
+                        !run.Authority.GroundsPlayerEffectSource(effectSource ?? evidence))
                     {
                         RejectMeaning(command, "semantic_effect_source",
                             "请在该项后续效果中提供 evidence，逐字引用这条消息中直接修改该后续要求的一个原话分句。");
@@ -253,6 +276,12 @@ namespace JueMingR.TerrariaHost.Companions
                 act == "commission" && effects.Count == 0 || act == "revise" && effects.Count == 0 && !stagedMethod && method == null && wormhole == null &&
                     clearSource != true && clearDestination != true)
             { RejectMeaning(command, "semantic_effect", "read 不附带委托。commission 要写实际效果；revise 写明确变化，只改做法时可提交 effects=[]。"); return; }
+            if (act == "revise" && effects.Count == 0 &&
+                !run.Authority.GroundsSealedEffect("move_to", evidence, conditional: false,
+                    restriction: wormhole == "forbid" && run.Authority.ForbidsWormhole ||
+                        (travel == CompanionTravelMethod.ForbidPylon || clearSource == true || clearDestination == true) &&
+                        (run.Authority.ContainsRaw("晶塔") || evidence.IndexOf("pylon", StringComparison.OrdinalIgnoreCase) >= 0)))
+            { RejectMeaning(command, "semantic_effect_source", "交通改令须来自本条玩家自己的实际指令。"); return; }
             if (act == "commission" && run.Authority.ExplicitCeaseFire && effects.All(effect => effect.Effect != "cease_fire"))
             {
                 RejectMeaning(command, "semantic_cease_fire",
@@ -580,7 +609,7 @@ namespace JueMingR.TerrariaHost.Companions
             var args = step.Arguments;
             int repeat = step.Repeat;
             if (repeat > 1 && operation != "use_item" && operation != "craft_item" && operation != "transfer_item" &&
-                operation != "buy_item" && operation != "sell_item" && operation != "world_use") return false;
+                operation != "buy_item" && operation != "sell_item" && operation != "world_use" && operation != "extract_item") return false;
             if (!MatchesEffectCondition(grant.Condition, step.Condition)) return false;
             string effect = ProposedEffect(operation, args);
             if (grant.Effect != effect) return false;
