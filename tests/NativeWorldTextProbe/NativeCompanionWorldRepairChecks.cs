@@ -556,12 +556,15 @@ namespace NativeWorldTextProbe
                     if (floatA != null) RetireMeasuredLine(ordered, floatA);
                     else Call(host, "StopTask", id.OwnerId, id.ProfileId, ordered.TaskId);
 
-                    // Keep the original reference, starting body and both
-                    // pools. Seal only the near pool's old opening and let
-                    // the same production search prove B with a native cast.
-                    for (int x = 154; x <= 236; x++)
-                        NativeToolsChecks.Tile(x, surface - 1, TileID.Stone);
-                    Call(memory, "Mark", new Rectangle(154, surface - 1, 83, 1), true);
+                    // Keep the original reference, body and B. Seal A at
+                    // the height of its existing banks so the positive
+                    // comparison does not also raise a wall on the route.
+                    for (int x = 155; x <= 235; x++)
+                    {
+                        Main.tile[x, surface] = new Tile();
+                        NativeToolsChecks.Tile(x, surface, TileID.Stone);
+                    }
+                    Call(memory, "Mark", new Rectangle(155, surface, 81, 1), true);
                     anchor = PlaceStart(245, 150);
                     Index();
                     var onlyB = Start("封住原近池后核对另一处可钓水面", anchor, scope);
