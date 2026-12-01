@@ -81,7 +81,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal int FishingCarry, FishingCarryStep = -1;
             internal bool FishingPullPending;
             internal HashSet<string> FixedSiteReferences;
-            internal Rectangle[] SiteReadBounds;
+            internal (Rectangle Bounds, int Revision)[] SiteReadEvidence;
             internal int SiteEvidenceRevision;
             internal CompanionTaskIdentity Identity;
             internal string Title, State = "accepted", Detail = "任务已受理。";

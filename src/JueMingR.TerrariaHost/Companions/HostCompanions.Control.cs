@@ -94,8 +94,10 @@ namespace JueMingR.TerrariaHost.Companions
             a.Behavior.TaskControlId = a.TaskControlId;
             a.Behavior.TaskCombat = a.TaskCombat;
             a.Behavior.EffectiveFollow = FishingFollowsOwner(a);
-            var frame=a.Behavior.DecideMobility(p,owner,behavior,planning,movementTarget,pursuit.CloseCombat,clearOpening,pursuit.Weapon,
-                a.Mobility, maintainMeleeApproach, taskPaused ? null : a.Fishing);
+            CompanionMobilityFrame frame;
+            using (CompanionNativeContact.BeginReadScope())
+                frame = a.Behavior.DecideMobility(p,owner,behavior,planning,movementTarget,pursuit.CloseCombat,clearOpening,pursuit.Weapon,
+                    a.Mobility, maintainMeleeApproach, taskPaused ? null : a.Fishing);
             var movementDependency = a.Behavior.Navigator.AwaitingCell;
             if (movementDependency is Point missingContact)
                 RegisterSharedTerrainDependency(a, missingContact);

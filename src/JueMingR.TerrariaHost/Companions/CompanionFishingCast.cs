@@ -185,7 +185,11 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var actual = nativeBounds.Value;
                 if (WinningReadBounds is Rectangle predicted) actual = Rectangle.Union(actual, predicted);
-                rejections.Angles[AngleKey(angles[bestAngle])] = (actual, nativeRevision);
+                var proof = (actual, nativeRevision);
+                rejections.Angles[AngleKey(angles[bestAngle])] = proof;
+                // This result already removes the native attempt, even
+                // when the cursor has no further legal angle to publish.
+                RememberRejection(proof);
             }
             Found = false;
             footprint.Clear();
@@ -220,11 +224,16 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 // A skipped arc still participates in this comparison. Its
                 // native flight can have read cells the winner never touched.
-                (comparedRejections ?? (comparedRejections = new HashSet<(Rectangle, int)>())).Add(proof);
+                RememberRejection(proof);
                 return ReusedRejection = true;
             }
             rejections.Angles.Remove(key);
             return false;
+        }
+
+        private void RememberRejection((Rectangle Bounds, int Revision) proof)
+        {
+            if ((comparedRejections ?? (comparedRejections = new HashSet<(Rectangle, int)>())).Add(proof)) checkedRejectionsAt = -1;
         }
 
         private static Rectangle? FootprintBounds(Dictionary<Point, int> cells)

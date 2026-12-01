@@ -207,11 +207,24 @@ namespace NativeWorldTextProbe
             var budgetType = NavigationType(assembly, "NavigationBudget");
             object Budget(int tiles) => Make(budgetType, tiles, 0, 0);
             var world = Make(NavigationType(assembly, "NavigationWorld"));
+            Call(world, "Synchronize");
             var gate = new Point(64, 25);
             PlaceFixtureTile(gate.X, gate.Y, TileID.Stone);
             Require((bool)Call(world, "Read", new object[] { gate, Budget(128), null }), "consult the original blocking tile");
             var reads = Make(NavigationType(assembly, "NavigationReadSet"), world);
             Call(reads, "Record", gate);
+            for (int i = 0; i < 191; i++) Call(world, "Discover", new Point(i % 20 * 8, 40 + i / 20 * 8), Budget(1));
+            int beforeCold = (int)Get(world, "Revision");
+            var resident = new object[] { gate, Point.Zero, 0 };
+            int noReads = (int)Get(world, "ChunkCount");
+            Require(noReads == 192, "fill the real shared navigation cache before a zero-budget request");
+            object exhausted = Budget(0);
+            bool deferred = !(bool)Call(world, "Read", new object[] { new Point(4, 5), exhausted, null });
+            bool blockerResident = (bool)Call(world, "TryVersion", resident);
+            int afterCold = (int)Get(world, "Revision");
+            Console.WriteLine($"NAV CACHE resident={noReads} deferred={deferred} blockerResident={blockerResident} revision={beforeCold}->{afterCold}");
+            Require(deferred && blockerResident && afterCold == beforeCold && (int)Get(world, "ChunkCount") == noReads,
+                "an exhausted cold lookup defers without evicting the other actor's resident blocker");
             for (int i = 0; i < 260; i++) Call(world, "Discover", new Point(i % 20 * 8, 40 + i / 20 * 8), Budget(1));
             var version = new object[] { gate, Point.Zero, 0 };
             Require(!(bool)Call(world, "TryVersion", version), "the real resident cache has evicted the consulted blocker");
@@ -240,6 +253,10 @@ namespace NativeWorldTextProbe
                     }
                 }))
             {
+                run.JoinPeer("stationary-peer", new Vector2(RoomX(70), deck * 16));
+                var peerProfile = (CompanionProfile)Get(run.PeerActor, "Profile");
+                Require((bool)Call(host, "SetBehavior", peerProfile.Id, new CompanionBehavior { Follow = false, AttackEnabled = false }),
+                    "the second original companion uses the ordinary standby setting");
                 run.Step();
                 var nav = Navigator(run.Actor);
                 var route = Get(nav, "route");
@@ -262,6 +279,9 @@ namespace NativeWorldTextProbe
                 for (int column = gate - 1; column <= gate + 1; column++)
                     WorldGen.KillTile(column, deck, fail: false, effectOnly: false, noItem: true);
                 int crossed = -1, landed = -1;
+                var peerNav = Navigator(run.PeerActor);
+                int? idleSlices = GetOptional(peerNav, "PlannerSlices") as int?;
+                int? idleObservations = GetOptional(peerNav, "MovementObservations") as int?;
                 for (int frame = 0; frame < 530 && landed < 0; frame++)
                 {
                     run.Step();
@@ -271,6 +291,13 @@ namespace NativeWorldTextProbe
                 Console.WriteLine($"R2 N-F native eviction generation={generation}->{Get(route, "Generation")} crossed={crossed} landed={landed} feet={run.Body.Bottom}");
                 Require((int)Get(route, "Generation") > generation && crossed >= 0 && landed > crossed &&
                     run.NativeRelocations == 0, "the actual parked follower wakes and takes the physically edited nonresident opening");
+                if (idleSlices.HasValue && GetOptional(run.PeerActor, "LastNavigationRequestStep") != null)
+                {
+                    Require((int)Get(peerNav, "PlannerSlices") == idleSlices.Value &&
+                        (int)Get(peerNav, "MovementObservations") - idleObservations.Value == landed + 1 &&
+                        OnFloor(run.Peer, deck), "settled standby takes no heavy turn while the repaired route advances, with native controls and observation intact");
+                    Console.WriteLine($"NAV TEAM stationaryPeerSlices=0 nativePeerSteps={landed + 1} activeCross={crossed} activeLand={landed}");
+                }
             }
         }
 

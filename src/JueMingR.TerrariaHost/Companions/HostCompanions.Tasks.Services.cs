@@ -70,6 +70,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var actor = execution.Actor;
             visit = execution.State as ServiceVisit;
+            if (!ReadTaskTradeTarget(execution, out var tradeTarget))
+                return TaskOutcome("failed", "无法核对这一步对应的原话交易对象，没有买卖。");
             if (visit == null)
             {
                 var table = TaskNpcTable;
@@ -79,26 +81,24 @@ namespace JueMingR.TerrariaHost.Companions
                 if (reference != null)
                 {
                     best = ReadTaskNpc(reference);
-                    if (!ServiceNpcUsable(best) || !accepts(best))
+                    if (!ServiceNpcUsable(best) || !accepts(best) || !MatchesTradeTarget(best, tradeTarget))
                         return TaskOutcome("failed", "指定的 NPC 已离开或不提供此服务。");
+                }
+                else if (tradeTarget != null)
+                {
+                    if (!TryCurrentTradeVendor(tradeTarget, null, out best) || !accepts(best))
+                        return TaskOutcome("failed", "当前无法唯一核实原话指定的交易对象，没有买卖。");
                 }
                 else
                 {
-                    float distance = float.MaxValue;
-                    foreach (var npc in table)
-                    {
-                        if (!ServiceNpcUsable(npc) || !TaskNpcObserved(npc) || !accepts(npc)) continue;
-                        float candidate = Vector2.DistanceSquared(actor.Body.Center, npc.Center);
-                        if (candidate >= distance) continue;
-                        best = npc; distance = candidate;
-                    }
+                    best = NearestServiceNpc(actor, accepts);
                     if (best == null) return TaskOutcome("failed", "当前已观测的世界中未找到提供此服务的 NPC。");
                 }
                 execution.State = visit = new ServiceVisit { Npc = best, Slot = best.whoAmI, Generation = best.generation, ItemSlot = -1 };
             }
 
             var target = visit.Npc;
-            if (!ServiceNpcUsable(target) || target.generation != visit.Generation ||
+            if (!ServiceNpcUsable(target) || !MatchesTradeTarget(target, tradeTarget) || target.generation != visit.Generation ||
                 TaskNpcTable == null || !ReferenceEquals(TaskNpcTable[visit.Slot], target))
                 return ServiceVisitResult(visit, "failed", "原服务 NPC 已离开，未向替换对象交易。");
             if (!TaskNpcObserved(target)) return TaskOutcome("waiting", "正在等待该 NPC 的最新资料。", visit.Count);
@@ -139,6 +139,21 @@ namespace JueMingR.TerrariaHost.Companions
         private static CompanionTaskOutcome ServiceVisitResult(ServiceVisit visit, string state, string detail) =>
             TaskOutcome(visit.Count > 0 && state == "failed" ? "partial" : state, detail, visit.Count);
 
+        private NPC NearestServiceNpc(Actor actor, Func<NPC, bool> accepts)
+        {
+            NPC best = null;
+            float distance = float.MaxValue;
+            foreach (var npc in TaskNpcTable ?? Array.Empty<NPC>())
+            {
+                if (!ServiceNpcUsable(npc) || !TaskNpcObserved(npc) || !accepts(npc)) continue;
+                float candidate = Vector2.DistanceSquared(actor.Body.Center, npc.Center);
+                if (candidate >= distance) continue;
+                best = npc;
+                distance = candidate;
+            }
+            return best;
+        }
+
         private Item CurrentShopOffer(Actor actor, NPC npc, int type)
         {
             // Read the native stock page under this actor. The player's open
@@ -160,6 +175,14 @@ namespace JueMingR.TerrariaHost.Companions
             var npc = ReadTaskNpc(execution.Text("npc"));
             if (!ServiceNpcUsable(npc) || !TaskNpcObserved(npc) || !IsServiceVendor(npc))
                 return TaskOutcome("failed", "请先通过 NPC 观察指定在场的商人。");
+            var unavailable = ReadShopQuote(actor, npc, type, out long price);
+            return unavailable ?? TaskOutcome("succeeded", npc.FullName + "当场单价 " + price + " 铜币。", 1, price.ToString(),
+                observationEvidence: execution.CaptureObservationEvidence ? ObservationEvidence(NpcTaskReference(npc), type, price) : null);
+        }
+
+        private CompanionTaskOutcome ReadShopQuote(Actor actor, NPC npc, int type, out long price)
+        {
+            price = 0;
             if (!AtServiceNpc(actor, npc)) return TaskOutcome("blocked", "队友还未到这家商店的原版交互范围。");
             if (!RefreshActorEnvironment(actor) || !NurseHousingKnown(npc))
                 return TaskOutcome("waiting", "正在等待队友环境及 NPC 住房资料，以取得当前报价。");
@@ -170,10 +193,9 @@ namespace JueMingR.TerrariaHost.Companions
                 actor.Body.currentShoppingSettings = NurseShoppingSettings(actor, npc);
                 var offer = CurrentShopOffer(actor, npc, type);
                 if (offer == null) return TaskOutcome("failed", "指定物品当前未在这家店的原版库存中。");
-                actor.Body.GetItemExpectedPrice(offer, out _, out long price);
+                actor.Body.GetItemExpectedPrice(offer, out _, out price);
                 if (offer.shopSpecialCurrency != -1) return TaskOutcome("blocked", "当前物品使用商店专用货币，不能按铜币预算报价。");
-                return TaskOutcome("succeeded", npc.FullName + "当场单价 " + price + " 铜币。", 1, price.ToString(),
-                    observationEvidence: execution.CaptureObservationEvidence ? ObservationEvidence(NpcTaskReference(npc), type, price) : null);
+                return null;
             }
             finally { actor.Body.currentShoppingSettings = previous; }
         }
@@ -203,7 +225,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (offer.shopSpecialCurrency != -1) return TaskOutcome("failed", "该商品需要专用货币，当前铜币预算不能购买。");
                 body.GetItemExpectedPrice(offer, out _, out long unit);
                 long cost = unit * amount;
-                if (unit < 0 || cost > execution.Number("budget_copper")) return TaskOutcome("failed", "当场报价超出指定总预算。");
+                if (unit < 0 || cost > execution.Number("budget_copper") || !TryTaskServicePayment(execution, cost, out var payment))
+                    return TaskOutcome("failed", "当场报价超出这笔或整单剩余预算，没有扣款。");
                 execution.CopperNeeded = cost;
                 var wallet = PrepareServiceDebit(actor, cost);
                 if (wallet == null) return TaskOutcome("failed", "队友的钱币或零钱槽不足，或正由手动操作使用。");
@@ -214,8 +237,10 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!wallet.Current()) return TaskOutcome("failed", "队友钱包已变化，本次未付款。");
                 execution.MarkSubmitted();
                 if (!body.BuyItem(cost)) return TaskOutcome("failed", "原版未接受队友钱包的付款。");
+                bool debited = wallet.Debited();
+                payment.Record(visit, debited ? cost : ActualServiceDebit(body, wallet));
                 PublishServiceWallet(actor, wallet);
-                if (!wallet.Debited()) return TaskOutcome("unconfirmed", "队友钱包的实际扣款与报价不符，未再次付款。");
+                if (!debited) return TaskOutcome("unconfirmed", "队友钱包的实际扣款与报价不符，未再次付款。");
                 foreach (var write in writes)
                 {
                     body.inventory[write.Key] = write.Value;
@@ -243,6 +268,9 @@ namespace JueMingR.TerrariaHost.Companions
                 !SupplyAdmitted(actor, write.Items, write.Account, write.Slot))) return null;
             return wallet;
         }
+
+        private static long ActualServiceDebit(Player payer, CompanionNurseWallet wallet) =>
+            CompanionNurseWallet.TryBalance(payer, out long remaining) ? Math.Max(0, wallet.Before - remaining) : 0;
 
         private void PublishServiceWallet(Actor actor, CompanionNurseWallet wallet)
         {
@@ -352,7 +380,7 @@ namespace JueMingR.TerrariaHost.Companions
                 original[i] = projected[i];
                 PublishServiceInventory(actor, i);
             }
-            return TaskOutcome("succeeded", "已出售 " + amount + " 个" + Lang.GetItemNameValue(type) + "，队友获得 " + copper + " 铜币。", amount, type.ToString());
+            return TaskOutcome("succeeded", "已向" + visit.Npc.FullName + "出售 " + amount + " 个" + Lang.GetItemNameValue(type) + "，队友获得 " + copper + " 铜币。", amount, type.ToString());
         }
 
         private static long ServiceCopper(Item item)

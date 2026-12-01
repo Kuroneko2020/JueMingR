@@ -201,15 +201,20 @@ namespace JueMingR.TerrariaHost.Companions
             return Ensure(cell, budget);
         }
 
-        internal bool Read(Point point, NavigationBudget budget, out NavigationCell cell)
+        internal bool Read(Point point, NavigationBudget budget, out NavigationCell cell) =>
+            ReadWithObservation(point, budget, out cell, out _);
+
+        internal bool ReadWithObservation(Point point, NavigationBudget budget, out NavigationCell cell, out NavigationChunk observation)
         {
             cell = default;
+            observation = null;
             if (!InWorld(point))
             {
                 cell = new NavigationCell(NavigationCellKind.Solid, 0, 0, 0, 0, 0, 0);
                 return true;
             }
             var chunk = Ensure(point, budget);
+            if (chunk == null) return false;
             int index = (point.Y - chunk.Origin.Y) * ChunkSize + point.X - chunk.Origin.X;
             if (index >= chunk.ReadCount) return false;
             cell = chunk.Cells[index];
@@ -217,6 +222,7 @@ namespace JueMingR.TerrariaHost.Companions
             if ((age >= VerifyInterval || !cell.Known && age >= 4 && WorldTileKnowledge.CellKnown(point.X, point.Y)) &&
                 budget.TilesRemaining > 0 &&
                 TryVerify(point, budget, out bool changed) && changed) cell = chunk.Cells[index];
+            observation = chunk;
             return true;
         }
 
@@ -226,7 +232,7 @@ namespace JueMingR.TerrariaHost.Companions
             pending = false;
             if (!InWorld(point)) return false;
             var chunk = Ensure(point, budget);
-            if (chunk.ReadCount < (point.Y - chunk.Origin.Y + 1) * ChunkSize)
+            if (chunk == null || chunk.ReadCount < (point.Y - chunk.Origin.Y + 1) * ChunkSize)
             {
                 pending = true;
                 return false;
@@ -339,6 +345,9 @@ namespace JueMingR.TerrariaHost.Companions
             var origin = OriginOf(point);
             if (!chunks.TryGetValue(origin, out var chunk))
             {
+                // No terrain observation can be made on this slice. A cold
+                // lookup must preserve the resident work of both actors.
+                if (budget.TilesRemaining == 0) return null;
                 if (chunks.Count == Capacity) Evict();
                 chunk = new NavigationChunk(origin, ++Revision);
                 if (edits.TryGetValue(origin, out int edit)) chunk.EditVersion = edit;
@@ -372,9 +381,10 @@ namespace JueMingR.TerrariaHost.Companions
             chunks.Remove(oldest);
         }
 
+        // ChunkSize is a power of two. Clearing these bits floors the
+        // coordinate to the containing chunk even at a negative world edge.
         private static Point OriginOf(Point cell) => new Point(
-            (int)Math.Floor(cell.X / (float)ChunkSize) * ChunkSize,
-            (int)Math.Floor(cell.Y / (float)ChunkSize) * ChunkSize);
+            cell.X & ~(ChunkSize - 1), cell.Y & ~(ChunkSize - 1));
 
         private static NavigationCell ReadNative(Point point)
         {

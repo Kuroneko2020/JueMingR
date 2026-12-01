@@ -569,15 +569,19 @@ namespace JueMingR.TerrariaHost.Companions
             if (memory == null || job.Cursor >= job.Steps.Count)
                 return goal.WorldRevision;
             bool dependencyChanged = false;
-            if (job.SiteReadBounds?.Length > 0 && job.SiteEvidenceRevision != memory.SiteTerrainStamp)
+            if (job.SiteReadEvidence?.Length > 0 && job.SiteEvidenceRevision != memory.SiteTerrainStamp)
             {
-                dependencyChanged = job.SiteReadBounds.Any(area => memory.SiteTerrainChanged(area, job.SiteEvidenceRevision));
+                dependencyChanged = job.SiteReadEvidence.Any(read => memory.SiteTerrainChanged(read.Bounds,
+                    Math.Max(read.Revision, job.SiteEvidenceRevision)));
                 job.SiteEvidenceRevision = memory.SiteTerrainStamp;
             }
             if (goal.SiteCursor == memory.SitePageVersion)
                 return dependencyChanged ? goal.WorldRevision + 1 : goal.WorldRevision;
             var next = job.Steps[job.Cursor];
-            if (next.Operation != "investigate_site") return goal.WorldRevision;
+            // A fish_at job can retain casting terrain without using the
+            // published site catalogue. Do not consume its sole terrain wakeup.
+            if (next.Operation != "investigate_site")
+                return dependencyChanged ? goal.WorldRevision + 1 : goal.WorldRevision;
             var args = next.Arguments;
             if (!TrySiteSpec(actor, job.StepAnchors[job.Cursor], StepText(args, "biome"), StepText(args, "liquid"),
                 StepText(args, "purpose"), StepText(args, "relative_to"), StepText(args, "reference"),
@@ -873,8 +877,10 @@ namespace JueMingR.TerrariaHost.Companions
                         remainingEffect: hasEffects, accounting: accounting);
                 if (allowed && hasEffects)
                 {
-                    allowed = cost.Copper <= (previousCost?.Copper ?? 0) && cost.Items.All(item =>
-                        previousCost != null && previousCost.Items.TryGetValue(item.Key, out long held) && held >= item.Value);
+                    // The new plan may use only the original payment accounts.
+                    // Their already settled copper stays on the commission.
+                    allowed = cost.Payments.Values.All(payment => previousCost?.Payments.Values.Contains(payment) == true) &&
+                        cost.Items.All(item => previousCost != null && previousCost.Items.TryGetValue(item.Key, out long held) && held >= item.Value);
                     if (allowed)
                     {
                         if (releasedCost) goal.Permission.Commit(previousCost);

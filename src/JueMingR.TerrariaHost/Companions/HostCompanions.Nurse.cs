@@ -95,7 +95,9 @@ namespace JueMingR.TerrariaHost.Companions
             finally { Main.npc = observed; }
         }
 
-        private CompanionNurseOutcome TryCompanionNurse(Actor actor)
+        private CompanionNurseOutcome TryCompanionNurse(Actor actor) => RunCompanionNurse(actor, Int32.MaxValue, null);
+
+        private CompanionNurseOutcome RunCompanionNurse(Actor actor, int maximum, Action<long> recordPaid)
         {
             var body = actor.Body;
             var payer = owner;
@@ -137,7 +139,7 @@ namespace JueMingR.TerrariaHost.Companions
                     body.currentShoppingSettings = terms;
                     shoppingApplied = true;
                     quote = Main.GetNurseHealCost();
-                    if (quote <= 0) return CompanionNurseOutcome.Unpaid;
+                    if (quote <= 0 || quote > maximum) return CompanionNurseOutcome.Unpaid;
                     if (patientBalance + ownerBalance < quote) return CompanionNurseOutcome.Unpaid;
                     long firstShare = Math.Min(patientBalance, quote);
 #if DEBUG
@@ -166,7 +168,11 @@ namespace JueMingR.TerrariaHost.Companions
             finally
             {
                 if (shoppingApplied && body.currentShoppingSettings.Equals(terms)) body.currentShoppingSettings = before;
-                if (attempt?.Committed == true) RecordNursePayment(attempt);
+                if (attempt?.Committed == true)
+                {
+                    recordPaid?.Invoke(attempt.Paid ? attempt.Quote : ActualServiceDebit(body, attempt.PatientWallet) + ActualServiceDebit(payer, attempt.PayerWallet));
+                    RecordNursePayment(attempt);
+                }
             }
         }
 

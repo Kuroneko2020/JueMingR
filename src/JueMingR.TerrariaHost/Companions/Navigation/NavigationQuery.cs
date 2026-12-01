@@ -39,6 +39,11 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!world.TryEditVersion(cell, out Point chunk, out int version) ||
                 !world.TryObservedCell(cell, out var snapshot) || !snapshot.Known) return;
+            RecordObserved(cell, chunk, version, snapshot);
+        }
+
+        internal void RecordObserved(Point cell, Point chunk, int version, NavigationCell snapshot)
+        {
             if (!chunks.TryGetValue(chunk, out int previous))
                 chunks.Add(chunk, version);
             else changed |= previous != version;
@@ -602,7 +607,8 @@ namespace JueMingR.TerrariaHost.Companions
                     edge.TerrainVersion, edge.Irreversible, edge.Detail, edge.InteractionPosition);
             }
             to = traversal.FacilityExit(edge.To, from, pylon);
-            cost = preferPylon && edge.Detail == NavigationTraversalDetail.Pylon ? 1f : 12f;
+            cost = preferPylon && edge.Detail == NavigationTraversalDetail.Pylon
+                ? NavigationTransition.PreferredPylonCost : NavigationTransition.FacilityCost;
             return true;
         }
 
@@ -620,11 +626,22 @@ namespace JueMingR.TerrariaHost.Companions
 
         private float Estimate(NavigationNode node, float distance)
         {
-            if (facilities == null) return Math.Max(0f, distance - 3f);
+            if (facilities == null)
+            {
+                // A stable hover can branch into many equivalent air poses
+                // before a safe route bends around a wall. Favor completing
+                // one ordinary Follow route sooner. GoalEndpoint and the
+                // live edge checks still authorize every movement.
+                bool ordinaryHover = acceptance.Kind == NavigationGoalKind.Follow && !requirePylon && !preferPylon &&
+                    Start.Medium == NavigationMedium.Air && Start.MountMode == NavigationTraversalDetail.MountFlight &&
+                    capabilities.Has(NavigationModes.StableMountHover);
+                return Math.Max(0f, distance - 3f) * (ordinaryHover ? 1.75f : 1f);
+            }
             // Allow a relaxed suffix of further facilities. Charging only
             // the approach to the first inlet keeps the estimate admissible.
             float first = facilities.DistanceToAnyInletBand(CoarseFeet(node)) / 16f;
-            return Math.Max(0f, Math.Min(distance, first + (preferPylon ? 1f : 12f)) - 3f);
+            return Math.Max(0f, Math.Min(distance, first + (preferPylon
+                ? NavigationTransition.PreferredPylonCost : NavigationTransition.FacilityCost)) - 3f);
         }
 
         private static Vector2 CoarseFeet(NavigationNode node) =>

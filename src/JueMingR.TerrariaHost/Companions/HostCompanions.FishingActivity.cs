@@ -125,6 +125,15 @@ namespace JueMingR.TerrariaHost.Companions
             internal CompanionFishingWater.Pond RequiredPond;
             internal bool RequiredPondMeasuring;
             internal Rectangle? CastSearchBounds;
+            internal HashSet<(Rectangle Bounds, int Revision)> CastSearchDependencies;
+
+            internal void RememberCastReads()
+            {
+                if (Cast.ReadBounds is Rectangle bounds)
+                    (CastSearchDependencies ?? (CastSearchDependencies = new HashSet<(Rectangle, int)>())).Add((bounds, Cast.TerrainRevision));
+                if (Cast.ComparedRejections is IEnumerable<(Rectangle Bounds, int Revision)> rejected)
+                    (CastSearchDependencies ?? (CastSearchDependencies = new HashSet<(Rectangle, int)>())).UnionWith(rejected);
+            }
             internal readonly FishingThreats Threats = new FishingThreats();
             internal bool Defending;
             internal uint LastDefenseThreat;
@@ -172,6 +181,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal void ResetCandidates()
             {
                 Candidate = 0;
+                CastSearchDependencies?.Clear();
                 TransientCastFailure = false;
                 RetryUnconfirmedAt = 0;
                 FailedArcs.Clear();
@@ -783,6 +793,9 @@ namespace JueMingR.TerrariaHost.Companions
                         if (castResult == CompanionFishingWater.Result.Unknown) activity.DeferSurface();
                         return;
                     }
+                    // FinishSurface clears the angle cursor. The site's
+                    // parent still needs every result that excluded a cast.
+                    activity.RememberCastReads();
                     var castBounds = activity.Cast.ReadBounds;
                     if (castBounds is Rectangle castArea)
                         activity.CastSearchBounds = activity.CastSearchBounds is Rectangle prior ? Rectangle.Union(prior, castArea) : castArea;
@@ -964,7 +977,8 @@ namespace JueMingR.TerrariaHost.Companions
                         SharedWorldMemory?.SiteTerrainChanged(traced, line.CastTerrainRevision) != true &&
                         SharedWorldMemory?.SiteTerrainChanged(predicted, line.CastTerrainRevision) != true)
                     {
-                        cast.Reject(traced, SharedWorldMemory?.SiteTerrainStamp ?? 0);
+                        cast.Reject(traced, line.CastTerrainRevision);
+                        activity.RememberCastReads();
                         return;
                     }
                 }

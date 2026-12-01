@@ -306,9 +306,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal void SetFacilities(IReadOnlyList<NavigationTransition> offers)
         {
-            // The caller uses this only to budget competition. Actual
-            // approach, receipt and continuation are decided by the graph.
-            MayImproveDirect = offers.Count != 0;
+            if (offers.Count == 0) MayImproveDirect = false;
             if (SameFacilities(facilities, offers)) return;
             int length = offers?.Count ?? 0;
             var snapshot = length == 0 ? Array.Empty<NavigationTransition>() : new NavigationTransition[length];
@@ -317,6 +315,8 @@ namespace JueMingR.TerrariaHost.Companions
             facilityIndex = length == 0 ? null : new NavigationFacilityIndex(snapshot);
             facilitiesChanged = true;
         }
+
+        internal void SetFacilityCompetition(bool competitive) => MayImproveDirect = competitive;
 
         internal void SetTargetMotion(Vector2 velocity)
         {
@@ -508,7 +508,12 @@ namespace JueMingR.TerrariaHost.Companions
                 corridorGoalPose = goalPose;
                 sameCorridorGoal = true;
             }
-            if (!issued && !requirePylon && !preferPylon && (corridor.Count == 0 || !sameCorridorGoal))
+            // A natural owner step can shift the terminal pose while the
+            // same selected inlet is still reachable from the real body.
+            // Let Prepare verify that prefix before a new local lane takes it.
+            bool retainApproach = !issued && !sameCorridorGoal && acceptance.Kind == NavigationGoalKind.Follow &&
+                TryTraversalApproach(feet, out _) && !ObsoleteGoal(corridorGoal, goal, corridorGoalPose, goalPose);
+            if (!issued && !requirePylon && !preferPylon && !retainApproach && (corridor.Count == 0 || !sameCorridorGoal))
             {
                 NavigationTransition local = default;
                 bool localTerminal = !MayImproveDirect && traversal.LocalLevel(feet, start, goal, out local) && !IsRejected(local);

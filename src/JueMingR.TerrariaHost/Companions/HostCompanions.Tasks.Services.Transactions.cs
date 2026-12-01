@@ -43,10 +43,9 @@ namespace JueMingR.TerrariaHost.Companions
                 body.currentShoppingSettings = NurseShoppingSettings(actor, visit.Npc);
                 // Same cost order as the original reforge button, followed
                 // by its actual Prefix(-2) item mutation without UI effects.
-                long cost = (long)item.value * item.stack;
-                if (body.discountAvailable) cost = (long)(cost * 0.8);
-                cost = (long)(cost * body.currentShoppingSettings.PriceAdjustment) / 3;
-                if (cost < 0 || visit.Spent + cost > execution.Number("budget_copper"))
+                long cost = CurrentReforgeQuote(body, item);
+                if (cost < 0 || visit.Spent + cost > execution.Number("budget_copper") ||
+                    !TryTaskServicePayment(execution, cost, out var payment))
                     return ServiceVisitResult(visit, "failed", "当前原版报价超出剩余预算，实际已支出 " + visit.Spent + " 铜币。");
                 execution.CopperNeeded = cost;
                 var wallet = PrepareServiceDebit(actor, cost);
@@ -54,9 +53,10 @@ namespace JueMingR.TerrariaHost.Companions
                     return ServiceVisitResult(visit, "failed", "队友钱包未就绪，本次未付款。");
                 execution.MarkSubmitted();
                 if (!body.BuyItem(cost)) return ServiceVisitResult(visit, "failed", "原版未接受队友钱包付款。");
+                bool debited = wallet.Debited();
+                payment.Record(visit, debited ? cost : ActualServiceDebit(body, wallet));
                 PublishServiceWallet(actor, wallet);
-                if (!wallet.Debited()) return TaskOutcome("unconfirmed", "重铸扣款结果未确认，未再次付款。", visit.Count);
-                visit.Spent += cost;
+                if (!debited) return TaskOutcome("unconfirmed", "重铸扣款结果未确认，未再次付款。", visit.Count);
                 item.ResetPrefix();
                 bool completedRoll = item.Prefix(-2, out bool best);
                 PublishServiceInventory(actor, visit.ItemSlot);
@@ -70,6 +70,13 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskOutcome("running", "已完成 " + visit.Count + " 次原版重铸。", visit.Count);
             }
             finally { body.currentShoppingSettings = previous; }
+        }
+
+        private static long CurrentReforgeQuote(Player body, Item item)
+        {
+            long cost = (long)item.value * item.stack;
+            if (body.discountAvailable) cost = (long)(cost * 0.8);
+            return (long)(cost * body.currentShoppingSettings.PriceAdjustment) / 3;
         }
 
         private CompanionTaskOutcome HealTaskNurse(TaskExecution execution)
@@ -103,13 +110,13 @@ namespace JueMingR.TerrariaHost.Companions
                 quote = Main.GetNurseHealCost();
             }
             finally { body.currentShoppingSettings = previous; }
-            if (quote < 1 || quote > execution.Number("budget_copper"))
+            if (quote < 1 || quote > execution.Number("budget_copper") || !TryTaskServicePayment(execution, quote, out var payment))
                 return TaskOutcome("failed", "护士当场需要 " + quote + " 铜币，未在本次预算内付款。");
             execution.CopperNeeded = quote;
             execution.MarkSubmitted();
-            var outcome = TryCompanionNurse(actor);
+            var outcome = RunCompanionNurse(actor, quote, paid => payment.Record(visit, paid));
             if (outcome == CompanionNurseOutcome.Treated)
-                return TaskOutcome("succeeded", "护士已实际治疗队友，本次报价 " + quote + " 铜币。", 1);
+                return TaskOutcome("succeeded", "护士已实际治疗队友，队友实际支出 " + visit.Spent + " 铜币。", 1);
             if (outcome == CompanionNurseOutcome.Unconfirmed)
                 return TaskOutcome("unconfirmed", "护士已经扣款，治疗结果未确认，未再次付款。");
             return TaskOutcome("failed", "护士未成交，请检查资格和现行护士钱包规则。");

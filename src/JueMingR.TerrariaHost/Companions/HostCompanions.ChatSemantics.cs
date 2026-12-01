@@ -77,13 +77,14 @@ namespace JueMingR.TerrariaHost.Companions
         private sealed class PlayerEffect
         {
             internal PlayerEffect(string effect, IReadOnlyDictionary<string, object> scope, string source,
-                ChatAuthority sourceAuthority, CompanionTaskCondition condition)
-            { Effect = effect; Scope = scope; Source = source; SourceAuthority = sourceAuthority; Condition = condition; }
+                ChatAuthority sourceAuthority, CompanionTaskCondition condition, TradeTarget tradeTarget)
+            { Effect = effect; Scope = scope; Source = source; SourceAuthority = sourceAuthority; Condition = condition; TradeTarget = tradeTarget; }
             internal string Effect { get; }
             internal IReadOnlyDictionary<string, object> Scope { get; }
             internal string Source { get; }
             internal ChatAuthority SourceAuthority { get; }
             internal CompanionTaskCondition Condition { get; }
+            internal TradeTarget TradeTarget { get; }
         }
 
         private sealed class PlayerSemantics
@@ -277,7 +278,13 @@ namespace JueMingR.TerrariaHost.Companions
                         if (radius.HasValue) known["radius"] = radius.Value;
                         scope = known;
                     }
-                    effects.Add(new PlayerEffect(effectId, scope, effectSource, localAuthority, condition));
+                    if (!run.Authority.TryReadTradeTarget(effectId, effectSource ?? evidence, scope, condition,
+                        TaskNpcTable?.Where(npc => ServiceNpcUsable(npc) && TaskNpcObserved(npc) && IsServiceVendor(npc)), out var tradeTarget))
+                    {
+                        RejectMeaning(command, "trade_target_source", "请逐字引用这一笔实际买卖的原话；分别指定的交易对象不能共用一段含多笔买卖的引文。");
+                        return;
+                    }
+                    effects.Add(new PlayerEffect(effectId, scope, effectSource, localAuthority, condition, tradeTarget));
                 }
             }
             if (act == "read" && (effects.Count != 0 || method != null || wormhole != null) ||

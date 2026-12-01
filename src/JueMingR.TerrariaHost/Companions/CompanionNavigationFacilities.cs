@@ -21,26 +21,43 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        internal static void Collect(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 target,
+        internal static void Collect(Player body, CompanionMobilitySnapshot state, Vector2 target,
             NavigationWorld world, NavigationBudget budget, List<NavigationTransition> links, CompanionTravelMethod method,
             Point? source, Point? destination)
         {
-            float distance = Vector2.DistanceSquared(feet, target);
             if (state.Controlled || method == CompanionTravelMethod.Walk) return;
             if (method != CompanionTravelMethod.ForbidPylon)
                 CompanionMobilityGeometry.ReadPylonLinks(body, budget, links, source, destination);
             if (method == CompanionTravelMethod.RequirePylon) return;
             CompanionMobilityGeometry.ReadPortalLinks(body, budget, links);
             CompanionMobilityWiring.ReadLinks(body, target, world, budget, links);
+        }
 
-            if (body.gravDir >= 0 && state.CanUseRod && state.RodSlot >= 0 && distance >= 160f * 160f && distance <= 500f * 500f &&
-                budget.TryTiles(256))
+        internal static bool ImprovesDirect(Vector2 feet, Vector2 target, float directDistance, float stopBand,
+            IReadOnlyList<NavigationTransition> links, bool preferPylon)
+        {
+            foreach (var edge in links)
             {
-                var pose = CompanionNativeContact.TopLeft(body, target);
-                if (CompanionNativeContact.Supported(body, pose) && CompanionMobilityGeometry.RodAim(body, target, false, out _))
-                    links.Add(new NavigationTransition(NavigationAction.Facility, feet, target,
-                        irreversible: true, detail: NavigationTraversalDetail.Rod));
+                float cost = (preferPylon && edge.Detail == NavigationTraversalDetail.Pylon ?
+                    NavigationTransition.PreferredPylonCost : NavigationTransition.FacilityCost) * 16f;
+                if (Vector2.Distance(feet, edge.From) + cost + Vector2.Distance(edge.To, target) + stopBand < directDistance)
+                    return true;
             }
+            return false;
+        }
+
+        internal static bool CanCompareRod(Player body, CompanionMobilitySnapshot state, float distance) =>
+            body.gravDir >= 0 && state.CanUseRod && state.RodSlot >= 0 && distance >= 160f && distance <= 500f;
+
+        internal static NavigationTransition? ReadLocalRod(Player body, Vector2 feet, Vector2 target)
+        {
+            // A Rod link belongs to this body's live approach and receiving
+            // point. Moving either endpoint never rebuilds the static index.
+            var pose = CompanionNativeContact.TopLeft(body, target);
+            if (!CompanionNativeContact.Supported(body, pose) || !CompanionMobilityGeometry.RodAim(body, target, false, out _))
+                return null;
+            return new NavigationTransition(NavigationAction.Facility, feet, target,
+                irreversible: true, detail: NavigationTraversalDetail.Rod);
         }
 
     }

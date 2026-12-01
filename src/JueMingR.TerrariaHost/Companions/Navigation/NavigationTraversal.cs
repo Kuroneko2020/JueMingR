@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -103,6 +104,16 @@ namespace JueMingR.TerrariaHost.Companions
         private NavigationCapabilities caps;
         private NavigationReadSet readSet;
         private bool delayedDropSteering;
+        private const int DescentSliceLimit = 24;
+        private readonly Dictionary<(NavigationReadSet Reads, NavigationNode From, Vector2 Start, Vector2 End, int Dx, bool Platform),
+            (bool Bent, float Depth, Vector2 Previous, int Stage)> descentSlices =
+            new Dictionary<(NavigationReadSet, NavigationNode, Vector2, Vector2, int, bool), (bool, float, Vector2, int)>();
+        private readonly Dictionary<(NavigationReadSet Reads, NavigationNode From, Vector2 Start, Vector2 End), int>
+            verticalSlices = new Dictionary<(NavigationReadSet, NavigationNode, Vector2, Vector2), int>();
+        private readonly Dictionary<(NavigationReadSet Reads, NavigationNode From, Vector2 Feet, int Dx, int Branch, bool Verify),
+            (int Depth, bool UnderWall, bool Hazard)> receivingSlices =
+            new Dictionary<(NavigationReadSet, NavigationNode, Vector2, int, int, bool), (int, bool, bool)>();
+        private int descentEpoch = -1, descentEdit = -1;
         internal bool Pending { get; private set; }
         internal bool Unknown { get; private set; }
         internal Point? UnknownCell { get; private set; }
@@ -135,6 +146,17 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal void Begin(NavigationCapabilities capabilities, NavigationBudget slice, NavigationReadSet reads = null)
         {
+            // Reuse only unfinished sweeps with the same original body and
+            // terrain. A cold cache fill does not alter the physical sweep.
+            if ((descentSlices.Count != 0 || verticalSlices.Count != 0 || receivingSlices.Count != 0) &&
+                (descentEpoch != world.Epoch || descentEdit != world.EditRevision || !caps.SameShape(capabilities)))
+            {
+                descentSlices.Clear();
+                verticalSlices.Clear();
+                receivingSlices.Clear();
+            }
+            descentEpoch = world.Epoch;
+            descentEdit = world.EditRevision;
             caps = capabilities;
             budget = slice;
             readSet = reads;
@@ -1251,14 +1273,27 @@ namespace JueMingR.TerrariaHost.Companions
             // Resume only after a one-way receiving face. Solid support
             // cannot be skipped even when a lower landing would be closer.
             branch = FirstBranch;
+            var sweep = (readSet, from, launchFeet, dx, firstDepth, verifyHazard);
+            int depth = firstDepth;
             bool underWall = false, shaftHazard = false;
-            for (int i = firstDepth; i <= maxDepth; i++)
+            if (receivingSlices.TryGetValue(sweep, out var saved))
+            {
+                receivingSlices.Remove(sweep);
+                depth = saved.Depth;
+                underWall = saved.UnderWall;
+                shaftHazard = saved.Hazard;
+            }
+            for (int i = depth; i <= maxDepth; i++)
             {
                 var point = new Point(x, from.Cell.Y + i * from.Gravity);
                 var below = Read(point);
                 if (Pending || !below.Known)
                 {
-                    if (Pending && firstDepth > 1) branch = firstDepth;
+                    if (Pending)
+                    {
+                        branch = firstDepth == 1 ? FirstBranch : firstDepth;
+                        KeepDescentSlice(receivingSlices, sweep, (i, underWall, shaftHazard));
+                    }
                     return false;
                 }
                 bool hazardous = below.Hazard && !(caps.Has(NavigationModes.LavaImmune) && below.Liquid == LiquidID.Lava);
@@ -1269,7 +1304,13 @@ namespace JueMingR.TerrariaHost.Companions
                     // within the local slice, before keeping it closed.
                     int reach = (BodyWidth(from.MountMode, from.MountChoice) + 15) / 32;
                     for (int side = -reach; side <= reach; side++)
-                        if (!world.TryVerify(new Point(x + side, point.Y), budget, out _)) { Pending = true; return false; }
+                        if (!world.TryVerify(new Point(x + side, point.Y), budget, out _))
+                        {
+                            Pending = true;
+                            branch = firstDepth == 1 ? FirstBranch : firstDepth;
+                            KeepDescentSlice(receivingSlices, sweep, (i, underWall, shaftHazard));
+                            return false;
+                        }
                     below = Read(point);
                     if (Pending || !below.Known || below.Hazard &&
                         !(caps.Has(NavigationModes.LavaImmune) && below.Liquid == LiquidID.Lava)) return false;
@@ -1287,14 +1328,24 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!TrySupportContact(from, point, below, offsetX, out landing, out offsetX))
                 {
                     if (platform && below.Kind == NavigationCellKind.Platform && !Pending && !Unknown) continue;
-                    if (Pending || Unknown || !from.Grounded || platform || below.Kind != NavigationCellKind.Solid ||
+                    if (Pending)
+                    {
+                        branch = firstDepth == 1 ? FirstBranch : firstDepth;
+                        KeepDescentSlice(receivingSlices, sweep, (i, underWall, shaftHazard));
+                        return false;
+                    }
+                    if (Unknown || !from.Grounded || platform || below.Kind != NavigationCellKind.Solid ||
                         Read(new Point(point.X, point.Y - from.Gravity)).Kind != NavigationCellKind.Solid) return false;
                     underWall = true;
                     continue;
                 }
                 if (!DescentLane(from, launchFeet, landing, dx, platform))
                 {
-                    if (Pending && firstDepth > 1) branch = firstDepth;
+                    if (Pending)
+                    {
+                        branch = firstDepth == 1 ? FirstBranch : firstDepth;
+                        KeepDescentSlice(receivingSlices, sweep, (i, underWall, shaftHazard));
+                    }
                     if (platform && below.Kind == NavigationCellKind.Platform && !Pending && !Unknown) continue;
                     return false;
                 }
@@ -1334,40 +1385,127 @@ namespace JueMingR.TerrariaHost.Companions
         private bool DescentLane(NavigationNode from, Vector2 start, Vector2 landing, int dx, bool platform)
         {
             bool passesPlatforms = platform || IgnoresPlatforms(from);
+            var key = (readSet, from, start, landing, dx, platform);
             var lip = new Vector2(landing.X, start.Y + (from.Grounded ? from.Gravity : 0));
-            if ((dx == 0 || KnownClear(start, lip, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: passesPlatforms)) &&
-                KnownClear(lip, landing, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: passesPlatforms)) return true;
-            if (Pending || dx == 0 || !from.Grounded) return false;
+            bool resumed = descentSlices.TryGetValue(key, out var saved);
+            if (resumed) descentSlices.Remove(key);
+            if (!resumed || !saved.Bent)
+            {
+                bool inlet = resumed || dx == 0 || KnownClear(start, lip, from.Gravity, from.MountMode, 2,
+                    choice: from.MountChoice, platformRelease: passesPlatforms);
+                if (inlet && VerticalDescentClear(from, lip, landing, passesPlatforms)) return true;
+                if (Pending)
+                {
+                    if (inlet) KeepDescentSlice(descentSlices, key, (false, 0, default, 0));
+                    return false;
+                }
+            }
+            if (dx == 0 || !from.Grounded) return false;
 
             Vector2 release = start;
             if (!platform)
             {
                 // A solid ledge supplies no Down release. Start the fall
-                // where the body's trailing edge has actually cleared it.
+                // only when the body's trailing edge has cleared it.
                 int direction = Math.Sign(dx);
                 int edge = (from.Cell.X + (direction > 0 ? 1 : 0)) * 16;
                 release.X = edge + direction * (BodyWidth(from.MountMode, from.MountChoice) * .5f + .125f);
-                if (!KnownClear(start, release, from.Gravity, from.MountMode, 2, choice: from.MountChoice)) return false;
+                if ((!resumed || !saved.Bent) &&
+                    !KnownClear(start, release, from.Gravity, from.MountMode, 2, choice: from.MountChoice)) return false;
             }
             float depth = (landing.Y - release.Y) * from.Gravity;
-            Vector2 previous = release;
-            for (float drop = Math.Min(16f, depth); drop > 0; drop = Math.Min(drop + 16f, depth))
+            float drop = resumed && saved.Bent ? saved.Depth : Math.Min(16f, depth);
+            Vector2 previous = resumed && saved.Bent ? saved.Previous : release;
+            int stage = resumed && saved.Bent ? saved.Stage : 0;
+            while (drop > 0)
             {
                 var below = release + new Vector2(0, drop * from.Gravity);
-                if (!KnownClear(previous, below, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: passesPlatforms)) return false;
-                var across = new Vector2(landing.X, below.Y);
-                if (KnownClear(below, across, from.Gravity, from.MountMode, 2, choice: from.MountChoice) &&
-                    KnownClear(across, landing, from.Gravity, from.MountMode, 2, choice: from.MountChoice, platformRelease: passesPlatforms))
+                if (stage == 0)
                 {
-                    // The graph established only a clear bent envelope.
-                    // The local native refinement must still meet its timing.
-                    delayedDropSteering = true;
-                    return true;
+                    if (!VerticalDescentClear(from, previous, below, passesPlatforms))
+                    {
+                        if (Pending) KeepDescentSlice(descentSlices, key, (true, drop, previous, stage));
+                        return false;
+                    }
+                    stage = 1;
                 }
-                if (Pending || drop >= depth) break;
+                var across = new Vector2(landing.X, below.Y);
+                if (stage == 2 || KnownClear(below, across, from.Gravity, from.MountMode, 2, choice: from.MountChoice))
+                {
+                    stage = 2;
+                    if (VerticalDescentClear(from, across, landing, passesPlatforms))
+                    {
+                        // The graph has proved a bent envelope only; the
+                        // native controller still has to meet its timing.
+                        delayedDropSteering = true;
+                        return true;
+                    }
+                }
+                if (Pending)
+                {
+                    KeepDescentSlice(descentSlices, key, (true, drop, previous, stage));
+                    return false;
+                }
+                if (drop >= depth) break;
                 previous = below;
+                drop = Math.Min(drop + 16f, depth);
+                stage = 0;
             }
             return false;
+        }
+
+        private bool VerticalDescentClear(NavigationNode body, Vector2 from, Vector2 to, bool platformRelease)
+        {
+            int width = BodyWidth(body.MountMode, body.MountChoice);
+            int height = BodyHeight(body.MountMode, body.MountChoice);
+            const float inset = .125f, allowance = 2f;
+            // A vertical move has one horizontal footprint. The old
+            // overlapping samples repeat these same tile shape reads.
+            if (from.X != to.X || width <= 0 || height < 15)
+                return KnownClear(from, to, body.Gravity, body.MountMode, 2, choice: body.MountChoice,
+                    platformRelease: platformRelease);
+            float left = from.X - width * .5f + inset, right = from.X + width * .5f - inset;
+            float high = Math.Min(from.Y, to.Y), low = Math.Max(from.Y, to.Y);
+            float top = body.Gravity > 0 ? high - height : high + allowance + inset;
+            float bottom = body.Gravity > 0 ? low - allowance - inset : low + height;
+            int firstColumn = (int)Math.Floor(left / 16f), lastColumn = (int)Math.Floor(right / 16f);
+            int firstRow = (int)Math.Floor(top / 16f), lastRow = (int)Math.Floor(bottom / 16f);
+            int columns = lastColumn - firstColumn + 1;
+            var key = (readSet, body, from, to);
+            if (!verticalSlices.TryGetValue(key, out int cursor)) cursor = 0;
+            else verticalSlices.Remove(key);
+            int limit = (lastRow - firstRow + 1) * columns;
+            for (; cursor < limit; cursor++)
+            {
+                int x = firstColumn + cursor % columns, y = firstRow + cursor / columns;
+                var cell = Read(new Point(x, y));
+                if (!cell.Known)
+                {
+                    if (Pending) KeepDescentSlice(verticalSlices, key, cursor);
+                    return false;
+                }
+                if (cell.FullBarrier || cell.Kind == NavigationCellKind.Trapdoor ||
+                    cell.Hazard && !(caps.Has(NavigationModes.LavaImmune) && cell.Liquid == LiquidID.Lava))
+                    return false;
+                if (cell.Kind == NavigationCellKind.Half || cell.Kind == NavigationCellKind.Slope)
+                {
+                    float tileX = x * 16f, tileY = y * 16f;
+                    cell.SolidBand(Math.Max(0f, left - tileX), Math.Min(16f, right - tileX),
+                        out float occupiedTop, out float occupiedBottom);
+                    if (top < tileY + occupiedBottom && bottom > tileY + occupiedTop) return false;
+                }
+            }
+            if (platformRelease || body.Gravity < 0 || to.Y <= from.Y || !CrossesPlatform(from, to, width)) return true;
+            if (Pending) KeepDescentSlice(verticalSlices, key, cursor);
+            return false;
+        }
+
+        private static void KeepDescentSlice<TKey, TState>(Dictionary<TKey, TState> slices, TKey key, TState state)
+        {
+            // The shared traversal serves both local releases and one A*
+            // query. Limit abandoned partial probes without clearing active routes.
+            if (slices.Count >= DescentSliceLimit) slices.Clear();
+            slices[key] = state;
         }
 
         internal NavigationTransition BindDropPolicy(NavigationTransition edge)
@@ -1962,14 +2100,24 @@ namespace JueMingR.TerrariaHost.Companions
         private NavigationCell Read(Point point)
         {
             NavigationCell cell = default;
-            if (!budget.TryShape() || !world.Read(point, budget, out cell)) Pending = true;
+            if (!budget.TryShape() || !world.ReadWithObservation(point, budget, out cell, out var observed))
+            {
+                Pending = true;
+                readSet?.Record(point);
+            }
             else if (!cell.Known)
             {
                 Unknown = true;
                 if (!UnknownCell.HasValue && NavigationWorld.InWorld(point)) UnknownCell = point;
                 readSet?.RecordUnknown(point);
             }
-            readSet?.Record(point);
+            // Bind the actual geometry and edit version from the same read
+            // after any native verification. Keep the old fallback for a
+            // synthetic outside-world barrier with no resident chunk.
+            else if (observed != null)
+                readSet?.RecordObserved(point, observed.Origin, observed.EditVersion, cell);
+            else
+                readSet?.Record(point);
             return cell;
         }
 

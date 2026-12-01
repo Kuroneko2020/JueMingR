@@ -52,7 +52,7 @@ namespace NativeWorldTextProbe
             var ledger = (System.Collections.IDictionary)Get(host, "taskLedger");
             CompanionTaskSnapshot Wait()
             {
-                for (int tick = 0; tick < 230 && taskView().IsActive; tick++) scene.StepOwner(Vector2.Zero);
+                for (int tick = 0; tick < 230 && taskView()?.IsActive == true; tick++) scene.StepOwner(Vector2.Zero);
                 return taskView();
             }
             object Observe(string id, NPC target) => Use(id, "find_game", Fields(("kind", "observe"),
@@ -89,6 +89,7 @@ namespace NativeWorldTextProbe
             void RejectOrder(string raw, int torchLimit)
             {
                 int money = Cash(), lights = Stock(ItemID.Torch), medicines = Stock(ItemID.LesserHealingPotion), jobs = ledger.Count;
+                string receipt = null;
                 var first = Buy(ItemID.Torch, 2, torchLimit);
                 var second = Buy(ItemID.LesserHealingPotion, 1, 1000);
                 send(raw, null, new Func<string, string>[]
@@ -97,23 +98,44 @@ namespace NativeWorldTextProbe
                     _ => Turn(Observe("accounts-merchant", merchant)),
                     wire => Turn(Submit("accounts-rejected", Step("buy_item", first, Reference(wire, "accounts-merchant")),
                         Step("buy_item", second, Reference(wire, "accounts-merchant")))),
-                    wire => { CheckReceipt(wire, "accounts-rejected", false); return Text("遵守原预算。"); }
+                    wire => { receipt = ToolReceipt(wire, "accounts-rejected"); return Text("遵守原预算。"); }
                 });
-                for (int i = 0; i < 12; i++) scene.StepOwner(Vector2.Zero);
-                Require(ledger.Count == jobs && Cash() == money && Stock(ItemID.Torch) == lights &&
+                Wait();
+                Console.WriteLine($"ORDER CAP {raw} money={money - Cash()} torch={Stock(ItemID.Torch) - lights} potion={Stock(ItemID.LesserHealingPotion) - medicines} jobs={ledger.Count - jobs} {receipt}");
+                Require(receipt?.Contains("rejected") == true && ledger.Count == jobs && Cash() == money && Stock(ItemID.Torch) == lights &&
                     Stock(ItemID.LesserHealingPotion) == medicines, "over-budget purchase never changes wallet, inventory or task ledger");
             }
             try
             {
+                CheckOwnerPlacement();
                 string order = torchOrder + "；" + potionOrder;
                 RejectOrder(order, 300);
                 RejectOrder(torchOrder + "；" + potionOrder + "，整单最多1铜币。", 200);
+                RejectOrder(torchOrder + "；" + potionOrder + "，整单不能超过1铜币。", 200);
+                RejectOrder(torchOrder + "；" + potionOrder + "，整单花费不能超过1铜币。", 200);
+                RejectOrder(torchOrder + "；" + potionOrder + "，两笔合计花费不能超过1铜币。", 200);
+                RejectOrder(torchOrder + "；" + potionAction + "，这笔不能超过1铜币。", 200);
+                RejectOrder(torchOrder + "；" + potionOrder + "，整单不能超过我写的上限。", 200);
+                const string capOnly = "整单最多1铜币。";
+                int beforeCapJobs = ledger.Count;
+                send(capOnly, null, new Func<string, string>[]
+                {
+                    _ => Seal(capOnly, Grant("stand_by", capOnly, Fields())),
+                    wire =>
+                    {
+                        Require(ToolReceipt(wire, "accounts-seal").Contains("这项效果须来自本条真实委托"),
+                            "an explicit spending limit supplies no action");
+                        return Text("收到整单上限。");
+                    }
+                });
+                Require(ledger.Count == beforeCapJobs, "a monetary limit alone never starts an action");
                 int initialCash = Cash(), initialTorch = Stock(ItemID.Torch), initialPotion = Stock(ItemID.LesserHealingPotion);
                 var torchArgs = Buy(ItemID.Torch, 2, 200);
                 var potionArgs = Buy(ItemID.LesserHealingPotion, 1, 1000);
                 string shop = null;
                 int torchPrice = 0, potionPrice = 0, background = 0;
                 object potionStep = null;
+                order += "，整单不能超过5银币。";
                 send(order, null, new Func<string, string>[]
                 {
                     _ => Seal(order, Grant("buy_item", torchAction, torchArgs), Grant("buy_item", potionAction, potionArgs)),
@@ -127,7 +149,8 @@ namespace NativeWorldTextProbe
                     {
                         torchPrice = UnitPrice(wire, "quote-torch");
                         potionPrice = UnitPrice(wire, "quote-heal");
-                        Require(2 * torchPrice + potionPrice > 1, "the actual complete order would exceed the authored one-copper total");
+                        Require(2 * torchPrice + potionPrice > 1 && 2 * torchPrice + potionPrice <= 500,
+                            "actual native prices fit within 500 copper even though the two permission ceilings add to 1200");
                         var torchStep = Step("buy_item", torchArgs, shop);
                         potionStep = Step("buy_item", potionArgs, shop);
                         return Turn(Use("accounts-register", "interpret_goal", Fields(("intent", "plan"), ("subject", "两笔分别报价"),
@@ -166,8 +189,9 @@ namespace NativeWorldTextProbe
                     Stock(ItemID.Torch) == initialTorch + 2 && Stock(ItemID.LesserHealingPotion) == initialPotion + 1 &&
                     initialCash - Cash() == 2 * torchPrice + potionPrice,
                     "two exact native quotes and independent staged budgets purchase only the requested stock: " + later.Detail);
-                Console.WriteLine("PASS per-effect native quotes, two purse debits, whole-order and single-trade cap rejections, staged/repeated admission.");
+                Console.WriteLine($"PASS two native debits total {initialCash - Cash()} copper under the 500-copper order cap despite 1200 copper of individual ceilings; staged receipt replay unchanged.");
                 continuation(null);
+                CheckChangingQuote();
 
                 string sellOne = "卖1个" + torch + "给商人";
                 string sellTwo = "把" + torch + "卖掉2个给军火商";
@@ -313,6 +337,166 @@ namespace NativeWorldTextProbe
             {
                 continuation(null);
                 Array.Copy(beforeNpcs, 0, Main.npc, 17, beforeNpcs.Length);
+            }
+
+            void CheckOwnerPlacement()
+            {
+                Player owner = Main.LocalPlayer;
+                const int slot = 46;
+                var oldItem = owner.inventory[slot];
+                var feet = body.Bottom.ToTileCoordinates();
+                int x = feet.X + 2, y = feet.Y - 1;
+                var oldTile = Main.tile[x, y];
+                var nearbyVendors = new[] { merchant, dealer, goblin, nurse };
+                try
+                {
+                    // The trade fixture spawns vendors beside this cell. The
+                    // original solid-block placement rejects an occupied cell.
+                    foreach (var vendor in nearbyVendors) vendor.active = false;
+                    owner.inventory[slot] = new Item(ItemID.StoneBlock) { stack = 3 };
+                    Main.tile[x, y] = new Tile();
+                    int before = Stock(ItemID.StoneBlock);
+                    const string takeWords = "从我的背包拿一块石块";
+                    const string placeWords = "放在刚看到的空格";
+                    const string raw = takeWords + "，" + placeWords + "。";
+                    var take = Fields(("item_type", (int)ItemID.StoneBlock), ("amount", 1), ("source", "owner_inventory"),
+                        ("destination", "self_inventory"));
+                    object Take() => Fields(("operation", "transfer_item"), ("arguments", take));
+                    string RealTarget(string receipt)
+                    {
+                        string row = receipt.Split('；').FirstOrDefault(part => part.Contains($"({x},{y})"));
+                        Require(row != null && row.LastIndexOf("· ", StringComparison.Ordinal) >= 0,
+                            "owner commission sees the actual empty tile: " + receipt);
+                        return row.Substring(row.LastIndexOf("· ", StringComparison.Ordinal) + 2).Split(' ')[0];
+                    }
+                    foreach (var (first, second, allowed) in new[]
+                    {
+                        (takeWords, takeWords, false), (takeWords, placeWords, false), (placeWords, (string)null, false), (takeWords, null, true)
+                    })
+                    {
+                        int jobs = ledger.Count;
+                        string receipt = null;
+                        var grants = new List<object> { Grant("transfer_item", first, take) };
+                        if (second != null) grants.Add(Grant("transfer_item", second, take));
+                        grants.Add(Grant("world_use", placeWords, Fields(("action", "place_tile"), ("item_type", (int)ItemID.StoneBlock))));
+                        send(raw, null, new Func<string, string>[]
+                        {
+                            _ => Seal(raw, grants.ToArray()),
+                            _ => Turn(Use("actual-empty", "find_game", Fields(("kind", "observe"), ("operation", "observe_tiles"),
+                                ("arguments", Fields(("around", "here"), ("radius", 3), ("empty", true), ("offset", 19)))))),
+                            wire =>
+                            {
+                                var place = Fields(("operation", "world_use"), ("arguments", Fields(("action", "place_tile"),
+                                    ("item_type", (int)ItemID.StoneBlock), ("target", RealTarget(ToolReceipt(wire, "actual-empty"))))));
+                                return Turn(second != null ? Submit("take-and-place", Take(), Take(), place) : Submit("take-and-place", Take(), place));
+                            },
+                            wire => { receipt = ToolReceipt(wire, "take-and-place"); return Text("遵守原数量。"); }
+                        });
+                        var settled = Wait();
+                        Console.WriteLine($"OWNER TAKE first={first} second={second} owner={owner.inventory[slot].stack} " +
+                            $"companion={Stock(ItemID.StoneBlock) - before} tile={Main.tile[x, y].active()} jobs={ledger.Count - jobs} {receipt}");
+                        Require(!allowed ? receipt?.Contains("rejected") == true && owner.inventory[slot].stack == 3 &&
+                            !Main.tile[x, y].active() && ledger.Count == jobs : receipt?.Contains("accepted") == true &&
+                            owner.inventory[slot].stack == 2 && Main.tile[x, y].active() && Main.tile[x, y].type == TileID.Stone &&
+                            settled.State == "succeeded" && settled.Attempts.Count == 2 && ledger.Count == jobs + 1,
+                            "the single player-authored owner take cannot be multiplied by a second effect on the placement clause: " + settled?.Detail);
+                        Require(Stock(ItemID.StoneBlock) == before, "only a single actual item is taken and placed");
+                    }
+                    Console.WriteLine("PASS false dual owner transfer leaves three stones and an empty tile; actual one-stone transfer and placement succeed.");
+                }
+                finally
+                {
+                    foreach (var vendor in nearbyVendors) vendor.active = true;
+                    owner.inventory[slot] = oldItem;
+                    Main.tile[x, y] = oldTile;
+                }
+            }
+
+            void CheckChangingQuote()
+            {
+                int NativeUnit(int type)
+                {
+                    var quote = new object[] { scene.Actor, merchant, type, 0L };
+                    Require(Call(host, "ReadShopQuote", quote) == null && (long)quote[3] > 0, "live vendor has a priced native offer");
+                    return (int)(long)quote[3];
+                }
+                bool homeless = merchant.homeless, charmed = merchant.loveStruck;
+                int homeX = merchant.homeTileX, homeY = merchant.homeTileY;
+                try
+                {
+                    // Native shop happiness changes when this resident's
+                    // actual discount expires. No shop-price method is mocked.
+                    merchant.homeless = false;
+                    var home = merchant.Bottom.ToTileCoordinates();
+                    merchant.homeTileX = home.X;
+                    merchant.homeTileY = home.Y;
+                    merchant.loveStruck = true;
+                    int cheapTorch = NativeUnit(ItemID.Torch), cheapPotion = NativeUnit(ItemID.LesserHealingPotion);
+                    int total = 2 * cheapTorch + cheapPotion;
+                    int beforeCash = Cash(), beforeTorch = Stock(ItemID.Torch), beforePotion = Stock(ItemID.LesserHealingPotion);
+                    string raw = "预算2银币" + torchAction + "；" + potionOrder + $"，整单不能超过{total}铜币。";
+                    var torches = Buy(ItemID.Torch, 2, 200);
+                    var potion = Buy(ItemID.LesserHealingPotion, 1, 1000);
+                    object laterStep = null;
+                    send(raw, null, new Func<string, string>[]
+                    {
+                        _ => Seal(raw, Grant("buy_item", torchAction, torches), Grant("buy_item", potionAction, potion)),
+                        _ => Turn(Observe("changing-vendor", merchant)),
+                        wire =>
+                        {
+                            string target = Reference(wire, "changing-vendor");
+                            var firstStep = Step("buy_item", torches, target);
+                            laterStep = Step("buy_item", potion, target);
+                            return Turn(Use("changing-registration", "interpret_goal", Fields(("intent", "plan"), ("subject", "按现价分两笔"),
+                                ("requirements", new[] { Stage("first", firstStep), Stage("second", laterStep) }))),
+                                Submit("changing-first", firstStep));
+                        },
+                        wire => { CheckReceipt(wire, "changing-first", true); return Text("先买火把。"); }
+                    });
+                    var first = taskView();
+                    int background = 0;
+                    continuation(wire =>
+                    {
+                        if (Interlocked.Increment(ref background) == 1) return Turn(Submit("changing-second", laterStep));
+                        CheckReceipt(wire, "changing-second", true);
+                        return Text("等待按余款再次核报价。");
+                    });
+                    for (int tick = 0; tick < 40 && taskView().TaskId == first.TaskId && taskView().IsActive; tick++)
+                    {
+                        NativeQuickItemChecks.BeginWorldStep();
+                        Call(host, "PumpTask", scene.Actor);
+                    }
+                    var patient = (CompanionProfile)Get(scene.Actor, "Profile");
+                    var settledFirst = (CompanionTaskSnapshot)Call(host, "GetTask", patient.OwnerId, patient.Id, first.TaskId);
+                    Require(settledFirst.State == "succeeded" &&
+                        settledFirst.Attempts.Single().CopperSpent == 2L * cheapTorch && beforeCash - Cash() == 2 * cheapTorch &&
+                        Stock(ItemID.Torch) == beforeTorch + 2 && Stock(ItemID.LesserHealingPotion) == beforePotion,
+                        $"original first payment state={settledFirst.State} receipt={settledFirst.Attempts.LastOrDefault()?.CopperSpent} " +
+                        $"expected={2 * cheapTorch} wallet={beforeCash - Cash()} torch={Stock(ItemID.Torch) - beforeTorch} " +
+                        $"potion={Stock(ItemID.LesserHealingPotion) - beforePotion} current={taskView().State}; {settledFirst.Detail}");
+                    NativeQuickItemChecks.Until(() =>
+                    {
+                        Call(host, "PumpChat");
+                        return taskView().TaskId != first.TaskId && Volatile.Read(ref background) > 1;
+                    });
+                    var next = taskView();
+                    Require(next.GoalId == first.GoalId && next.IsActive, "second transaction is admitted at the still-affordable original quote");
+                    merchant.loveStruck = false;
+                    int dearerPotion = NativeUnit(ItemID.LesserHealingPotion);
+                    Require(dearerPotion > cheapPotion && dearerPotion < total, "new native quote fits the original order but exceeds its actual remainder");
+                    var failed = Wait();
+                    Require(failed.TaskId == next.TaskId && failed.State == "failed" && beforeCash - Cash() == 2 * cheapTorch &&
+                        Stock(ItemID.LesserHealingPotion) == beforePotion, "expired original discount never charges above the remaining order cap: " + failed.Detail);
+                    Console.WriteLine($"PASS after {2 * cheapTorch} real copper settled, the second native quote rose from {cheapPotion} to {dearerPotion}; wallet and item unchanged.");
+                }
+                finally
+                {
+                    continuation(null);
+                    merchant.homeless = homeless;
+                    merchant.loveStruck = charmed;
+                    merchant.homeTileX = homeX;
+                    merchant.homeTileY = homeY;
+                }
             }
         }
 

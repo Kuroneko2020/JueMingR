@@ -36,6 +36,9 @@ namespace NativeWorldTextProbe
             if (only == null || only == "rod-ranking") CheckWater(host, human, first, tick, "rod-ranking");
             if (only == null || only == "bank-angles") CheckWater(host, human, first, tick, "bank-angles");
             if (only == null || only == "bank-unconfirmed") CheckWater(host, human, first, tick, "bank-unconfirmed");
+            if (only == null || only == "bank-continuous") CheckWater(host, human, first, tick, "bank-continuous");
+            if (only == null || only == "bank-retry-order") CheckWater(host, human, first, tick, "bank-retry-order");
+            if (only == null || only == "bank-last-angle") CheckWater(host, human, first, tick, "bank-last-angle");
             if (only == null || only == "ranked-automatic-gear") CheckWater(host, human, first, tick, "ranked-automatic-gear");
         }
 
@@ -541,12 +544,16 @@ namespace NativeWorldTextProbe
                     CheckRankedAutomaticGear(host, actor, body, id, tick, anchor, Start, RetireMeasuredLine);
                     return;
                 }
-                if (only == "rod-ranking" || only == "bank-angles" || only == "bank-unconfirmed")
+                if (only == "rod-ranking" || only == "bank-angles" || only == "bank-unconfirmed" ||
+                    only == "bank-continuous" || only == "bank-retry-order" || only == "bank-last-angle")
                 {
                     var probe = new RankedFishingProbe(host, human, body, actor, id, memory, surface, baseline,
                         tick, Pool, PlaceStart, Index, Start, RetireMeasuredLine);
                     if (only == "rod-ranking") probe.CheckFishingRodRank();
                     else if (only == "bank-unconfirmed") probe.CheckUnconfirmedBankYield();
+                    else if (only == "bank-continuous") probe.CheckContinuousBankHandoff();
+                    else if (only == "bank-retry-order") probe.CheckRetryAcrossPools();
+                    else if (only == "bank-last-angle") probe.CheckLastRejectedAngle();
                     else probe.CheckFishingBankAngles();
                     return;
                 }

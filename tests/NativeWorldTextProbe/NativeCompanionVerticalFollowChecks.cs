@@ -104,6 +104,8 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => R5ReverseWall(context, h, p, owner, fixedGoal: true, sealedPassage: true),
                     (h, p, owner) => R5OwnerContactSection(context, h, p, owner),
                     NativeCompanionFacilityFollowChecks.DelayedPylonDuringEscape,
+                    (h, p, owner) => SimpleOriginalDescent(context, h, p, owner),
+                    (h, p, owner) => SimpleOriginalDescent(context, h, p, owner, bent: true),
                     (h, p, owner) => R5OriginalBase(context, h, p, owner),
                     (h, p, owner) => R5TerrainReceiptScenarios(context, h, p, owner)
                 };
@@ -208,7 +210,9 @@ namespace NativeWorldTextProbe
                     System.Linq.Enumerable.Concat(edgeTrials, System.Linq.Enumerable.Concat(shaped,
                         System.Linq.Enumerable.Concat(dashSources, System.Linq.Enumerable.Concat(warpReturn,
                             System.Linq.Enumerable.Concat(systemRepair, routeRecovery))))));
-                var scenarios = comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :
+                var scenarios = comparisonFocus == "flat-profile" ? new Action<object, object, Player>[]
+                    { (h, p, owner) => FlatFollowCost(context, h, p, owner) } :
+                    comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :
                     comparisonFocus == "system-repair" ? System.Linq.Enumerable.Concat(systemRepair, repairAdjacent) :
                     comparisonFocus == "r5-navigation" ? routeRecovery :
                     comparisonFocus == "wormhole-follow" ? practicalFollow :

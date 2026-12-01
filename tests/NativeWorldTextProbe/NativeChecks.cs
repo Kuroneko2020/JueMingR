@@ -208,8 +208,8 @@ namespace NativeWorldTextProbe
                             NativeCompanionNavigationChecks.Run(context, plannedOnly: focus == "planned", facilityOnly: focus == "tail");
                         else if (!historical && (focus == "vertical-all" || focus == "system-repair" || focus == "r5-navigation"))
                             NativeCompanionVerticalFollowChecks.Run(context, focus);
-                        else if (!historical && focus == "timing")
-                            NativeCompanionVerticalFollowChecks.Run(context, "timing");
+                        else if (!historical && (focus == "timing" || focus == "flat-profile"))
+                            NativeCompanionVerticalFollowChecks.Run(context, focus);
                         else if (!historical && focus == "deep-route")
                             NativeCompanionVerticalFollowChecks.Run(context, "deep-route");
                         else if (!historical && focus == "warp-return")

@@ -7,6 +7,34 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal static class CompanionNativeContact
     {
+        [ThreadStatic] private static bool hasReadScope, hasLoadedBounds;
+        [ThreadStatic] private static Rectangle loadedBounds;
+
+        // Only availability of a proved rectangle is shared. Each sweep
+        // still runs native collision with its own pose, inputs and shape.
+        // In particular, discard the proof before Player.Update can change it.
+        internal readonly struct ReadScope : IDisposable
+        {
+            private readonly bool previousScope, previousLoaded;
+            private readonly Rectangle previousBounds;
+            internal ReadScope(bool begin)
+            {
+                previousScope = hasReadScope;
+                previousLoaded = hasLoadedBounds;
+                previousBounds = loadedBounds;
+                hasReadScope = begin;
+                hasLoadedBounds = false;
+            }
+            public void Dispose()
+            {
+                hasReadScope = previousScope;
+                hasLoadedBounds = previousLoaded;
+                loadedBounds = previousBounds;
+            }
+        }
+
+        internal static ReadScope BeginReadScope() => new ReadScope(true);
+
 #if DEBUG
         [ThreadStatic] private static int reads, predictions, brakingTicks;
         internal static int Reads => reads;
@@ -101,8 +129,14 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool Footprint(int width,int height,Vector2 from,Vector2 velocity)
         {
             var bounds = FootprintBounds(width, height, from, velocity);
+            if (hasReadScope && hasLoadedBounds && loadedBounds.Contains(bounds)) return true;
             for(int x=bounds.Left;x<bounds.Right;x++) for(int y=bounds.Top;y<bounds.Bottom;y++)
                 if (!Loaded(x, y)) return false;
+            if (hasReadScope)
+            {
+                loadedBounds = bounds;
+                hasLoadedBounds = true;
+            }
             return true;
         }
 

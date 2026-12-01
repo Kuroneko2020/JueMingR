@@ -532,6 +532,7 @@ namespace NativeWorldTextProbe
                 int traceCount = 0, lastFailures = 0;
                 bool opposite = false, falseSuccess = false;
                 int firstReceived = -1, firstMouth = -1, mouthPressure = 0, longestMouthPressure = 0;
+                int stillAfterWarp = 0, longestStillAfterWarp = 0;
                 Vector2 receivedOwner = default, receivedBody = default;
                 int continuation = outbound ? 1 : -1;
                 var slopedMouthAir = new List<Rectangle>();
@@ -594,6 +595,13 @@ namespace NativeWorldTextProbe
                             Math.Abs(body.velocity.X) <= .15f && Math.Abs(body.velocity.Y) <= .5f;
                         mouthPressure = pressesMouth ? mouthPressure + 1 : 0;
                         longestMouthPressure = Math.Max(longestMouthPressure, mouthPressure);
+                        if (trip == "rod-mount" && nativeRod >= 0 && firstReceived < 0)
+                        {
+                            bool waitingWithoutMovement = !body.controlLeft && !body.controlRight &&
+                                !body.controlJump && !body.controlDown && Vector2.DistanceSquared(body.position, before) <= .15f * .15f;
+                            stillAfterWarp = waitingWithoutMovement ? stillAfterWarp + 1 : 0;
+                            longestStillAfterWarp = Math.Max(longestStillAfterWarp, stillAfterWarp);
+                        }
                         bool rightSide = body.Left.X > X(4247) * 16;
                         bool inside = body.Right.X < X(4225) * 16 && body.Left.X > X(4180) * 16;
                         bool receivingSide = outbound ? rightSide : inside;
@@ -655,11 +663,14 @@ namespace NativeWorldTextProbe
                     if (chaos >= 0) human.DelBuff(chaos);
                 }
                 Console.WriteLine($"R5 base trip={trip} outbound={outbound} rod={nativeRod} airOwnerFrames={airborneOwner} entry={firstEntry} " +
-                    $"slot={firstSlot} mouth={firstMouth} mouthPressureMax={longestMouthPressure} autoWormhole=false opposite={opposite} firstReceived={firstReceived} stable={stable} falseSuccess={falseSuccess} relocations={run.NativeRelocations}");
+                    $"slot={firstSlot} mouth={firstMouth} mouthPressureMax={longestMouthPressure} autoWormhole=false opposite={opposite} firstReceived={firstReceived} stable={stable} falseSuccess={falseSuccess} relocations={run.NativeRelocations} longestStillAfterWarp={longestStillAfterWarp}");
                 Require(run.NativeRelocations == (rod || fixedGoal ? 1 : 0) && (!(rod || fixedGoal) || nativeRod >= 0) &&
                     firstEntry >= 0 && firstSlot < 0 && firstMouth < 0 && stable == 12 && !falseSuccess &&
                     (!holdAir || airborneOwner >= 12) && firstReceived >= 0,
                     $"the companion traverses the saved base on its own from the original {trip} start and reaches the requested side without entering the pocket ({outbound})");
+                if (trip == "rod-mount")
+                    Require(longestStillAfterWarp <= 300,
+                        "ordinary mounted Follow does not pause for over 300 native frames before resuming the legal path");
             }
         }
     }

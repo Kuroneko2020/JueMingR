@@ -103,8 +103,8 @@ namespace NativeWorldTextProbe
                         measurement?.Capture(tick >= 45);
                         if (tick >= 45 && allocationCounter != null) allocated += allocationCounter() - allocationBefore;
                         int phase = driver.Phase;
-                        primaryWork.Read(phase, !run.Body.frozen);
-                        peerWork.Read(phase);
+                        primaryWork.Read(phase, NeedsSlice(run.Actor, !run.Body.frozen));
+                        peerWork.Read(phase, run.PeerActor != null && NeedsSlice(run.PeerActor, true));
                         maxTeamTiles = Math.Max(maxTeamTiles, primaryWork.StepTiles + peerWork.StepTiles);
                         maxTeamExpansions = Math.Max(maxTeamExpansions, primaryWork.StepExpansions + peerWork.StepExpansions);
                         maxTeamPredictions = Math.Max(maxTeamPredictions, primaryWork.StepPredictions + peerWork.StepPredictions);
@@ -227,7 +227,7 @@ namespace NativeWorldTextProbe
                         {
                             peerWork.AssertComplete(RoomDeadline);
                             Require(primaryWork.MaxServiceGap <= 4 && peerWork.MaxServiceGap <= 4,
-                                "the unchanged world-step scheduler gives both real active navigators regular planning service");
+                                "the shared world-step planner gives both real requesting navigators regular service");
                         }
                         Require(maxTeamTiles <= tiles && maxTeamExpansions <= expansion && maxTeamPredictions <= prediction &&
                             maxTeamShapes <= Math.Max(2048, tiles + expansion * 64),
@@ -237,6 +237,9 @@ namespace NativeWorldTextProbe
                 }
             }
         }
+
+        private static bool NeedsSlice(object actor, bool baseline) =>
+            GetOptional(actor, "LastNavigationRequestStep") is uint step ? step == Main.GameUpdateCount : baseline;
 
         private static string RoomTrace(NativeFollowWorld run, Player owner, object nav, int step, int phase)
         {

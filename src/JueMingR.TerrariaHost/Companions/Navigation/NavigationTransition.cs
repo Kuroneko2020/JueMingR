@@ -176,6 +176,7 @@ namespace JueMingR.TerrariaHost.Companions
     // that the active Player can reach the predicted exit.
     internal readonly struct NavigationTransition
     {
+        internal const float FacilityCost = 12f, PreferredPylonCost = 1f;
         internal readonly NavigationAction Kind;
         internal readonly Vector2 From, To;
         internal readonly Point EntryTile, ExitTile;

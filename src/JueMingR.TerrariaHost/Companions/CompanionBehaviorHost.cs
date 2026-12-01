@@ -44,9 +44,15 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal void RecordMovementDelivery(CompanionMovementDelivery delivery) => Navigator.RecordDelivery(delivery);
-        internal void ObserveMovement(Player body, CompanionMobilityState state) => Navigator.Observe(body, state);
-        internal void AdvanceMovement(Player body, CompanionMobilityState state, NavigationBudget budget) =>
-            Navigator.Advance(body, state, OwnerTrail, budget);
+        internal void ObserveMovement(Player body, CompanionMobilityState state)
+        {
+            using (CompanionNativeContact.BeginReadScope()) Navigator.Observe(body, state);
+        }
+
+        internal void AdvanceMovement(Player body, CompanionMobilityState state, NavigationBudget budget)
+        {
+            using (CompanionNativeContact.BeginReadScope()) Navigator.Advance(body, state, OwnerTrail, budget);
+        }
 
         private int NextThreatStamp()
         {

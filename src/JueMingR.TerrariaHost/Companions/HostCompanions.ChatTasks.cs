@@ -580,8 +580,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (run.Authority.RefersSurveyedOre && run.Authority.WorldSite == null && run.SurveyTaskAtSend == Guid.Empty &&
                 steps.Any(step => step.Operation == "mine_area"))
             { cost = new ChatAuthority.Cost { Denial = SurveyOreUnavailable }; return false; }
-            if (!run.Authority.Plan(steps,out cost,declared,staged,remainingEffect,run.ResumeGoal?.PlayerPermission ?? run.Semantics,
-                accounting ?? (!staged ? BindPlanAccounting(run, steps) : null)) ||
+            accounting = accounting ?? (!staged ? BindPlanAccounting(run, steps) : null);
+            if (!run.Authority.Plan(steps,out cost,declared,staged,remainingEffect,run.ResumeGoal?.PlayerPermission ?? run.Semantics, accounting) ||
+                !AuthorizeTradeTargets(steps, accounting, cost) ||
+                !AuthorizeKnownTaskPayments(run, steps, accounting, cost) ||
                 !AuthorizeChatWorldSite(run,steps,cost,ref anchor) ||
                 !AuthorizeFishingPlan(run, steps, anchor, cost)) return false;
             foreach (var step in steps.Where(step=>step.Operation=="shimmer_item"))
