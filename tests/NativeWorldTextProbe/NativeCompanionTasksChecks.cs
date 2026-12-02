@@ -243,10 +243,15 @@ namespace NativeWorldTextProbe
                     Require(replacement.generation==oldTarget.generation,"fixture exercises a reused byte instead of only a different generation");
                     replacement.active=true; replacement.Center=oldTarget.Center;
                     Main.npc[npcSlot]=replacement;
+                    var resolved=Call(host,"ReadTaskNpc",observed.Value);
                     var obsolete=Start(aid,"旧草地目标",workAnchor,Node("attack_npc",("target",observed.Value)));
                     Finish(a,4);
-                    Require(View(a).TaskId==obsolete.TaskId && View(a).State=="failed" && replacement.life==replacement.lifeMax,
-                        "same original slot and wrapped generation cannot authorize the replacement NPC");
+                    var receipt=View(a);
+                    Require(receipt.TaskId==obsolete.TaskId && receipt.State=="failed" && replacement.life==replacement.lifeMax,
+                        "same original slot and wrapped generation cannot authorize the replacement NPC; resolution="+
+                        (resolved==null?"none":ReferenceEquals(resolved,replacement)?"replacement":"other")+"; admitted="+obsolete.State+
+                        "; observed="+receipt.State+"/"+receipt.Detail+"; same task="+(receipt.TaskId==obsolete.TaskId)+
+                        "; life="+replacement.life+"/"+replacement.lifeMax);
                 }
                 finally { Main.npc[npcSlot]=oldNpc; }
                 NativeCompanionChatUiChecks.CheckTaskControls(context,host,a,b,stagedOnly:true);
@@ -429,6 +434,8 @@ namespace NativeWorldTextProbe
             var packets=new List<byte[]>();
             string[] slotMirrorFields={"SyncType","SyncStack","SyncPrefix","SyncFavorite"};
             var slotMirror=slotMirrorFields.Select(name=>GetOptional(actor,name)).ToArray();
+            var sessionProbe=Get(Get(Get(context,"Runtime"),"SharedRuntime"),"sessionProbe");
+            var sessionWitness=Get(sessionProbe,"token");
             ulong stepToken=(ulong)Get(context,"updateTick");
             var connectionType=host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection",true);
             var relay=(IDisposable)Activator.CreateInstance(connectionType,BindingFlags.Instance|BindingFlags.NonPublic,null,
@@ -436,6 +443,7 @@ namespace NativeWorldTextProbe
             var send=AccessTools.Method(typeof(NetMessage),"SendPacket");
             var outlets=new Harmony("JueMingR.Tests.QuickItemOutlets");
             var block=Harmony.GetPatchInfo(send)?.Prefixes.SingleOrDefault(p=>p.owner==outlets.Id);
+            var parked=new List<(Entity entity,Vector2 position,Vector2 velocity)>();
             try
             {
                 // Both transports end in memory. Unblock only the fixture's
@@ -455,15 +463,43 @@ namespace NativeWorldTextProbe
                 for(int x=left-3;x<=paintX+2;x++) for(int y=row-2;y<=row+1;y++)
                 {Main.tile[x,y]=new Tile();if(y==row+1)NativeToolsChecks.Tile(x,y,TileID.Stone);}
                 Main.sectionManager=new WorldSections(1,1);Main.sectionManager.SetAllSectionsLoaded();Main.netMode=1;
+                body.Bottom=new Vector2((left-2)*16+8,(row+1)*16);body.velocity=Vector2.Zero;
+                var hooks=host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks",true);
+                var enter=hooks.GetMethod("Enter",BindingFlags.Static|BindingFlags.NonPublic);
+                var lane=new Rectangle(left*16,row*16,3*16,16);
+                bool IntersectsLane(Entity entity) => lane.Intersects(new Rectangle((int)entity.position.X,(int)entity.position.Y,entity.width,entity.height));
+                void Park(Entity entity,string label)
+                {
+                    parked.Add((entity,entity.position,entity.velocity));
+                    var before=entity.position;
+                    entity.Bottom=new Vector2((left-7)*16+8,(row+1)*16);entity.velocity=Vector2.Zero;
+                    Console.WriteLine("Guest Blueprint fixture: moved blocking "+label+" from "+before+" to "+entity.position+" for the three-tile lane.");
+                }
+                // The real ItemCheck reads the actor's native NPC view. Move
+                // only live collision boxes in its lane to the existing floor
+                // outside the targets; keep Collision.EmptyTile unpatched.
+                using((IDisposable)enter.Invoke(null,new object[]{actor,body.Center,false}))
+                {
+                    foreach(var player in Main.player.Take(255))
+                        if(player.active && !player.dead && !player.ghost && IntersectsLane(player))
+                        {
+                            Require(!ReferenceEquals(body,player),"the builder's explicit stance is outside the target lane");
+                            Park(player,"player slot "+player.whoAmI);
+                        }
+                    foreach(var npc in Main.npc.Take(Main.maxNPCs))
+                        if(npc.active && IntersectsLane(npc))Park(npc,"NPC slot "+npc.whoAmI+" type "+npc.type);
+                    Require(Enumerable.Range(left,3).All(x=>Collision.EmptyTile(x,row) && WorldGen.SolidTile(x,row+1)),
+                        "the native actor view has an empty and supported three-cell placement lane");
+                }
                 var entry=NativeBlueprintBudgetChecks.Save(library,Enumerable.Range(0,3)
                     .Select(x=>new CaptureCell{X=x,Layers=CaptureLayer.Tile,TileType=TileID.Stone}).ToArray(),3,1);
                 void Step()
                 {
-                    NativeToolExecutionChecks.Sample(context,input,new Vector2(300,580),false);
+                    // Sample neutral input without ticking the human shell:
+                    // its other world views can observe this synthetic guest
+                    // socket through the shared session probe.
+                    NativeQuickItemChecks.Sample(input,Array.Empty<Microsoft.Xna.Framework.Input.Keys>());
                     NativeQuickItemChecks.BeginWorldStep();
-                    // Remain in the freshly isolated client fixture without
-                    // asking the production runtime to replace the actor on
-                    // this synthetic network-role transition.
                     Call(host,"PumpTask",actor);
                     body.Update(body.whoAmI);
                     Call(blueprint,"Poll");Call(blueprint,"Update",stepToken++);
@@ -530,7 +566,9 @@ namespace NativeWorldTextProbe
                 Require(echoes.Select(p=>(int)BitConverter.ToInt16(p,4)).SequenceEqual(new[]{left,left+1,left+2}) &&
                     Enumerable.Range(left,3).All(x=>Main.tile[x,row].active() && Main.tile[x,row].type==TileID.Stone) &&
                     body.inventory[48].stack==2 && View(rowTask.id).IsActive,
-                    "original ItemCheck places and debits each adjacent tile exactly once without an authoritative response: "+View(rowTask.id).Detail);
+                    "original ItemCheck places and debits each adjacent tile exactly once without an authoritative response: "+View(rowTask.id).Detail+
+                    "; 17 targets="+String.Join(",",echoes.Select(p=>BitConverter.ToInt16(p,4)))+"; stack="+body.inventory[48].stack+
+                    "; tiles="+String.Join(",",Enumerable.Range(left,3).Select(x=>Main.tile[x,row].active()+"/"+Main.tile[x,row].type)));
                 foreach(byte[] echo in echoes)Decode(echo,2);
                 TileImage(left+4,false); // An unrelated real image cannot confirm this coordinate.
                 NativeQuickItemChecks.Until(()=>{Step();return View(rowTask.id).Detail.Contains("核对整个蓝图") || !View(rowTask.id).IsActive;});
@@ -586,10 +624,13 @@ namespace NativeWorldTextProbe
                 NetMessage.buffer[256]=buffer;Main.sectionManager=sections;Main.tile=tiles;Set(actor,"Connection",priorActorSocket);relay.Dispose();
                 for(int i=0;i<slotMirrorFields.Length;i++)Set(actor,slotMirrorFields[i],slotMirror[i]);
                 body.inventory[48]=stock;body.inventory[paintSlot]=originalPaint;body.inventory[brushSlot]=originalBrush;
+                foreach(var saved in parked){saved.entity.position=saved.position;saved.entity.velocity=saved.velocity;}
                 body.Bottom=feet;body.velocity=velocity;Call(Get(actor,"Behavior"),"PositionChanged",body);
                 Set(context,"updateTick",stepToken);
                 if(block!=null)outlets.Patch(send,prefix:new HarmonyMethod(block.PatchMethod));
             }
+            Require(ReferenceEquals(Get(sessionProbe,"token"),sessionWitness),
+                "isolated guest ItemCheck must not publish a new session witness for the enclosing single-player fixture");
         }
 
         private static void CheckNativeCritter(object host,CompanionTaskIdentity identity,CompanionProfile profile,Player body,

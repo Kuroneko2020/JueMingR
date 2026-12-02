@@ -206,8 +206,11 @@ namespace NativeWorldTextProbe
                 var formerSections = Main.sectionManager;
                 var formerConnection = GetOptional(actor, "Connection");
                 var formerGap = GetOptional(route, "AwaitingCell");
-                int formerMode = Main.netMode, sends = 0;
-                var missing = new Point(Main.sectionWidth + 7, Main.sectionHeight + 1);
+                int formerMode = Main.netMode, formerClientState = Netplay.Connection.State, sends = 0;
+                // The missing route uses the first lower section, which the
+                // body can also request from the start. Receiving the other
+                // lower section won't create a new independent scene claim here.
+                var missing = new Point(Main.sectionWidth - 7, Main.sectionHeight + 1);
                 var connectionType = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection", true);
                 var hook = new Harmony("JueMingR.Tests.ExactRetryRouteTerrain");
                 var send = AccessTools.Method(typeof(NetMessage), nameof(NetMessage.SendData));
@@ -220,7 +223,11 @@ namespace NativeWorldTextProbe
                         sections.SetSectionLoaded(0, 0);
                         sections.SetSectionLoaded(1, 0);
                         Main.netMode = 1;
+                        // The primary has finished joining; a secondary link
+                        // alone does not keep the human file identity current.
+                        Netplay.Connection.State = 10;
                         Set(actor, "Connection", connection);
+                        Require((bool)Call(host, "ArchiveIdentityCurrent"), "the simulated guest still owns the same native world and player file");
                         // Supply only the navigator's missing frontier. Keep the real
                         // TaskTravel, world-section authority, request clock and task consumer.
                         Set(route, "AwaitingCell", missing);
@@ -229,14 +236,16 @@ namespace NativeWorldTextProbe
                             "unknown route data is not a proved rejection of the stand or of a cast");
                         retryTerrainRequest = point =>
                         {
-                            if (Netplay.GetSectionX(point.X) == 1 && Netplay.GetSectionY(point.Y) == 1) sends++;
+                            if (Netplay.GetSectionX(point.X) == Netplay.GetSectionX(missing.X) &&
+                                Netplay.GetSectionY(point.Y) == Netplay.GetSectionY(missing.Y)) sends++;
                         };
                         hook.Patch(send, prefix: new HarmonyMethod(typeof(NativeCompanionWorldRepairChecks), nameof(ObserveRetryTerrainRequest))
                         { priority = Priority.First });
 
                         Pump(requestTerrain: false);
                         var state = Read(host, id, task.TaskId);
-                        Require(state.State == "waiting" && state.Attempts.Count != 0 && state.Attempts[state.Attempts.Count - 1].Reason == "waiting_for_world" &&
+                        Require(state != null && state.TaskId == task.TaskId && state.State == "waiting" && state.Attempts.Count != 0 &&
+                            state.Attempts[state.Attempts.Count - 1].Reason == "waiting_for_world" &&
                             ReferenceEquals(GetOptional(actor, "TaskTravel"), travel) && Equals(GetOptional(work, "RetryingUnconfirmed"), exact),
                             "a still-pending section preserves the original exact reservation and walk");
                         for (int step = 0; step < 1100 && ReferenceEquals(GetOptional(actor, "TaskTravel"), travel); step++) Pump();
@@ -248,18 +257,19 @@ namespace NativeWorldTextProbe
                             GetOptional(work, "RetryingUnconfirmed") == null && proofs.Contains(exact) && !issued.Contains(exact) && sends == 3,
                             "the actual route budget retires only its exact reservation, retaining the real unknown without a fourth send or an issued cast");
 
-                        sections.SetSectionLoaded(0, 1);
+                        sections.SetSectionLoaded(1, 1);
                         for (int step = 0; step < 80 && !ReferenceEquals(GetOptional(work, "Chosen"), ordinarySite); step++) Pump();
                         Pump(); // A mis-scoped new parent claim would now reach the native send outlet.
-                        Require(ReferenceEquals(GetOptional(work, "Chosen"), ordinarySite) &&
-                            ReferenceEquals(GetOptional(work, "Arrival"), ordinaryCursor) && deferred.Contains(waiting) &&
-                            sends == 3 && body.inventory[1].stack == bait && !issued.Contains(exact),
-                            "the previous ordinary bank resumes while the exact missing route stays parked, without restarting B or spending bait");
+                        bool ordinaryResumed = ReferenceEquals(GetOptional(work, "Chosen"), ordinarySite) &&
+                            ReferenceEquals(GetOptional(work, "Arrival"), ordinaryCursor);
+                        Require(ordinaryResumed && deferred.Contains(waiting) && sends == 3 && body.inventory[1].stack == bait && !issued.Contains(exact),
+                            $"the previous ordinary bank resumes while the exact missing route stays parked, without restarting B or spending bait: " +
+                            $"resumed={ordinaryResumed}, parked={deferred.Contains(waiting)}, sends={sends}, bait={body.inventory[1].stack}/{bait}, issued={issued.Contains(exact)}");
 
                         // Give the selector another turn at the point where an
                         // ordinary candidate would naturally release its site.
                         Call(host, "YieldSiteForOtherWater", actor, work, true);
-                        sections.SetSectionLoaded(1, 1);
+                        sections.SetSectionLoaded(0, 1);
                         Pump();
                         Require(!deferred.Contains(waiting) && (ReferenceEquals(resumable[chosen], waiting) ||
                             Equals(GetOptional(work, "RetryingUnconfirmed"), exact)) && sends == 3 && body.inventory[1].stack == bait,
@@ -271,6 +281,7 @@ namespace NativeWorldTextProbe
                         retryTerrainRequest = null;
                         Set(route, "AwaitingCell", formerGap);
                         Set(actor, "Connection", formerConnection);
+                        Netplay.Connection.State = formerClientState;
                         Main.sectionManager = formerSections;
                         Main.netMode = formerMode;
                     }
