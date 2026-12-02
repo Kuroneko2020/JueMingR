@@ -387,6 +387,17 @@ namespace NativeWorldTextProbe
 
         private static bool ReadTerrainFooting(object host, object actor, object cursor, out Vector2 feet, out bool exhausted)
         {
+            // This direct probe skips Control/Update, which normally grant the
+            // actor its work slice. If the other role owns this frame, the
+            // next simulated step gives the real round-robin its turn.
+            Call(host, "EnsureTaskSearchFrame");
+            if (!(bool)Call(host, "HasTaskSearchGrant", actor))
+            {
+                NativeQuickItemChecks.BeginWorldStep();
+                Call(host, "EnsureTaskSearchFrame");
+                if (!(bool)Call(host, "HasTaskSearchGrant", actor))
+                    throw new InvalidOperationException("Terrain footing fixture did not receive the tested actor's search grant.");
+            }
             var inputs = new[] { actor, cursor, (object)Vector2.Zero, false, null };
             bool found = (bool)host.GetType().GetMethod("FindTaskFooting", Flags).Invoke(host, inputs);
             feet = (Vector2)inputs[2];
