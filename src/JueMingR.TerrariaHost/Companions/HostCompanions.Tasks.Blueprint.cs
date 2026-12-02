@@ -65,6 +65,12 @@ namespace JueMingR.TerrariaHost.Companions
                 var projection = source.ProjectionScene.FirstOrDefault(item => item.Positioned &&
                     ProjectionReference(item) == execution.Text("reference"));
                 if (projection == null) return TaskOutcome("failed","未找到对应的已确认摆放蓝图。");
+                if (!projection.Opened || projection.Summary == null) return TaskOutcome("waiting","当前世界的蓝图资料尚未就绪。");
+                // The opened source version and running assembly are fixed for
+                // this projection. Reject before requesting a page or staging
+                // a hand, not after material has been spent awaiting Match.
+                if (!source.TaskProjectionVersionCompatible(projection))
+                    return TaskOutcome("failed","无法核对当前蓝图区块的实际形态。",reason:"blueprint-version-mismatch");
                 state = new BlueprintWork
                 {
                     Projection = projection, View = projection.View, X = projection.OriginX, Y = projection.OriginY,
@@ -72,15 +78,26 @@ namespace JueMingR.TerrariaHost.Companions
                 };
                 execution.State = state;
             }
+            // World completion and this hand's result are different facts.
+            // Even a real later completion by another player cannot turn an
+            // unconfirmed/failed attempt into the companion's success.
+            if (state.Result != null)
+            {
+                var result = state.Result;
+                state.Result = null;
+                state.Work = null;
+                if (result.State != "succeeded") return TaskOutcome(result.State == "unconfirmed" ? result.State :
+                    state.Moves > 0 ? "partial" : result.State,result.Detail,state.Moves,reason:result.Reason);
+                state.Moves++;
+            }
             var current = state.Projection;
-            bool currentView = current.OriginX == state.X && current.OriginY == state.Y && ReferenceEquals(current.View,state.View);
+            bool currentView = ReferenceEquals(source,state.Owner) && current.OriginX == state.X && current.OriginY == state.Y && ReferenceEquals(current.View,state.View);
             if (currentView && current.CompletedByWorldMatch)
             {
-                if (state.Work?.Hand != null && state.Result == null)
+                if (state.Work?.Hand != null)
                     return TaskOutcome("running","已匹配整个蓝图，正在等待本次原版用物收尾。",state.Moves);
                 source.ReleaseTaskProjectionRead(state.Read);
-                int moves = state.Moves + (state.Result?.State == "succeeded" ? 1 : 0);
-                return TaskOutcome("succeeded","原版世界已验证整个蓝图；本队友确认了 " + moves + " 次操作。",moves);
+                return TaskOutcome("succeeded","原版世界已验证整个蓝图；本队友确认了 " + state.Moves + " 次操作。",state.Moves);
             }
             if (!currentView || !source.ProjectionScene.Contains(current))
                 return TaskOutcome(state.Moves > 0 ? "partial" : "failed","蓝图位置或内容已修改，已停止原步骤。",state.Moves);
@@ -123,15 +140,6 @@ namespace JueMingR.TerrariaHost.Companions
                 state.Members = effective.Cells;
                 state.Objects = effective.Objects;
                 state.MatchedObjects.Clear();
-            }
-            if (state.Result != null)
-            {
-                var result = state.Result;
-                state.Result = null;
-                state.Work = null;
-                if (result.State != "succeeded") return TaskOutcome(result.State == "unconfirmed" ? result.State :
-                    state.Moves > 0 ? "partial" : result.State,result.Detail,state.Moves);
-                state.Moves++;
             }
             if (state.Work != null)
             {
@@ -252,7 +260,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionTaskOutcome PrepareBlueprintWork(TaskExecution execution, BlueprintWork state, Point point,
             TileFact current,string operation,Func<Item,bool> predicate,int paint=0, int facing=0,
-            Func<bool> objectReady=null,Func<bool> objectPlaced=null,int coating=0)
+            Func<bool> objectReady=null,Func<bool> objectPlaced=null,int coating=0,BlueprintProjectionBounds? objectBounds=null)
         {
             var actor = execution.Actor;
             int itemType = 0;
@@ -272,6 +280,20 @@ namespace JueMingR.TerrariaHost.Companions
                 Point = point, Before = current, Operation = operation, ExpectedPaint = paint, ExpectedCoating = coating,
                 Facing = facing, ObjectReady = objectReady, ObjectPlaced = objectPlaced
             };
+            if(Main.netMode==1)
+            {
+                var bounds=objectBounds??new BlueprintProjectionBounds(point.X,point.Y,1,1);
+                // .2 placement may fill a cardinal wall hole, reframe a
+                // neighbour/trim grass, or auto-paint/actuate new members.
+                // Sample only this finite envelope and retain actual deltas.
+                if(operation=="place_tile" || operation=="place_wall" || operation=="hammer" || operation=="actuate")bounds=bounds.Expand(1);
+                if(operation=="place_tile" && (actor.Body.autoPaint || actor.Body.autoActuator))
+                {
+                    int left=Math.Min(bounds.Left,point.X-5),top=Math.Min(bounds.Top,point.Y-5);
+                    bounds=new BlueprintProjectionBounds(left,top,Math.Max(bounds.Right,point.X+6)-left,Math.Max(bounds.Bottom,point.Y+6)-top);
+                }
+                work.BlueprintPrediction=state.Owner.BindTaskBuildPrediction(state.Projection,state.View,point.X,point.Y,bounds,execution.AttemptId);
+            }
             var result = AdvanceWorldUse(execution,work,itemType,0);
             BindBlueprintHand(execution,state);
             return result;
@@ -340,7 +362,8 @@ namespace JueMingR.TerrariaHost.Companions
                     BlueprintPlacementQuery.PostConditions(choice,position.X,position.Y);
             }
             return PrepareBlueprintWork(execution,state,position,new TileFact(Main.tile[position.X,position.Y]),"place_tile",
-                item=>item.createTile==obj.Type && item.placeStyle==obj.Style,facing:facing,objectReady:CanPlace,objectPlaced:Matches);
+                item=>item.createTile==obj.Type && item.placeStyle==obj.Style,facing:facing,objectReady:CanPlace,objectPlaced:Matches,
+                objectBounds:new BlueprintProjectionBounds(left,top,obj.Width,obj.Height));
         }
 
         private void CancelBlueprintWork(TaskExecution execution)

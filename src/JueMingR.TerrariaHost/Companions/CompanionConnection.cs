@@ -28,6 +28,9 @@ namespace JueMingR.TerrariaHost.Companions
         private long deathDeadline;
         private volatile bool deathConfirmed;
         internal bool Finished {get{return finished;}}
+        // EOF stops sends immediately. Frames completely received before EOF
+        // still belong to this connection until the bounded host pump drains them.
+        internal bool FinishedAndDrained { get { lock (gate) return finished && incoming.Count == 0; } }
         internal string Error {get{return error;}}
         internal bool IsRelay {get{return relay!=null;}}
         internal bool DeathConfirmed {get{return deathConfirmed;}}

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.Blueprint;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -33,6 +34,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal uint CritterDeadline;
             internal bool CritterContact;
             internal Func<bool> ObjectReady, ObjectPlaced;
+            internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
             internal uint NativeAt, RetryAt, NextPickupCheck;
             internal bool Pressed, Submitted, SentToWorld, TileEcho, Cancelled;
         }
@@ -77,6 +79,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal int ExpectedPaint, ExpectedCoating, Facing;
             internal uint? Started;
             internal Func<bool> ObjectReady, ObjectPlaced;
+            internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
         }
 
         internal readonly struct TargetTile
@@ -263,6 +266,7 @@ namespace JueMingR.TerrariaHost.Companions
                 AuxiliarySlot = auxiliary, Auxiliary = auxiliary >= 0 ? actor.Body.inventory[auxiliary] : null,
                 AuxiliaryStack = auxiliary >= 0 ? actor.Body.inventory[auxiliary].stack : 0,
                 Facing = work.Facing, ObjectReady = work.ObjectReady, ObjectPlaced = work.ObjectPlaced,
+                BlueprintPrediction = work.BlueprintPrediction,
                 ProductType = productType, ProductBefore = productType > 0 ? CountTaskInventory(actor,productType) : 0
             };
             actor.TaskWorldHand = work.Hand;
@@ -428,6 +432,10 @@ namespace JueMingR.TerrariaHost.Companions
         private void ReleaseWorldHand(Actor actor, TaskWorldHand hand)
         {
             if (!ReferenceEquals(actor.TaskWorldHand,hand)) return;
+            // A timed-out/recalled hand relinquishes input, not an optimistic
+            // world value. The Blueprint owner retains affected layers.
+            if (hand.BlueprintPrediction is HostBlueprint.TaskBuildPrediction blueprint)
+                blueprint.Owner.EndTaskBuildNative(blueprint,hand.SentToWorld,detach:true);
             actor.TaskWorldHand = null;
             if (hand.Previous >= 0 && actor.Body.selectedItem == hand.Slot)
                 actor.Body.selectedItemState.Select(hand.Previous);
@@ -522,6 +530,12 @@ namespace JueMingR.TerrariaHost.Companions
                 actor.Body.controlUseItem = false;
                 return false;
             }
+            if (hand.BlueprintPrediction is HostBlueprint.TaskBuildPrediction blueprint &&
+                !blueprint.Owner.BeginTaskBuildNative(blueprint,hand.Execution.AttemptId))
+            {
+                actor.Body.controlUseItem=false;
+                return false;
+            }
             point = hand.Critter?.Center ?? new Vector2(hand.Point.X * 16f + 8f,hand.Point.Y * 16f + 8f);
             if (hand.Critter != null) hand.Facing = point.X < actor.Body.Center.X ? -1 : 1;
             if (hand.Facing != 0 && actor.Body.direction != hand.Facing) actor.Body.ChangeDir(hand.Facing);
@@ -583,6 +597,8 @@ namespace JueMingR.TerrariaHost.Companions
             var hand = actor.TaskWorldHand;
             if (hand == null) return;
             if (hand.Critter != null) { AfterCritterTaskHand(actor,hand); return; }
+            var blueprint=hand.BlueprintPrediction;
+            blueprint?.Owner.EndTaskBuildNative(blueprint,hand.SentToWorld);
             bool known = CompanionNativeContact.Loaded(hand.Point.X,hand.Point.Y);
             var actual = known ? new TileFact(Main.tile[hand.Point.X,hand.Point.Y]) : default(TileFact);
             bool changed = known && !WorldTargetCurrent(hand.Before,actual,hand.Operation);
@@ -590,7 +606,10 @@ namespace JueMingR.TerrariaHost.Companions
             bool debit = hand.Slot >= 0 && (remaining?.type != hand.Type || remaining.stack < hand.Stack) ||
                 hand.Auxiliary != null && (hand.Auxiliary.stack < hand.AuxiliaryStack ||
                 !ReferenceEquals(actor.Body.inventory[hand.AuxiliarySlot],hand.Auxiliary));
-            bool authoritative = Main.netMode != 1 || hand.TileEcho;
+            // Vanilla relays 17/79 even when the server placement returned
+            // false. A Blueprint hand sharing Main.tile needs an actual
+            // primary state image, not the legacy coordinate-only TileEcho.
+            bool authoritative = blueprint==null ? Main.netMode!=1 || hand.TileEcho : hand.SentToWorld && blueprint.ObservedAuthority;
             int obtained = hand.TracksMiningDrop ? hand.PickedUpProduct : hand.ProductType == 0 ? 0 :
                 Math.Max(0,CountTaskInventory(actor,hand.ProductType) - hand.ProductBefore);
             CompanionTaskOutcome outcome = null;

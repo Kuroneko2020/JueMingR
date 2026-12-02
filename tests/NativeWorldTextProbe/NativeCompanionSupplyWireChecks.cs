@@ -208,12 +208,19 @@ namespace NativeWorldTextProbe
                         }
                         finally { Main.npc = observedTable; body.currentShoppingSettings = originalSettings; }
                     }
+                    NativeCompanionSupplyChecks.SetNursePlayerCoins(host, actor, false);
+                    Require(Call(host, "TryCompanionNurse", actor).ToString() == "Unpaid" &&
+                        NativeRecoveryServiceChecks.Total(body) == 3 && NativeRecoveryServiceChecks.Total(human) == oldBalance - 3,
+                        "connected owner wallet remains untouched when the live payment permission is off");
+                    NativeCompanionSupplyChecks.SetNursePlayerCoins(host, actor, true);
+                    for (int i = 0; i < 30; i++) NativeQuickItemChecks.BeginWorldStep();
                     Require(Call(host, "TryCompanionNurse", actor).ToString() == "Treated",
-                        "loopback native nurse runs its normal AI payment and effect consumers: " + GetOptional(host, "Feedback"));
+                        "loopback native nurse runs its normal split payment and effect consumers: " + GetOptional(host, "Feedback"));
                 }
                 finally { Call(host, "LeaveNpcObservation", previous); }
-                Require(oldBalance - NativeRecoveryServiceChecks.Total(body) - NativeRecoveryServiceChecks.Total(human) == expectedQuote,
-                    "accepted 60 lowers the actual two-wallet debit to the original housed nurse price");
+                Require(expectedQuote > 3 && NativeRecoveryServiceChecks.Total(body) == 0 &&
+                    oldBalance - NativeRecoveryServiceChecks.Total(human) == expectedQuote,
+                    "accepted 60 lowers the native quote; the owner supplies exactly the shortfall after the AI's first three copper");
 
                 var actorChanged = Changed(oldActorCoins, ItemSignatures(body));
                 var humanChanged = Changed(oldHumanCoins, ItemSignatures(human));

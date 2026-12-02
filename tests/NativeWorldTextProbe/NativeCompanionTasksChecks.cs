@@ -1,9 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Reflection;
+using HarmonyLib;
 using JueMingR.Features.Blueprint;
 using JueMingR.Features.MapMarkers;
 using JueMingR.Platform.Companions;
+using JueMingR.Platform.WorldTargets;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -198,6 +202,7 @@ namespace NativeWorldTextProbe
                 CheckNativeCritter(host,aid,a,first,human,second,workAnchor,tick);
                 var blueprint = Get(context,"Blueprint");
                 var library = (LibraryState)Get(blueprint,"Library");
+                CheckProjectionVersionRefusal(host,blueprint,input,library,aid,a,first,px,py,workAnchor,tick);
                 var chair = new Item(ItemID.WoodenChair);
                 int bx = (int)(first.Bottom.X/16) - 2;
                 first.inventory[48] = new Item(ItemID.WoodenChair) { stack = 2 };
@@ -205,7 +210,9 @@ namespace NativeWorldTextProbe
                     "fixture creates a genuine two-cell chair with native frames");
                 var blueprintEntry = NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context,blueprint,input,library,tick,
                     58,53,1,2,"队友任务施工原版椅子");
-                NativeBlueprintWorldMatchChecks.Place(blueprint,input,blueprintEntry,bx,53,tick);
+                var chairInstance = NativeBlueprintWorldMatchChecks.Place(blueprint,input,blueprintEntry,bx,53,tick);
+                Require(((CaptureSummary)Get(chairInstance,"Summary")).TargetVersion==typeof(Main).Assembly.GetName().Version.ToString(),
+                    "the re-opened chair was captured on the running original client");
                 var projected = (CompanionTaskOutcome)Call(host,"TryGetTaskObservation",aid,"observe_blueprints",
                     new Dictionary<string,object>(),workAnchor);
                 Require(projected.State == "succeeded" && projected.Value != null,"the task reads a genuine fixed projection: " + projected.Detail);
@@ -213,11 +220,12 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(() => { tick(); return !View(a).IsActive; });
                 Require(View(a).TaskId == construction.TaskId && View(a).State == "succeeded" &&
                     Main.tile[bx,53].active() && Main.tile[bx,54].active() && Main.tile[bx,53].type == chair.createTile &&
-                    Main.tile[bx,54].type == chair.createTile && first.inventory[48].stack == 1,
-                    "the fixed blueprint produces a whole original chair with one actual item debit: " + View(a).Detail + "/" +
+                    Main.tile[bx,54].type == chair.createTile && first.inventory[48].stack == 1 && (bool)Get(chairInstance,"CompletedByWorldMatch"),
+                    "the same fixed instance retires by world proof after the whole original chair and one actual item debit: " + View(a).Detail + "/" +
                     String.Join("/",View(a).Attempts.Select(attempt=>attempt.Detail)) + " stack=" + first.inventory[48].stack +
                     " target=" + Main.tile[bx,53] + "/" + Main.tile[bx,54] + " source=" + Main.tile[58,53] + "/" + Main.tile[58,54]);
                 CheckProjectionFinalProof(host,blueprint,input,library,aid,a,first,workAnchor,tick);
+                CheckGuestProjectionAuthority(context,host,blueprint,input,library,aid,a,first,workAnchor);
                 var stale = new CompanionTaskIdentity(a.OwnerId,a.Id,world,aid.Activation+1,a.DataEpoch);
                 Require(Start(stale,"失效身份",frozen,Node("stand_by")).State == "rejected",
                     "an obsolete activation cannot start a task");
@@ -310,6 +318,50 @@ namespace NativeWorldTextProbe
             }
         }
 
+        private static void CheckProjectionVersionRefusal(object host, object blueprint, object input, LibraryState library,
+            CompanionTaskIdentity identity, CompanionProfile profile, Player body, int x, int y, object anchor, Action tick)
+        {
+            // This exact cell and supply already worked via a real placement
+            // above. Only the saved root's unsupported version prevents use.
+            var stock=body.inventory[48]; int count=stock.stack;
+            Require(!Main.tile[x,y].active() && Main.tile[x,y+1].active() && stock.type==ItemID.StoneBlock && count>0,
+                "foreign projection could otherwise spend a real material on a known empty supported cell");
+            var summary=new CaptureSummary { Width=1, Height=1, TargetVersion="1.4.5.7" };
+            var window=new BlueprintProjectionWindow(new BlueprintProjectionIdentity(Guid.NewGuid(),Guid.NewGuid(),"foreign-task-fixture",1,1),
+                1,summary,new BlueprintProjectionBounds(0,0,1,1),new[] { new CaptureCell { Layers=CaptureLayer.Tile,TileType=TileID.Stone } },
+                Array.Empty<CaptureObject>());
+            try
+            {
+                var entry=NativeBlueprintProjectionVisualChecks.Save(library,window);
+                var instance=NativeBlueprintWorldMatchChecks.Place(blueprint,input,entry,x,y,tick);
+                var observed=(CompanionTaskOutcome)Call(host,"TryGetTaskObservation",identity,"observe_blueprints",
+                    new Dictionary<string,object>(),anchor);
+                Require(observed.State=="succeeded" && observed.Value!=null,"the incompatible root remains a real visible projection");
+                var step=new CompanionTaskStep("build_projection",new Dictionary<string,object> { ["reference"]=observed.Value });
+                long projectionGeneration=(long)Get(blueprint,"projectionGeneration");
+                var job=(CompanionTaskSnapshot)Call(host,"SubmitTask",identity,"尝试施工旧版蓝图",new[] { step },anchor,Guid.NewGuid());
+                Require(job.State=="accepted","foreign-version negative uses the actual task admission/pump");
+                var actor=Call(host,"Owned",body);
+                for(int i=0;i<12 && job.IsActive;i++)
+                {
+                    tick();
+                    Require(GetOptional(actor,"TaskWorldHand")==null,"incompatible blueprint never stages a native hand");
+                    job=(CompanionTaskSnapshot)Call(host,"GetTask",profile.OwnerId,profile.Id,job.TaskId);
+                }
+                var attempt=job.Attempts.SingleOrDefault();
+                Require(job.State=="failed" && attempt?.Reason=="blueprint-version-mismatch" && attempt.Completed==0 && !attempt.Issued &&
+                    (long)Get(blueprint,"projectionGeneration")==projectionGeneration && !Main.tile[x,y].active() &&
+                    ReferenceEquals(body.inventory[48],stock) && stock.stack==count && !(bool)Get(instance,"CompletedByWorldMatch"),
+                    "version refusal occurs before opening a work page, changing the world, or consuming the same real stack: "+job.Detail);
+                Console.WriteLine("PASS incompatible companion blueprint rejected before a raw read or native use.");
+            }
+            finally
+            {
+                Call(host,"StopTask",profile.OwnerId,profile.Id,null);
+                Call(blueprint,"ClearProjection");
+            }
+        }
+
         private static void CheckProjectionFinalProof(object host, object blueprint, object input, LibraryState library,
             CompanionTaskIdentity identity, CompanionProfile profile, Player body, object anchor, Action tick)
         {
@@ -362,6 +414,141 @@ namespace NativeWorldTextProbe
                 Call(blueprint,"ClearProjection");
                 Main.tile[left,row]=first; Main.tile[left,row+1]=footing; Main.tile[right,row]=last;
                 body.inventory[48]=supply;
+            }
+        }
+
+        private static void CheckGuestProjectionAuthority(object context,object host,object blueprint,object input,LibraryState library,
+            CompanionTaskIdentity identity,CompanionProfile profile,Player body,object anchor)
+        {
+            const int left=67,row=54;
+            var actor=Call(host,"Owned",body); var priorActorSocket=GetOptional(actor,"Connection");
+            var socket=Netplay.Connection.Socket; var buffer=NetMessage.buffer[256];
+            int mode=Main.netMode,state=Netplay.Connection.State; bool terminating=Netplay.Connection.PendingTermination;
+            var sections=Main.sectionManager; var tiles=Main.tile; var feet=body.Bottom; var velocity=body.velocity;
+            var stock=body.inventory[48]; var packets=new List<byte[]>();
+            ulong stepToken=(ulong)Get(context,"updateTick");
+            var connectionType=host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection",true);
+            var relay=(IDisposable)Activator.CreateInstance(connectionType,BindingFlags.Instance|BindingFlags.NonPublic,null,
+                new object[]{(Action<byte[]>)packets.Add,(Action)(()=>{})},null);
+            var send=AccessTools.Method(typeof(NetMessage),"SendPacket");
+            var outlets=new Harmony("JueMingR.Tests.QuickItemOutlets");
+            var block=Harmony.GetPatchInfo(send)?.Prefixes.SingleOrDefault(p=>p.owner==outlets.Id);
+            try
+            {
+                // Both transports end in memory. Unblock only the fixture's
+                // final network outlet so the production companion relay is
+                // exercised by the original ItemCheck and packet serializer.
+                if(block!=null)outlets.Unpatch(send,block.PatchMethod);
+                var primary=new MessageBuffer{whoAmI=256};
+                NetMessage.buffer[256]=primary; Netplay.Connection.Socket=new CombatSocket();
+                Netplay.Connection.State=10; Netplay.Connection.PendingTermination=false;
+                Set(actor,"Connection",relay);
+                Main.tile=(Tile[,])tiles.Clone();
+                for(int x=left-2;x<=left+5;x++) for(int y=row-2;y<=row+1;y++)
+                {Main.tile[x,y]=new Tile();if(y==row+1)NativeToolsChecks.Tile(x,y,TileID.Stone);}
+                Main.sectionManager=new WorldSections(1,1);Main.sectionManager.SetAllSectionsLoaded();Main.netMode=1;
+                var entry=NativeBlueprintBudgetChecks.Save(library,new[]{new CaptureCell{Layers=CaptureLayer.Tile,TileType=TileID.Stone}},1,1);
+                void Step()
+                {
+                    NativeToolExecutionChecks.Sample(context,input,new Vector2(300,580),false);
+                    NativeQuickItemChecks.BeginWorldStep();
+                    // Remain in the freshly isolated client fixture without
+                    // asking the production runtime to replace the actor on
+                    // this synthetic network-role transition.
+                    Call(host,"PumpTask",actor);
+                    body.Update(body.whoAmI);
+                    Call(blueprint,"Poll");Call(blueprint,"Update",stepToken++);
+                }
+                CompanionTaskSnapshot View(Guid id) =>
+                    (CompanionTaskSnapshot)Call(host,"GetTask",profile.OwnerId,profile.Id,id);
+                void Decode(byte[] image,int skip)
+                {
+                    Buffer.BlockCopy(image,skip,primary.readBuffer,0,image.Length-skip);
+                    primary.ResetReader();primary.GetData(0,image.Length-skip,out int kind);
+                    Require(kind==image[skip],"actual primary decoder applies the original packet shape");
+                }
+                void TileImage(int x,bool stone)
+                {
+                    using(var data=new MemoryStream())using(var writer=new BinaryWriter(data))
+                    {
+                        writer.Write((byte)MessageID.AreaTileChange);writer.Write((short)x);writer.Write((short)row);
+                        writer.Write((byte)1);writer.Write((byte)1);writer.Write((byte)0); // bounds and TileChangeType
+                        writer.Write((byte)(stone?1:0));writer.Write((byte)0);writer.Write((byte)0);
+                        if(stone)writer.Write((ushort)TileID.Stone);
+                        Decode(data.ToArray(),0);
+                    }
+                }
+                void VisibleUnconfirmed(object instance)
+                {
+                    var renderer=Get(instance,"Renderer");
+                    var query=AccessTools.Method(renderer.GetType(),"TryGetMatch");
+                    bool visible=false;
+                    NativeQuickItemChecks.Until(()=>
+                    {
+                        Call(blueprint,"UpdateProjectionWindow",new WorldTargetView(left-4,row-4,16,10,0));Step();
+                        object[] args={0,0,default(BlueprintWorldMatchResult)};
+                        var hasProof=(bool)query.Invoke(renderer,args);
+                        var result=(BlueprintWorldMatchResult)args[2];
+                        return visible=hasProof && (result.UnknownBits&1)!=0 && (result.MatchBits&1)==0;
+                    });
+                    Require(visible && !(bool)Get(instance,"CompletedByWorldMatch"),"the predicted final cell is still drawn and cannot retire its original instance");
+                }
+                (object instance,Guid id) StartPrediction(int x)
+                {
+                    body.Bottom=new Vector2((x-2)*16+8,(row+1)*16);body.velocity=Vector2.Zero;
+                    Call(Get(actor,"Behavior"),"PositionChanged",body);
+                    body.inventory[48]=new Item(ItemID.StoneBlock){stack=3};
+                    var instance=NativeBlueprintWorldMatchChecks.Place(blueprint,input,entry,x,row,Step);
+                    var observed=(CompanionTaskOutcome)Call(host,"TryGetTaskObservation",identity,"observe_blueprints",new Dictionary<string,object>(),anchor);
+                    Require(observed.Value!=null,"fixed guest fixture exposes the same real instance to construction");
+                    var node=new CompanionTaskStep("build_projection",new Dictionary<string,object>{{"reference",observed.Value}});
+                    var job=(CompanionTaskSnapshot)Call(host,"SubmitTask",identity,"联机蓝图最后格",new[]{node},anchor,Guid.NewGuid());
+                    Require(job.State=="accepted","guest Blueprint task is admitted rather than globally disabled");
+                    packets.Clear();byte[] request=null;
+                    NativeQuickItemChecks.Until(()=>
+                    {
+                        Step();request=packets.FirstOrDefault(p=>p.Length>=11 && p[2]==17 && p[3]==1 &&
+                            BitConverter.ToInt16(p,4)==x && BitConverter.ToInt16(p,6)==row);
+                        return request!=null && Main.tile[x,row].active();
+                    });
+                    Require(Main.tile[x,row].type==TileID.Stone && body.inventory[48].stack==2 && View(job.TaskId).IsActive,
+                        "real companion ItemCheck writes a local prediction, debits once and emits its original 17 before any response");
+                    Decode(request,2); // .2 may relay this exact 17 even when PlaceTile returned false on the server.
+                    VisibleUnconfirmed(instance);
+                    return (instance,job.TaskId);
+                }
+                var accepted=StartPrediction(left);
+                TileImage(left+4,false); // An unrelated real image cannot confirm this coordinate.
+                for(int i=0;i<8;i++)Step();
+                VisibleUnconfirmed(accepted.instance);
+                Require(View(accepted.id).IsActive,"wrong-area image and byte-identical relay leave the actual attempt unsettled");
+                TileImage(left,true);
+                NativeQuickItemChecks.Until(()=>{Step();return !View(accepted.id).IsActive;});
+                Require(View(accepted.id).State=="succeeded" && (bool)Get(accepted.instance,"CompletedByWorldMatch") && body.inventory[48].stack==2,
+                    "a matching primary state image allows real same-instance retirement and one actual material debit");
+
+                var rejected=StartPrediction(left+3);
+                for(int i=0;i<190 && View(rejected.id).IsActive;i++)Step();
+                Require(View(rejected.id).State=="unconfirmed" && GetOptional(actor,"TaskWorldHand")==null && Main.tile[left+3,row].active(),
+                    "timeout releases the hand but cannot claim server acceptance or erase an optimistic world guard");
+                VisibleUnconfirmed(rejected.instance);
+                TileImage(left+3,false);
+                for(int i=0;i<8;i++)Step();
+                Require(!Main.tile[left+3,row].active() && !(bool)Get(rejected.instance,"CompletedByWorldMatch") &&
+                    View(rejected.id).State=="unconfirmed" && body.inventory[48].stack==2,
+                    "the original primary correction keeps the same projection and never re-signs the timed-out companion result or restores consumed stock");
+                Console.WriteLine("PASS companion guest Blueprint: real predicted last cell, ambiguous 17 and wrong area, delayed authoritative 20, timeout and native rejection.");
+            }
+            finally
+            {
+                Call(host,"StopTask",profile.OwnerId,profile.Id,null);
+                Call(host,"RetireWorldHand",actor);
+                Call(blueprint,"ClearProjection");
+                Main.netMode=mode;Netplay.Connection.Socket=socket;Netplay.Connection.State=state;Netplay.Connection.PendingTermination=terminating;
+                NetMessage.buffer[256]=buffer;Main.sectionManager=sections;Main.tile=tiles;Set(actor,"Connection",priorActorSocket);relay.Dispose();
+                body.inventory[48]=stock;body.Bottom=feet;body.velocity=velocity;Call(Get(actor,"Behavior"),"PositionChanged",body);
+                Set(context,"updateTick",stepToken);
+                if(block!=null)outlets.Patch(send,prefix:new HarmonyMethod(block.PatchMethod));
             }
         }
 
