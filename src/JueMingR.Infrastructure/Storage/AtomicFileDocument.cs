@@ -178,9 +178,11 @@ namespace JueMingR.Infrastructure.Storage
                 return String.Equals(backup == null ? MissingIdentity : Identity(ReadBounded(backup)), expected, StringComparison.Ordinal);
         }
 
-        public PreferenceWriteResult Write(string expectedIdentity, byte[] contents) => Write(expectedIdentity, contents, null);
+        // Keep Write unique: existing Harmony fixtures select it by name.
+        public PreferenceWriteResult Write(string expectedIdentity, byte[] contents) =>
+            WriteCore(expectedIdentity, contents, null, keepBackup: false);
 
-        internal PreferenceWriteResult Write(string expectedIdentity, byte[] contents, string expectedBackupIdentity) =>
+        internal PreferenceWriteResult WriteWithVerifiedBackup(string expectedIdentity, byte[] contents, string expectedBackupIdentity) =>
             WriteCore(expectedIdentity, contents, expectedBackupIdentity, keepBackup: false);
 
         // Some partial updates must not consume an existing recovery generation.

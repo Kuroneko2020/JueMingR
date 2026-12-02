@@ -339,12 +339,12 @@ namespace JueMingR.TerrariaHost.Companions
             if (!a.Connection.Finished && (!a.BirthSubmitted || !active && !a.PrimarySlotSawJoin))
                 return installed == null;
 
-            if (!active && installed != null && a.PrimarySlotSawJoin && a.Connection.Finished && !a.Connection.FinishedAndDrained)
+            if (!active && installed != null && a.BirthSubmitted && a.PrimarySlotSawJoin &&
+                a.Connection.TrySealReceivedOnPrimaryOff("队友连接已断开。"))
             {
-                // A primary off after this body's confirmed join ends the
-                // primary chest lease in stream order. It does not install a
-                // new body. Keep the old slot solely to drain its already
-                // buffered actor frames; any subsequent on still forces detach.
+                // The confirmed primary off ends the chest lease in stream
+                // order. The actor's EOF may arrive later, so seal its old
+                // received queue now. A subsequent on still forces detach.
                 ObserveTaskChestLease(slot, -1);
                 return false;
             }

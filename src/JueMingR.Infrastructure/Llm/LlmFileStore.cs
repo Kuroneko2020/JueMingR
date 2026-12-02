@@ -709,7 +709,7 @@ namespace JueMingR.Infrastructure.Llm
         }
 
         private static string Commit(AtomicFileDocument file, string identity, byte[] bytes, string label, string backupIdentity = null) =>
-            ConfirmCommit(backupIdentity == null ? file.Write(identity, bytes) : file.Write(identity, bytes, backupIdentity), label);
+            ConfirmCommit(backupIdentity == null ? file.Write(identity, bytes) : file.WriteWithVerifiedBackup(identity, bytes, backupIdentity), label);
 
         private static string ConfirmCommit(PreferenceWriteResult written, string label)
         {

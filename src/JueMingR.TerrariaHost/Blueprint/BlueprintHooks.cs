@@ -114,7 +114,8 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         private sealed class TerrainImage
         {
-            internal int Kind;
+            internal int Kind,Start,Length;
+            internal byte[] Bytes;
             internal BlueprintProjectionBounds Bounds;
             internal object Socket;
         }
@@ -134,7 +135,9 @@ namespace JueMingR.TerrariaHost.Blueprint
             {
                 int x=BitConverter.ToInt16(bytes,__0+1),y=BitConverter.ToInt16(bytes,__0+3),width=bytes[__0+5],height=bytes[__0+6];
                 if (!WorldGen.InWorld(x,y,3) || width==0 || height==0 || x+width>Main.maxTilesX || y+height>Main.maxTilesY)return;
-                __state.Terrain=new TerrainImage{Kind=kind,Bounds=new BlueprintProjectionBounds(x,y,width,height),Socket=Netplay.Connection?.Socket};
+                var bounds=new BlueprintProjectionBounds(x,y,width,height);
+                if(!host.TaskBuildImageRelevant(bounds))return;
+                __state.Terrain=new TerrainImage{Kind=kind,Bounds=bounds,Socket=Netplay.Connection?.Socket,Bytes=bytes,Start=__0,Length=__1};
             }
             else if (kind==10)
             {
@@ -159,8 +162,38 @@ namespace JueMingR.TerrariaHost.Blueprint
             if(terrain?.Kind==10)receivingTaskSection=__state.PreviousSection;
             if (__exception != null && __state.Receipt!=null)__state.Owner.ReceiveBuildContainer(__state.Receipt, false, __exception);
             if (__exception==null && __runOriginal && terrain!=null && terrain.Kind==__2 && terrain.Bounds.Width!=0)
-                __state.Owner.ReceiveTaskBuildImage(terrain.Bounds,terrain.Kind==10,terrain.Socket);
+            {
+                if(terrain.Kind==10)__state.Owner.ReceiveTaskBuildImage(terrain.Bounds,null,terrain.Socket);
+                else if(TryReadTaskPaintFields(terrain,out var paint))__state.Owner.ReceiveTaskBuildImage(terrain.Bounds,paint,terrain.Socket);
+            }
             return __exception;
+        }
+        private static bool TryReadTaskPaintFields(TerrainImage image,out byte[] paint)
+        {
+            // Original AreaTileChange writes three flag bytes per cell and
+            // only writes paint when flags2 contains it. Read presence only;
+            // the original decoder, not this helper, owns every tile value.
+            paint=new byte[image.Bounds.Width*image.Bounds.Height];
+            int at=image.Start+8,end=image.Start+image.Length;
+            for(int i=0;i<paint.Length;i++)
+            {
+                if(at>end-3)return false;
+                byte flags=image.Bytes[at],paintFlags=image.Bytes[at+1];at+=3;
+                paint[i]=(byte)(paintFlags&12);
+                if((paintFlags&4)!=0)at++;
+                if((paintFlags&8)!=0)at++;
+                if((flags&1)!=0)
+                {
+                    if(at>end-2)return false;
+                    int type=BitConverter.ToUInt16(image.Bytes,at);at+=2;
+                    if(type>=Main.tileFrameImportant.Length)return false;
+                    if(Main.tileFrameImportant[type])at+=4;
+                }
+                if((flags&4)!=0)at+=2; // wall type
+                if((flags&8)!=0)at+=2; // liquid amount and kind
+                if(at>end)return false;
+            }
+            return at==end;
         }
         internal static void Uninstall() { harmony.UnpatchAll(harmony.Id); host = null; heldDepth = 0; }
     }

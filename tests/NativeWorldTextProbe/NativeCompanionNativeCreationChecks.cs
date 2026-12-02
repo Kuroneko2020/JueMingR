@@ -350,8 +350,12 @@ namespace NativeWorldTextProbe
             Neutral();
             graphics.Image(Path.Combine(output, "companion-deletion-recreated-config.png"), () => Call(shell, "DrawLayer"),
                 Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
-            Require(!(bool)Get(shell, "Failed") && Controls(window).Count(c => GetOptional(c, "HotkeyId") != null) == 10,
-                "healthy F5 still opens the rebuilt character's real configuration and shortcut controls");
+            string bindingPrefix = "companions.profile." + original.OwnerId.ToString("N") + "." + replacement.ToString("N") + ".";
+            var expectedBindings = new HashSet<string>(new[] { "follow", "attack", "life", "mana", "buff", "growth",
+                "respawn", "nurse", "furniture", "auto-warp", "wormhole" }.Select(action => bindingPrefix + action), StringComparer.Ordinal);
+            var actualBindings = Controls(window).Select(control => GetOptional(control, "HotkeyId")).OfType<string>().ToArray();
+            Require(!(bool)Get(shell, "Failed") && actualBindings.Length == expectedBindings.Count && expectedBindings.SetEquals(actualBindings),
+                "re-entered F5 exposes the ten current switches and manual recall only for the rebuilt character");
             string reports = Path.Combine((string)Get(context, "gameDirectory"), "JueMingRData", "diagnostics", "f5");
             Require(!File.Exists(Path.Combine(reports, "first-f5-shell.txt")) && !File.Exists(Path.Combine(reports, "first-companion-creation.txt")),
                 "the successful physical same-name flow does not emit a first failure report");

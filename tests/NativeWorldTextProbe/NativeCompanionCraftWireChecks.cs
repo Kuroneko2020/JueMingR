@@ -476,7 +476,7 @@ namespace NativeWorldTextProbe
                     return;
                 }
 
-                void VerifyRecallCraft(string name, bool? approval, bool endWithBufferedDenial = false)
+                void VerifyRecallCraft(string name, bool? approval, bool endWithBufferedDenial = false, bool primaryOffBeforeEof = false)
                 {
                     // A real close retires its body. Use an isolated roster member
                     // so the existing resource and softcore-death fixtures stay intact.
@@ -531,15 +531,27 @@ namespace NativeWorldTextProbe
                             }
                             if (endWithBufferedDenial)
                             {
-                                Call(actorWire, "Disconnect", "测试已接收回执后的断线");
-                                // This fixture attaches the real actor locally;
-                                // model the completed primary slot admission.
+                                // The fixture attaches the actual body locally.
+                                // Model its completed slot fence and deliver
+                                // the original primary on before either end.
                                 Set(recalling, "PrimarySlotConfirmed", true);
-                                Set(recalling, "PrimarySlotSawJoin", true);
                                 Set(recalling, "BirthSubmitted", true);
+                                Decode(NetMessage.buffer[256], new byte[] { 5, 0, 14, (byte)role, 1 });
+                                Require((bool)Get(recalling, "PrimarySlotSawJoin"), "the primary observed this exact installed role's original on");
+                                if (!primaryOffBeforeEof) Call(actorWire, "Disconnect", "测试已接收回执后的断线");
+                                Require((bool)Get(actorWire, "Finished") == !primaryOffBeforeEof, "fix the two stream-end orders independently");
                                 Decode(NetMessage.buffer[256], new byte[] { 5, 0, 14, (byte)role, 0 });
                                 Require(actorBody.active && !(bool)Get(recalling, "Closing"),
                                     "primary off for this exact slot (no replacement join) must not discard the old relay's received denial");
+                                if (primaryOffBeforeEof)
+                                {
+                                    Require((bool)Get(actorWire, "Finished") && !(bool)Get(actorWire, "FinishedAndDrained") &&
+                                        !(bool)Call(actorWire, "TrySend", new byte[] { 3, 0, 154 }),
+                                        "primary off seals new work without waiting for the actor relay's own EOF");
+                                    // If admitted, these valid later frames
+                                    // would keep the role past the second pump.
+                                    QueueOrdinaryFrames(actorWire, 96);
+                                }
                             }
                             bool testHands = approval == true;
                             if (testHands)
@@ -551,7 +563,10 @@ namespace NativeWorldTextProbe
                                 Require((bool)Call(host, "SupplyActorReady", recalling) && actorBody.potionDelay == 0,
                                     "this live, wounded actor had a usable recovery opportunity before recall");
                             }
-                            Require((bool)Call(host, "Recall", entry.Id) && !(bool)Get(recalling, "Closing") &&
+                            if (primaryOffBeforeEof)
+                                Require(!(bool)Get(recalling, "RecallAfterItemReceipt") && actorBody.inventory[5].stack == 1,
+                                    "the primary off alone leaves the original debit for the old receipt consumer");
+                            else Require((bool)Call(host, "Recall", entry.Id) && !(bool)Get(recalling, "Closing") &&
                                 (bool)Call(host, "RecallPending", entry.Id) && actorBody.inventory[5].stack == 1,
                                 "the public recall leaves the original body and its debit available to the receipt consumer");
                             NativeQuickItemChecks.BeginWorldStep();
@@ -606,6 +621,8 @@ namespace NativeWorldTextProbe
                 VerifyRecallCraft("制作收回拒绝", false, endWithBufferedDenial: true);
                 VerifyRecallCraft("制作收回超时", null);
                 Console.WriteLine("PASS crafting recall: native approval, denial buffered at EOF, and expired debit retained after archive reopen.");
+                VerifyRecallCraft("制作主流先离开", false, endWithBufferedDenial: true, primaryOffBeforeEof: true);
+                Console.WriteLine("PASS primary off before actor EOF: frame 97 settles the original craft exactly once without admitting later bytes.");
 
                 var lostPull = WriteBox(deposit: false);
                 // The actor transport retires before the queued frame reaches

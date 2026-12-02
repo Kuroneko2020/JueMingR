@@ -728,6 +728,16 @@ namespace NativeWorldTextProbe
             var patient = (CompanionProfile)Get(actor, "Profile");
             var id = patient.Id;
             var committed = NativeRecoveryServiceChecks.Total(body);
+            // Settle the preceding revision, not the dirty post-payment body.
+            // Host.Update here could capture that body before the injected fault.
+            NativeQuickItemChecks.Until(() =>
+            {
+                Call(profiles, "Pump");
+                if ((bool)Call(profiles, "SaveFailed", id))
+                    throw new InvalidOperationException("Nurse capture fixture blocked by an earlier real character save: " +
+                        Call(profiles, "SaveError", id));
+                return (bool)Call(profiles, "IsRevisionSaved", patient);
+            });
             harness.Patch(AccessTools.DeclaredMethod(profiles.GetType(), "Capture"),
                 prefix: new HarmonyMethod(typeof(NativeCompanionSupplyChecks), nameof(FailCapture)));
             faultPatient = body;
@@ -746,6 +756,7 @@ namespace NativeWorldTextProbe
             }
             Require(closing, "failed periodic persistence starts closing the original patient");
             Require(!closeCaptured, "failed closing capture keeps the original patient available for retry");
+            Require(captureFailures == 0, "both periodic and closing captures reached the isolated native capture fault");
             Require(coins == committed, "failed persistence preserves the original patient's already-debited wallet");
             Require((bool)Call(host, "RetrySave", id), "retry captures current real post-payment body");
             NativeQuickItemChecks.Until(() => { Call(host, "Update", 0UL); return !(bool)Call(host, "IsJoined", id); });
