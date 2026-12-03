@@ -67,6 +67,32 @@ namespace NativeWorldTextProbe
                 NativeScopeDispatch.Enter("companions-environment");
                 return 0;
             }
+            if (scope == "CompanionCraftQuitCpu")
+            {
+                int result = NativeCompanionCraftQuitChecks.Run(output);
+                if (result == 0) NativeScopeDispatch.Enter("companions-craft-quit");
+                return result;
+            }
+            if (scope == "CompanionChatClearCpu" || scope == "CompanionSharedRosterCpu" || scope == "CompanionCraftDeathCpu" ||
+                scope == "CompanionCountedMiningCpu" || scope == "CompanionManualModelCpu")
+            {
+                Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                string leaf;
+                Action<object> check;
+                switch (scope)
+                {
+                    case "CompanionChatClearCpu": leaf = "companions-chat-clear"; check = NativeCompanionChatClearChecks.Run; break;
+                    case "CompanionSharedRosterCpu": leaf = "companions-shared-roster"; check = NativeCompanionSharedRosterChecks.Run; break;
+                    case "CompanionCountedMiningCpu": leaf = "companions-counted-mining"; check = NativeCompanionCountedMiningChecks.Run; break;
+                    case "CompanionManualModelCpu": leaf = "companions-manual-model"; check = NativeCompanionManualModelChecks.Run; break;
+                    default: leaf = "companions-craft-death"; check = RunCompanionCraftDeathReceipt; break;
+                }
+                NativeQuickItemChecks.Run(check, processing: true, shortFeedback: true);
+                NativeScopeDispatch.Enter(leaf);
+                return 0;
+            }
             if (scope == "CompanionChatUiCpu")
             {
                 Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
@@ -1145,6 +1171,41 @@ namespace NativeWorldTextProbe
             NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
             return Check(content, output, scope);
         }
+        private static void RunCompanionCraftDeathReceipt(object context)
+        {
+            NativeFishingChecks.InitializeNativeEnvironment();
+            new HarmonyLib.Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(
+                HarmonyLib.AccessTools.Method(typeof(Terraria.Player), "Spawn"),
+                HarmonyLib.HarmonyPatchType.Prefix, "JueMingR.Tests.QuickItemOutlets");
+            Terraria.Main.spawnTileX = 60; Terraria.Main.spawnTileY = 58;
+            Terraria.Main.leftWorld = Terraria.Main.topWorld = 0;
+            Terraria.Main.rightWorld = Terraria.Main.maxTilesX * 16;
+            Terraria.Main.bottomWorld = Terraria.Main.maxTilesY * 16;
+            for (int x = 2; x < 118; x++)
+            {
+                Terraria.Main.tile[x, 60].active(true);
+                Terraria.Main.tile[x, 60].type = Terraria.ID.TileID.Stone;
+            }
+            NativeCompanionCoreLifecycleChecks.PrepareHuman();
+            var host = NativeInformationChecks.Get(context, "Companions");
+            var profiles = NativeInformationChecks.Get(host, "profiles");
+            NativeQuickItemChecks.Until(() =>
+            {
+                NativeInformationChecks.Call(context, "UpdateRuntime");
+                return (bool)NativeInformationChecks.Get(profiles, "Ready");
+            });
+            Require((bool)NativeInformationChecks.Call(host, "Create", "联机回执检查"), "native receipt fixture creates a classic profile");
+            var id = (Guid)NativeInformationChecks.Get(host, "LastCreatedId");
+            NativeQuickItemChecks.Until(() =>
+            {
+                NativeInformationChecks.Call(host, "Update", 0UL);
+                return (bool)NativeInformationChecks.Call(profiles, "IsSaved", id);
+            });
+            Require((bool)NativeInformationChecks.Call(host, "Join", id), "native receipt fixture joins the committed body");
+            var body = (Terraria.Player)NativeInformationChecks.Call(host, "GetBody", id);
+            NativeCompanionCraftWireChecks.RunCraftDeath(host, Terraria.Main.LocalPlayer, body);
+        }
+
         private static string IsolatedCompanionAiUiCandidate()
         {
             string candidate = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_AI_UI_CANDIDATE");

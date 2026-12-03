@@ -117,18 +117,23 @@ namespace JueMingR.TerrariaHost.Companions
                 Feedback = "Steam 会话已结束，无法确认服务器已处理队友死亡。";
             }
         }
+        private const int CompanionReceiveBudget = 96;
+
         private void PumpConnection(Actor a)
         {
+            var source = a.Connection;
+            var frozenCraft = BeginTaskCraftReceiveBatch(a, source);
             AdvanceReservedSpawn(a);
             // Bound native work per outer update, while retaining the byte
             // transport's own overflow failure instead of dropping resource data.
-            for(int n=0;n<96;n++)
+            int n = 0;
+            for(;n<CompanionReceiveBudget;n++)
             {
-                var packet=a.Connection.Receive();if(packet==null)break;
+                var packet=source.Receive();if(packet==null)break;
                 using(var stream=new MemoryStream(packet,false))using(var r=new BinaryReader(stream))
                 {
                     byte id=r.ReadByte();
-                    if (ConsumeTaskChestActorFrame(a, packet) || ConsumeTaskCraftResponse(a, packet)) continue;
+                    if (ConsumeTaskChestActorFrame(a, packet) || ConsumeTaskCraftResponse(a, source, packet, n)) continue;
                     if(id==74)
                     {
                         if(packet.Length!=3)throw new InvalidDataException("队友钓鱼任务帧不完整。");
@@ -256,13 +261,47 @@ namespace JueMingR.TerrariaHost.Companions
                     finally { Decoding = null; decodingWormhole = null; }
                 }
             }
-            // Drain already received frames before closing or expiring their
-            // owner. In particular a TCP EOF need not discard its final bool.
-            PumpTaskCraftReceipts(a);
+            // Count all dequeued frames, not just craft packets, against any
+            // frozen prefix. EOF itself does not discard its final bool.
+            PumpTaskCraftReceipts(a, frozenCraft, n);
             if (a.RecallAfterItemReceipt) FinishCompanionItemDrain(a);
             if (!a.Closing) CaptureSettledDepositSlots(a);
             if (!a.Closing && !a.DrainingActions) PumpWormholes(a);
         }
+
+        private bool DrainOwnerSwitchReceipts(Actor actor)
+        {
+            // Only the caller still owning the old world/primary may enter
+            // here after retiring input. Never consume an in-service queue.
+            if (!actor.RetiringForOwner || actor.Closing) return true;
+            if (taskCrafts.TryGetValue(actor, out var craft) && !CraftReceiptCurrent(craft))
+            {
+                RetireTaskCraftConnection(actor);
+                craft = null;
+            }
+            bool fish = FishDepositSubmitted(actor) && FishDepositContextCurrent(actor, actor.FishingLine.Storage);
+            if (craft == null && !fish) return true;
+            var source = actor.Connection;
+            if (!source.Finished) source.Disconnect("玩家角色已切换。");
+            if (craft != null) FreezeCraftReceivePrefix(craft, retiring: true);
+            int n = 0;
+            for (; n < CompanionReceiveBudget; n++)
+            {
+                if (!fish && (craft == null || n >= craft.ReceiveRemaining || !CraftAwaiting(actor))) break;
+                var packet = source.Receive();
+                if (packet == null) break;
+                if (fish && packet[0] == MessageID.SyncEquipment)
+                {
+                    DecodeFishStorageReply(actor, packet);
+                    fish = FishDepositSubmitted(actor);
+                }
+                else if (craft != null) ConsumeTaskCraftResponse(actor, source, packet, n);
+            }
+            PumpTaskCraftReceipts(actor, craft, n);
+            CaptureSettledDepositSlots(actor);
+            return !CraftAwaiting(actor) && (!fish || source.FinishedAndDrained);
+        }
+
         private void FinishCompanionItemDrain(Actor actor)
         {
             var connection = actor.Connection;

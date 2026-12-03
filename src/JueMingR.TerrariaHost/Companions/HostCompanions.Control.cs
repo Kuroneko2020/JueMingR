@@ -504,8 +504,13 @@ namespace JueMingR.TerrariaHost.Companions
             SetAttackTarget(a,null);a.Combat.Reset();a.Behavior=new CompanionBehaviorHost();IdleAim(a);a.Body.controlUseItem=false;a.Status="等待复活";
             RetireProjectiles(a);
             CaptureActorState(a, following);a.TeamSavePending=false;
-            long previous=a.Generation;profiles.Release(a.Profile,previous);long next;if(!profiles.TryReserve(a.Profile,out next))throw new InvalidOperationException("队友复活身份不可用。");a.Generation=next;
+            long previous = a.Generation;
+            // Renewal keeps this body reserved even while its death capture
+            // is not yet saved. It is not admission for a second body.
+            if (!profiles.TryRenewActivation(a.Profile, previous, out var next)) throw new InvalidOperationException("队友复活身份不可用。");
+            a.Generation = next;
             RenewTaskChestReceiptAfterDeath(a,previous);
+            RenewTaskCraftReceiptAfterDeath(a,previous);
             a.Mobility.Reset(next);
             // A legal death renews this same body's activation. Only its own
             // latest native team intent follows that transition, never a new

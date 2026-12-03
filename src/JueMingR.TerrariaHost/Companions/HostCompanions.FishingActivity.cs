@@ -34,6 +34,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly Point? WorkPoint;
             internal readonly Point? CompanionPoint;
             internal readonly int WorkOreType;
+            internal readonly IReadOnlyList<(int Tile, string Destination, string Reference, int Radius, bool Footprint)> CountedCollections;
             internal bool Valid => Gravity != 0;
 
             internal FishingAnchor(Player player, Point? seat, Tile tile)
@@ -49,11 +50,11 @@ namespace JueMingR.TerrariaHost.Companions
                 SelectedMarkerId = null;
                 MarkerSession = 0;
                 TalkItemWitness = Guid.Empty;
-                WorkReference = null; WorkPoint = null; WorkOreType = -1; CompanionPoint = null;
+                WorkReference = null; WorkPoint = null; WorkOreType = -1; CompanionPoint = null; CountedCollections = null;
             }
             internal FishingAnchor(Vector2 feet, float gravity)
             { Feet = BodyCenter = feet; Gravity = gravity; GroundedAtSend = null; Seat = null; SeatType = 0; SeatFrameX = SeatFrameY = 0; SelectedMarkerId = null; MarkerSession = 0; TalkItemWitness = Guid.Empty;
-                WorkReference = null; WorkPoint = null; WorkOreType = -1; CompanionPoint = null; }
+                WorkReference = null; WorkPoint = null; WorkOreType = -1; CompanionPoint = null; CountedCollections = null; }
             internal FishingAnchor(FishingAnchor spatial, string markerId, long markerSession, Guid talkItemWitness = default(Guid))
             {
                 Feet = spatial.Feet; BodyCenter = spatial.BodyCenter; Gravity = spatial.Gravity; Seat = spatial.Seat; SeatType = spatial.SeatType;
@@ -63,6 +64,7 @@ namespace JueMingR.TerrariaHost.Companions
                 TalkItemWitness = talkItemWitness;
                 WorkReference = spatial.WorkReference; WorkPoint = spatial.WorkPoint; WorkOreType = spatial.WorkOreType;
                 CompanionPoint = spatial.CompanionPoint;
+                CountedCollections = spatial.CountedCollections;
             }
             internal FishingAnchor(FishingAnchor spatial,string workReference,Point workPoint,int oreType=-1)
                 : this(spatial,spatial.SelectedMarkerId,spatial.MarkerSession,spatial.TalkItemWitness)
@@ -73,6 +75,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal FishingAnchor(FishingAnchor spatial, bool? groundedAtSend)
                 : this(spatial, spatial.SelectedMarkerId, spatial.MarkerSession, spatial.TalkItemWitness)
             { GroundedAtSend = groundedAtSend; }
+            internal FishingAnchor(FishingAnchor spatial,
+                IReadOnlyList<(int Tile, string Destination, string Reference, int Radius, bool Footprint)> countedCollections)
+                : this(spatial, spatial.SelectedMarkerId, spatial.MarkerSession, spatial.TalkItemWitness)
+            { CountedCollections = countedCollections; }
         }
 
         internal sealed class FishingActivity
