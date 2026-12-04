@@ -10,7 +10,7 @@ root已在两位独立Sol/high的累计审查及必要3475质量增量闭合后�
 
 累计12范围与各原始运行身份保留。实际收益是减少每个候选反复采集和推进同一世界／玩家前缀、按真实当前动作供给必要预测；完整普通原版传播、消费、取消、恢复与显示均已审。公平Yoyo同600GUC／599成功Present的实际净进程CPU−5.0796%保留其适用路径；不是全场景提速。重要不利同样保留：3475旧两B22/21伤事件，首开火100段+0.470ms／+14.36%、steady+0.057ms／+1.975%、p99／GC重尾；天空Update降低但完整paired elapsed+6.7706%；7次无目标原生出口与具体失选、RNG历史及Contact获接收成员UNKNOWN均保留。
 
-08已在一个正常窗口完成：源码及现装来源 `4c7ac5cddfaa0e79cef2749250086732a0ab09e7`，官方完整普通Release/net472/x86 ContinuousProcessing包ZIP 2304689字节，SHA `4B6B4EBCEA408EE043E784FE04FD95A5CF10FA4A1817166244237424BFBB4330`；备份11个旧受控文件及必要旧回执，旧Restore／新Install均exit0，一次10载荷／manifest／所有权读回通过，原版EXE未变。真实所有者游戏未启动。正式构建822编译输入逐行等受测aq/ap，诚实SourceRevisionId导致程序集构建身份变化，未冒称DLL仍逐字节相同或新跑原版。后续仅交付回执元数据，不重打包／重装。详见[本轮实际交付回执](delivery-receipt.json)与[短实测卡](owner-test-card.md)。
+08已在一个正常窗口完成：源码及现装来源 `4c7ac5cddfaa0e79cef2749250086732a0ab09e7`，官方完整普通Release/net472/x86 ContinuousProcessing包ZIP 2304689字节，SHA `4B6B4EBCEA408EE043E784FE04FD95A5CF10FA4A1817166244237424BFBB4330`；备份11个旧受控文件及必要旧回执，旧Restore／新Install均exit0，一次10载荷／manifest／所有权读回通过，原版EXE未变。真实所有者游戏未启动。正式构建822编译输入逐行等受测aq/ap，诚实SourceRevisionId导致程序集构建身份变化，未冒称DLL仍逐字节相同或新跑原版。后续仅交付回执元数据，不重打包／重装。原交付回执留本地。体验范围见[短实测卡](owner-test-card.md)。
 
 
 ## 历史：m2ap返修作者包交审时状态
@@ -19,7 +19,7 @@ root已在两位独立Sol/high的累计审查及必要3475质量增量闭合后�
 
 四个实际调用者1229／2624／3029／4953统一先适配真实数量、位置、当前ordinal与选弹damage/KB，再进入同一有序shared batch，覆盖原AI／Tile／Kill／children、932原线碰撞、ambient及槽／免疫历史；Harpy/plain、当前／下一手／延迟与Raw/world输入分层。每调用者15合法选弹×alt0/2，共120映射；5348→1006，117不属于这四caller的selected弹型，117／1124只保真实Marrow682转换和ambient传播。2944输入、197原Player调用点、206事件及762NPC的分类分母不改；不把分类或240出生tuple当所有状态/全组合运行PASS。
 
-完整功能/普通6ms、12个Main固定窗及所有不利事实见[整合入口](07-complete-candidate.md)与[普通结果](07-ordinary-results.md)。实际产品是m2ap，专项、历史累计、an八窗和ap新四窗各保自身身份；Update不能替代完整paired elapsed、质量或所有者验收。现装仍357df9b（生产936f865），本轮未打包换装。
+完整功能/普通6ms、12个Main固定窗及不利结果的详细记录保存在本地。实际产品是m2ap，专项、历史累计、an八窗和ap新四窗各保自身身份；Update不能替代完整paired elapsed、质量或所有者验收。现装仍357df9b（生产936f865），本轮未打包换装。
 
 ## 历史：M1可运行选型
 
@@ -37,7 +37,7 @@ M1武器快照 `.local/aim-algorithm-rework-20261015/m1-candidate/`：普通优�
 
 ## A归因和范围
 
-[机制表](mechanism-coverage.md)、[2944攻击组合](attack-route-inventory.csv)、[762NPC netID](npc-route-inventory.csv)已由锁定完整Main的ContentSamples及真实生产解析得到。204条ordinary-or-control/motion=false、6条NULL_CAPTURE继续按真实控制、后转换、原生自主和真正缺口分类；不以这几个计数宣布204缺陷，也不将default/null统一合法化。B/C已经发现并补真实旧空洞，尚未全族闭合。NPC结构谓词false不等于所有motor未知。
+[机制表](mechanism-coverage.md)及留在本地的2944种攻击组合、762个NPC netID附表均由锁定完整Main的ContentSamples及真实生产解析得到。204条ordinary-or-control/motion=false、6条NULL_CAPTURE继续按真实控制、后转换、原生自主和真正缺口分类；不以这几个计数宣布204缺陷，也不将default/null统一合法化。B/C已经发现并补真实旧空洞，尚未全族闭合。NPC结构谓词false不等于所有motor未知。
 
 [实际调用摘要](baseline-stage-elapsed.csv)是有限诊断窗：
 

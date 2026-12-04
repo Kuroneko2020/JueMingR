@@ -35,7 +35,7 @@
 
 actual1ae ZIP Basic/stock/defaultCosts/Bubble、BudgetRetry、真GPU退休叶均0，actualOriginalMain冻结4695完整初始化/Bootstrap五事件/Runtime/Hook加载120步、556世界Draw、自主0；8出生7E1B/8hit，第31步Basic原因未采，只证明加载。它不重署原32性能或所有者体验。
 
-target `F:/Games/GamePlats/Steam/steamapps/common/Terraria`：oldA2 ownership→12文件备份→官方Restore0→actual1ae官方Install0→Verify→独审INSTALLED_VERIFIED。backup `.local/aim-continuation-20261013/install-final-20261013-224413/backup`，1775当前用户保护文件/4foreign/12backup字节hash未变，target10与manifest核合。未启动所有者游戏/强杀。安装receipt SHA **3E843A6FF7C0F9B63A32F82492E9C1F73C6AB6596D1BCA54981B33F7560C463F**。
+target `<当时经确认的 Steam Terraria 安装目录>`：oldA2 ownership→12文件备份→官方Restore0→actual1ae官方Install0→Verify→独审INSTALLED_VERIFIED。backup `.local/aim-continuation-20261013/install-final-20261013-224413/backup`，1775当前用户保护文件/4foreign/12backup字节hash未变，target10与manifest核合。未启动所有者游戏/强杀。安装receipt SHA **3E843A6FF7C0F9B63A32F82492E9C1F73C6AB6596D1BCA54981B33F7560C463F**。
 
 实际16准入record CFB805F6…34129、consumer closure3C8A4ADA…048787、Main-load809BA828…A411E1及三个独审原答在本机`.local`封存；保持 `INCOMPLETE / releaseEligible=false`。后续公开文档HEAD与包/现装1ae另列，不为纯事实文字重包。详见[当前阶段](../../docs/计划/辅助瞄准阶段文档.md#aim-priority-recovery-20261013)。
 
@@ -51,7 +51,7 @@ target `F:/Games/GamePlats/Steam/steamapps/common/Terraria`：oldA2 ownership→
 
 ZIP位于 `outputs/aim-priority-recovery-20261013-92289a1/JueMingR-Continuous-Processing-92289a1d65e6dfa6068d12d89d2eeec768d26f87.zip`，**2,123,762 bytes**，SHA256 **`DB59720908271C9C9A0DFA84C74111B6614C52C879913BD9F8F4AF8895E5D208`**。实际17成员、10payload逐stream核验；正规PS5 reader正控和14拒绝、stage build与原包verify均通过。源码独审 `APPROVED_FOR_STAGE`，实际ZIP独审 `APPROVED_FOR_INSTALL`，两原文分别保存，批准边界没有合并。
 
-原75a的12件受控文件已备份到唯一 `.local/aim-priority-recovery-20261013/install-a2-20261013-052559/backup/` 并逐件核长/hash。原75a包正规Restore返回 `RESTORE_COMPLETE`，实际ZIP解包安装器返回 `INSTALL_COMPLETE`，均exit0。目标仍 `F:/Games/GamePlats/Steam/steamapps/common/Terraria`；新10payload/所有权门吻合，manifest SHA `0E1984A27CA83E91D8240E7D352FF996E8DB19213BB431D2909694DCB2031750`。真实回执同目录 `installation-receipt.json`，SHA `495A3A5E51D9121F5BAD776820B9E2665E4427A3B0194B9420D8B0CE1D01AE18`。1745项角色/世界/设置/R数据及相关保护文件前后相同、保护根未新增文件；158份历史原件和4外来资产保持原路径原字节。没有强杀或操作所有者游戏。
+原75a的12件受控文件已备份到唯一 `.local/aim-priority-recovery-20261013/install-a2-20261013-052559/backup/` 并逐件核长/hash。原75a包正规Restore返回 `RESTORE_COMPLETE`，实际ZIP解包安装器返回 `INSTALL_COMPLETE`，均exit0。目标仍 `<当时经确认的 Steam Terraria 安装目录>`；新10payload/所有权门吻合，manifest SHA `0E1984A27CA83E91D8240E7D352FF996E8DB19213BB431D2909694DCB2031750`。真实回执同目录 `installation-receipt.json`，SHA `495A3A5E51D9121F5BAD776820B9E2665E4427A3B0194B9420D8B0CE1D01AE18`。1745项角色/世界/设置/R数据及相关保护文件前后相同、保护根未新增文件；158份历史原件和4外来资产保持原路径原字节。没有强杀或操作所有者游戏。
 
 ## 实现与关键实际消费者
 
@@ -85,7 +85,7 @@ ZIP位于 `outputs/aim-priority-recovery-20261013-92289a1/JueMingR-Continuous-Pr
 
 ## 必要13范围与失败处置
 
-[validation-map.json](validation-map.json)绑定13项精确执行原件、40修订、5当前检测消费者及复用限制：[failure-dispositions.json](failure-dispositions.json)保留16项处置和全部旧失败，未执行旧整组不冒称PASS。architecture-combat/candidate-demand/basic-aim/natural-draw/natural-cpu/continuous-reference/draw-cpu/integration/attack-costs/navigation/impact-draw/whip-terrain/original-feedback均具当前或获审适用复用依据。
+validation-map.json（原件留本地）绑定13项精确执行原件、40修订、5当前检测消费者及复用限制：[failure-dispositions.json](failure-dispositions.json)保留16项处置和全部旧失败，未执行旧整组不冒称PASS。architecture-combat/candidate-demand/basic-aim/natural-draw/natural-cpu/continuous-reference/draw-cpu/integration/attack-costs/navigation/impact-draw/whip-terrain/original-feedback均具当前或获审适用复用依据。
 
 AttackCosts仅九ordinary-work+SameEpoch、预算/Incident、完整导航、有限beam旧原件及当前母反馈的精确组合，不称旧whole PASS。冷PathOFF首轮原4idle/首按0：0/17/34当前合法Basic且far unknown，第51帧首次far Enhanced；同进程第二轮无暖射、原4idle后首按0直接far Enhanced并实命中。不称冷清线首发全增强。导航分场只用真实新WorldStep区分独立前提，同前提4次Prepare的零重搜门不变。合成纯值路径的Terrain空读集只初始化尺寸，不签原版Source/地形正确性。
 

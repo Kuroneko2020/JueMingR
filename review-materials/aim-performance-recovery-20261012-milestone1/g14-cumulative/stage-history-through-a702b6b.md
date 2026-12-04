@@ -14,9 +14,9 @@
 
 整体仍进行中：最终固定候选与旧b038/OFF对照、冷启动尖峰分类、真实consumer全scope、既有工作量检查纠偏及集中独审尚待完成。自然史莱姆原版reference已有效，后继多轮候选实际Draw仍失败；不能再归为夹具未到产品。现装仍是上次安全安装的75a，尚无本轮新包、换装、FPS、真人多人或所有者验收。
 
-首个源码里程碑已正常提交/推送380132e，外部可读原始日志、CSV、测量源码及有效自然Draw失败保全在`review-materials/aim-performance-recovery-20261012-milestone1/`（[仓库证据入口](https://github.com/Kuroneko2020/JueMingR/tree/ad0ca82/review-materials/aim-performance-recovery-20261012-milestone1)）。同g05自然原版reference600帧有效，候选r10站定291/294、移动294/294。后来发现预算所有者混用Runtime私有updateTick与Main.GameUpdateCount，同一真实世界更新完成阶段会洗掉BeforeNpc预算；g05帧末false不能排除首发预算耗尽，早期“非预算首发”归因撤回。r12/r13参数诊断钩子曾改写out输入，全部证据排除；原件及排除理由保留。g06内部ref只读传递实验同room Rolling629次1741.99ms，对应g05同629次1742.78ms，无超噪声收益，实验已撤；其固定私有产物保留，后续源码不再含该实验。
+首个源码里程碑已正常提交/推送380132e，原始日志、CSV、测量源码及有效自然 Draw 失败保存在本地，结果见[首里程碑摘要](../evidence.md)。同g05自然原版reference600帧有效，候选r10站定291/294、移动294/294。后来发现预算所有者混用Runtime私有updateTick与Main.GameUpdateCount，同一真实世界更新完成阶段会洗掉BeforeNpc预算；g05帧末false不能排除首发预算耗尽，早期“非预算首发”归因撤回。r12/r13参数诊断钩子曾改写out输入，全部证据排除；原件及排除理由保留。g06内部ref只读传递实验同room Rolling629次1741.99ms，对应g05同629次1742.78ms，无超噪声收益，实验已撤；其固定私有产物保留，后续源码不再含该实验。
 
-后继g07优化Release、真实天气变化与连续移动720/720，叶绿镋及日耀分别攻击540/退出180分段配对：攻击增量+1.124071/+0.954260ms，两窄场景符合冻结时间门、预算退出0/720；不据此签自然场景或旧b038退步门。原始配对CSV与日志、g07真实Draw FAIL18、无全Audit清线预算FAIL在[后继证据](https://github.com/Kuroneko2020/JueMingR/blob/ad0ca82/review-materials/aim-performance-recovery-20261012-milestone1/g07-evidence/evidence.md)，私有g07身份不冒称已提交源码最终包。
+后继g07优化Release、真实天气变化与连续移动720/720，叶绿镋及日耀分别攻击540/退出180分段配对：攻击增量+1.124071/+0.954260ms，两窄场景符合冻结时间门、预算退出0/720；不据此签自然场景或旧b038退步门。原始配对 CSV 与日志留本地，g07 真实 Draw FAIL18、无全 Audit 清线预算 FAIL 见[后继摘要](../g07-evidence/evidence.md)，私有g07身份不冒称已提交源码最终包。
 
 分阶段需求候选g08在BeforeNpc仅先尝试实际普通输入所需正向prefix，候选无解及最近模式无解均须同次扩满原120后才可退Basic/走远候选；Completed仍完整120展示，真实消费者独立Solve/Valid，主Source不交换候选历史。g08强制预算时钟叶能拒旧g05、接受新同GUC累计，并证不完整plan不会成为永久miss、Basic自然出生及次帧恢复；清线/noAudit仍因预算退出失败，不能调整远目标期待。g08正常Draw站定287/294、移动285/294。g09另仅在正尺寸且严格零坡面修正时省去已证无响应的第二次TileContact扫描，保全部最终区域/收尾；原版坡面5103、实体1782、视线1792、边界882对照PASS，低频同room Rolling约下降8.5%仅为诊断收益。g09一次正常Draw站定284/294、移动294/294仍整体FAIL10，预算异常观察可能有开销但未证噪声，不删冷帧或缩294；后继同自然房间无图形、无逐调用诊断的OFF/ON配对单列cold/idle/attack/退出和逐帧GC。以上实测各自绑定固定隔离载荷，不冒称最终准入包。
 
@@ -24,7 +24,7 @@ g09后继无全Audit清线双目标反例已恢复正确远目标并真实命中
 
 风依赖专项在锁定原版核1136射弹谓词（346真受风、790免疫）、真实UpdateWeather变化60次、未来风开关切换、玩家windPushed许可正反与纯零shoot手部，并核普通slime/371当前Wind/594 WindTarget的真实Source捕获值；g09/后继probe执行PASS。首版把3507当零shoot手部的夹具断言失败保留，改为原版WoodenSword24且明确shoot<=0；未改产品或放松风依赖合同。实际未来受风机制的更广覆盖、最终正式包及独审仍有各自义务。
 
-g12只将CellAt几何检查间隔有界为首格立即、随后最多32格，owner同GUC/nesting累计不重置，已耗尽立即抛；Read/lease/future/纯CPU仍立即检查。强制跨同GUC短scope反例、预算/Basic恢复和原版Terrain/Wind均PASS。自然CPU首次仍拒门，唯一预声明相邻g09→g12 A/B支持standing稳定idle与moving攻击局部改善，但moving idle/尾部与cold尚未过门；小候选保留不概括为整体PASS。完整未来玩家状态只读观察在moving稳定idle的20400步中有8165步B==C==D，后继固定点须据完整状态与同forecast依赖证明，不能凭XY/V跳步。新证据入口见`review-materials/aim-performance-recovery-20261012-milestone1/g12-increment/evidence.md`，独审原文及失败样本完整保全。
+g12只将CellAt几何检查间隔有界为首格立即、随后最多32格，owner同GUC/nesting累计不重置，已耗尽立即抛；Read/lease/future/纯CPU仍立即检查。强制跨同GUC短scope反例、预算/Basic恢复和原版Terrain/Wind均PASS。自然CPU首次仍拒门，唯一预声明相邻g09→g12 A/B支持standing稳定idle与moving攻击局部改善，但moving idle/尾部与cold尚未过门；小候选保留不概括为整体PASS。完整未来玩家状态只读观察在moving稳定idle的20400步中有8165步B==C==D，后继固定点须据完整状态与同forecast依赖证明，不能凭XY/V跳步。新证据入口见[g12 摘要](../g12-increment/evidence.md)，独审原文及失败样本完整保全。
 
 实际升级前b038固定旧包同原版/优化Release/预热60采360：1228 OFF移动mean0.096424ms，原有Path静止/移动mean0.279154/0.265588ms，两路径360/360且移动360/360。旧版缺新Preview/预算API明确unavailable，私有驱动适配与原失败保留，不把旧缺字段当性能反例。最终候选的OFF容差、自然场景全窗口/Draw294及冷首用仍有单独义务，未准入打包安装。
 必要新检查走既有入口，不依赖本轮私有runner：`CombatAimCpu`默认调用Basic消费者/预览/安全回归；`CombatIntegrationCpu`可用`JMR_USAGE_ORIGINAL_FEEDBACK=basic-aim`取得自然使用窄反馈。工作量窄叶在`CombatAttackCosts`下以`JMR_ATTACK_COSTS_ONLY=budget-selection`（真实合作预算partial-plan/Basic/次帧恢复及仅Aim读者清线）、`moving-player-candidates`（真正连续玩家移动+候选）、`solar-natural`（完整日耀多次自然使用与退出）选取。例：在仓库根设置对应环境变量后，运行`./scripts/test-world-object-text.ps1 -ContentDirectory <锁定原版Content绝对目录> -OutputDirectory <新隔离证据目录> -Scope CombatAttackCosts`，结束删除本次设置的环境变量。脚本沿既有Debug准备/观察入口，必须与公共构建/正式Release计量串行；计数窗口可能触6ms合作门，须记录触顶事实，不能把被裁掉的工作算优化。专项PASS不代签其母scope、Release逐帧成本或完整包身份，当前新叶尚未全部验证通过。

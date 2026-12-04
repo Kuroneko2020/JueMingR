@@ -1,10 +1,10 @@
 # #114 算法改造：机制覆盖对账
 
-TASK_BASE `97ceecf7c8706779bc2cf9acfff795830eb449da`。下表保留初始机制索引与调查边界；当前逐成员源码分类、真实消费者及适用原件见 `attack-lifecycle-map.csv`、`weapon-mechanisms-{A,B,C}.csv`、`native-event-closure.csv` 和 `native-player-callers.csv`，不是由本表的旧“将核/待核”文字推断仍未实现。当前算法固定ap，120特殊出生映射优先按真实caller适配，再进入同机制shared batch；117非selected、5348→1006；功能/普通/成本旧身份与新增证据分别保留、功能累计/普通机会/成本/类型归属与尚未准入状态均以 `07-complete-candidate.md` 前部为准。索引和字节解析不自动升级为全组合运行PASS。
+TASK_BASE `97ceecf7c8706779bc2cf9acfff795830eb449da`。下表保留初始机制索引与调查边界；当时的逐成员源码分类、真实消费者和适用原件保存在本地归档，文件为 `attack-lifecycle-map.csv`、`weapon-mechanisms-{A,B,C}.csv`、`native-event-closure.csv` 和 `native-player-callers.csv`，不是由本表的旧“将核/待核”文字推断仍未实现。当前算法固定ap，120特殊出生映射优先按真实caller适配，再进入同机制shared batch；117非selected、5348→1006；功能/普通/成本旧身份与新增证据分别保留、功能累计/普通机会/成本/类型归属与尚未准入状态均以本地归档的 `07-complete-candidate.md` 前部为准。索引和字节解析不自动升级为全组合运行PASS。
 
 轻量枚举原件 `.local/aim-algorithm-rework-20261015/driver/profile-base-magic-both-r01/out/`；实际锁定原版完整 Main 初始化后读取 ContentSamples，调用生产 `HostAttackAim.Eligible`、`AttackAmmoSnapshot.Capture`、`HostAttackModels.TryRead` 和真实分流谓词。每个符合资格的物品枚举当前版本所有匹配 `useAmmo` 的弹药及 alt0/2；无弹药物品仍一条每模式。没有调用有RNG/消费副作用的PickAmmo或为每物品运行AI。2944行是输入组合，不是2944种能力。纯元数据不能证明可使用右键、所有出生模式、派生或实际命中。
 
-[攻击附表](attack-route-inventory.csv)给出真实解析后的弹种、普通模型参数及候选机制谓词；`mechanismHandlers` 只是匹配实际弹种的候选谓词，最终优先分流按源码。stageNote仅style99明确标持球/释放，其余仍须源码对账。[NPC附表](npc-route-inventory.csv)枚举762个netID（含别名），默认接收资格、结构谓词与已知机制谓词。默认状态与所有战斗阶段不同；`StructuredModel=false`、`Handles=false`均不能单独认定不支持。
+攻击附表（原件留本地）给出真实解析后的弹种、普通模型参数及候选机制谓词；`mechanismHandlers` 只是匹配实际弹种的候选谓词，最终优先分流按源码。stageNote仅style99明确标持球/释放，其余仍须源码对账。NPC附表（原件留本地）枚举762个netID（含别名），默认接收资格、结构谓词与已知机制谓词。默认状态与所有战斗阶段不同；`StructuredModel=false`、`Handles=false`均不能单独认定不支持。
 
 ## NPC
 

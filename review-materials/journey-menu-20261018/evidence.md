@@ -37,7 +37,7 @@
 | 独审/准入 | `.local/journey-menu-20261018/independent-review-982fdb9.md`，SHA256 `04CF3B9B30C98DB6A4B4EAB23CA123438FE6CAFA3CB5579C9D639F61EDE88DC6`；主调度真实决定为 `coordinator-admission-982fdb9.md`。8项正向reader实际通过，阶段记录SHA `E9EB8CCF551F8D7AED47400033362DDD4CB1DF19E31DFFC2354A723FD4C98403` |
 | 唯一ZIP | `outputs/journey-menu-20261018-982fdb9/JueMingR-Continuous-Processing-982fdb997c2ac43595d8907d6c74f448d630ae16.zip`；2334626字节，SHA256 `B8DA6FDA115220FD96F230662AE0F675F0891140440B2A75FBBEF06FE8F3591E` |
 | 包核验 | 普通完整包入口执行正向准入、Release/结构及载荷/ZIP核验；一次 `verify-existing-package.ps1` exit0，17成员/10载荷，源码/框架/平台/归属吻合。原件 `package-build-982fdb9.log`、`package-verify-982fdb9.log`，包记录 `phase-0-s-build-record.json` |
-| 安装 | 工具确认 `F:/games/gameplats/steam/steamapps/common/Terraria` 的旧 `b4a48f7` 拥有关系及无游戏/Server/worker进程，旧包正规Restore和新包正规Install均exit0；一次新拥有权、回执及10载荷长度读回通过，回执SHA `A6440C6E0D1733AEF1DDF96C281898401ADA372A408E1A635D05545852911598` |
+| 安装 | 工具确认 `<当时经确认的 Steam Terraria 安装目录>` 的旧 `b4a48f7` 拥有关系及无游戏/Server/worker进程，旧包正规Restore和新包正规Install均exit0；一次新拥有权、回执及10载荷长度读回通过，回执SHA `A6440C6E0D1733AEF1DDF96C281898401ADA372A408E1A635D05545852911598` |
 | 备份/恢复 | 只备份12个将删除/替换的旧受控文件到 `.local/journey-menu-20261018/delivery/backup-b4a48f7-before-982fdb9`，清单 `delivery/backup-and-ownership.json`。旧完整包 `outputs/hidden-entry-20261018-b4a48f7-final/`及旧回执保留；正常回退入口为新包Restore、旧包Install，不手拼DLL |
 
 安装原件为 `.local/journey-menu-20261018/delivery/{restore-old.log,install-new.log,installed-982fdb9.json}`。未启动所有者游戏、未读写其角色/世界/研究/用户配置正文，不全用户目录哈希；未安装后再跑业务矩阵。安装成功不等于新包普通游戏启动或所有者体验接受，Issue保持开放、PR保持Draft，不merge/close/Tag/Release。
@@ -69,7 +69,7 @@
 - NativeJourneyChecks.cs：`9ADDDF0E321280BB317D74F0C75CA563C93371BAD58D30FB3044B1519D5FD2BB`。
 - NativeJourneyUiChecks.cs：`F17C40D344953EACF4A9E8886A615DCCC981DA97D61E9F7C35864B52123D1BA4`。
 
-该目录 `input-hashes.json`另列Platform/Features/Infrastructure和Harmony实际依赖身份。真实Content为 `F:/games/gameplats/steam/steamapps/common/Terraria/Content`，只读实际XNB；没有声明全Content目录逐文件哈希。三图 `journey-f5-row.png`、`journey-native-menu.png`、`journey-coexist-information.png`已实看。用户报告的行距问题仅移除两处重复6px，最终旅行行与相邻标准行一致，控件和内容底边完整。
+该目录 `input-hashes.json`另列Platform/Features/Infrastructure和Harmony实际依赖身份。真实Content为 `<当时经确认的 Steam Terraria 安装目录>/Content`，只读实际XNB；没有声明全Content目录逐文件哈希。三图 `journey-f5-row.png`、`journey-native-menu.png`、`journey-coexist-information.png`已实看。用户报告的行距问题仅移除两处重复6px，最终旅行行与相邻标准行一致，控件和内容底边完整。
 
 ## 其它必要检查与复用
 

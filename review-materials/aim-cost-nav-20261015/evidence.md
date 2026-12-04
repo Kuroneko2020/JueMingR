@@ -51,7 +51,7 @@ A首攻Aim58.216→50.992ms、Both59.942→56.230；Both首攻都有GC0/1各1。
 
 ## 字节身份、失败处置和审查入口
 
-最终C及整体普通Release四模块：Host MVID `37b7ffd8-855b-4f57-a21f-e5c9cd24bc7b`，SHA `E536FC4D99882305A0C53EC6C2BF6443725370CB386B0EF94025F0C5EE27A743`；本机 `measurement/review-repair-build-record.json` 与 `review-repair-payload-receipt.json`。此有限载体不是正式完整包。不同A/B/D证据保原MVID/SHA及精确未受影响输入关系，见[验证映射](validation-map.json)；不因最终commit/PE元数据不同而改历史结果身份。
+最终C及整体普通Release四模块：Host MVID `37b7ffd8-855b-4f57-a21f-e5c9cd24bc7b`，SHA `E536FC4D99882305A0C53EC6C2BF6443725370CB386B0EF94025F0C5EE27A743`；本机 `measurement/review-repair-build-record.json` 与 `review-repair-payload-receipt.json`。此有限载体不是正式完整包。不同A/B/D证据保原MVID/SHA及精确未受影响输入关系，见验证映射（原件留本地）；不因最终commit/PE元数据不同而改历史结果身份。
 
 A尺寸推断、封孔中心嵌入、旧侧孔motor卡住及6ms首次冷准备等失败均保留；最终A-navigation-r8完整绿，物理正确性1000ms隔离scope不当作普通预算性能。一条本地注释编辑命令曾误写空导航文件，构建拒绝；恢复后整个导航与嵌套所有方法IL逐字节等于已验证A-r8 Debug DLL。`recovery-byte-proof.txt`及已验证Host SHA `E49683CDB4A80183E222E47F6112F74E32236E6DDEBB0E78E7D4127320364C74`、恢复源SHA `BBAB2FB667109261D5AFB6A812BA6B0DF61C58D42DAC3AE0DD2F675DEB01A017`供独审。后继7行直路早退另签13接收新窗，不冒充同源IL证明。
 
@@ -63,10 +63,10 @@ B baseline首次误用完整Player.Update触未初始化成就，改既有Sample
 
 ## 已执行的一次轻量交付
 
-源提交357df9bd4790aa85f0658e97bc30897b01b2d652（只记录审结论，生产/测试与936f865相同）。完整普通Release/net472/x86 ContinuousProcessing ZIP：2180613字节，SHA256 `336BFFEC081B3E686E730CA2D43F5875BAC6D24148CC596D93E6243134E7FEC6`。绝对路径及17成员／10payload身份见[短回执](delivery-receipt.json)。真实Stage reader接受12责任有效复用，完整资格仍INCOMPLETE/releaseEligible=false；未自动全跑187或重跑Main矩阵。
+源提交357df9bd4790aa85f0658e97bc30897b01b2d652（只记录审结论，生产/测试与936f865相同）。完整普通Release/net472/x86 ContinuousProcessing ZIP：2180613字节，SHA256 `336BFFEC081B3E686E730CA2D43F5875BAC6D24148CC596D93E6243134E7FEC6`。绝对路径及17成员／10payload身份见短回执（原件留本地）。真实Stage reader接受12责任有效复用，完整资格仍INCOMPLETE/releaseEligible=false；未自动全跑187或重跑Main矩阵。
 
 实际最终包仅执行一次既有magic-string-aim消费者，含精确／相邻／原版AI99接收及真实父子／时序／取消，exit0。实际包Host MVIDf5553df0-eb8f-40a7-8927-68f71bfea6f8，完整源码／测量E536FC4D身份仍保原署；没有将新PE元数据签成r11亲跑。
 
-目标F:/Games/GamePlats/Steam/steamapps/common/Terraria。旧d177受控12文件备份并验证后，旧官方Restore→新官方Install各一次成功；新10payload、安装manifest一次长度/hash读回匹配，原版exe长度/hash不变。备份`.local/aim-cost-nav-20261015/install-357df9b-20261015-151133/backup/controlled`，恢复入口/旧包安装入口见短回执。未枚举全用户目录，不改JueMingRData、角色、世界、绑定，不启动游戏。一次前置字段名误用在目标写入前停止、一次caller误读LASTEXITCODE均已记录；没有重做官方换装或重复包消费者。
+目标<当时经确认的 Steam Terraria 安装目录>。旧d177受控12文件备份并验证后，旧官方Restore→新官方Install各一次成功；新10payload、安装manifest一次长度/hash读回匹配，原版exe长度/hash不变。备份`.local/aim-cost-nav-20261015/install-357df9b-20261015-151133/backup/controlled`，恢复入口/旧包安装入口见短回执。未枚举全用户目录，不改JueMingRData、角色、世界、绑定，不启动游戏。一次前置字段名误用在目标写入前停止、一次caller误读LASTEXITCODE均已记录；没有重做官方换装或重复包消费者。
 
 安装后仅收口文档和Git同步，不为最后文档SHA重包、重测、重装。所有者新包加载/体验、FPS、多人及完整发布资格未验证；七项结果及所有不利性能／旧失败继续保持上述限定。

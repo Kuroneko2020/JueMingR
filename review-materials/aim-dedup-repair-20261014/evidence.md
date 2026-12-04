@@ -20,7 +20,7 @@ f9691a2 的完整增量独审结论是 NEEDS_FIX，原件保留。下述 F 的d7
 | selection-preview | 0 |
 | bubble | 0 |
 
-所有者追加“关于换装和打包这部分轻量审计即可，不用一遍遍确认”后，复用已有效证据，只做一次新鲜安全门/12旧自有文件备份与官方旧Restore→新Install，两个官方操作分别RESTORE_COMPLETE/INSTALL_COMPLETE、exit0。目标沿用 `F:/Games/GamePlats/Steam/steamapps/common/Terraria`；现装10payload/ownership manifest与e262实际ZIP一致，Terraria.exe原hash保持。备份/原官方日志/恢复材料在 `.local/aim-dedup-repair-20261014/install-e26234b-20261014-105401/`。
+所有者追加“关于换装和打包这部分轻量审计即可，不用一遍遍确认”后，复用已有效证据，只做一次新鲜安全门/12旧自有文件备份与官方旧Restore→新Install，两个官方操作分别RESTORE_COMPLETE/INSTALL_COMPLETE、exit0。目标沿用 `<当时经确认的 Steam Terraria 安装目录>`；现装10payload/ownership manifest与e262实际ZIP一致，Terraria.exe原hash保持。备份/原官方日志/恢复材料在 `.local/aim-dedup-repair-20261014/install-e26234b-20261014-105401/`。
 
 第一次严格保护读回 **exit1** 保持，不能把1777项全签不变：原有序检查在该次执行已核前1776项相同，最后1份Steam localconfig前后hash不同，实际LastWrite为UTC10:56:18.849，早于官方操作开始11:00:30.731；10:55的只读记录仍是原hash。其确切改动键/进程unknown，无旧原始字节便不杜撰文本diff，未回滚该外部配置。后继读回exit0仅补尚未执行项并透明复用原1776实际核验，没有全量重复哈希或换前基线；保护成员集合、4外来资产、23非自有根文件/3目录及12备份在该次核合。UTC11:06:03形成的 `installation-receipt.json` 637,125 bytes，SHA256 **`EE45413FBE4378790B7D311EA0D43D0D2807F1A1F9552D2C918E5EC8A71E79BB`**，状态 **`INSTALLED_VERIFIED_WITH_PREEXISTING_EXTERNAL_CONFIG_CHANGE`**、protectedUnchanged=false，原失败日志和原回执不回写。
 
@@ -81,7 +81,7 @@ f9691a2 的完整增量独审结论是 NEEDS_FIX，原件保留。下述 F 的d7
 
 F1的自然矛：A1/A2均值0.848234/0.855328，B1/B2为0.714068/0.695853；p95为A3.0935/3.0343→B2.4100/2.4325，p99为A3.7338/3.7014→B3.2529/3.2177，最大为A6.8097/6.5113→B5.9173/5.6870ms。每窗真实父体4、1E3B、伤害事件3保持，持续逆向在此有限正常窗已消失。其余场景并非所有尾部都改善：自然鞭p95/p99混合，静止枪最大值也混合；全部数值和冷段见[完整摘要](F-natural-time-summary.csv)，原始8640样本仍在本地日志，不挑最快一轮或删除尖峰。
 
-[24场实际消费者](F-natural-consumer-summary.csv)和[96次真实父体输入/方向](F-natural-births.csv)给出完整分母。枪静止/Slime均3E1B、矛静止3E1B/Slime1E3B保持；鞭静止4E0B保持、自然Slime0E4B→1E3B，伤害事件1→2。E/B是父体输入类别，不能当命中率。静止控制与自然闭环分开；命中改变后续状态时，不把同GUC硬配为同输入。两A因旧自然鞭0Enhanced断言exit1，六场数据完整；两B exit0，不能说四进程全PASS。首次Source空与旧未知原因不回填。
+[24场实际消费者](F-natural-consumer-summary.csv)和96次真实父体输入/方向（原件留本地）给出完整分母。枪静止/Slime均3E1B、矛静止3E1B/Slime1E3B保持；鞭静止4E0B保持、自然Slime0E4B→1E3B，伤害事件1→2。E/B是父体输入类别，不能当命中率。静止控制与自然闭环分开；命中改变后续状态时，不把同GUC硬配为同输入。两A因旧自然鞭0Enhanced断言exit1，六场数据完整；两B exit0，不能说四进程全PASS。首次Source空与旧未知原因不回填。
 
 ## F：相邻、测试修订与包准入边界
 
@@ -123,7 +123,7 @@ F1的自然矛：A1/A2均值0.848234/0.855328，B1/B2为0.714068/0.695853；p95�
 
 实际 net472/x86 优化 Release Host 的 SHA/MVID、probe、起止和退出原件为 `A-final-time-ABBA-receipt.json` 与 `A-final-time-A1/B1/B2/A2.log`；A=原1ae，B=A修复。无步级 observer，无本任务并发构建/重测试，原6ms/3ms预算。每场360原始帧全保留，前30为单列冷段，暖330仅用于时间统计；输入统计始终保留全部4父体。
 
-[16场时间摘要](A-time-summary.csv)保存逐运行平均/p95/p99/最大；[64个真实父体记录](A-birth-directions.csv)保留输入、方向、Sample/Capture/Receive。下表是两个运行的均值平均，不是配对差的分位数，也不是 FPS：
+[16场时间摘要](A-time-summary.csv)保存逐运行平均/p95/p99/最大；64个真实父体记录（原件留本地）保留输入、方向、Sample/Capture/Receive。下表是两个运行的均值平均，不是配对差的分位数，也不是 FPS：
 
 | Both 场景 | A 两运行均值平均 ms | B 两运行均值平均 ms | 全部父体 E/B 与伤害事件（每运行） |
 |---|---:|---:|---|
@@ -158,7 +158,7 @@ A固定Release Host SHA-256 `95EC0F01AA5B4C057B0A267FB57B421B23CA988988065E0CD31
 - `tests/Workload/Invoke-WorkloadRoutingChecks.ps1`：路由；ArchitectureTests.exe `--combat`：单一参数的战斗纯逻辑。
 - 时间窗调用已准备的 NativeWorldTextProbe.exe（repo、Content、新输出目录、`CombatAttackCosts`），设置 `JMR_ATTACK_COSTS_ONLY=dedup`、`JMR_DEDUP_TIMING=1`、`JMR_DEDUP_BASELINE=1` 跳过组件强制预算；以 `JUEMINGR_COMBAT_GEOMETRY_CANDIDATE` 指向 A 或 B 的固定 Host。四轮 Host/probe 哈希相同或对应固定版本见 receipt；不重新构建间隔中的载体。
 
-参数中的 Content 是 `F:/Games/GamePlats/Steam/steamapps/common/Terraria/Content`，仅作为隔离原版资源读取。原始日志含完整命令输出与失败；本表不补签正式缓存。
+参数中的 Content 是 `<当时经确认的 Steam Terraria 安装目录>/Content`，仅作为隔离原版资源读取。原始日志含完整命令输出与失败；本表不补签正式缓存。
 ## M1 修订与 B 的实际方案
 
 旧 PreviewPlan 在 Rebind/覆盖 Timeline 与 PreparedTick **之前**校验旧 RelationVersion、GravitySources、WallSources，避免旧 Contact 的未来玩家前提先被抹掉再获 hand donation。几何完全相同、未来一次真实重力动作使玩家方向1→-1的负控，已通过真实 PreparePlan 强制新 weapon solve；不只改 key。TryCandidatePresentationPrefix 的注释明确只证明纯计算等价，hand/presentation 各自负责许可。实际生产生成的正 delayed/controlled/原版出生 flight 预览，均经 TryCandidateHand 拒绝并退休借用；改变真实 phase/sample/capture 的调用也拒绝。
@@ -180,7 +180,7 @@ B 定位为范围提示与求解内共享：当前 AI019 派生手部依据同�
 
 最终普通Release Host SHA `66CAD2D933AF93A08FF18FB83E96822140C6697664F089CCD1AE99E88B3AF6B1`；实际编译身份 `B-bounded-optimized-build-record.json`，仍a7 dirty，普通PrepareOnly；后续Git/文档提交与原编译元数据分开。B窗口及启动/结束/退出、实际probe哈希查 `B-bounded-natural-time-ABBA-receipt.json`。A=原1ae（与TASK_BASE生产等价），B=此修订，不是A/B两个代码工作包的命名。
 
-[24场时间摘要](B-natural-time-summary.csv)和[96个真实父体](B-natural-births.csv)保留每运行/每场完整4父体、当前receipt、方向与Sample/Capture/Receive。每場360真实步骤，预定前30冷段原始仍留，暖330用于时间；静止控制冻结NPC AI，运动Slime为自然原版闭环；玩家在这组静止，移动玩家另窗。闭环伤害/buff/免疫可改变后续状态，不把版本分歧后同GUC硬配为同输入；父体E/B不是命中率。
+[24场时间摘要](B-natural-time-summary.csv)和96个真实父体（原件留本地）保留每运行/每场完整4父体、当前receipt、方向与Sample/Capture/Receive。每場360真实步骤，预定前30冷段原始仍留，暖330用于时间；静止控制冻结NPC AI，运动Slime为自然原版闭环；玩家在这组静止，移动玩家另窗。闭环伤害/buff/免疫可改变后续状态，不把版本分歧后同GUC硬配为同输入；父体E/B不是命中率。
 
 基线自然鞭0E4B使原assert退出1，但6场各360帧已完整记录；候选退出0。原失败保留，不改阈值，不能说四进程全部PASS。供给中枪自然Slime3E1B保持、矛1E3B保持、鞭0E4B→1E3B；鞭损伤事件1→2，但不是全游戏命中改善证明。方向/晚期事件以CSV原数为准，不能替代同输入模型oracle。
 

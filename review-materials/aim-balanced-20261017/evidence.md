@@ -6,7 +6,7 @@
 
 B 只在本次无有效前缀或预算中断时清旧计划，保留 FaultGate、Unknown 和 changed ticket，不触独立 NPC 显示/缓存；有效前缀复用不变。`candidate-recovery-r19-fixture` 三组平衡／旧 Contact／真实一点 publication 均撤旧正、排队重试，恢复输入后均重新得到实际正解；两次真实排名都选当次可达远者。中间 r17/r18 的排名组件漏掉调用者 Selection.Update，远者也只在缺格前被证明，原失败保留；补真实调用顺序并在缺失仍在时先证远者可达后通过。`modes-r19-after` 16组、architecture combat及新测试入口路由通过。该组件没有注入轨迹、角度、Contact或Source返回，不是Main成本测量。
 
-后继生产只有这一清线候选交接变化。原八个普通 Main 窗口实际均设置 ClearLine=false，ResolveSelection 在该处之前早退；代表弹、出生/真实消费、NPC motor、悠悠球及绘制均未修改，因此原 Main 和相关专项按真实身份有效复用，没有重跑或改署新候选成绩。R1后继及独审已完成的身份与复核结果另列[验证索引](validation-map.json)。
+后继生产只有这一清线候选交接变化。原八个普通 Main 窗口实际均设置 ClearLine=false，ResolveSelection 在该处之前早退；代表弹、出生/真实消费、NPC motor、悠悠球及绘制均未修改，因此原 Main 和相关专项按真实身份有效复用，没有重跑或改署新候选成绩。R1后继及独审已完成的身份与复核结果另列验证索引（原件留本地）。
 
 [机制去向](mechanism-coverage.md)连接旧 2944 输入组合与当前生产分派；[玩家实测卡](owner-test-card.md)用于最终候选。原始运行、失败及身份留在 `.local/aim-balanced-20261017/`，现装已为 `a283747`，旧 `4c7ac5c` 的受控文件及必要回执备份保留。
 
@@ -21,7 +21,7 @@ B 只在本次无有效前缀或预算中断时清旧计划，保留 FaultGate�
 
 失败原件不改署：首片源码并发指纹拒绝；r03 漏真实 Main.Projectiles Hook；r04 旧派生需求恒 16；r05 漏两种主要碎片外观；r07 人工 AI 组合、r08 空 identity 误判及 r09 闲置未定；safety-r11 装备泄漏、r12 基底反射三/四参数不符；motion-r13 旧 earliest 期待。各有明确夹具/产品/新合同处置，最终验证映射另记。原有受保护导航测试原字节未改，反射兼容在它调用的测试 helper 修复。
 
-普通 Main 采用旧已交付 `4c7ac5c` 与新 `7a8f18a` 普通 Release，完整原版初始化/Update/Draw/EndDraw、隔离世界、脚本物理输入、正常六毫秒预测预算；每窗 600 次真实 game update。三对运行共用驱动 SHA `FE8893C3…`，后续 Path/Off 使用 `D8B2F500…`，细计数使用 `ABAA7B57…`，均独立列身份，不混同驱动。详细绝对值及冷首/稳定/停止四段见 [Main 摘要](main-summary.csv)，载荷/驱动/原始 CSV 哈希、适用性及失败原件见[验证索引](validation-map.json)。
+普通 Main 采用旧已交付 `4c7ac5c` 与新 `7a8f18a` 普通 Release，完整原版初始化/Update/Draw/EndDraw、隔离世界、脚本物理输入、正常六毫秒预测预算；每窗 600 次真实 game update。三对运行共用驱动 SHA `FE8893C3…`，后续 Path/Off 使用 `D8B2F500…`，细计数使用 `ABAA7B57…`，均独立列身份，不混同驱动。详细绝对值及冷首/稳定/停止四段见 [Main 摘要](main-summary.csv)，载荷/驱动/原始 CSV 哈希、适用性及失败原件见验证索引（原件留本地）。
 
 | 实际场景 | 主通道真实输入/接收（旧→新） | 600 个推进 Update 平均 / p95 ms（旧→新） | 稳定段记账 elapsed ms/更新（旧→新） |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@ Path-only 和 Off 各600GUC：无武器出生/输入，仅一个原版背景720�
 
 新增载体失败也保留：首次新Main包标识前缀选成最小Runtime（加载五步完成、测量窗未开始）；修回生产 `continuous-processing-` 前缀后原DLL/同驱动通过。Path首窗误把新增全出生观察的背景720算作武器，守卫修正后新身份通过；细计数首窗重复Bind异常也只修隔离驱动。统计曾把 `endDraw` 大小写写错，按原CSV重算，没有重跑挑数。
 
-原独审已按R1/新增影响/精确身份完成复核并PASS，root随后准入；没有用作者PASS覆盖旧NEEDS_FIX。剑鱼450外沿低命中、有意不精算的随机附加/次要效果保留；真实多人、所有者物理键鼠/体验、FPS及全项目资格未测。一次07交付已完成，详见[实际交付回执](delivery-receipt.json)；现装为a283747。
+原独审已按R1/新增影响/精确身份完成复核并PASS，root随后准入；没有用作者PASS覆盖旧NEEDS_FIX。剑鱼450外沿低命中、有意不精算的随机附加/次要效果保留；真实多人、所有者物理键鼠/体验、FPS及全项目资格未测。一次07交付已完成，详见实际交付回执（原件留本地）；现装为a283747。
 交付事实：源码/已装包为 `a283747627ad9159225481b0705d9aec7336b7b4`，ZIP 2,310,828 字节、SHA `B73405E4E0F6FBFA44616E383FC136A86414EB99A0F088C9555C8E66AAAD3BD6`。正式入口一次完整 ContinuousProcessing Release/net472/x86，stage reader正例与七范围锁定通过；826条完整编译输入等实际r19，746条生产源码逐项对应。实际SourceRevisionId产生新的正式程序集身份，未称新旧DLL字节相同或重跑原版。
 
-实际目标 `F:\Games\GamePlats\Steam\steamapps\common\Terraria`。只备份11个旧受控文件（含installed receipt）及必要旧交付回执；旧Restore、新Install均exit0，一次10载荷/manifest/ownership读回通过，原版EXE未变。备份在 `.local/aim-balanced-20261017/install-a283747-20261017-143801/`；没有失败、额外包消费者/整包审计/安装独审或回装演练，没有启动所有者游戏或读取真实角色/世界/用户设置。后续文字/回执提交只记录事实，包和现装代码仍为a283747，不为元数据HEAD重打包重装。交付后停止写入，等待[短实测卡](owner-test-card.md)反馈；Issue/PR仍OPEN/Draft，不合并/关闭/Tag/Release。
+实际目标 `<当时经确认的 Steam Terraria 安装目录>`。只备份11个旧受控文件（含installed receipt）及必要旧交付回执；旧Restore、新Install均exit0，一次10载荷/manifest/ownership读回通过，原版EXE未变。备份在 `.local/aim-balanced-20261017/install-a283747-20261017-143801/`；没有失败、额外包消费者/整包审计/安装独审或回装演练，没有启动所有者游戏或读取真实角色/世界/用户设置。后续文字/回执提交只记录事实，包和现装代码仍为a283747，不为元数据HEAD重打包重装。交付后停止写入，等待[短实测卡](owner-test-card.md)反馈；Issue/PR仍OPEN/Draft，不合并/关闭/Tag/Release。
