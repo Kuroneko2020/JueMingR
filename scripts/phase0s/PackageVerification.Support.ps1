@@ -30,6 +30,11 @@ function Assert-PackagePeVersion([string] $Path,$Assembly,[string] $VersionIdent
     $attributes=@($Assembly.GetCustomAttributesData() | Where-Object {$_.AttributeType.FullName -ceq 'System.Reflection.AssemblyInformationalVersionAttribute'})
     if($attributes.Count -ne 1 -or $attributes[0].ConstructorArguments[0].Value -cne $VersionIdentity){throw "$Component AssemblyInformationalVersion mismatch."}
 }
+function Get-PackageInformationalVersion($Assembly,[string] $Component) {
+    $attributes=@($Assembly.GetCustomAttributesData() | Where-Object {$_.AttributeType.FullName -ceq 'System.Reflection.AssemblyInformationalVersionAttribute'})
+    if($attributes.Count -ne 1 -or $attributes[0].ConstructorArguments[0].Value -isnot [string]){throw "$Component AssemblyInformationalVersion is missing or ambiguous."}
+    return [string]$attributes[0].ConstructorArguments[0].Value
+}
 
 function Read-TwoFilePackage {
     param([string] $PackageRoot,$Record,[string] $SetupPath,[string] $ExpectedProductVersion)
@@ -100,11 +105,21 @@ function Read-TwoFilePackage {
         if($ordinary){
             if($runtime.packageId -cne ('continuous-processing-'+$runtime.sourceCommit)){throw 'Runtime packageId does not identify the versioned source commit.'}
             $versionProperty=$Record.PSObject.Properties['productVersion']
-            if($null -eq $versionProperty -or $versionProperty.Value -isnot [string] -or $versionProperty.Value -cnotmatch '\A[0-9]+(?:\.[0-9]+){2,3}\z'){
+            if($null -eq $versionProperty){
+                if($ExpectedProductVersion){throw 'Build record productVersion is missing or invalid.'}
+                # The original 0.1.6 writer omitted productVersion; its Host still
+                # carries the commit-bound informational version from Directory.Build.props.
+                $legacyHost=Read-PackageMetadataAssembly $hostBytes
+                $legacyVersion=Get-PackageInformationalVersion $legacyHost 'Embedded Host'
+                if($legacyVersion -cnotmatch '\A(?<version>[0-9]+(?:\.[0-9]+){2,3})\+(?<commit>[0-9a-f]{40})\z' -or
+                    $Matches.commit -cne $runtime.sourceCommit -or
+                    [version]$Matches.version -ge [version]'0.2.1'){throw 'Build record productVersion is missing or invalid.'}
+            } elseif($versionProperty.Value -isnot [string] -or $versionProperty.Value -cnotmatch '\A[0-9]+(?:\.[0-9]+){2,3}\z'){
                 throw 'Build record productVersion is missing or invalid.'
+            } else {
+                $productVersion=$versionProperty.Value
+                if($ExpectedProductVersion -and $productVersion -cne $ExpectedProductVersion){throw 'Build record productVersion differs from the expected product version.'}
             }
-            $productVersion=$versionProperty.Value
-            if($ExpectedProductVersion -and $productVersion -cne $ExpectedProductVersion){throw 'Build record productVersion differs from the expected product version.'}
         } elseif($ExpectedProductVersion){throw 'Expected product version requires the ordinary ContinuousProcessing package contract.'}
         if($Record.target.simpleName -cne $runtime.targetAssemblySimpleName -or $Record.target.version -cne $runtime.targetAssemblyVersion -or
            $Record.target.mvid -cne $runtime.targetAssemblyMvid -or $Record.target.sha256 -cne $runtime.targetAssemblySha256){throw 'Bundle target metadata differs from the build record.'}

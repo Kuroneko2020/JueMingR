@@ -41,7 +41,7 @@ try {
         # No external version oracle: the unmodified PE still disproves the sidecar.
         Assert-ConsumerRejection $record 'Container DLL PE ProductVersion mismatch.';$count++
         $record.PSObject.Properties.Remove('productVersion')
-        Assert-ConsumerRejection $record 'Build record productVersion is missing or invalid.';$count++
+        Assert-ConsumerRejection $record 'Build record productVersion is missing or invalid.' $ExpectedProductVersion;$count++
         $record=New-ConsumerRecord $SetupExecutable
         $record.packageId='continuous-processing-'+('0'*40)
         Assert-ConsumerRejection $record 'Bundle build-record mismatch.';$count++

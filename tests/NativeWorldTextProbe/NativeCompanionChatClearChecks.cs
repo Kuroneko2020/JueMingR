@@ -19,9 +19,20 @@ namespace NativeWorldTextProbe
         {
             Terraria.GameContent.Creative.CreativePowerManager.Initialize();
             var host = Get(context, "Companions");
-            var profiles = Get(host, "profiles");
-            var store = (LlmFileStore)Get(host, "chatStore");
             string root = Path.Combine(Terraria.Program.SavePath, "composition");
+            using (var store = new LlmFileStore(root))
+            {
+                var transport = new NativeCompanionChatChecks.Transport();
+                var connections = new JueMingR.Features.Llm.LlmConnections(Array.Empty<LlmPreset>(), store, transport);
+                Action restore = NativeCompanionChatChecks.AttachForFixture(host, connections, transport, store);
+                try { CheckClear(context, host, root, store); }
+                finally { restore(); }
+            }
+        }
+
+        private static void CheckClear(object context, object host, string root, LlmFileStore store)
+        {
+            var profiles = Get(host, "profiles");
             NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(profiles, "Ready"); });
 
             CompanionProfile Create(string name)

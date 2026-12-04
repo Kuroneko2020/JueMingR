@@ -45,7 +45,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionGoalChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionWorldMemoryChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionWorldMemoryRuntimeChecks.cs'=@('native-CompanionFishingLineCpu')
-        'src/JueMingR.TerrariaHost/F5/ChatDraftLayout.cs'=@('native-CompanionChatUiCpu','native-CompanionConfigVisual','native-CompanionFishingLineCpu')
+        'src/JueMingR.TerrariaHost/F5/ChatDraftLayout.cs'=@('native-CompanionConfigVisual','native-CompanionFishingLineCpu')
         'src/JueMingR.TerrariaHost/World/WorldMemory.cs'=@('native-CompanionFishingLineCpu')
         'src/JueMingR.TerrariaHost/World/WorldMemory.Catalog.cs'=@('native-CompanionFishingLineCpu')
         'src/JueMingR.TerrariaHost/World/WorldMemory.Materials.cs'=@('native-CompanionFishingLineCpu')
@@ -53,7 +53,7 @@ function Get-WorkloadLeafChecks {
         'src/JueMingR.TerrariaHost/World/WorldMemory.Shimmer.cs'=@('native-CompanionFishingLineCpu')
         'src/JueMingR.TerrariaHost/World/WorldMemoryHooks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionChatChecks.cs'=@('native-CompanionFishingLineCpu','native-CompanionWormholeCpu','native-CompanionCountedMiningCpu','native-CompanionManualModelCpu')
-        'tests/NativeWorldTextProbe/NativeCompanionChatUiChecks.cs'=@('native-CompanionChatUiCpu','native-CompanionConfigVisual','native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionChatUiChecks.cs'=@('native-CompanionConfigVisual','native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionTasksChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionResourceTaskChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionCraftWireChecks.cs'=@('native-CompanionFishingLineCpu','native-CompanionCraftDeathCpu','native-CompanionCraftQuitCpu')
@@ -782,7 +782,8 @@ function Get-WorkloadNativeScopes {
         'CompanionLocalFishingCpu'=@('companion-host','fishing-host','items','recovery-host','shared-host');
         'CompanionFishingEchoCpu'=@('companion-host','fishing-host','shared-host');
         'CompanionFishingUiCpu'=@('companion-host','fishing-host','shared-host');
-        'CompanionChatUiCpu'=@('llm-host','companion-host','shared-host');
+        # CompanionChatUiCpu needs an explicit historical Host. Only the
+        # matching current cold-start leaf belongs to the ordinary product plan.
         'CompanionChatClearCpu'=@('llm-host','companion-host','shared-host');
         'CompanionSharedRosterCpu'=@('companion-host','shared-host');
         'CompanionCraftDeathCpu'=@('companion-host','fishing-host','shared-host');

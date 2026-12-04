@@ -49,10 +49,16 @@ namespace NativeWorldTextProbe
             {
                 var stdout = child.StandardOutput.ReadToEndAsync();
                 var stderr = child.StandardError.ReadToEndAsync();
-                if (!child.WaitForExit(60000))
+                // Each cold process includes native composition and real archive
+                // I/O. This bound detects a hung fixture, not a gameplay latency limit.
+                const int timeoutMs = 120000;
+                if (!child.WaitForExit(timeoutMs))
                 {
                     child.Kill();
-                    throw new TimeoutException(scope + " timed out.");
+                    child.WaitForExit();
+                    Console.Write(stdout.GetAwaiter().GetResult());
+                    Console.Error.Write(stderr.GetAwaiter().GetResult());
+                    throw new TimeoutException(scope + " timed out after " + timeoutMs + " ms.");
                 }
                 Console.Write(stdout.GetAwaiter().GetResult());
                 Console.Error.Write(stderr.GetAwaiter().GetResult());
@@ -203,6 +209,19 @@ namespace NativeWorldTextProbe
             Call(renderer, "RefreshResources");
             Call(renderer, "Prepare", state, 900f, 640f, 1f);
             Require(HotkeyChord.TryParse("J", out var chord, out _), "fixture has a valid hotkey chord");
+            var input = Get(context, "Input");
+            Set(input, "gameWindow", (Func<IntPtr>)(() => new IntPtr(1)));
+            Set(input, "foregroundWindow", (Func<IntPtr>)(() => new IntPtr(1)));
+            Set(input, "ReadOnlyKeyboardSource", (Func<Microsoft.Xna.Framework.Input.KeyboardState>)(() => Main.keyState));
+            FocusHelper.IsSelectedApplication = true;
+            Set(shell, "LayersReady", true);
+            Set(state, "Ready", true);
+            NativeQuickItemChecks.Sample(input, Array.Empty<Microsoft.Xna.Framework.Input.Keys>());
+            NativeQuickItemChecks.Sample(input, Array.Empty<Microsoft.Xna.Framework.Input.Keys>());
+            Main.LocalPlayer.mouseInterface = false;
+            Main.LocalPlayer.lastMouseInterface = false;
+            Require((bool)Get(shell, "CanToggleCompanionsFromHotkey"),
+                "ordinary management hotkey fixture satisfies the real Shell admission gates");
             Call(shell, "ToggleCompanionsFromHotkey", chord);
             Require((bool)Get(window, "Visible"), "ordinary management hotkey opens the same window");
             Call(window, "SelectProfile", profile.Id);

@@ -225,6 +225,8 @@ namespace NativeWorldTextProbe
             var clients = Netplay.Clients;
             var buffers = NetMessage.buffer;
             var npcs = Main.npc;
+            var items = Main.item;
+            var projectiles = Main.projectile;
             var bestiary = Main.BestiaryTracker;
             var pylons = Main.PylonSystem;
             int mode = Main.netMode;
@@ -251,18 +253,28 @@ namespace NativeWorldTextProbe
                 WorldGen.tGood = WorldGen.tEvil = WorldGen.tBlood = 0; // clearWorld's cold authority defaults
                 Call(host, "SetEnabled", InformationKind.Infection, true);
                 string Text() { Call(context, "UpdateRuntime"); return (string)Call(host, "Text", InformationKind.Infection); }
+                var observer = AccessTools.Field(Get(context, "informationHooks").GetType(), "current");
+                Require(observer != null, "the isolated server can suspend the installed client observer");
                 byte[] Server57(Action authority)
                 {
                     toClient.Packets.Clear();
                     byte cg = WorldGen.tGood, ce = WorldGen.tEvil, cb = WorldGen.tBlood;
-                    WorldGen.tGood = world.ServerGood; WorldGen.tEvil = world.ServerEvil; WorldGen.tBlood = world.ServerBlood;
-                    Main.netMode = 2; Main.dedServ = true;
-                    try { authority(); }
+                    var clientObserver = observer.GetValue(null);
+                    try
+                    {
+                        // Both peers run in this process only in the fixture.
+                        // Native server scans must not retire the client's receipt epoch.
+                        observer.SetValue(null, null);
+                        WorldGen.tGood = world.ServerGood; WorldGen.tEvil = world.ServerEvil; WorldGen.tBlood = world.ServerBlood;
+                        Main.netMode = 2; Main.dedServ = true;
+                        authority();
+                    }
                     finally
                     {
                         world.ServerGood = WorldGen.tGood; world.ServerEvil = WorldGen.tEvil; world.ServerBlood = WorldGen.tBlood;
                         WorldGen.tGood = cg; WorldGen.tEvil = ce; WorldGen.tBlood = cb;
                         Main.netMode = 1; Main.dedServ = false;
+                        observer.SetValue(null, clientObserver);
                     }
                     return toClient.Packets.Single(packet => packet[2] == 57);
                 }
@@ -290,6 +302,11 @@ namespace NativeWorldTextProbe
                     });
                 }
 
+                // Native message 8 scans portal projectiles and world items before
+                // sending 57/49. The CPU fixture skips Initialize_Entities, so
+                // empty slots need real inactive instances rather than nulls.
+                Main.item = items.Select((_, slot) => new WorldItem { whoAmI = slot }).ToArray();
+                Main.projectile = projectiles.Select((_, slot) => new Projectile { whoAmI = slot }).ToArray();
                 Main.npc = new NPC[200];
                 for (int i = 0; i < Main.npc.Length; i++) Main.npc[i] = new NPC();
                 var dryad = Main.npc[0]; dryad.type = Terraria.ID.NPCID.Dryad;
@@ -322,6 +339,7 @@ namespace NativeWorldTextProbe
             finally
             {
                 Netplay.Connection = connection; Netplay.Clients = clients; NetMessage.buffer = buffers;
+                Main.item = items; Main.projectile = projectiles;
                 Main.npc = npcs; Main.BestiaryTracker = bestiary; Main.PylonSystem = pylons;
                 Main.netMode = mode; Main.dedServ = dedicated;
                 WorldGen.tGood = good; WorldGen.tEvil = evil; WorldGen.tBlood = blood;
