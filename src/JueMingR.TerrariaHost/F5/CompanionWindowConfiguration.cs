@@ -15,15 +15,17 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly string[] LifeActions = { "智能", "快速", "关闭", "配置", "键" };
         private static readonly string[] RecallActions = { "传送", "键" };
         private static readonly string[] RecallButtonOnly = { "传送" };
+        private static readonly string[] NursePaymentActions = { "允许", "不允许" };
         private const string ManualRecallControl = "manual-wormhole";
         private static readonly F5RowDescription autoTeleportDescription = new F5RowDescription("auto-warp",
             "到达条件后AI尝试自动传送到玩家");
+        private static readonly F5RowDescription nursePaymentDescription = new F5RowDescription("nurse-payment",
+            "仅此队友在本世界加入期间");
         private F5Rect configurationViewport, configurationNameRect;
         private string configurationName;
         private CompanionProfile deletionTarget;
         private long deletionSession;
         private IReadOnlyList<CompanionDeletion> shownDeletions;
-        private Guid shownDeletionOwner;
         private readonly List<F5Element> rowElements = new List<F5Element>();
         private F5Rect ConfigurationScrollView => configurationViewport.Width > 0 ? configurationViewport : bodyView;
 
@@ -36,10 +38,10 @@ namespace JueMingR.TerrariaHost.F5
         private void BuildConfiguration(CompanionProfile profile, float row)
         {
             float x = bodyView.X + 8, width = bodyView.Width - 16, y = bodyView.Y;
-            float nameWidth = Math.Min(width * .45f, Math.Max(48, measure(profile.Name, .85f).Width + 8));
-            configurationName = profile.Name;
+            configurationName = host.ProfileLabel(profile);
+            float nameWidth = Math.Min(width * .45f, Math.Max(48, measure(configurationName, .85f).Width + 8));
             configurationNameRect = new F5Rect(x, y, nameWidth, row);
-            Text(profile.Name, configurationNameRect, .85f);
+            Text(configurationName, configurationNameRect, .85f);
             selectedStatusLabel = labels.Count;
             labels.Add(new F5Element(F5ElementKind.Text, new F5Rect(x + nameWidth + 8, y, width - nameWidth - 8, row),
                 host.Status(selected), default(F5Size), .65f, F5Command.None));
@@ -52,7 +54,7 @@ namespace JueMingR.TerrariaHost.F5
             y += row + 6;
             configurationViewport = new F5Rect(x, y, width, Math.Max(0, bodyView.Bottom - y));
             contentY = y - bodyOffset;
-            if (profile.FishingDepositUnconfirmedSlots != 0)
+            if (host.HasUnconfirmedStorage(profile.Id))
                 ConfigurationText(HostCompanions.FishingDepositUnconfirmedMessage, row);
             if (fishingPage)
             {
@@ -66,7 +68,7 @@ namespace JueMingR.TerrariaHost.F5
             ConfigurationPair(profile, behavior, CompanionSetting.Buff, CompanionSetting.Growth);
             ConfigurationPair(profile, behavior, CompanionSetting.Nurse, CompanionSetting.Furniture);
             ConfigurationPair(profile, behavior, CompanionSetting.Respawn, null, recall: true);
-            ConfigurationPair(profile, behavior, CompanionSetting.AutoTeleportEnabled, null);
+            ConfigurationPair(profile, behavior, CompanionSetting.AutoTeleportEnabled, null, nursePayment: true);
 
             if (host.SaveFailed(selected))
                 ConfigurationAction("retry-save", "保存失败 · 重试保存", () => Command(() => host.RetrySave(selected)), row);
@@ -75,27 +77,35 @@ namespace JueMingR.TerrariaHost.F5
                 ConfigurationAction("request-reset", "清空配置", () => { RetireConfigurationInput(); confirmingReset = true; Invalidate(); }, row);
             else
             {
-                ConfigurationText("将清空物品、装备、成长和 AI 设置。", row);
+                ConfigurationText("将清空「" + configurationName + "」的物品、装备、成长和 AI 设置。", row);
                 ConfigurationText("保留名字、外观、难度和归属。", row);
-                ConfigurationAction("confirm-reset", "确认清空配置", () => { if (host.Reset(selected)) confirmingReset = false; ShowNotice(host.Feedback); Invalidate(); }, row);
+                long session = host.DeletionViewSession;
+                ConfigurationAction("confirm-reset", "确认清空配置", () =>
+                {
+                    if (!confirmingReset || selected != profile.Id || session == 0 || host.DeletionViewSession != session) return;
+                    if (host.Reset(profile.Id)) confirmingReset = false;
+                    ShowNotice(host.Feedback); Invalidate();
+                }, row);
                 ConfigurationAction("cancel-reset", "取消", () => { confirmingReset = false; Invalidate(); }, row);
             }
             if (deletionTarget == null)
                 ConfigurationAction("request-delete", "删除人物", () =>
                 {
+                    long session = host.DeletionViewSession;
+                    if (session == 0) return;
                     RetireConfigurationInput();
-                    deletionTarget = profile; deletionSession = host.CreationSessionToken;
+                    deletionTarget = profile; deletionSession = session;
                     Invalidate();
                 }, row);
             else
             {
                 var target = deletionTarget;
                 long session = deletionSession;
-                ConfigurationText("删除「" + target.Name + "」及其物品、成长和专属配置。", row);
+                ConfigurationText("删除「" + host.ProfileLabel(target) + "」及其物品、成长和专属配置。", row);
                 ConfigurationText("删除后无法通过重新加入恢复。", row);
                 ConfigurationAction("confirm-delete", "确认删除人物", () =>
                 {
-                    if (!ReferenceEquals(deletionTarget, target) || selected != target.Id) return;
+                    if (!ReferenceEquals(deletionTarget, target) || selected != target.Id || host.DeletionViewSession != session) return;
                     RetireConfigurationInput();
                     if (host.DeleteCompanion(target.OwnerId, target.Id, session))
                     {
@@ -111,18 +121,18 @@ namespace JueMingR.TerrariaHost.F5
 
         private void BuildDeletionReceipts(float row)
         {
-            Guid owner = host.DeletionViewOwner;
-            if (owner == Guid.Empty) return;
+            long session = host.DeletionViewSession;
+            if (session == 0) return;
             foreach (var deletion in host.Deletions)
             {
-                if (deletion.OwnerId != owner) continue;
+                string name = host.ProfileLabel(deletion);
                 string status = deletion.Error ?? (deletion.Finishing ? "正在确认删除结果。" : deletion.FilesRemoved ? "正在清理快捷键。" : "正在删除人物。");
-                string line = deletion.Name + " · " + status;
+                string line = name + " · " + status;
                 float width = configurationViewport.Width;
                 if (measure(line, .65f).Width <= width) ConfigurationText(line, row);
                 else
                 {
-                    ConfigurationText(deletion.Name, row);
+                    ConfigurationText(name, row);
                     if (deletion.Error != null)
                     {
                         var bounds = new F5Rect(configurationViewport.X, contentY, width, row);
@@ -133,12 +143,15 @@ namespace JueMingR.TerrariaHost.F5
                 }
                 if (deletion.Error != null)
                 {
-                    var retry = ConfigurationAction("retry-delete-" + deletion.ProfileId, "重试删除", () =>
+                    var retry = ConfigurationAction("retry-delete-" + deletion.ProfileId + "/" + deletion.OwnerId, "重试删除", () =>
                     {
+                        // The receipt belongs to the physical archive; only
+                        // this click belongs to the human who viewed it.
+                        if (host.DeletionViewSession != session) return;
                         host.RetryCompanionDeletion(deletion.OwnerId, deletion.ProfileId);
                         ShowNotice(host.Feedback); Invalidate();
                     }, row);
-                    if (retry != null) retry.Hint = deletion.Error;
+                    if (retry != null) retry.Hint = name + "\n" + deletion.Error;
                 }
             }
         }
@@ -155,14 +168,49 @@ namespace JueMingR.TerrariaHost.F5
             if (bodyOffset > bodyMaximum) { bodyOffset = bodyMaximum; bodyOffsetClamped = true; Invalidate(); }
         }
 
-        private void ConfigurationPair(CompanionProfile profile, CompanionBehavior behavior, CompanionSetting left, CompanionSetting? right, bool recall = false)
+        private void ConfigurationPair(CompanionProfile profile, CompanionBehavior behavior, CompanionSetting left, CompanionSetting? right,
+            bool recall = false, bool nursePayment = false)
         {
             float x = configurationViewport.X, width = (configurationViewport.Width - 8) / 2;
             float leftEnd = contentY, rightEnd = contentY;
             ConfigurationRow(profile, behavior, left, x, width, ref leftEnd);
             if (right.HasValue) ConfigurationRow(profile, behavior, right.Value, x + width + 8, width, ref rightEnd);
             if (recall) ConfigurationRecall(profile, x + width + 8, width, ref rightEnd);
+            if (nursePayment) ConfigurationNursePayment(profile, x + width + 8, width, ref rightEnd);
             contentY = Math.Max(leftEnd, rightEnd);
+        }
+
+        private void ConfigurationNursePayment(CompanionProfile profile, float x, float width, ref float y)
+        {
+            bool? allowed = host.NursePlayerCoins(profile.Id);
+            long activation = host.ActivationGeneration(profile.Id), session = host.CreationSessionToken, dataEpoch = profile.DataEpoch;
+            rowElements.Clear();
+            new F5RowLayout(rowElements, measure).Row(ref y, x, width, "玩家补护士差价", NursePaymentActions,
+                description: nursePaymentDescription);
+            int actionIndex = 0;
+            foreach (var element in rowElements)
+            {
+                var bounds = element.Rect;
+                if (element.Kind == F5ElementKind.Panel) AddActorHeader(bounds, configurationViewport);
+                else if (element.Kind == F5ElementKind.Text)
+                {
+                    if (ConfigurationVisible(bounds)) labels.Add(element);
+                }
+                else
+                {
+                    int index = actionIndex++;
+                    if (!ConfigurationVisible(bounds)) continue;
+                    bool enable = index == 0;
+                    string text = NursePaymentActions[index];
+                    var button = ConfigurationButton("nurse-player-coins/" + text + "/" + session + "/" + activation + "/" + dataEpoch,
+                        text, bounds, () => Command(() => host.SetNursePlayerCoins(profile.OwnerId, profile.Id,
+                            session, activation, dataEpoch, enable)), (allowed ?? false) == enable, !enable);
+                    button.Element = element;
+                    button.Enabled = allowed.HasValue;
+                    button.Hint = allowed.HasValue ? "队友先付，你只补差价。队友复活、收回、换角色或离开世界后需要重新开启。" :
+                        "队友加入世界后可允许补差。";
+                }
+            }
         }
 
         private void ConfigurationRecall(CompanionProfile profile, float x, float width, ref float y)
@@ -211,9 +259,14 @@ namespace JueMingR.TerrariaHost.F5
         {
             var control = Button("binding-" + id, "", rect, null);
             control.HotkeyId = id;
-            // The shared popup uses the final visible control rectangle after
-            // moving and scrolling the window, including the one-shot action.
-            control.Execute = () => { CloseSupplyPopup(); autoTeleportPopup.Close(); HotkeyClicked(id, control.Rect); };
+            // Freeze the human context from the first click, not just the
+            // shared profile ID and the popup's final visible anchor.
+            control.Execute = () =>
+            {
+                hotkeyAnchorSession = host.DeletionViewSession;
+                if (hotkeyAnchorSession == 0) return;
+                CloseSupplyPopup(); autoTeleportPopup.Close(); HotkeyClicked(id, control.Rect);
+            };
             control.Hint = hint;
         }
 
@@ -222,7 +275,8 @@ namespace JueMingR.TerrariaHost.F5
         {
             bool occupied = setting == CompanionSetting.Follow && host.IsFishing(profile.OwnerId, profile.Id);
             bool activity = setting == CompanionSetting.FishingMode;
-            int mode = activity ? (host.IsFishing(profile.OwnerId, profile.Id) ? 1 : 0) : behavior.SettingValue(setting);
+            int mode = activity ? (host.IsFishing(profile.OwnerId, profile.Id) ? 1 : 0) :
+                setting == CompanionSetting.Follow ? host.EffectiveFollow(profile) : behavior.SettingValue(setting);
             bool automaticTeleport = setting == CompanionSetting.AutoTeleportEnabled;
             bool available = !occupied && (activity ? mode != 0 || host.CanStartFishing(profile.OwnerId, profile.Id)
                 : !CompanionBehavior.IsFishingSetting(setting) || host.CanUseFishingPreferences(profile.Id));
@@ -285,6 +339,11 @@ namespace JueMingR.TerrariaHost.F5
         {
             var profile = CurrentProfile();
             if (profile == null || setting == CompanionSetting.Follow && host.IsFishing(profile.OwnerId, profile.Id)) return;
+            if (setting == CompanionSetting.Follow)
+            {
+                Command(() => host.SetManualFollow(profile.OwnerId,profile.Id,value!=0));
+                return;
+            }
             if (CompanionBehavior.IsFishingSetting(setting))
             {
                 Command(() => host.SetFishingControl(profile.OwnerId, profile.Id, setting, value));

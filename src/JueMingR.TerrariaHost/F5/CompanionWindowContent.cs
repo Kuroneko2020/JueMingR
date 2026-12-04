@@ -25,6 +25,7 @@ namespace JueMingR.TerrariaHost.F5
         }
         private void BuildSelected(float row)
         {
+            if (page >= ChatPage) { BuildAiPage(row); return; }
             var body = host.GetBody(selected);
             RefreshAvailability(body);
             field = default(F5Rect); contentY = bodyView.Y - bodyOffset;
@@ -49,7 +50,9 @@ namespace JueMingR.TerrariaHost.F5
                 float x = bodyView.X + 8;
                 configurationViewport = new F5Rect(x, bodyView.Y, bodyView.Width - 16, bodyView.Height);
                 BuildDeletionReceipts(row);
-                ConfigurationText(pendingCreatedName ?? host.ArchiveNotice ?? (host.CanCreate ? "点击左下角＋创建队友" : ""), row);
+                var pending = PendingCreationStatus();
+                ConfigurationText(pending == null ? pendingCreatedName ?? host.ArchiveNotice ?? (host.CanCreate ? "点击左下角＋创建队友" : "") :
+                    pendingCreatedName + " · " + pending, row);
                 FinishConfiguration(); return;
             }
             BuildConfiguration(profile,row);
@@ -84,20 +87,20 @@ namespace JueMingR.TerrariaHost.F5
             // The same final rectangles determine visible cells, clipping and hit
             // targets. Scrolling projects native slot identities; it never renumbers them.
             float headerTop=view.Y-offset,y=headerTop+8,x=view.X+12,width=view.Width-24;
-            string name = owner ? Main.LocalPlayer?.name ?? "我的人物" : CurrentProfile()?.Name ?? pendingCreatedName ?? "AI 队友";
+            var profile = owner ? null : CurrentProfile();
+            string name = owner ? Main.LocalPlayer?.name ?? "我的人物" : profile != null ? host.ProfileLabel(profile) : pendingCreatedName ?? "AI 队友";
             float statusWidth=RespawnTextWidth();
             bool wrapStatus=width<statusWidth+100;
             var nameRect=new F5Rect(x,y,Math.Max(40,width-(wrapStatus?0:statusWidth+4)),row);
             if(ActorVisible(nameRect,view)) Text(name,nameRect,.85f);
             y += row + 6;
-            if(!owner) {respawnLabel=labels.Count;labels.Add(new F5Element(F5ElementKind.Text,wrapStatus?new F5Rect(x,y,width,24):new F5Rect(x+width-statusWidth,y-row-6,statusWidth,row),host.RespawnStatus(selected),default(F5Size),.6f,F5Command.None));}if(wrapStatus)y+=24;
+            if(!owner) {respawnLabel=labels.Count;labels.Add(new F5Element(F5ElementKind.Text,wrapStatus?new F5Rect(x,y,width,24):new F5Rect(x+width-statusWidth,y-row-6,statusWidth,row),CompanionHeaderStatus(),default(F5Size),.6f,F5Command.None));}if(wrapStatus)y+=24;
             float heroHeight = sharedHeroHeight;
             float headerHeight=8+row+6+(wrapStatus?24:0)+heroHeight+4;
             var hero = new F5Rect(x,y,ResourceWidth(view.Width),heroHeight);
             float centerX=view.X+ShowcaseCenter(view.Width),frameTop=y;
             float showcaseWidth = ShowcaseWidth(view.Width);
             float showcaseX = centerX - showcaseWidth / 2;
-            var profile = owner ? null : CurrentProfile();
             bool joined = profile != null && host.IsJoined(profile.Id);
             bool retiring = profile != null && host.RecallPending(profile.Id);
             string action = retiring ? (host.SaveFailed(profile.Id) ? "保存失败" : "退出中") : joined ? "退出" : "加入";
@@ -148,18 +151,22 @@ namespace JueMingR.TerrariaHost.F5
             int columns=Math.Max(1,Math.Min(10,(int)(width/40)));float gridWidth=columns*Math.Min(CellStep,width/columns)-1;
             float tabX=x+Math.Max(0,gridWidth-totalTabs-8);
             float loadoutY = y;
+            // Reserve the companion's wrapped selector row in both panes so
+            // the gear subtabs and grids keep a shared vertical origin.
             if (tabX-x < 3*(LoadoutButtonWidth+4))
             {
                 y += 26+4;
             }
-            for (int t=0;t<LoadoutTabs.Length;t++)
+            if (!owner)
             {
-                int target = t;
-                var r = new F5Rect(x + t*(LoadoutButtonWidth+4), loadoutY, LoadoutButtonWidth, 26);
-                if (!ActorVisible(r, view)) continue;
-                var control = Button("loadout:" + owner + ":" + t, LoadoutTabs[t], r,
-                    () => SwitchActorLoadout(owner, body, target));
-                control.Owner = owner; control.SwitchLoadout = t;
+                for (int t=0;t<LoadoutTabs.Length;t++)
+                {
+                    int target = t;
+                    var r = new F5Rect(x + t*(LoadoutButtonWidth+4), loadoutY, LoadoutButtonWidth, 26);
+                    if (!ActorVisible(r, view)) continue;
+                    var control = Button("loadout:False:" + t, LoadoutTabs[t], r, () => SwitchCompanionLoadout(body, target));
+                    control.SwitchLoadout = t;
+                }
             }
             for (int t=0;t<3;t++)
             {
@@ -205,14 +212,10 @@ namespace JueMingR.TerrariaHost.F5
             else { bodyMaximum=maximum; if(bodyOffset>maximum) { bodyOffset=maximum; bodyOffsetClamped=true; Invalidate(); } }
         }
 
-        private void SwitchActorLoadout(bool owner, Player body, int target)
+        private void SwitchCompanionLoadout(Player body, int target)
         {
             if (body == null || body.dead || Main.mouseItem?.IsAir == false || host.HasItemGesture) return;
-            if (owner)
-            {
-                if (ReferenceEquals(body, Main.LocalPlayer)) body.TrySwitchingLoadout(target);
-            }
-            else if (ReferenceEquals(body, host.GetBody(selected)))
+            if (ReferenceEquals(body, host.GetBody(selected)))
                 Command(() => host.TrySwitchCompanionLoadout(selected, target));
         }
         private void ActorSlots(Player body, bool owner, CompanionInventoryArea area, int start, int count, ref float y, F5Rect view)

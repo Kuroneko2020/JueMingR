@@ -15,7 +15,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static readonly Func<Player, Item, bool, bool> nativeCanUse =
             (Func<Player, Item, bool, bool>)Delegate.CreateDelegate(typeof(Func<Player, Item, bool, bool>),
                 typeof(Player).GetMethod("ItemCheck_CanUse", BindingFlags.Instance | BindingFlags.NonPublic));
-        internal IEnumerable<Actor> ActiveActors {get{return actors.Values;}}
+        internal Dictionary<Guid, Actor>.ValueCollection ActiveActors => actors.Values;
         internal bool HasActors {get{return bodies.Count!=0;}}
         private static void IdleAim(Actor a)
         {
@@ -25,18 +25,57 @@ namespace JueMingR.TerrariaHost.Companions
             a.Aim=a.Body.Center;a.HasAim=a.WasUsing=false;
             a.AimTimeline=null;a.AimTerrain=null;a.AimRevision=0;a.AimPlayer=null;
         }
+        internal void DrainCompanionInput(Actor actor)
+        {
+            var p = actor.Body;
+            p.controlLeft = p.controlRight = p.controlJump = p.controlDown = p.controlUp = p.controlUseItem =
+                p.controlUseTile = p.controlHook = p.controlThrow = p.controlMount = p.controlDash =
+                p.controlQuickHeal = p.controlQuickMana = p.controlArmorSetAbility = false;
+            if (p.altFunctionUse == 1) p.altFunctionUse = 0; // Staged, not an active alt-use animation.
+            actor.Mobility.Prepared = actor.Mobility.HandPressed = false;
+            actor.FishingLine.Gear.ManualLoadout = -1;
+            actor.Combat.ResetHand();
+            actor.Combat.Armed = default;
+            actor.WasUsing = false;
+            var hand = actor.TaskWorldHand;
+            if (hand != null)
+            {
+                hand.Pressed = false;
+                hand.Cancelled = true;
+                if (!hand.Submitted)
+                {
+                    if (hand.Previous >= 0) p.selectedItemState.Select(hand.Previous);
+                    ReleaseWorldHand(actor, hand);
+                }
+            }
+            CancelUnstartedRecallItems(actor);
+        }
+
         internal void Control(Actor a)
         {
             var p=a.Body;
+            if (a.DrainingActions)
+            {
+                // Keep native clocks and hand release, but do not run any
+                // scheduler, assistance, recovery, or prospective hand work.
+                DrainCompanionInput(a);
+                FinishMobilityHand(a);
+                RunCompanionItemOnce(a); // In drain this only finishes/restores an original use.
+                return;
+            }
             bool mobilityHand=FinishMobilityHand(a);
             if((p.selectedItem<0 || p.selectedItem>=CompanionBehavior.MainInventorySlots) && FreeHand(p))p.selectedItemState.Select(0);
             p.controlLeft=p.controlRight=p.controlJump=p.controlDown=p.controlUp=p.controlUseItem=p.controlUseTile=p.controlHook=p.controlThrow=false;
-            if(p.dead || !p.active){CancelCompanionItemOnce(a);a.Combat.ResetHand();a.Status="等待复活";return;}
+            if(p.dead || !p.active){RetireTaskForBodyChange(a,"队友死亡或身体已失效。");a.TaskLastFeet=null;CancelCompanionItemOnce(a);a.Combat.ResetHand();a.Status="等待复活";return;}
             var behavior=a.Preferences;
+            bool attackEnabled = TaskAttackEnabled(a) || PreparesCeaseFireTakeover(a);
+            bool taskPaused = (a.TaskWork ?? a.ContinuousSiteFishing?.Job)?.Paused == true;
             var combat=a.Combat;
+            combat.Armed = default;
             var fishing = a.Fishing;
             if (fishing != null) a.Behavior.RefreshFishingThreats(p, fishing.Threats);
-            bool planning=ReferenceEquals(a,planningActor) || planningActor==null && actors.Count<=1;
+            EnsureTaskSearchFrame();
+            bool planning = PlanningEligible(a) && (ReferenceEquals(a, tacticalPlanningActor) || actors.Count == 1);
 
             // Native recovery can coexist with movement and an active hand.
             // Read its result before selecting the next actual item action.
@@ -52,42 +91,85 @@ namespace JueMingR.TerrariaHost.Companions
             if (!manualSupply || handless && manualCommand != null && manualCommand.Kind != CompanionSupplyKind.Life)
                 TryCompanionLife(a);
             bool afterShapeExit = handless && !p.cursed && !p.CCed;
-            if(behavior.AttackEnabled && planning && (!p.noItems || afterShapeExit) && !p.CCed)
+            if(attackEnabled && planning && (!p.noItems || afterShapeExit) && !p.CCed)
                 ChooseAttacks(a,behavior,afterShapeExit);
-            if(!behavior.AttackEnabled)combat.Reset();
+            if(!attackEnabled)combat.Reset();
             var chosen=combat.Choice;
             Vector2 point=Vector2.Zero;
             int manaCost=0;
-            bool valid=behavior.AttackEnabled && !handless && CurrentAttack(a,chosen,out manaCost,out point);
+            bool proven = false;
+            bool valid=attackEnabled && !handless && CurrentAttack(a,chosen,out manaCost,out point,out proven);
+            var liveHand = combat.ActiveUse?.Choice ?? default;
+            if (attackEnabled && !handless && p.channel && liveHand.SameWeapon(p) && !liveHand.SamePair(chosen) &&
+                ControlledShot(a, liveHand.Weapon) != null && CurrentAttack(a, liveHand, out int liveCost, out var liveAim, out bool liveOpening))
+            {
+                // The live native controller can hold its exact receiver
+                // until ordinary release. Ranking another weapon each sweep
+                // cannot interrupt a still usable paid action.
+                chosen = liveHand; valid = true; manaCost = liveCost; point = liveAim; proven = liveOpening;
+            }
             // Prospective equipment and aim can ask for a shape change.
             // Only the later ordinary hand check can stage the attack itself.
-            bool attackAfterExit = afterShapeExit && behavior.AttackEnabled &&
-                (CurrentAttack(a,chosen,out int futureCost,out _,afterShapeExit: true) &&
+            bool attackAfterExit = afterShapeExit && attackEnabled &&
+                (CurrentAttack(a,chosen,out int futureCost,out _,out bool futureOpening,afterShapeExit: true) && futureOpening &&
                     (futureCost <= p.statMana || behavior.ManaRecoveryEnabled || CanNativeMana(a)) ||
                  CurrentAttack(a,combat.ReadyChoice,out futureCost,out _,afterShapeExit: true) && futureCost <= p.statMana);
-            bool clearOpening=valid || attackAfterExit, waitingForMana=false;
+            bool continuingAttack = valid && p.channel && chosen.SamePair(liveHand) && ControlledShot(a, chosen.Weapon) != null;
+            bool clearOpening=valid && (proven || continuingAttack || manaCost > p.statMana) || attackAfterExit, waitingForMana=false;
             int heldSlot=handless || p.noItems || p.CCed || p.cursed ? -1 : CompanionHeldSlot(a, includeAutomatic: !manualSupply);
             bool buff=!manualSupply && heldSlot<0 && CompanionBuffPending(a);
             var pursuit=combat.Pursuit;
             var movementTarget=TargetCurrent(a,pursuit.Target,pursuit.TargetGeneration)?pursuit.Target:null;
             bool maintainMeleeApproach = valid && chosen.CloseCombat && ReferenceEquals(chosen.Target, movementTarget) &&
                 chosen.TargetGeneration == pursuit.TargetGeneration;
-            PrepareFishingLocation(a);
+            bool fishingTail = a.FishingLine.Ending;
+            if (!fishingTail) PrepareFishingLocation(a);
+            fishingTail = a.FishingLine.Ending;
             a.Behavior.Navigator.BindWorld(navigationWorld);
             a.Behavior.OwnerTrail=FishingFollowsOwner(a)?ObserveFollowOwner():null;
-            var frame=a.Behavior.DecideMobility(p,owner,behavior,planning,movementTarget,pursuit.CloseCombat,clearOpening,pursuit.Weapon,
-                a.Mobility, maintainMeleeApproach, a.Fishing);
+            a.Behavior.TaskTravel = fishingTail ? null : a.TaskTravel;
+            a.Behavior.TaskControlId = a.TaskControlId;
+            a.Behavior.TaskCombat = a.TaskCombat;
+            a.Behavior.EffectiveFollow = FishingFollowsOwner(a);
+            CompanionMobilityFrame frame;
+            using (CompanionNativeContact.BeginReadScope())
+                frame = a.Behavior.DecideMobility(p,owner,behavior,planning,movementTarget,pursuit.CloseCombat,clearOpening,pursuit.Weapon,
+                    a.Mobility, maintainMeleeApproach, taskPaused || fishingTail ? null : a.Fishing);
+            // Do not deliver standby corrections or the next route until the
+            // outgoing line settles. Native emergency/tactical goals still run.
+            if (fishingTail && !frame.TemporaryGoal && !frame.EmergencyHand)
+                frame = new CompanionMobilityFrame { Status = "等待收尾" };
+            var navigator = a.Behavior.Navigator;
+            var movementDependency = navigator.AwaitingCell;
+            var routeDependency = navigator.AwaitingRouteCell;
+            // Safety movement and owner contact can need different sections.
+            // Neither owns the current task's destination route or its budget.
+            if (movementDependency is Point missingContact && missingContact != routeDependency)
+                RegisterNavigationTerrain(a, missingContact);
+            if (!fishingTail && routeDependency is Point missingRoute)
+            {
+                var travel = a.TaskTravel;
+                bool taskRoute = !taskPaused && !frame.TemporaryGoal && !navigator.TemporaryControl && travel?.FollowOwner == false;
+                RegisterNavigationTerrain(a, missingRoute, taskRoute ? travel : null);
+            }
+            if (a.TaskTravel != null)
+            {
+                a.TaskTravel.Temporary = fishingTail || frame.TemporaryGoal;
+                if (!fishingTail && !frame.TemporaryGoal && !a.TaskTravel.FollowOwner && a.Fishing == null)
+                    a.TaskTravel.Arrived = a.Behavior.Navigator.TaskArrived(p,a.TaskTravel.Feet);
+            }
             ObserveFishingApproach(a, frame);
             // Urgent movement may use the next legal hand edge before queued
             // automatic buffs or growth. The manual command keeps its own turn,
             // and StageMobility still waits for any actual native hand tail.
-            mobilityHand=StageMobility(a,frame,manualSupply || !frame.EmergencyHand && (heldSlot>=0 || buff),
-                handless && (manualCommand != null || attackAfterExit), valid && !manualSupply, out var delivery) || mobilityHand;
+            mobilityHand=StageMobility(a,frame,manualSupply || !frame.EmergencyHand && (heldSlot>=0 || buff || a.TaskWorldHand != null),
+                handless && (manualCommand != null || attackAfterExit), valid && proven && manaCost <= p.statMana && !manualSupply, out var delivery) || mobilityHand;
             a.Behavior.RecordMovementDelivery(delivery);
-            if (behavior.AutoTeleportEnabled && behavior.AutoTeleportBlockedEnabled && behavior.Follow && fishing == null)
+            if (behavior.AutoTeleportEnabled && behavior.AutoTeleportBlockedEnabled && FishingFollowsOwner(a))
                 CaptureAutoTeleportMovement(a, delivery, frame.TemporaryGoal);
 
-            bool occupiedHand = mobilityHand || manualSupply || a.Supplies.LifeFrame == Main.GameUpdateCount || heldSlot >= 0 || buff;
+            bool taskWorldHand = StageWorldTaskHand(a, !fishingTail && !mobilityHand && !manualSupply && !frame.TemporaryGoal && heldSlot < 0);
+            bool occupiedHand = mobilityHand || manualSupply || a.Supplies.LifeFrame == Main.GameUpdateCount || heldSlot >= 0 || buff || taskWorldHand;
             if (fishing != null)
             {
                 if (!occupiedHand && valid && !fishing.Defending && manaCost > p.statMana &&
@@ -95,16 +177,18 @@ namespace JueMingR.TerrariaHost.Companions
                 { chosen = combat.ReadyChoice; point = readyPoint; manaCost = readyCost; }
                 UpdateFishingDefense(a, chosen, point, manaCost, valid && !occupiedHand);
             }
-            bool preemptFishing = occupiedHand || fishing?.Defending == true || attackAfterExit || frame.TemporaryGoal;
-            bool fishingReady = a.Fishing?.Hold == true && !a.Fishing.SeatPending && !handless;
-            if (planning && fishingReady && !preemptFishing) AdvanceFishingSearch(a);
+            bool preemptFishing = occupiedHand || fishing?.Defending == true || attackAfterExit || frame.TemporaryGoal || taskPaused && !fishingTail;
+            bool fishingReady = !fishingTail && a.Fishing?.Hold == true && !a.Fishing.SeatPending && !handless;
+            if (HasTaskSearchGrant(a) && fishingReady && !preemptFishing) AdvanceFishingSearch(a);
             bool fishingHand = TickFishingLine(a, fishingReady, FishingPagePauses(a), preemptFishing);
-            bool attackHand = valid && (fishing == null || fishing.Defending && !a.FishingLine.Gear.Active && !a.TileReachPending && !occupiedHand);
+            bool finishingNativeReel = fishingTail && a.FishingLine.PullReceived && !frame.EmergencyHand;
+            bool attackHand = valid && !finishingNativeReel &&
+                (fishing == null || fishing.Defending && !a.FishingLine.Gear.Active && !a.TileReachPending && !occupiedHand);
 
             // A pending exclusive maintenance action owns the release edge.
             // ItemCheck and live projectiles finish their normal animation and
             // channel; no other policy may reassert use during that interval.
-            if(mobilityHand)combat.ResetHand();
+            if(mobilityHand || taskWorldHand)combat.ResetHand();
             else if(heldSlot>=0 || buff)
             {
                 combat.ResetHand();
@@ -121,6 +205,18 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
             else if(fishingHand)combat.ResetHand();
+            else if(attackEnabled && !finishingNativeReel && !occupiedHand && fishing == null && !handless && FreeHand(p) && p.releaseUseItem &&
+                combat.InspectSwing.SameWeapon(p) && TargetCurrent(a, combat.InspectSwing.Target, combat.InspectSwing.TargetGeneration))
+            {
+                // A cold preferred weapon can briefly occupy the ordinary
+                // selection edge so this actor's natural idle Animate supplies
+                // its own frame. It spends no item or animation and yields to
+                // any pending native maintenance/mobility action.
+                p.selectedItemState.Select(combat.InspectSwing.Slot);
+                combat.ExaminedSwing = combat.InspectSwing.Weapon;
+                combat.InspectSwing = default;
+                combat.ResetHand();
+            }
             else if(attackHand && !manualSupply)
             {
                 if(manaCost>p.statMana)
@@ -141,16 +237,21 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else combat.ResetHand();
 
-            if(!behavior.AttackEnabled || !valid || fishing != null && !attackHand)
+            if(!attackEnabled || !valid || fishing != null && !attackHand)
             {
-                SetAttackTarget(a,null);
+                // A released channel still has an exact live controller to
+                // observe before ItemCheck delivers its native release edge.
+                var continuing = combat.ActiveUse?.Choice ?? default;
+                if (p.channel && continuing.SameWeapon(p) && TargetCurrent(a, continuing.Target, continuing.TargetGeneration))
+                    SetAttackTarget(a, continuing.Target);
+                else SetAttackTarget(a,null);
                 if(!fishingHand && FreeHand(p) && a.Supplies.HeldOnce == null)IdleAim(a);
             }
             a.Status=frame.Status;
-            if(frame.Status=="停留" && behavior.AttackEnabled && combat.NearbyCount>0)
+            if(frame.Status=="停留" && attackEnabled && combat.NearbyCount>0)
             {
                 if(heldSlot>=0 || buff)a.Status="准备使用物品";
-                else if(p.controlUseItem && combat.ActiveSlot>=0)a.Status="正在攻击";
+                else if(combat.StartedAttack && (p.itemAnimation>0 || p.channel))a.Status="正在攻击";
                 else if(waitingForMana)a.Status="等待魔力恢复";
                 else if(!valid)a.Status=clearOpening?"等待武器可用":movementTarget!=null?"等待可攻击位置":"等待可用武器或弹药";
             }
@@ -259,6 +360,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {p.controlUseItem=false;a.WasUsing=false;}
                 else a.Aim=point;
             }
+            PrepareAttackAim(a, hand);
             if(p.controlUseItem && hand.Weapon!=null && p.releaseUseItem && FreeHand(p))
             {
                 // Check the actual weapon-specific gate at this final aim.
@@ -266,7 +368,19 @@ namespace JueMingR.TerrariaHost.Companions
                 if(!NativeAttackAllowed(a,hand,a.Aim))
                 {a.Combat.Reject(hand,Main.GameUpdateCount);p.controlUseItem=false;a.WasUsing=false;}
             }
+            ArmAttackReceipt(a, hand);
+        }
+
+        private void PrepareAttackAim(Actor a, CompanionAttackChoice hand)
+        {
+            var p=a.Body;
             if(a.Target==null || !NpcTilePhysicsKnown(a.Target) || DoesStaySummoned(p.HeldItem))return;
+            var controlled = ControlledShot(a, p.HeldItem);
+            // Vanilla's modern flail uses the cursor to spin and launch
+            // from phase zero. Once thrown, its still-owned projectile
+            // holds the hand and runs native physics, hit checks and return
+            // without an aim input. Keep planning the next spin or release.
+            if (AutonomousFlail(p, controlled)) return;
             bool fresh=FreshNpcObservation(a.Target);
             if(fresh && aimStep!=Main.GameUpdateCount && aimSelectionStep!=Main.GameUpdateCount)
             {
@@ -277,7 +391,11 @@ namespace JueMingR.TerrariaHost.Companions
                 foreach(var candidate in actors.Values)
                 {
                     var body=candidate.Body;var n=candidate.Target;
-                    if(!candidate.Ready || candidate.Closing || candidate.Faulted || body.dead || !candidate.Preferences.AttackEnabled || body.noItems || body.CCed || !TargetCurrent(candidate,n,candidate.TargetGeneration) || !FreshNpcObservation(n) || body.HeldItem.shoot<=0 || !CompanionItemRules.WeaponEligible(body.HeldItem) || DoesStaySummoned(body.HeldItem))continue;
+                    if(!candidate.Ready || candidate.Closing || candidate.Faulted || body.dead ||
+                        !(TaskAttackEnabled(candidate) || PreparesCeaseFireTakeover(candidate)) || body.noItems || body.CCed ||
+                        !TargetCurrent(candidate,n,candidate.TargetGeneration) || !FreshNpcObservation(n) ||
+                        body.HeldItem.shoot<=0 || !CompanionItemRules.WeaponEligible(body.HeldItem) || DoesStaySummoned(body.HeldItem))continue;
+                    if (AutonomousFlail(body, ControlledShot(candidate, body.HeldItem))) continue;
                     if(aimSelected==null || candidate.LastAimAttempt<aimSelected.LastAimAttempt)aimSelected=candidate;
                 }
             }
@@ -301,7 +419,6 @@ namespace JueMingR.TerrariaHost.Companions
                     // model only from a fresh coherent sample. Its immutable
                     // timeline may still be consumed at its real age while
                     // identity, player premise, geometry and cells stay valid.
-                    var controlled=ControlledShot(a,p.HeldItem);
                     var point=HostAttackAim.ActorPoint(a.Body,a.Target,session,prediction,ref a.AimTimeline,ref a.AimTerrain,capture,NpcSampleTick(a.Target),ref a.AimPlayer,ref a.AimPlayerTick,ref a.AimPlayerAnchor,controlled,out HostAttackSolution result);
                     // A controller's solve uses the exact live shot phase. It
                     // may steer this action but cannot license a future hand.
@@ -310,14 +427,26 @@ namespace JueMingR.TerrariaHost.Companions
                         RememberAttackProof(a,hand,result,a.AimTerrain);
                         if(result.Reachability==HostAttackReachability.Blocked){p.controlUseItem=false;a.WasUsing=false;}
                     }
+                    else if (controlled != null && result.Reachability == HostAttackReachability.Blocked)
+                    {
+                        // This is the live controller's obstruction. Release
+                        // via ItemCheck and keep ownership of its native tail.
+                        BlockedAttack(a, controlled);
+                        p.controlUseItem = false;
+                        a.WasUsing = false;
+                    }
                     if(result.Reachability==HostAttackReachability.Reachable)a.Aim=point;
                     a.HasAim=result.Reachability==HostAttackReachability.Reachable;
                 }
                 catch(CombatPredictionBudgetExceededException){}
             }
         }
+        private static bool AutonomousFlail(Player body, Projectile shot) =>
+            shot != null && shot.aiStyle == 15 && HostFlailAttack.Handles(shot.type) && !HostHeldAttack.Consumes(body, shot);
+
         internal Vector2 ProjectileAim(Actor a,Projectile projectile)
         {
+            if(projectile.type==Terraria.ID.ProjectileID.LaserDrill && TryMiningProjectileAim(a,projectile,out var miningPoint))return miningPoint;
             if(projectile.type!=633)return a.Aim;
             var view=new HostPrismSteering.View(a.Body.Center-new Vector2(960,540),1920,1080,1);
             return HostPrismSteering.PointInView(a.Body.RotatedRelativePoint(a.Body.MountedCenter),projectile.velocity,a.Aim,a.Body.gravDir,view);
@@ -325,6 +454,13 @@ namespace JueMingR.TerrariaHost.Companions
         internal void AfterBody(Actor a)
         {
             if(a.Profile.PermanentlyDead || a.PermanentDeathPending)return;
+            if (a.DrainingActions)
+            {
+                if (a.TaskWorldHand?.Submitted == true) AfterWorldTaskHand(a);
+                return;
+            }
+            ObserveAttackHand(a);
+            ConfirmCeaseFireTakeover(a);
             if(!a.Body.dead)
             {
                 ObserveMobility(a);
@@ -334,11 +470,10 @@ namespace JueMingR.TerrariaHost.Companions
             // A completed live update has recomputed effective accessories.
             // Inventory changes must not use the previous accessory result.
             if(!a.Body.dead)a.TileReachPending=false;
+            AfterWorldTaskHand(a);
+            ObserveClearAreaAttack(a);
             AfterFishingBody(a);
             UpdateCompanionFurniture(a);
-            var hand=a.Combat.Hand;
-            if(hand.Weapon!=null && DoesStaySummoned(hand.Weapon) && a.Body.ItemAnimationJustStarted && Main.GameUpdateCount>=a.Combat.NextSummon)
-                a.Combat.NextSummon=Main.GameUpdateCount+90;
             if(a.Body.dead && !a.Preferences.AutoRespawn){Publish(a);return;}
             // Native skip sets the timer to one. Do not reset the zero reached
             // by the next native UpdateDead, or a legally skipped death never ends.
@@ -354,6 +489,12 @@ namespace JueMingR.TerrariaHost.Companions
         internal void ObserveDeath(Actor a)
         {
             if(a.Closing)return;
+            PreserveExtractionGoalTiles(a);
+            RetireTaskForBodyChange(a,"队友死亡，待执行动作已撤回。");
+            RetireWorldHand(a);
+            ReleaseTaskChestOpenForDeath(a);
+            a.TaskLastFeet=null;
+            a.TaskTiles=null;
             CancelCompanionItemOnce(a);
             if(a.PermanentDeathPending)
             {
@@ -371,7 +512,13 @@ namespace JueMingR.TerrariaHost.Companions
             SetAttackTarget(a,null);a.Combat.Reset();a.Behavior=new CompanionBehaviorHost();IdleAim(a);a.Body.controlUseItem=false;a.Status="等待复活";
             RetireProjectiles(a);
             CaptureActorState(a, following);a.TeamSavePending=false;
-            long previous=a.Generation;profiles.Release(a.Profile,previous);long next;if(!profiles.TryReserve(a.Profile,out next))throw new InvalidOperationException("队友复活身份不可用。");a.Generation=next;
+            long previous = a.Generation;
+            // Renewal keeps this body reserved even while its death capture
+            // is not yet saved. It is not admission for a second body.
+            if (!profiles.TryRenewActivation(a.Profile, previous, out var next)) throw new InvalidOperationException("队友复活身份不可用。");
+            a.Generation = next;
+            RenewTaskChestReceiptAfterDeath(a,previous);
+            RenewTaskCraftReceiptAfterDeath(a,previous);
             a.Mobility.Reset(next);
             // A legal death renews this same body's activation. Only its own
             // latest native team intent follows that transition, never a new

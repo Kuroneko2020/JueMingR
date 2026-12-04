@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
+using JueMingR.Infrastructure.Llm;
 using JueMingR.Platform.Companions;
 
 namespace JueMingR.TerrariaHost.Companions
@@ -11,7 +13,10 @@ namespace JueMingR.TerrariaHost.Companions
         private long deletionFeedbackSession;
         private string deletionProgress;
         private string deletionRetirementWarning;
-        internal Guid DeletionViewOwner => ArchiveIdentityCurrent() ? profiles.OwnerId : Guid.Empty;
+        private readonly Dictionary<(Guid Owner, Guid Profile), Task> deletingChatData =
+            new Dictionary<(Guid Owner, Guid Profile), Task>();
+        internal Func<LlmFileStore> OpenDeletedChatStore { private get; set; }
+        internal long DeletionViewSession => ArchiveIdentityCurrent() ? session : 0;
         internal IReadOnlyList<CompanionDeletion> Deletions => profiles.Deletions;
 
         internal IReadOnlyList<CompanionDeletion> PollDeletionBindings()
@@ -32,9 +37,12 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool DeleteCompanion(Guid ownerId, Guid id, long confirmedSession)
         {
             if (Thread.CurrentThread.ManagedThreadId != itemThread || confirmedSession != session || ownerId == Guid.Empty ||
-                !ArchiveIdentityCurrent() || ownerId != profiles.OwnerId || !profiles.RequestDeletion(ownerId, id))
-                return Result(false, "人物或世界已变化，请重新确认删除。");
+                !ArchiveIdentityCurrent()) return Result(false, "人物或世界已变化，请重新确认删除。");
+            if (actors.TryGetValue(id, out var retiring) && retiring.RetiringForOwner)
+                return Result(false, "这名队友尚未收回，请保存后再删除。");
+            if (!profiles.RequestDeletion(ownerId, id)) return Result(false, "人物或世界已变化，请重新确认删除。");
 
+            RetireDeletedChat(ownerId, id);
             string warning = null;
             if (actors.TryGetValue(id, out var actor))
             {
@@ -70,11 +78,66 @@ namespace JueMingR.TerrariaHost.Companions
             return DeletionProgress(id, "正在删除人物。" + warning);
         }
 
-        internal void FinishDeletionBindings(CompanionDeletion deletion) => profiles.FinishDeletion(deletion.OwnerId, deletion.ProfileId);
+        internal void FinishDeletionBindings(CompanionDeletion deletion)
+        {
+            var key = (deletion.OwnerId, deletion.ProfileId);
+            var openHistoricalStore = OpenDeletedChatStore;
+            if ((chatStore == null || forgetChatBinding == null) && openHistoricalStore == null)
+            {
+                profiles.FinishDeletion(key.OwnerId, key.ProfileId);
+                return;
+            }
+            if (!deletingChatData.TryGetValue(key, out var cleanup))
+            {
+                chats.TryGetValue(key, out var chat);
+                var writer = chat?.Writer.Work;
+                var previousClear = chat?.Clearing?.Work;
+                var store = chatStore;
+                var forget = forgetChatBinding;
+                // This phase is reached again from the existing archive
+                // deletion intent after interruption or restart. Never
+                // finalize that intent while any accepted older save can
+                // still recreate this character's chat.
+                deletingChatData.Add(key, Task.Run(async () =>
+                {
+                    if (writer != null) await writer.ConfigureAwait(false);
+                    if (previousClear != null)
+                    {
+                        try { await previousClear.ConfigureAwait(false); }
+                        catch (Exception) { /* The cleanup below retries the clear. */ }
+                    }
+                    if (store != null && forget != null)
+                    {
+                        await store.ClearHistoryAsync(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                        await forget(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        // Only an accepted character deletion can open the old
+                        // data. A failed cleanup leaves its durable intent retryable.
+                        using (var historical = openHistoricalStore())
+                            await historical.CleanupDeletedProfileWithoutCredentialsAsync(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                    }
+                }));
+                return;
+            }
+            if (!cleanup.IsCompleted) return;
+            deletingChatData.Remove(key);
+            if (cleanup.Status == TaskStatus.RanToCompletion)
+            {
+                chats.Remove(key);
+                profiles.FinishDeletion(key.OwnerId, key.ProfileId);
+            }
+            else
+            {
+                _ = cleanup.Exception;
+                profiles.FailDeletionCleanup(key.OwnerId, key.ProfileId, "人物档案已删除，聊天记录或模型绑定清理失败，可重试。");
+            }
+        }
         internal void FailDeletionBindings(CompanionDeletion deletion) => profiles.FailDeletionBindings(deletion.OwnerId, deletion.ProfileId);
         internal void RetryCompanionDeletion(Guid ownerId, Guid id)
         {
-            if (ownerId != DeletionViewOwner || !profiles.RetryDeletion(ownerId, id)) return;
+            if (DeletionViewSession == 0 || !profiles.RetryDeletion(ownerId, id)) return;
             if (deletionFeedbackId != id) deletionRetirementWarning = null;
             DeletionProgress(id, "正在重试删除人物。");
         }

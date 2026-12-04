@@ -17,7 +17,6 @@ namespace JueMingR.TerrariaHost.Items
         private static readonly Item unavailable = new Item();
         private static ulong materialTick = ulong.MaxValue;
         private static readonly HashSet<int> projectileMaterials = new HashSet<int>();
-        internal static Func<Player, int, bool> FishingStorageHold { get; set; }
         private struct SlotMutation
         {
             internal ItemHostObservation World;
@@ -132,7 +131,8 @@ namespace JueMingR.TerrariaHost.Items
             // Explicit physical click intent hands control to the player even
             // if a later vanilla animation gate declines the write. Hover is
             // neither takeover nor an inventory-mutation notification.
-            if (Active) { host.World.BeforeManualFallSlot?.Invoke(array, slot); host.Storage.RetireReception(array, slot); }
+            // Stack evidence retires only after a real slot mutation below.
+            if (Active) host.World.BeforeManualFallSlot?.Invoke(array, slot);
         }
         private static bool GamepadEdge()
         {
@@ -157,9 +157,10 @@ namespace JueMingR.TerrariaHost.Items
         }
         private static Exception AfterSlotMutation(Item[] __0, int __2, SlotMutation __state, Exception __exception)
         {
-            if (__state.World != null && (!__state.Slot.Matches(__0[__2]) || !__state.Cursor.Matches(Main.mouseItem)))
+            bool slotChanged = __state.World != null && !__state.Slot.Matches(__0[__2]);
+            if (__state.World != null && (slotChanged || !__state.Cursor.Matches(Main.mouseItem)))
             {
-                host.Storage.RetireReception(__0, __2);
+                if (slotChanged) host.Storage.RetireReception(__0, __2);
                 if (__state.Physical) __state.Preparation?.AfterManualMutation(__state.Slot.Item, __state.Cursor.Item,
                     __0[__2], Main.mouseItem, __state.MainInventory);
                 __state.World.InvalidateObservation();
@@ -208,7 +209,7 @@ namespace JueMingR.TerrariaHost.Items
         {
             // The original occupied-slot GetItem path does not honor native
             // quick-stack locks. Refusing this fill lets it try another slot.
-            if (!Protected(__instance.inventory, __3) && !(FishingStorageHold?.Invoke(__instance, __3) ?? false)) return true;
+            if (!Protected(__instance.inventory, __3)) return true;
             __result = false;
             return false;
         }

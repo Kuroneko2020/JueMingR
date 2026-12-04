@@ -10,6 +10,7 @@ using Terraria;
 using Terraria.DataStructures;
 using Terraria.GameInput;
 using Terraria.GameContent;
+using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
@@ -21,6 +22,7 @@ namespace JueMingR.TerrariaHost.Companions
         [ThreadStatic] internal static Player Spawning;
         [ThreadStatic] private static Scope current;
         [ThreadStatic] private static PlayerStep playerStep;
+        [ThreadStatic] private static HostCompanions.TaskExecution extractionProductOwner;
         internal static HostCompanions.Actor CurrentActor => current?.Actor;
         internal static HostCompanions.Actor SupplyActor(Player player) => host?.Owned(player);
         private static readonly MethodInfo enemyDamage=AccessTools.Method(typeof(Projectile),"Damage_EVP");
@@ -36,6 +38,7 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Main),"UpdateWorld_Items",postfix:nameof(PersonalItemsAfter));
             Patch(typeof(Main),"DrawPlayerChatBubbles",postfix:nameof(CompanionNamesAfter));
             Patch(typeof(Player),"ItemCheck",nameof(UseBefore),finalizer:nameof(ScopeFinal));
+            Patch(typeof(Player),nameof(Player.AnimatePlayerAndGetItemFrame),postfix:nameof(CompanionSwingFrame));
             InstallAchievements();
             Patch(typeof(Player),"PlaceThing",nameof(PlaceBefore),args:new[]{typeof(bool),typeof(Player.ItemCheckContext).MakeByRefType()});
             Patch(typeof(Player),"ItemCheck_UseWiringTools",nameof(PlaceBefore));
@@ -52,11 +55,25 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Player),"KillMe",nameof(DeathBefore),finalizer:nameof(DeathFinal));
             Patch(typeof(Player),"KillMeForGood",nameof(PermanentDeath));
             Patch(typeof(Player),"Spawn",nameof(ItemRecallBefore),postfix:nameof(OwnerSpawnAfter),transpiler:nameof(SpawnLocals));
-            Patch(typeof(Player),"Teleport",transpiler:nameof(TeleportPresentation));
+            Patch(typeof(Player),nameof(Player.Teleport),nameof(ActorTeleportBefore),nameof(ActorTeleportAfter),transpiler:nameof(TeleportPresentation));
+            Patch(typeof(Player),nameof(Player.UpdateSceneMetrics),nameof(ActorSceneMetricsBefore));
+            Patch(typeof(Player),nameof(Player.UpdateBiomes),nameof(ActorBiomesBefore),finalizer:nameof(ActorBiomesAfter));
             Patch(typeof(Player),"PickupItem",nameof(UseBefore),finalizer:nameof(ScopeFinal));
+            Harmony.Patch(AccessTools.Method(typeof(Player), "PickupItem", new[] { typeof(WorldItem) }),
+                prefix: new HarmonyMethod(typeof(WorldProductPickup), nameof(WorldProductPickup.Before)),
+                postfix: new HarmonyMethod(typeof(WorldProductPickup), nameof(WorldProductPickup.After)));
             Patch(typeof(Player),"GrabItems",nameof(UseBefore),finalizer:nameof(ScopeFinal));
+            Patch(typeof(Player), nameof(Player.IsStackingItems), nameof(CompanionIsStackingItems));
+            Patch(typeof(Player),"GetItem_FillIntoOccupiedSlot",nameof(CompanionStoragePickupSlot));
+            Patch(typeof(Player),"GetItem_FillEmptyInventorySlot",nameof(CompanionStoragePickupSlot));
+            Patch(typeof(Player), nameof(Player.DoCoins), nameof(CompanionCoinSource), transpiler: nameof(CompanionCoinDestinations));
             Patch(typeof(Player),"PurgeDD2EnergyCrystals",transpiler:nameof(TrackEnergyPurge));
             Patch(typeof(WorldItem),"UpdateItem",postfix:nameof(ItemOwner));
+            Patch(typeof(WorldItem), nameof(WorldItem.TryCombiningIntoNearbyItems), nameof(BeforeExtractionMerge), nameof(AfterExtractionMerge));
+            Patch(typeof(Item), nameof(Item.NewItem), postfix: nameof(WorldProductBirth), args: new[] { typeof(IEntitySource), typeof(Vector2),
+                typeof(int), typeof(int), typeof(int), typeof(NewItemOwnership), typeof(Vector2?), typeof(Item.NewItemModifier), typeof(bool) });
+            Patch(typeof(Player), "DropItemFromExtractinator", nameof(BeginExtractionProduct), finalizer: nameof(EndExtractionProduct),
+                args: new[] { typeof(int), typeof(int) });
             Patch(typeof(Projectile),"AI",nameof(ProjectileBefore),finalizer:nameof(ScopeFinal),transpiler:nameof(DeferSharedProjectileHeal));
             Patch(typeof(Projectile), nameof(Projectile.NewProjectile), postfix: nameof(FishingProjectileSource), args: new[] {
                 typeof(IEntitySource), typeof(float), typeof(float), typeof(float), typeof(float), typeof(int), typeof(int),
@@ -64,12 +81,15 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Projectile),"Update",transpiler:nameof(ProjectileSyncTail),args:new[]{typeof(int)});
             Patch(typeof(Projectile),"AI_075",transpiler:nameof(DrillTileGate));
             Patch(typeof(Projectile),"Damage",nameof(ProjectileBefore),nameof(ProjectileDamageAfter),nameof(ScopeFinal));
-            Patch(typeof(Projectile),"Kill",nameof(ProjectileBefore),finalizer:nameof(ScopeFinal));
+            Patch(typeof(Projectile),"Kill",nameof(ProjectileBefore),nameof(AttackProjectileEnded),nameof(ScopeFinal));
+            Harmony.Patch(AccessTools.Method(typeof(Projectile), "Kill", Type.EmptyTypes),
+                prefix: new HarmonyMethod(typeof(MineSlushLanding), nameof(MineSlushLanding.Before)),
+                postfix: new HarmonyMethod(typeof(MineSlushLanding), nameof(MineSlushLanding.After)));
             // 1.4.6 can reclaim a projectile without Kill effects. Its own
             // packet 29 still needs the leased actor's native owner scope.
             var despawn = AccessTools.Method(typeof(Projectile), "Despawn", Type.EmptyTypes);
             if (despawn != null && !despawn.IsStatic && despawn.ReturnType == typeof(void))
-                Harmony.Patch(despawn, prefix: Hook(nameof(ProjectileBefore)), finalizer: Hook(nameof(ScopeFinal)));
+                Harmony.Patch(despawn, prefix: Hook(nameof(ProjectileBefore)), postfix: Hook(nameof(AttackProjectileEnded)), finalizer: Hook(nameof(ScopeFinal)));
             Patch(typeof(NetMessage),"SendPacketToServer",nameof(Send));
             Patch(typeof(MessageBuffer),"GetData",nameof(Packet),nameof(PacketAfter));
             Patch(typeof(NPC),"GetPendingDamage",nameof(ObservationPending));
@@ -83,18 +103,25 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(NPC),"OnSpawn",nameof(ObservationVisual));
             Patch(typeof(CombatText),"NewText",nameof(ObservationVisual),args:new[]{typeof(Rectangle),typeof(Color),typeof(int),typeof(bool),typeof(bool)});
             Patch(typeof(WorldGen),"saveToonWhilePlaying",nameof(Save));
-            Patch(typeof(WorldGen),"SaveAndQuit",nameof(Leaving),args:new[]{typeof(Action)});
+            // The item hook invalidates the shared runtime and calls
+            // OnSessionEnded synchronously. Settle before it retires the role.
+            var leaving = Hook(nameof(Leaving));
+            leaving.before = new[] { "JueMingR.Items" };
+            Harmony.Patch(AccessTools.Method(typeof(WorldGen), "SaveAndQuit", new[] { typeof(Action) }), prefix: leaving);
 
             Patch(typeof(NPC),"PushPendingDamage",postfix:nameof(PredictionPending));
             Patch(typeof(Projectile),"Damage_PVE_Inner",nameof(ProjectilePredictionBefore),finalizer:nameof(PredictionFinal),transpiler:nameof(NpcStaticImmunityWrites));
             Patch(typeof(Player),"ProcessHitAgainstNPC",nameof(MeleePredictionBefore),finalizer:nameof(PredictionFinal),transpiler:nameof(PredictionTarget));
             Patch(typeof(Player),"ApplyDamageToNPC",nameof(DirectPredictionBefore),finalizer:nameof(PredictionFinal),args:new[]{typeof(NPC),typeof(int),typeof(float),typeof(int),typeof(bool),typeof(PlayerNPCHitSource)});
+            Patch(typeof(NPC), nameof(NPC.StrikeNPC), postfix: nameof(AttackStrikeAfter),
+                args: new[] { typeof(int), typeof(float), typeof(int), typeof(bool), typeof(bool), typeof(int) });
             F5.CompanionCreationHooks.Install(Harmony);
             F5.CompanionPetPreviewHooks.Install(Harmony);
             InstallFurnitureHooks();
             InstallMobilityHooks();
             CompanionSupplyHooks.Install(value);
             InstallFishing();
+            InstallTaskCritters();
             installed=true;
         }
         private static void Patch(Type t,string method,string prefix=null,string postfix=null,string finalizer=null,string transpiler=null,Type[] args=null)
@@ -105,13 +132,100 @@ namespace JueMingR.TerrariaHost.Companions
         private static HarmonyMethod Hook(string name){return name==null?null:new HarmonyMethod(typeof(CompanionHooks),name);}
         internal static void Uninstall(){UninstallFishing();CompanionSupplyHooks.Uninstall();Harmony.UnpatchAll(Harmony.Id);installed=false;host=null;}
         internal static void ProjectileBorn(Player player,Projectile projectile){host?.ProjectileBorn(player,projectile);}
+        private static void CompanionSwingFrame(Player __instance, float mountOffset, Item sItem, Rectangle __result)
+        {
+            var actor = current?.Actor;
+            if (actor != null && ReferenceEquals(actor.Body, __instance) && sItem.shoot <= 0 && HostSwingAttack.Handles(sItem))
+                actor.Behavior.Swing.Observe(sItem, __result, mountOffset);
+        }
         internal static bool ProjectileCanDealDamage(Projectile projectile) => canDamage(projectile);
+        private static void WorldProductBirth(IEntitySource __0, int __result)
+        {
+            if (Main.netMode != 0 || (uint)__result >= (uint)Main.maxItems) return;
+            if (extractionProductOwner != null) host?.ObserveExtractionProductBirth(extractionProductOwner, Main.item[__result]);
+            if (current?.Actor is HostCompanions.Actor actor && __0 is EntitySource_TileBreak source)
+                host?.ObserveWorldProductBirth(actor, source.TileCoords, Main.item[__result]);
+        }
+
+        private static void BeginExtractionProduct(Player __instance, out HostCompanions.TaskExecution __state)
+        {
+            __state = extractionProductOwner;
+            extractionProductOwner = host?.TaskExtractionProductOwner(__instance);
+        }
+
+        private static Exception EndExtractionProduct(HostCompanions.TaskExecution __state, Exception __exception)
+        {
+            extractionProductOwner = __state;
+            return __exception;
+        }
+
+        private static void BeforeExtractionMerge(WorldItem __instance, out int __state) =>
+            __state = host?.ObservedExtractionStack(__instance) ?? 0;
+
+        private static void AfterExtractionMerge(WorldItem __instance, int __state)
+        {
+            if (__state > 0 && __instance.stack != __state) host?.DiscardExtractionAttribution(__instance);
+        }
+
+        private static class WorldProductPickup
+        {
+            internal static void Before(Player __instance, WorldItem __0, out int __state) =>
+                __state = host?.WorldProductPickupBefore(__instance, __0) ?? -1;
+
+            internal static void After(Player __instance, WorldItem __0, int __state, bool __runOriginal)
+            {
+                if (__runOriginal && __state >= 0) host?.ObserveWorldProductPickup(__instance, __0, __state);
+            }
+        }
+
         private static void FishingProjectileSource(IEntitySource __0, int __result)
         {
-            if (host?.WantsFishingBackground != true || (uint)__result >= (uint)Main.maxProjectiles) return;
-            CompanionThreatField.RecordShotSource(Main.projectile[__result], __0);
+            if (host == null || (uint)__result >= (uint)Main.maxProjectiles) return;
+            var projectile = Main.projectile[__result];
+            if (current?.Actor is HostCompanions.Actor actor && __0 is EntitySource_ItemUse weaponUse && ReferenceEquals(weaponUse.Entity, actor.Body))
+                host.AttackProjectileBorn(actor, projectile, weaponUse.Item);
+            else if (current?.Actor is HostCompanions.Actor parentActor && __0 is EntitySource_Parent parent && parent.Entity is Projectile parentShot)
+                host.AttackProjectileChild(parentActor, parentShot, projectile);
+            if (Main.netMode == 0 && projectile.type == ProjectileID.SlushBall && __0 is EntitySource_TileBreak source)
+                host.ObserveMineSlushBirth(projectile, source);
+            if (host.WantsFishingBackground) CompanionThreatField.RecordShotSource(projectile, __0);
         }
-        internal static Scope Enter(HostCompanions.Actor actor,Vector2 point,bool inventory=false){return new Scope(actor,point,inventory,false);}
+
+        private static class MineSlushLanding
+        {
+            // Projectile.Kill can settle this original falling tile into an
+            // empty cell, shift up from a half brick, or drop an item instead.
+            // Compare the exact cell around the native call before granting a new target.
+            internal static void Before(Projectile __instance, out (int Key, Point? EmptyCell)? __state)
+            {
+                __state = null;
+                if (Main.netMode != 0 || !__instance.active || __instance.type != ProjectileID.SlushBall ||
+                    host?.HasMineSlushInFlight((int)__instance.key) != true) return;
+                int x = (int)(__instance.position.X + __instance.width / 2) / 16;
+                int y = (int)(__instance.position.Y + __instance.height / 2) / 16;
+                Point? empty = null;
+                if (CompanionNativeContact.Loaded(x, y))
+                {
+                    var tile = Main.tile[x, y];
+                    if (tile.nactive() && tile.halfBrick() && __instance.velocity.Y > 0f &&
+                        Math.Abs(__instance.velocity.Y) > Math.Abs(__instance.velocity.X)) y--;
+                    if (CompanionNativeContact.Loaded(x, y) && !Main.tile[x, y].active()) empty = new Point(x, y);
+                }
+                __state = ((int)__instance.key, empty);
+            }
+
+            internal static void After((int Key, Point? EmptyCell)? __state)
+            {
+                if (!__state.HasValue) return;
+                var state = __state.Value;
+                Point? placed = null;
+                if (state.EmptyCell is Point point && Main.tile[point.X, point.Y].active() &&
+                    Main.tile[point.X, point.Y].type == TileID.Slush) placed = point;
+                host?.ObserveMineSlushLanding(state.Key, placed);
+            }
+        }
+        internal static Scope Enter(HostCompanions.Actor actor,Vector2 point,bool inventory=false,bool suppressSend=false)
+        {return new Scope(actor,point,inventory,false,suppressSend:suppressSend);}
         // NewNPCInstanceInSlot must still allocate the decoded instance and
         // preserve its generation. Only its global human-world slot cleanup is
         // omitted for this exact observation23 decode; real births stay native.
@@ -122,21 +236,28 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal readonly HostCompanions.Actor Actor;private readonly Scope previous;
             internal bool PacketAccepted;
+            internal CompanionConnection FishStorageConnection;
+            internal int FishStorageSourceCount, FishStorageSourcesAccepted;
+            internal bool FishStorageMayHaveSent;
+            internal readonly bool SuppressSend;
             internal readonly bool TileInteractionReady;
             private readonly int oldPlayer,x,y,tileX,tileY;private readonly bool map;private readonly Item mouse;private bool ended;
             private readonly int life,mana;private readonly bool inventory;private readonly ulong resources;
             private readonly NPC[] npcTable;
             private readonly uint[,] staticHits;
             private readonly IDisposable personalView;
+            private readonly bool exactWorldUse, autoPaint, autoActuator;
+            private readonly BiomeScope scene;
             internal int HumanIndex => previous == null ? oldPlayer : previous.HumanIndex;
             internal List<ShieldImpact> HumanShieldHits;
             internal Scope Root => previous == null ? this : previous.Root;
             private static ulong Resources(Player p){unchecked{ulong value=1469598103934665603;for(int i=0;i<p.inventory.Length;i++){var item=p.inventory[i];value=(value^(uint)(item.type*31+item.stack))*1099511628211;}return value;}}
-            internal Scope(HostCompanions.Actor actor,Vector2 aim,bool inventory,bool personalItems,bool rawCursor=false)
+            internal Scope(HostCompanions.Actor actor,Vector2 aim,bool inventory,bool personalItems,bool rawCursor=false,bool exactWorldUse=false,bool suppressSend=false)
             {
                 this.inventory=inventory;life=actor.Body.statLife;mana=actor.Body.statMana;if(inventory)resources=Resources(actor.Body);
                 staticHits=host.EnterObservedNpcHitState(Main.npc);npcTable=host.EnterNpcObservation();
                 Actor=actor;previous=current;current=this;oldPlayer=Main.myPlayer;x=Main.mouseX;y=Main.mouseY;tileX=Player.tileTargetX;tileY=Player.tileTargetY;map=Main.mapFullscreen;mouse=Main.mouseItem;
+                SuppressSend = suppressSend || previous?.SuppressSend == true;
                 // Map input belongs to the human. Native actor consumers (for
                 // example flails) see their own non-map input, while finally
                 // restores the exact entering human or outer-scope value.
@@ -150,6 +271,18 @@ namespace JueMingR.TerrariaHost.Companions
                 TileInteractionReady=Main.tile!=null && tx>=0 && ty>=0 && tx<Main.tile.GetLength(0) && ty<Main.tile.GetLength(1) && Main.tile[tx,ty]!=null &&
                     (Main.netMode!=1 || Main.sectionManager!=null && Main.sectionManager.TileLoaded(tx,ty));
                 if(personalItems)personalView=host.EnterPersonalItems(actor);
+                // Scoped native effects (for example campfires, banners and
+                // candles) must see the same actor as the borrowed player ID.
+                scene=new BiomeScope(actor.Environment.Scene);
+                this.exactWorldUse = exactWorldUse;
+                if (exactWorldUse)
+                {
+                    autoPaint = actor.Body.autoPaint; autoActuator = actor.Body.autoActuator;
+                    // Blueprint layers and direct tile actions have exact
+                    // resource intent. Native builder accessory side effects
+                    // must not consume other paint, wire, or actuators.
+                    actor.Body.autoPaint = actor.Body.autoActuator = false;
+                }
             }
             public void Dispose()
             {
@@ -165,6 +298,8 @@ namespace JueMingR.TerrariaHost.Companions
                     try{try{personalView?.Dispose();}finally{try{host.LeaveNpcObservation(npcTable);}finally{host.LeaveObservedNpcHitState(staticHits);}}}
                     finally
                     {
+                        if (exactWorldUse) { Actor.Body.autoPaint = autoPaint; Actor.Body.autoActuator = autoActuator; }
+                        scene.Dispose();
                         Main.myPlayer=oldPlayer;Main.mouseX=x;Main.mouseY=y;Player.tileTargetX=tileX;Player.tileTargetY=tileY;Main.mapFullscreen=map;Main.mouseItem=mouse;current=previous;
                         ApplyHumanShieldHits(HumanShieldHits);
                     }
@@ -191,15 +326,19 @@ namespace JueMingR.TerrariaHost.Companions
             playerStep=__state;
             a.LastUpdate=Main.GameUpdateCount;
             a.Mobility.WingRunSampled=false;
-            PurgeCompanionEnergy(__instance);
+            host.RefreshActorEnvironment(a);
+            if (!a.DrainingActions) PurgeCompanionEnergy(__instance);
             host.Control(a);
             return true;
         }
         private static void PlayerAfter(Player __instance,PlayerStep __state)
         {var a=host?.Owned(__instance);if(__state!=null && a!=null && a.Ready && !a.Closing){
+            // The native player pass precedes spawning and NPC AI. Refresh
+            // again at the actual destination if native movement crossed out.
+            host.RefreshActorEnvironment(a);
             host.AfterBody(a);}}
         private static void NpcWorldAfter(){host?.AdvanceNpcObservation();}
-        private static void PersonalItemsAfter(){host?.AdvancePersonalItems();}
+        private static void PersonalItemsAfter(){host?.AdvancePersonalItems();host?.AdvanceTaskShimmerDrops();}
         private static void CompanionNamesAfter(){host?.DrawCompanionNames();}
         private static Exception PlayerFinal(Exception __exception,Player __instance,PlayerStep __state)
         {
@@ -210,17 +349,36 @@ namespace JueMingR.TerrariaHost.Companions
                 ApplyHumanShieldHits(__state.HumanShieldHits);
             }
             if(__exception!=null){var a=host?.Owned(__instance);if(a!=null){
-                HostCompanions.RetireMobilityHand(a);a.Status="人物更新失败："+__exception.Message;a.Faulted=true;a.Body.controlUseItem=false;a.Body.channel=false;return null;}}return __exception;
+                HostCompanions.RetireMobilityHand(a);host.CloseFaultedBody(a,__exception);return null;}}return __exception;
         }
-        private static void UseBefore(Player __instance,MethodBase __originalMethod,ref Scope __state)
+        private static bool UseBefore(Player __instance,MethodBase __originalMethod,ref Scope __state)
         {
             var a=host?.Owned(__instance);
-            if(a==null || !a.Ready || a.Closing || __originalMethod.Name=="UpdateBuffs" && ReferenceEquals(a,CurrentActor))return;
+            if(a==null || !a.Ready || a.Closing || __originalMethod.Name=="UpdateBuffs" && ReferenceEquals(a,CurrentActor))return true;
             bool use=__originalMethod.Name=="ItemCheck";
+            if (a.DrainingActions)
+            {
+                if (__originalMethod.Name == "PickupItem" || __originalMethod.Name == "GrabItems") return false;
+                if (__originalMethod.Name == "UpdateBuffs") return true;
+                if (use)
+                {
+                    // ItemCheck is callable independently of Control. Never
+                    // deliver a staged press here; native timers and release
+                    // for an already-started hand still use this body.
+                    host.DrainCompanionInput(a);
+                    __state = new Scope(a, a.Aim, __instance.itemAnimation > 0 || __instance.channel, false);
+                    return true;
+                }
+            }
             if(use && host.PrepareMobilityItem(a,out Vector2 mobilityAim))
             {
                 __state=new Scope(a,mobilityAim,__instance.controlUseItem,false);
-                return;
+                return true;
+            }
+            if(use && host.PrepareWorldTaskItem(a,out Vector2 taskAim))
+            {
+                __state=new Scope(a,taskAim,true,false,exactWorldUse:true);
+                return true;
             }
             if(use)
             {
@@ -234,6 +392,7 @@ namespace JueMingR.TerrariaHost.Companions
             __state=new Scope(a,a.Aim,__originalMethod.Name=="PickupItem" || use &&
                 (__instance.controlUseItem || __instance.itemAnimation>0 || __instance.channel),
                 __originalMethod.Name=="GrabItems",rawCursor);
+            return true;
         }
         private static void FastUse(ref bool __result){if(current!=null)__result=false;}
         private static bool EndFastUse(){return current==null;}
@@ -247,7 +406,7 @@ namespace JueMingR.TerrariaHost.Companions
             // wire. The independent shoot, self-use and timer paths stay native.
             if(current==null || !ReferenceEquals(current.Actor.Body,__instance))return true;
             var hand=current.Actor.Supplies;
-            return current.TileInteractionReady && hand.HeldOnce==null && hand.RestoreSelection<0 && current.Actor.Mobility.PreviousSelection<0;
+            return !current.Actor.DrainingActions && current.TileInteractionReady && hand.HeldOnce==null && hand.RestoreSelection<0 && current.Actor.Mobility.PreviousSelection<0;
         }
         private static bool PreviewBefore(Player __instance)
         {
@@ -259,8 +418,9 @@ namespace JueMingR.TerrariaHost.Companions
         }
         private static bool DrillTileWork(Projectile projectile)
         {
-            return current==null || projectile.type!=Terraria.ID.ProjectileID.LaserDrill || current.TileInteractionReady ||
-                !ReferenceEquals(host?.ProjectileActor(projectile),current.Actor);
+            return current==null || projectile.type!=Terraria.ID.ProjectileID.LaserDrill ||
+                !ReferenceEquals(host?.ProjectileActor(projectile),current.Actor) ||
+                !current.Actor.DrainingActions && current.TileInteractionReady;
         }
         private static IEnumerable<CodeInstruction> DrillTileGate(IEnumerable<CodeInstruction> instructions)
         {
@@ -295,6 +455,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var a=host?.Owned(__instance);
             if(a==null || !a.Ready || a.Closing || __instance.creativeGodMode || __instance.dead)return;
+            host.BeforeCompanionCraftDeath(a);
+            host.CancelUnsentFishStorage(a);
             host.BeforeFishingDeath(a);
             __state=Enter(a,a.Aim);
             host.PublishSlotsBeforeDeath(a);
@@ -312,6 +474,8 @@ namespace JueMingR.TerrariaHost.Companions
         {try{if(__state!=null)host.ObserveDeath(__state.Actor);}finally{__state?.Dispose();}return __exception;}
         private static void ProjectileBefore(Projectile __instance,ref Scope __state)
         {if(host==null || !host.HasActors)return;var a=host.ProjectileActor(__instance);if(a!=null && a.Ready && !a.Closing)__state=Enter(a,host.ProjectileAim(a,__instance));}
+        private static void AttackProjectileEnded(Projectile __instance)
+        { if (!__instance.active) host?.EndAttackProjectile(__instance); }
         private static void ProjectileDamageAfter(Projectile __instance)
         {
             if(host==null || !host.HasActors || !__instance.active || !__instance.hostile || __instance.damage<=0 || !ProjectileCanDealDamage(__instance))return;
@@ -359,30 +523,74 @@ namespace JueMingR.TerrariaHost.Companions
             if(Main.netMode==1 && current==null && data!=null && data.Length>=3 && data[2]==38)host?.HumanPassword(data);
             if(Main.netMode==1 && current==null && data!=null && data.Length>=3 && data[2]==154)host?.PrimaryPingSent();
 
+            if (current?.SuppressSend == true) return false;
+            if (current?.FishStorageConnection != null && !ReferenceEquals(current.FishStorageConnection, current.Actor.Connection)) return false;
             if(Main.netMode!=1 || current==null || current.Actor.Connection==null)return true;
             int length=data[0]|data[1]<<8;var copy=new byte[length];Buffer.BlockCopy(data,0,copy,0,length);
             var connection = current.Actor.Connection;
             bool teleport = copy[2] == 65;
-            if (teleport) host.ObserveWormholeSend(current.Actor, copy, null);
-            try { current.PacketAccepted = connection.TrySend(copy); }
-            catch (CompanionConnection.SendQueueFullException) when (teleport && !connection.IsRelay)
+            bool fishDeposit = current.FishStorageSourceCount != 0 && copy[2] == 85;
+            if (fishDeposit)
             {
-                host.ObserveWormholeSend(current.Actor, copy, false);
+                // Native 5s only mirror these sources. Exactly this 85 can
+                // credit the world, and only after every source frame made it
+                // into the same ordered connection. Relay throws are ambiguous.
+                if (current.FishStorageSourcesAccepted != current.FishStorageSourceCount) return false;
+                current.FishStorageMayHaveSent = true;
+            }
+            if (teleport) host.ObserveWormholeSend(current.Actor, copy, null);
+            if (copy.Length == 4 && copy[2] == 73) host.PrepareChatItemTeleportRequest(current.Actor, copy[3]);
+            if (copy[2] == 21) host.PrepareTaskShimmerDrop(current.Actor);
+            try { current.PacketAccepted = connection.TrySend(copy); }
+            catch (CompanionConnection.SendQueueFullException) when ((teleport || fishDeposit) && !connection.IsRelay)
+            {
+                if (teleport) host.ObserveWormholeSend(current.Actor, copy, false);
+                if (fishDeposit) current.FishStorageMayHaveSent = false;
                 throw;
             }
+            if (fishDeposit) current.FishStorageMayHaveSent = current.PacketAccepted;
+            if (current.FishStorageSourceCount != 0 && copy[2] == 5 && current.PacketAccepted) current.FishStorageSourcesAccepted++;
             if (teleport) host.ObserveWormholeSend(current.Actor, copy, current.PacketAccepted);
-            if(current.PacketAccepted)host.RecordActorPacket(current.Actor,copy);
+            if(current.PacketAccepted)
+            {
+                host.ObserveTaskWorldSend(current.Actor,copy);
+                if (copy[2] == 61) host.ObserveDukeSend(current.Actor,copy);
+                host.RecordActorPacket(current.Actor,copy);
+            }
             return false;
         }
-        private static bool Packet(MessageBuffer __instance,int start,int length,ref int messageType,out bool __state)
+        private static bool Packet(MessageBuffer __instance,int start,int length,ref int messageType,out byte __state)
         {
-            __state = false;
+            __state = 0;
             if (Main.netMode != 1 || host == null) return true;
             if (host.Decoding == null && length > 0)
             {
                 byte kind = __instance.readBuffer[start];
-                __state = __instance.whoAmI == 256 &&
-                    (kind == 3 && Netplay.Connection?.State == 1 || kind == 7 && Netplay.Connection?.State == 3);
+                if (__instance.whoAmI == 256)
+                {
+                    var data = __instance.readBuffer;
+                    if (kind == 3 && Netplay.Connection?.State == 1 || kind == 7 && Netplay.Connection?.State == 3)
+                        __state = 1;
+                    else if (kind == MessageID.SyncProjectile && length >= 23 &&
+                        BitConverter.ToInt16(data, start + 21) == ProjectileID.SlushBall)
+                    {
+                        var key = (ProjectileKey)BitConverter.ToInt32(data, start + 1);
+                        if (key.Spawner == 255 && key.Index < Main.maxProjectiles && !key.TryGet(out _)) __state = 2;
+                    }
+                    else if (kind == MessageID.TileManipulation && length >= 8)
+                    {
+                        int x = BitConverter.ToInt16(data, start + 2), y = BitConverter.ToInt16(data, start + 4);
+                        if (data[start + 1] == 1 && BitConverter.ToInt16(data, start + 6) == TileID.Slush &&
+                            CompanionNativeContact.Loaded(x, y) && !Main.tile[x, y].active()) __state = 4;
+                        if (data[start + 1] == 14 && CompanionNativeContact.Loaded(x, y) && Main.tile[x, y].halfBrick())
+                            __state = 5;
+                    }
+                    else if (kind == MessageID.SyncItem && length >= 25)
+                    {
+                        int slot = BitConverter.ToInt16(data, start + 1);
+                        if ((uint)slot < (uint)Main.maxItems && Main.item[slot].IsAir) __state = 6;
+                    }
+                }
                 if (kind == 154 && host.PrimaryPingReceived()) { messageType = 154; return false; }
             }
             if (host.AcceptPrimary(__instance.readBuffer,start,length)) return true;
@@ -390,18 +598,102 @@ namespace JueMingR.TerrariaHost.Companions
             if (Netplay.Connection != null) Netplay.Connection.TimeOutTimer = 0;
             return false;
         }
-        private static void PacketAfter(MessageBuffer __instance,int start,int length,int messageType,bool __runOriginal,bool __state)
+        private static void PacketAfter(MessageBuffer __instance,int start,int length,int messageType,bool __runOriginal,byte __state)
         {
             if (!__runOriginal || Main.netMode != 1 || host == null || host.ReadingObservation || host.Decoding != null) return;
-            if (messageType == 3 && __state) host.HumanAccepted();
-            if (messageType == 7 && __state) host.HumanWorldArrived();
+            if (messageType == 3 && __state == 1) host.HumanAccepted();
+            if (messageType == 7 && __state == 1) host.HumanWorldArrived();
             if (messageType == 66 && length >= 4 && BitConverter.ToInt16(__instance.readBuffer,start+2)>0)
                 host.SharedHealApplied(__instance.readBuffer[start+1]);
             if (messageType == 23 || messageType == 28 || messageType == 54 || messageType == 60) host.PrimaryNpcApplied(__instance.readBuffer,start,length);
+            if (__instance.whoAmI == 256)
+            {
+                var data = __instance.readBuffer;
+                if (messageType == MessageID.SyncProjectile && __state == 2)
+                {
+                    var key = (ProjectileKey)BitConverter.ToInt32(data, start + 1);
+                    if (key.TryGetActive(out var projectile)) host.ObserveGuestMineSlushBirth(projectile);
+                }
+                if (messageType == MessageID.TileManipulation && __state == 4)
+                    host.ObserveGuestMineSlushPlacement(new Point(BitConverter.ToInt16(data, start + 2),
+                        BitConverter.ToInt16(data, start + 4)));
+                if (messageType == MessageID.TileManipulation && __state == 5)
+                    host.ObserveGuestMineSlushLeveled(new Point(BitConverter.ToInt16(data, start + 2),
+                        BitConverter.ToInt16(data, start + 4)));
+                if (messageType == MessageID.SyncItem && __state == 6)
+                    host.ObserveGuestWorldProductBirth(Main.item[BitConverter.ToInt16(data, start + 1)]);
+                if (messageType == MessageID.KillProjectile && length >= 13)
+                {
+                    var key = (ProjectileKey)BitConverter.ToInt32(data, start + 1);
+                    if (key.Spawner == 255 && key.Index < Main.maxProjectiles &&
+                        key.TryGet(out var projectile) && projectile.type == ProjectileID.SlushBall)
+                        host.ObserveGuestMineSlushEnd(projectile, new Vector2(BitConverter.ToSingle(data, start + 5),
+                            BitConverter.ToSingle(data, start + 9)));
+                }
+                if (messageType == 32) host.ObserveTaskChestPrimary(__instance.readBuffer, start, length);
+                if (messageType == 80 && length == 4)
+                    host.ObserveTaskChestLease(__instance.readBuffer[start + 1], BitConverter.ToInt16(__instance.readBuffer, start + 2), closeFrame: true);
+                if (messageType == 14 && length == 3 && __instance.readBuffer[start + 2] == 0)
+                    host.ObserveTaskChestLease(__instance.readBuffer[start + 1], -1);
+            }
+            int tileOffset = messageType == 17 ? 2 : messageType == 48 || messageType == 59 || messageType == 63 ||
+                messageType == 64 || messageType == 79 ? 1 : -1;
+            if (tileOffset >= 0 && length >= tileOffset + 4)
+                host.ObserveTaskWorldTile(BitConverter.ToInt16(__instance.readBuffer,start+tileOffset),
+                    BitConverter.ToInt16(__instance.readBuffer,start+tileOffset+2));
         }
         private static bool ObservationPending(ref int damage,ref bool phaseChange)
         {if(host==null || !host.ReadingObservation)return true;damage=0;phaseChange=false;return false;}
         private static bool ObservationVisual(){return host==null || !host.ReadingObservation;}
+        private static bool CompanionIsStackingItems(Player __instance, ref bool __result)
+        {
+            var actor = host?.Owned(__instance);
+            if (actor == null || host.LiveStorageSlots(actor) == 0) return true;
+            // Vanilla clears empty lock flags while querying. A real AI chest
+            // withdrawal holds just such an empty destination until its reply;
+            // only its owner may release it. All other bodies keep vanilla.
+            __result = true;
+            return false;
+        }
+
+        private static bool CompanionStoragePickupSlot(Player __instance, int i, ref bool __result)
+        {
+            // Both original GetItem fills can bypass the native chest lock.
+            // Check the actual AI lease and let vanilla try the other slots.
+            var actor = host?.Owned(__instance);
+            if (actor == null || !host.TaskChestSourceHeld(actor, i)) return true;
+            __result = false;
+            return false;
+        }
+        private static bool CompanionCoinSource(Player __instance, int __0)
+        {
+            var actor = host?.Owned(__instance);
+            return actor == null || !host.TaskChestSourceHeld(actor, __0);
+        }
+
+        private static int CompanionCoinMergeLimit(Item target, Player body, int slot) =>
+            CompanionCoinSource(body, slot) ? target.maxStack : Int32.MinValue;
+
+        private static IEnumerable<CodeInstruction> CompanionCoinDestinations(IEnumerable<CodeInstruction> input)
+        {
+            var code = input.ToList();
+            var limit = AccessTools.Field(typeof(Item), nameof(Item.maxStack));
+            int at = code.FindIndex(instruction => instruction.LoadsField(limit));
+            if (at < 3 || code.FindIndex(at + 1, instruction => instruction.LoadsField(limit)) >= 0 ||
+                code[at - 1].opcode != OpCodes.Ldelem_Ref || code[at - 2].opcode != OpCodes.Ldloc_0 ||
+                !code[at - 3].LoadsField(AccessTools.Field(typeof(Player), nameof(Player.inventory))))
+                throw new InvalidOperationException("Companion coin merge destination layout changed.");
+            // Native upgrades an admitted stack in place, then scans other
+            // slots and may recurse. A reserved destination is full only for
+            // this merge; keep the original conversion and any legal merge.
+            var body = new CodeInstruction(OpCodes.Ldarg_0);
+            body.labels.AddRange(code[at].labels); body.blocks.AddRange(code[at].blocks);
+            code[at] = body;
+            code.InsertRange(at + 1, new[] { new CodeInstruction(OpCodes.Ldloc_0),
+                CodeInstruction.Call(typeof(CompanionHooks), nameof(CompanionCoinMergeLimit)) });
+            return code;
+        }
+
         private static bool Save()
         {
             if(current==null)return true;
@@ -409,24 +701,33 @@ namespace JueMingR.TerrariaHost.Companions
             // human save outlet remains fully active outside this exact scope.
             host.ObserveDeath(current.Actor);return false;
         }
-        private static void Leaving(){host?.OnSessionEnded();}
+        private static void Leaving(){host?.EndNativeWorld(saveAndQuit:true);}
         private static void ItemOwner(WorldItem __instance)
         {
             if(host==null || !host.HasActors || Main.netMode!=0 || !__instance.active || __instance.instanced || __instance.timeToKeepReservation>0 || __instance.shimmerTime>0 || __instance.grabDelayTime>0 && __instance.grabDelayPlayer==255)return;
             // Single-player vanilla reserves every drop for its one human.
             // Use the same native nearest/space eligibility for the additional
             // local bodies. No inventory or world stack is copied here.
-            int chosen=Main.myPlayer;float best=Single.MaxValue;
-            var real=Main.LocalPlayer;
-            if(real!=null && real.active && !real.dead && real.CanPullItem(__instance,real.ItemSpace(__instance)))best=Math.Abs(real.Center.X-__instance.Center.X)+Math.Abs(real.Center.Y-__instance.position.Y-__instance.height);
-            foreach(var a in host.ActiveActors)
+            int chosen = Main.myPlayer;
+            float best = Single.MaxValue;
+            float pickupX = __instance.Center.X;
+            var real = Main.LocalPlayer;
+            if (real != null && real.active && !real.dead && host.OwnerDropSpace.CanPull(real, __instance))
+                best = Distance(real);
+            foreach (var actor in host.ActiveActors)
             {
-                var p=a.Body;if(!a.Ready || a.Closing || !p.active || p.dead || __instance.grabDelayTime>0 && __instance.grabDelayPlayer==p.whoAmI)continue;
-                if(!p.CanPullItem(__instance,p.ItemSpace(__instance)))continue;
-                float distance=Math.Abs(p.Center.X-__instance.Center.X)+Math.Abs(p.Center.Y-__instance.position.Y-__instance.height);
-                if(distance<best){best=distance;chosen=p.whoAmI;}
+                var player = actor.Body;
+                if (!actor.Ready || actor.Closing || !player.active || player.dead ||
+                    __instance.grabDelayTime > 0 && __instance.grabDelayPlayer == player.whoAmI) continue;
+                float distance = Distance(player);
+                if (!(distance < best) || !actor.DropSpace.CanPull(player, __instance)) continue;
+                best = distance;
+                chosen = player.whoAmI;
             }
-            __instance.playerIndexTheItemIsReservedFor=chosen;
+            __instance.playerIndexTheItemIsReservedFor = chosen;
+
+            float Distance(Player player) => Math.Abs(player.Center.X - pickupX) +
+                Math.Abs(player.Center.Y - __instance.position.Y - __instance.height);
         }
         private static int OwnerForUse(Player p){return host?.Owned(p)!=null?p.whoAmI:Main.myPlayer;}
         private static void ReplaceOwner(List<CodeInstruction> code,int at)
@@ -471,6 +772,13 @@ namespace JueMingR.TerrariaHost.Companions
             else p.GrappleMovement();
         }
         private static Player SpawnLocal(){return Spawning??Main.LocalPlayer;}
+        private static void ActorTeleportBefore(Player __instance,out Vector2 __state) => __state=__instance.position;
+        private static void ActorTeleportAfter(Player __instance,Vector2 __state,int Style,int extraInfo,bool __runOriginal)
+        {
+            if (!__runOriginal || !(host?.Owned(__instance) is HostCompanions.Actor actor)) return;
+            if (__instance.position != __state) host.RefreshTeleportedEnvironment(actor);
+            if (ReferenceEquals(CurrentActor,actor)) host.ObserveChatItemTeleport(actor,__state,Style,extraInfo);
+        }
         private static void OwnerSpawnAfter(Player __instance, PlayerSpawnContext context, bool __runOriginal)
         {
             // An original recall/revival may place the owner at the very

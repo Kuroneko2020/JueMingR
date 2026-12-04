@@ -146,7 +146,7 @@ namespace JueMingR.Platform.Companions
         private readonly byte[] nativeData;
         private readonly CompanionBehavior behavior;
         public CompanionProfile(Guid id, Guid ownerId, string name, long revision, long dataEpoch,
-            CompanionBehavior behavior, byte[] nativeData, bool permanentlyDead = false)
+            CompanionBehavior behavior, byte[] nativeData, bool permanentlyDead = false, bool craftResultUnconfirmed = false)
         {
             if (id == Guid.Empty || ownerId == Guid.Empty) throw new ArgumentException("Character identity is required.");
             if (String.IsNullOrWhiteSpace(name) || name.Length > 20) throw new ArgumentException("Invalid character name.");
@@ -156,6 +156,7 @@ namespace JueMingR.Platform.Companions
             if (!behavior.Valid())
                 throw new ArgumentException("Invalid companion preferences.", nameof(behavior));
             Id = id; OwnerId = ownerId; Name = name; Revision = revision; DataEpoch = dataEpoch; PermanentlyDead = permanentlyDead;
+            CraftResultUnconfirmed = craftResultUnconfirmed;
             this.behavior = behavior.Clone();
             this.nativeData = (byte[])nativeData.Clone();
         }
@@ -171,31 +172,45 @@ namespace JueMingR.Platform.Companions
         public int SettingValue(CompanionSetting setting) => behavior.SettingValue(setting);
         public FishingOptions Fishing => behavior.Fishing;
         public ulong FishingDepositUnconfirmedSlots => behavior.FishingDepositUnconfirmedSlots;
+        // Evidence only. Nothing in this archive can replay the old connection's
+        // craft or reconstruct an original refund.
+        public bool CraftResultUnconfirmed { get; }
         public byte[] NativeData { get { return (byte[])nativeData.Clone(); } }
-        public CompanionProfile Revise(byte[] data, CompanionBehavior preferences = null, bool reset = false, bool? permanentlyDead = null)
+        public CompanionProfile Revise(byte[] data, CompanionBehavior preferences = null, bool reset = false, bool? permanentlyDead = null,
+            ulong resolvedStorageSlots = 0, bool? craftResultUnconfirmed = null)
         {
             var next = preferences ?? behavior;
-            // Routine preference and inventory saves cannot clear evidence of
-            // an unresolved transfer. Only the existing data reset owns that.
-            ulong pending = reset ? 0 : next.FishingDepositUnconfirmedSlots | FishingDepositUnconfirmedSlots;
+            // Keep the archive format. Routine captures retain the quarantine.
+            // Only reset or the native storage attempt's exact resolved slots can clear it.
+            ulong pending = reset ? 0 : (next.FishingDepositUnconfirmedSlots | FishingDepositUnconfirmedSlots) & ~resolvedStorageSlots;
             if (next.FishingDepositUnconfirmedSlots != pending)
             {
                 next = next.Clone();
                 next.FishingDepositUnconfirmedSlots = pending;
             }
-            return new CompanionProfile(Id, OwnerId, Name, checked(Revision + 1), reset ? checked(DataEpoch + 1) : DataEpoch, next, data, reset ? false : permanentlyDead ?? PermanentlyDead);
+            return new CompanionProfile(Id, OwnerId, Name, checked(Revision + 1), reset ? checked(DataEpoch + 1) : DataEpoch,
+                next, data, !reset && (permanentlyDead ?? PermanentlyDead), !reset && (craftResultUnconfirmed ?? CraftResultUnconfirmed));
         }
     }
 
     public sealed class CompanionOwnerArchive
     {
         public CompanionOwnerArchive(Guid ownerId, IReadOnlyList<CompanionProfile> profiles, string error = null,
-            IReadOnlyList<CompanionDeletion> deletions = null)
-        { OwnerId = ownerId; Profiles = profiles ?? throw new ArgumentNullException(nameof(profiles)); Error = error; Deletions = deletions ?? Array.Empty<CompanionDeletion>(); }
+            IReadOnlyList<CompanionDeletion> deletions = null, IReadOnlyList<Guid> unavailableProfileIds = null)
+        {
+            OwnerId = ownerId;
+            Profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
+            Error = error;
+            Deletions = deletions ?? Array.Empty<CompanionDeletion>();
+            UnavailableProfileIds = unavailableProfileIds ?? Array.Empty<Guid>();
+        }
+        // In the shared roster this ID is for new profiles only. Existing
+        // members and deletion receipts carry their own physical owner.
         public Guid OwnerId { get; }
         public IReadOnlyList<CompanionProfile> Profiles { get; }
         public string Error { get; }
         public IReadOnlyList<CompanionDeletion> Deletions { get; }
+        public IReadOnlyList<Guid> UnavailableProfileIds { get; }
     }
 
     public sealed class CompanionDeletion
@@ -214,9 +229,12 @@ namespace JueMingR.Platform.Companions
     // on the game thread; infrastructure never receives a live Player or Item.
     public interface ICompanionArchive : IDisposable
     {
-        CompanionOwnerArchive LoadOwner(string characterKey);
-        void LinkOwner(string characterKey, Guid ownerId);
-        void Save(CompanionProfile profile);
+        CompanionOwnerArchive LoadShared();
+        void LinkExistingOwner(string oldCharacterKey, string newCharacterKey);
+        // The installation lease begins before the complete name snapshot and
+        // covers the first commit. Ordinary captures may only update a known body.
+        void Create(CompanionProfile profile);
+        void SaveExisting(CompanionProfile profile);
         void DeleteFiles(CompanionDeletion deletion, long maximumRevision);
         void FinishDeletion(CompanionDeletion deletion);
     }

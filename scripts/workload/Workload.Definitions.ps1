@@ -23,11 +23,61 @@ function Get-WorkloadLeafChecks {
         # These leaves are called only by the companion CPU dispatcher. Shared
         # NativeChecks/Program/fixture inputs retain their existing propagation.
         'tests/Companions/CompanionCoreChecks.cs'=@('CompanionCoreChecks')
+        'tests/JueMingR.ArchitectureTests/Llm/LlmConnectionChecks.cs'=@('LlmConnections')
+        'tests/JueMingR.ArchitectureTests/Llm/LlmBudgetUsageChecks.cs'=@('LlmConnections')
+        'tests/NativeWorldTextProbe/NativeCompanionChatBudgetChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionCommandSemanticsChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionContinuityChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionFieldChatChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionFieldChatChecks.R5.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionFieldSiteChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.RankedFishing.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.FishingGear.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.FailureEvidence.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.ContinuousRecovery.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.RetryRecovery.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.LastAngleRecovery.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.FollowCost.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.SimpleDescent.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionGoalSemanticsChecks.TradeTargets.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionFieldChatChecks.Execution.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionGoalChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldMemoryChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldMemoryRuntimeChecks.cs'=@('native-CompanionFishingLineCpu')
+        'src/JueMingR.TerrariaHost/F5/ChatDraftLayout.cs'=@('native-CompanionConfigVisual','native-CompanionFishingLineCpu')
+        'src/JueMingR.TerrariaHost/World/WorldMemory.cs'=@('native-CompanionFishingLineCpu')
+        'src/JueMingR.TerrariaHost/World/WorldMemory.Catalog.cs'=@('native-CompanionFishingLineCpu')
+        'src/JueMingR.TerrariaHost/World/WorldMemory.Materials.cs'=@('native-CompanionFishingLineCpu')
+        'src/JueMingR.TerrariaHost/World/WorldMemory.SiteHints.cs'=@('native-CompanionFishingLineCpu')
+        'src/JueMingR.TerrariaHost/World/WorldMemory.Shimmer.cs'=@('native-CompanionFishingLineCpu')
+        'src/JueMingR.TerrariaHost/World/WorldMemoryHooks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionChatChecks.cs'=@('native-CompanionFishingLineCpu','native-CompanionWormholeCpu','native-CompanionCountedMiningCpu','native-CompanionManualModelCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionChatUiChecks.cs'=@('native-CompanionConfigVisual','native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionTasksChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionResourceTaskChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionCraftWireChecks.cs'=@('native-CompanionFishingLineCpu','native-CompanionCraftDeathCpu','native-CompanionCraftQuitCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionCraftQuitChecks.cs'=@('native-CompanionCraftQuitCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionCountedMiningChecks.cs'=@('native-CompanionCountedMiningCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionManualModelChecks.cs'=@('native-CompanionManualModelCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionWorldReceiptChecks.cs'=@('native-CompanionSwitchCpu','native-BlueprintAuthorityCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionChatClearChecks.cs'=@('native-CompanionChatClearCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionSharedRosterChecks.cs'=@('native-CompanionSharedRosterCpu')
+        'tests/NativeWorldTextProbe/NativeCombatFoxsparksChecks.cs'=@('native-CombatFoxsparksCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionServiceTaskChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionShimmerTaskChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionDukeTaskChecks.cs'=@('native-CompanionFishingLineCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionEnvironmentChecks.cs'=@('native-CompanionEnvironmentCpu')
+        'tests/NativeWorldTextProbe/NativeInformationLocalizationChecks.cs'=@('native-InformationCpu')
+        'tests/NativeWorldTextProbe/NativeInformationBiomeChecks.cs'=@('native-InformationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFishingUiChecks.cs'=@('native-CompanionFishingUiCpu')
-        'tests/NativeWorldTextProbe/NativeCompanionFishingLineChecks.cs'=@('native-CompanionFishingLineCpu','native-CompanionWormholeCpu')
-        'tests/NativeWorldTextProbe/NativeCompanionFishingOpeningChecks.cs'=@('native-CompanionFishingLineCpu','native-CompanionWormholeCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionOrdinaryColdChecks.cs'=@('native-CompanionOrdinaryColdCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionFishingLineChecks.cs'=@('native-CompanionLocalFishingCpu','native-CompanionFishingEchoCpu','native-CompanionFishingLineCpu','native-CompanionWormholeCpu','native-CompanionCountedMiningCpu','native-CompanionManualModelCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionFishingOpeningChecks.cs'=@('native-CompanionLocalFishingCpu','native-CompanionFishingLineCpu','native-CompanionWormholeCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFishingWorldChecks.cs'=@('native-CompanionFishingWorldCpu')
         'tests/NativeWorldTextProbe/NativeCompanionItemGestureChecks.cs'=@('native-CompanionItemsCpu','native-CompanionConfigVisual')
+        'tests/NativeWorldTextProbe/NativeCompanionLootReservationChecks.cs'=@('native-CompanionItemsCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionFlailAimChecks.cs'=@('native-CompanionObservationCombatCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVoidPickupChecks.cs'=@('native-CompanionItemsCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVanityShopChecks.cs'=@('native-CompanionItemsCpu')
         'tests/NativeWorldTextProbe/NativeCompanionHotkeyFeedbackChecks.cs'=@('native-CompanionConfigVisual')
@@ -43,6 +93,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionNavigationChecks.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionDynamicFollowChecks.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Causal.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Hover.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Terrain.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Liquid.cs'=@('native-CompanionNavigationCpu')
@@ -53,6 +104,11 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Hoik.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Mixed.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Moving.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.R5.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.R6.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.FixedSurface.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Cont2.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.TerrainReceipts.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Live.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Dash.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Graph.cs'=@('native-CompanionNavigationCpu')
@@ -62,7 +118,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionFacilityFollowChecks.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionPlannedMovementChecks.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionShapeHandChecks.cs'=@('native-CompanionNavigationCpu')
-        'tests/NativeWorldTextProbe/NativeCompanionExitChecks.cs'=@('native-CompanionExitVisual')
+        'tests/NativeWorldTextProbe/NativeCompanionExitChecks.cs'=@('native-CompanionExitVisual','native-CompanionCraftQuitCpu')
         'tests/NativeWorldTextProbe/NativeCompanionMobilityChecks.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionMobilityFacilitiesChecks.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionNativeCreationChecks.cs'=@('native-CompanionVisual','native-CompanionCreationInputVisual')
@@ -251,7 +307,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeViewCombatChecks.cs'=@('native-ViewCombatCpu')
         'tests/NativeWorldTextProbe/NativeViewRangeConsumerChecks.cs'=@('native-ViewRangeConsumerCpu')
         'tests/NativeWorldTextProbe/NativeViewZoomSpeedChecks.cs'=@('native-ViewZoomSpeedCpu')
-        'tests/NativeWorldTextProbe/NativeJourneyChecks.cs'=@('native-JourneyCpu','native-Journey','native-JourneyCloseCpu','native-RuntimeFailureCpu','native-RuntimeFailureActiveCpu','native-RuntimeFailureToolsCpu','native-RuntimeFailureQuickCpu','native-RuntimeFailureLoansCpu','native-RuntimeFailureWorldCpu','native-JourneySinglePlayerExit')
+        'tests/NativeWorldTextProbe/NativeJourneyChecks.cs'=@('native-JourneyCpu','native-Journey','native-JourneyCloseCpu','native-RuntimeFailureCpu','native-RuntimeFailureActiveCpu','native-RuntimeFailureToolsCpu','native-RuntimeFailureQuickCpu','native-RuntimeFailureLoansCpu','native-RuntimeFailureWorldCpu','native-JourneySinglePlayerExit','native-CompanionCraftQuitCpu')
         'tests/NativeWorldTextProbe/NativeJourneySinglePlayerExitChecks.cs'=@('native-JourneySinglePlayerExit')
         'tests/NativeWorldTextProbe/NativeRenameMapChecks.cs'=@('native-FishingAnglerContinuousCpu','native-FishingCpu','native-JourneySinglePlayerExit')
         'tests/NativeWorldTextProbe/NativeJourneyUiChecks.cs'=@('native-CompanionVisual','native-Journey','native-JourneySinglePlayerExit')
@@ -531,6 +587,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCombatRollingControlChecks.cs'=@('native-NpcStrategy','native-NpcStrategy-rollchoice')
         'tests/NativeWorldTextProbe/NativeNpcLifetimeChecks.cs'=@('native-NpcStrategy','native-NpcStrategy-rollchoice')
         'tests/NativeWorldTextProbe/NativeOuterInputBoundaryChecks.cs'=@('native-InputBoundary')
+        'tests/NativeWorldTextProbe/NativeOuterInputBoundaryChecks.Notes.cs'=@('native-InputBoundary')
         'tests/NativeWorldTextProbe/NativeOuterInputBoundaryChecks.OrdinaryPopups.cs'=@('native-InputBoundary')
         'tests/NativeWorldTextProbe/NativeCombatRunningControlChecks.cs'=@('native-NpcStrategy')
         'tests/NativeWorldTextProbe/NativeCombatStructuralControlChecks.cs'=@('native-NpcStrategy')
@@ -693,6 +750,16 @@ function Get-WorkloadLeafChecks {
         $leaves[$path]=@($leaves[$path])+@('native-CombatFacingCpu')
     }
     foreach($path in @("tests/NativeWorldTextProbe/NativeCombatAimFixture.cs")){$leaves[$path]=@($leaves[$path] | Where-Object {$_})+@('native-CompanionFontVisual','native-CompanionConfigVisual','native-CompanionCreationInputVisual','native-CompanionShowcaseVisual','native-CompanionVisual','native-CompanionNetworkCpu','native-CompanionWormholeCpu','native-CompanionPasswordCpu','native-CompanionSuppliesCpu','native-CompanionObservationCombatCpu','native-CompanionSessionCpu','native-CompanionNavigationCpu','native-CompanionCpu','native-CompanionCreationCpu','native-CompanionItemsCpu')}
+    foreach($path in @('tests/NativeWorldTextProbe/NativeCombatUsageChecks.cs','tests/NativeWorldTextProbe/NativeCombatSelectionPreviewChecks.cs',
+        'tests/NativeWorldTextProbe/NativeCombatCadenceChecks.cs','tests/NativeWorldTextProbe/NativeCombatObservationChecks.cs',
+        'tests/NativeWorldTextProbe/NativeCombatAimFixture.cs')){
+        $leaves[$path]=@($leaves[$path] | Where-Object {$_})+@('native-CombatFoxsparksCpu')
+    }
+    $leaves['tests/NativeWorldTextProbe/NativeQuickItemChecks.cs']+=@('native-CompanionChatClearCpu','native-CompanionSharedRosterCpu',
+        'native-CompanionCraftDeathCpu','native-CompanionCraftQuitCpu','native-CompanionCountedMiningCpu','native-CompanionManualModelCpu',
+        'native-CompanionSwitchCpu','native-BlueprintAuthorityCpu','native-CombatFoxsparksCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeCompanionCoreLifecycleChecks.cs']+=@('native-CompanionSharedRosterCpu','native-CompanionCraftDeathCpu',
+        'native-CompanionCraftQuitCpu','native-CompanionCountedMiningCpu','native-CompanionManualModelCpu','native-CompanionSwitchCpu')
     return $leaves
 }
 function Get-WorkloadNativeScopes {
@@ -711,8 +778,23 @@ function Get-WorkloadNativeScopes {
         'CompanionResourceBarsVisual'=@('companion-host','shared-host');
         'CompanionCreationInputVisual'=@('companion-host','shared-host');
         'CompanionConfigVisual'=@('companion-host','shared-host');
+        'CompanionOrdinaryColdCpu'=@('llm-host','companion-host','shared-host');
+        'CompanionLocalFishingCpu'=@('companion-host','fishing-host','items','recovery-host','shared-host');
+        'CompanionFishingEchoCpu'=@('companion-host','fishing-host','shared-host');
         'CompanionFishingUiCpu'=@('companion-host','fishing-host','shared-host');
-        'CompanionFishingLineCpu'=@('companion-host','fishing-host','items','recovery-host','shared-host');
+        # CompanionChatUiCpu needs an explicit historical Host. Only the
+        # matching current cold-start leaf belongs to the ordinary product plan.
+        'CompanionChatClearCpu'=@('llm-host','companion-host','shared-host');
+        'CompanionSharedRosterCpu'=@('companion-host','shared-host');
+        'CompanionCraftDeathCpu'=@('companion-host','fishing-host','shared-host');
+        'CompanionCraftQuitCpu'=@('companion-host','shared-host');
+        'CompanionCountedMiningCpu'=@('companion-host','llm-host','shared-host');
+        'CompanionManualModelCpu'=@('companion-host','llm-host','shared-host');
+        'CompanionSwitchCpu'=@('companion-host','fishing-host','shared-host');
+        'BlueprintAuthorityCpu'=@('blueprint-host','companion-host','fishing-host','shared-host');
+        'CombatFoxsparksCpu'=@('combat-host','tools-host','shared-host');
+        'CompanionEnvironmentCpu'=@('companion-host','shared-host','biomes','combat-host');
+        'CompanionFishingLineCpu'=@('llm-host','companion-host','fishing-host','items','recovery-host','shared-host');
         'CompanionFishingWorldCpu'=@('companion-host','fishing-host','shared-host');
         'CompanionExitVisual'=@('companion-host','shared-host');
         'CompanionFontVisual'=@('companion-host','shared-host');

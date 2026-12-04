@@ -191,6 +191,14 @@ if ($harmonyIdentity.fullName -cne '0Harmony, Version=2.4.2.0, Culture=neutral, 
 }
 
 $packageDirectoryName = $(if ($Profile -eq 'ContinuousProcessing') { 'JueMingR-Continuous-Processing-' } elseif ($Profile -eq 'RecoveryBuffsServices') { 'JueMingR-Recovery-Buffs-Services-' } elseif ($Profile -eq 'AboutHelpFeedback') { 'JueMingR-About-Help-Feedback-' } elseif ($Profile -eq 'CoinDeposit') { 'JueMingR-Coin-Deposit-' } elseif ($Profile -eq 'KeepFavoritedQuickItems') { 'JueMingR-Keep-Favorited-Quick-Items-' } elseif ($Profile -eq 'ItemBrowser') { 'JueMingR-Item-Browser-' } elseif ($Profile -eq 'Footprints') { 'JueMingR-Footprints-' } elseif ($Profile -eq 'MapMarkersExploration') { 'JueMingR-Map-Markers-Exploration-' } elseif ($Profile -eq 'DeathHistory') { 'JueMingR-Death-History-' } elseif ($Profile -eq 'DirectionEquipment') { 'JueMingR-Direction-Equipment-' } elseif ($Profile -eq 'InformationSummary') { 'JueMingR-Information-Summary-' } elseif ($Profile -eq 'WorldObjectText') { 'JueMingR-World-Object-Text-' } elseif ($Profile -eq 'WorldTargets') { 'JueMingR-World-Targets-' } elseif ($Profile -eq 'EntityLabels') { 'JueMingR-Entity-Labels-' } elseif ($Profile -eq 'UnifiedHotkeys') { 'JueMingR-Unified-Hotkeys-' } elseif ($Profile -eq 'ItemAutomation') { 'JueMingR-Item-Automation-' } elseif ($Profile -eq 'Phase0WNotes') { 'JueMingR-Phase0W-Notes-' } elseif ($Profile -eq 'Phase0VSettings') { 'JueMingR-Phase0V-Settings-' } elseif ($Profile -eq 'Phase0UF5UI') { 'JueMingR-Phase0U-F5UI-' } elseif ($Profile -eq 'Phase0TBiome') { 'JueMingR-Phase0T-Biome-' } else { 'JueMingR-Phase0S-' }) + $sourceCommit
+$productVersion = $null
+if ($Profile -eq 'ContinuousProcessing') {
+    $hostProductVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($hostOutput).ProductVersion
+    $version = [regex]::Match($hostProductVersion, '^(?<version>[0-9]+(?:\.[0-9]+){2,3})\+' + $sourceCommit + '$')
+    if (!$version.Success) { throw 'The locked Release Host product version does not identify the package source.' }
+    $productVersion = $version.Groups['version'].Value
+    $packageDirectoryName = 'JueMingR-' + $productVersion + '-' + $sourceCommit
+}
 . (Join-Path $PSScriptRoot 'TwoFileBundle.Support.ps1')
 $stagingRoot=Join-Path $outputParent ((Split-Path -Leaf $outputRoot)+'.bundle-new-'+[Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($stagingRoot)|Out-Null
@@ -229,10 +237,13 @@ $externalBuildRecord=[ordered]@{
     setup=[ordered]@{fileName=$setupFileName;length=[long](Get-Item -LiteralPath $setupPath).Length;sha256=(Get-Phase0SFileSha256 $setupPath);resources=$setupResources};
     generatedAtUtc=[DateTime]::UtcNow.ToString('O',[Globalization.CultureInfo]::InvariantCulture)
 }
+if ($productVersion) { $externalBuildRecord['productVersion'] = $productVersion }
 $recordPath=Join-Path $stagingRoot 'phase-0-s-build-record.json'
 Write-Phase0SBuilderTextCreateNew $recordPath (($externalBuildRecord|ConvertTo-Json -Depth 12)+"`n")
 # The public consumer verifies both independently produced channels before promotion.
-& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify-existing-package.ps1') -BuildRecordPath $recordPath -ZipPath $zipPath -SetupPath $setupPath -ExpectedSourceCommit $sourceCommit -ExpectedZipSha256 $externalBuildRecord.archive.sha256 -ApprovedRetainedAssets $ApprovedRetainedAssets
+$verificationArguments=@()
+if($productVersion){$verificationArguments+=@('-ExpectedProductVersion',$productVersion)}
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify-existing-package.ps1') -BuildRecordPath $recordPath -ZipPath $zipPath -SetupPath $setupPath -ExpectedSourceCommit $sourceCommit -ExpectedZipSha256 $externalBuildRecord.archive.sha256 -ApprovedRetainedAssets $ApprovedRetainedAssets @verificationArguments
 if($LASTEXITCODE -ne 0){throw 'The two distribution channels failed their public consumer.'}
 Stop-WorkloadReadWindow
 Start-WorkloadReadWindow

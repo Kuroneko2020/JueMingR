@@ -21,15 +21,19 @@ namespace JueMingR.Features.Companions
 
         public bool NameInUse(string name)
         {
-            if (FindName(name) != null) return true;
+            if (!Ready) return false;
+            // An ambiguous name is still taken. Keep pending first commits and
+            // their tombstones counted until their own cleanup settles.
+            foreach (var entry in entries.Values)
+                if (!IsDeleting(entry.Profile.Id) && String.Equals(entry.Profile.Name, name, StringComparison.OrdinalIgnoreCase)) return true;
             foreach (var state in deletions.Values)
-                if (state.Receipt.OwnerId == OwnerId && String.Equals(state.Receipt.Name, name, StringComparison.OrdinalIgnoreCase)) return true;
+                if (String.Equals(state.Receipt.Name, name, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
 
         public bool RequestDeletion(Guid owner, Guid id)
         {
-            if (disposed || owner != OwnerId || Find(id) == null || !entries[id].Published) return false;
+            if (!CanManage(owner, id)) return false;
             var profile = entries[id].Profile;
             // All older captures already belong to this same serial worker. Fence every
             // new save and activation before putting the delete behind those writes.
@@ -40,20 +44,25 @@ namespace JueMingR.Features.Companions
 
         public bool RetryDeletion(Guid owner, Guid id)
         {
-            if (disposed || owner != OwnerId || !TryGetDeletion(owner, id, out var state) || state.Busy || state.Receipt.Error == null) return false;
+            if (!Ready || unavailable.Contains(id) || !TryGetDeletion(owner, id, out var state) || state.Busy || state.Receipt.Error == null) return false;
             QueueDeletion(state);
             return true;
         }
 
-        public void FailDeletionBindings(Guid owner, Guid id)
+        public void FailDeletionBindings(Guid owner, Guid id) =>
+            FailDeletionCleanup(owner, id, "人物档案已删除，快捷键清理失败，可重试。");
+
+        public void FailDeletionCleanup(Guid owner, Guid id, string reason)
         {
             if (!TryGetDeletion(owner, id, out var state) || state.Busy || !state.Receipt.FilesRemoved || state.Receipt.Error != null) return;
-            ChangeDeletion(state, true, "人物档案已删除，快捷键清理失败，可重试。");
+            ChangeDeletion(state, true, reason);
         }
 
         public void FinishDeletion(Guid owner, Guid id)
         {
-            if (disposed || !TryGetDeletion(owner, id, out var state) || state.Busy || !state.Receipt.FilesRemoved || state.Receipt.Error != null) return;
+            // Already accepted cleanup may finish with no published player,
+            // but it may never transfer to a different physical owner.
+            if (disposed || unavailable.Contains(id) || !TryGetDeletion(owner, id, out var state) || state.Busy || !state.Receipt.FilesRemoved || state.Receipt.Error != null) return;
             var receipt = state.Receipt;
             long operation = ++state.Operation;
             state.Busy = true;
@@ -136,7 +145,8 @@ namespace JueMingR.Features.Companions
         private void PublishDeletions()
         {
             var receipts = new List<CompanionDeletion>(deletions.Count);
-            foreach (var state in deletions.Values) receipts.Add(state.Receipt);
+            foreach (var state in deletions.Values)
+                if (!unavailable.Contains(state.Receipt.ProfileId)) receipts.Add(state.Receipt);
             Deletions = receipts.AsReadOnly();
         }
     }

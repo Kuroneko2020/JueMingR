@@ -99,8 +99,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var gear = a.FishingLine.Gear;
             var p = a.Body;
-            var options = a.Preferences.Fishing;
-            int desired = wanted && liquid >= 0 ? options.Equipment ? 2 : options.Loadout ? 1 : 0 : 0;
+            int desired = wanted && liquid >= 0 ? FishingGearStrategy(a) : 0;
             if (gear.Active && (desired != gear.Strategy || liquid != gear.Liquid))
             {
                 if (p.UsingOrReusingItem || !RestoreFishingGear(a)) return false;
@@ -148,6 +147,21 @@ namespace JueMingR.TerrariaHost.Companions
             return !a.TileReachPending;
         }
 
+        private static int FishingGearStrategy(Actor actor)
+        {
+            var options = actor.Preferences.Fishing;
+            return options.Equipment ? 2 : options.Loadout ? 1 : 0;
+        }
+
+        private static bool RankedFishingGearPending(Actor actor, FishingActivity activity)
+        {
+            if (activity.RankedAdmissionReceived) return false;
+            var line = actor.FishingLine;
+            int wanted = FishingGearStrategy(actor);
+            return actor.TileReachPending || line.RestoreGear || (wanted != 0 || line.Gear.Active) &&
+                (!activity.RankedGearReady || line.Gear.Strategy != wanted);
+        }
+
         private static bool FishingGearSourceHeld(Actor a, Item[] array, int slot)
         {
             foreach (var loan in a.FishingLine.Gear.Loans)
@@ -161,7 +175,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (FishingGearSourceHeld(a, array, slot)) return false;
             if (ReferenceEquals(array, p.armor))
                 return slot >= 10 && p.IsItemSlotUnlockedAndUsable(slot) && SupplyAdmitted(a, array, -1, slot);
-            if (ReferenceEquals(array, p.inventory)) return slot < 50 && SupplyAdmitted(a, array, 0, slot);
+            if (ReferenceEquals(array, p.inventory)) return slot < 50 && !TaskChestSourceHeld(a, slot) && SupplyAdmitted(a, array, 0, slot);
             return ReferenceEquals(array, p.bank4.item) && p.useVoidBag() && SupplyAdmitted(a, array, 4, slot);
         }
 

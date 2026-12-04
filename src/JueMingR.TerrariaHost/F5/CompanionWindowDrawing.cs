@@ -16,9 +16,8 @@ namespace JueMingR.TerrariaHost.F5
             foreach(var c in controls) {
                 if (c.SwitchLoadout >= 0)
                 {
-                    var player = c.Owner ? Main.LocalPlayer : body;
-                    c.Selected = player != null && player.CurrentLoadoutIndex == c.SwitchLoadout;
-                    c.Enabled = player != null && !player.dead && (c.Owner || selectedTransfer) &&
+                    c.Selected = body != null && body.CurrentLoadoutIndex == c.SwitchLoadout;
+                    c.Enabled = body != null && !body.dead && selectedTransfer &&
                         Main.mouseItem?.IsAir != false && !host.HasItemGesture;
                 }
                 if(c.ActorState)
@@ -35,7 +34,7 @@ namespace JueMingR.TerrariaHost.F5
                 if(c.TeamIcon>=0)c.Selected=body!=null&&body.team==c.TeamIcon;
             }
             UpdateLabel(selectedStatusLabel,host.Status(selected));
-            UpdateLabel(respawnLabel,host.RespawnStatus(selected));
+            UpdateLabel(respawnLabel,CompanionHeaderStatus());
         }
         private void DrawActorControl(Control c)
         {
