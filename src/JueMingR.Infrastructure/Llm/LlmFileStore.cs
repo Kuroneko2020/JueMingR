@@ -66,8 +66,18 @@ namespace JueMingR.Infrastructure.Llm
 
         public Task<LlmStoredConfiguration> LoadAsync() => RunAsync(connectionWork, Load);
 
-        // Edition without model execution still honors an explicit character
-        // deletion. Edit only the binding document, leaving credentials unopened.
+        // A durable character deletion may clean its own legacy data even
+        // while model services are paused. A new install has nothing to open.
+        public async Task CleanupDeletedProfileWithoutCredentialsAsync(Guid owner, Guid profile)
+        {
+            try { File.GetAttributes(directory); }
+            catch (FileNotFoundException) { return; }
+            catch (DirectoryNotFoundException) { return; }
+            await ClearHistoryAsync(owner, profile).ConfigureAwait(false);
+            await ForgetBindingWithoutCredentialsAsync(owner, profile).ConfigureAwait(false);
+        }
+
+        // Edit only the public binding document, leaving credentials unopened.
         public Task ForgetBindingWithoutCredentialsAsync(Guid owner, Guid profile) => RunAsync(connectionWork, () =>
         {
             const string label = "模型连接配置";

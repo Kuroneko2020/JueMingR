@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using JueMingR.Infrastructure.Llm;
 using JueMingR.Platform.Companions;
 
 namespace JueMingR.TerrariaHost.Companions
@@ -14,6 +15,7 @@ namespace JueMingR.TerrariaHost.Companions
         private string deletionRetirementWarning;
         private readonly Dictionary<(Guid Owner, Guid Profile), Task> deletingChatData =
             new Dictionary<(Guid Owner, Guid Profile), Task>();
+        internal Func<LlmFileStore> OpenDeletedChatStore { private get; set; }
         internal long DeletionViewSession => ArchiveIdentityCurrent() ? session : 0;
         internal IReadOnlyList<CompanionDeletion> Deletions => profiles.Deletions;
 
@@ -79,7 +81,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal void FinishDeletionBindings(CompanionDeletion deletion)
         {
             var key = (deletion.OwnerId, deletion.ProfileId);
-            if (chatStore == null || forgetChatBinding == null)
+            var openHistoricalStore = OpenDeletedChatStore;
+            if ((chatStore == null || forgetChatBinding == null) && openHistoricalStore == null)
             {
                 profiles.FinishDeletion(key.OwnerId, key.ProfileId);
                 return;
@@ -103,8 +106,18 @@ namespace JueMingR.TerrariaHost.Companions
                         try { await previousClear.ConfigureAwait(false); }
                         catch (Exception) { /* The cleanup below retries the clear. */ }
                     }
-                    await store.ClearHistoryAsync(key.OwnerId, key.ProfileId).ConfigureAwait(false);
-                    await forget(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                    if (store != null && forget != null)
+                    {
+                        await store.ClearHistoryAsync(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                        await forget(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        // Only an accepted character deletion can open the old
+                        // data. A failed cleanup leaves its durable intent retryable.
+                        using (var historical = openHistoricalStore())
+                            await historical.CleanupDeletedProfileWithoutCredentialsAsync(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                    }
                 }));
                 return;
             }
