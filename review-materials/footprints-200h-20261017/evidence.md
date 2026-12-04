@@ -42,6 +42,6 @@ InvalidDataException在.NET Framework不继承IOException，已显式纳入worke
 
 正式WinPS5最终source锁`1F39B0A2C0134DE464D7DB1C4B789787100151F8EE6EE2F6151CC8B7E20AC171`，input锁`CFADB3ECCE8E393469D9397B663B80B97F26AD250BCF660378D6EE668E82F5C6`。真实正向stage reader通过后，现有完整ContinuousProcessing Release/包入口一次成功，输出`outputs/footprints-200h-20261017-81057c6/`。ZIP为`JueMingR-Continuous-Processing-81057c6accf240b9c12f2946c51fbc16e627eea8.zip`，2,279,760 bytes，SHA256：`8FBD3EAD5A228DB7BE2DF5C8E7E5CF08D98A9BB3142C49C5642CBED0BA80455B`。受控产品源码已提交，外来工作区脏资产按声明保留；资格仍为STAGE_DEVELOPMENT/INCOMPLETE/releaseEligible=false。
 
-按08完成唯一轻量换装窗口：现场回执确认旧来源`f399f761552b7caf5d62cc0e43c9fc1df8eeb0bd`及目标`F:\games\gameplats\steam\steamapps\common\Terraria`，无游戏/预测worker进程；只备份10静态payload及安装回执、归属日志共12文件至`.local/footprints-200h-20261017/installed-backup-f399f76-before-81057c6/`。旧原包正规Restore返回RESTORE_COMPLETE，新完整包正规Install返回INSTALL_COMPLETE；一次读回回执与新包逐字节相同、10载荷长度符合清单，复用安装器的哈希/归属验证。现装来源为`81057c6`，备份及`installation-result.json`保留。不遍历用户数据，不由安装器创建新记录根，不做装后全套重测、回装演练或第二套包消费者。
+按08完成唯一轻量换装窗口：现场回执确认旧来源`f399f761552b7caf5d62cc0e43c9fc1df8eeb0bd`及目标`<当时经确认的 Steam Terraria 安装目录>`，无游戏/预测worker进程；只备份10静态payload及安装回执、归属日志共12文件至`.local/footprints-200h-20261017/installed-backup-f399f76-before-81057c6/`。旧原包正规Restore返回RESTORE_COMPLETE，新完整包正规Install返回INSTALL_COMPLETE；一次读回回执与新包逐字节相同、10载荷长度符合清单，复用安装器的哈希/归属验证。现装来源为`81057c6`，备份及`installation-result.json`保留。不遍历用户数据，不由安装器创建新记录根，不做装后全套重测、回装演练或第二套包消费者。
 
 本轮工程验证及安装完成不是所有者日常正常加载、体验接受、多人或量化FPS；这些仍未执行。Draft PR和Issue保持开放，不merge/close/Tag/Release/推进产品版本。本页随后纯文档提交或未来squash SHA不重写原包/安装身份，也不触发第二次构建安装。

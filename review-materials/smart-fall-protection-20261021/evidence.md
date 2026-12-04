@@ -139,7 +139,7 @@ R1最终仅新执行 `native-MovementSmartFallCpu`，批次 `artifacts/build/wor
 
 起点 b816b5f346fa5869f32bd5acb3e8bed60d240ead；同分支 codex/smart-fall-protection。本次完整委托为 references/JMR_SMART_FALL_SOCIAL_ACCESSORY_FIX_v1/ 四份原件，有限替代旧 C1 对真实临借三类激活的绝对禁止；模拟连跳不补资源。
 
-social_integrator 是唯一实施作者，独占本包生产/直接检查/合同设计/evidence、公共构建、Git/GitHub 及准入后的完整包/同目标安装。四项既有外来资产保持且不提交。实际子会话 rollout-2026-10-22T02-48-56-01a15fcb-870e-7392-90ba-8753a1440a88.jsonl 已由主核 gpt-6.1-sol/high。
+social_integrator 是唯一实施作者，独占本包生产/直接检查/合同设计/evidence、公共构建、Git/GitHub 及准入后的完整包/同目标安装。四项既有外来资产保持且不提交。主调度已核实实施会话使用 gpt-6.1-sol/high。
 
 当前已确认选材→真实临借→原版装备选项与资源脱节；尚未签发修复PASS。下一步固定七bit自然周期账本、真实loan/token绑定激活、七机制真实消费者与反滥用验证；候选冻结后集中独审，准入前不正式打包安装。既有4a5f8bee包/安装及历史FAIL/NOT_RUN保原身份。
 ### 社交闭环本轮实现与冻结证据（2026-10-22）
@@ -172,7 +172,7 @@ social_integrator 是唯一实施作者，独占本包生产/直接检查/合同
 
 ## 2026-10-22 原版能力与合法操作修复候选
 
-本次唯一任务仍为 #130 / Draft #131，同分支起点 `5df866f7a8040d047d3f1b2e2ee54a2ad5c8e1c7`；完整产品 BASE 仍为 `62bd6e4ef42eacd7a22b898ee538650a7b920747`。所有者原件 `references/JMR_SMART_FALL_VANILLA_ACTION_FIX_20261022_v1.zip`（ZIP SHA256 `BEC582454AC83F3748F63CF8E4B43FFB4F88F29AEEEE975134BE212992A4351A`）已检查全部成员无根路径／父目录越界，在新的 `.local/smart-fall-vanilla-action-fix-20261022-154207/JMR_SMART_FALL_VANILLA_ACTION_FIX_20261022_v1/` 解压，README 与00／01／02全文读取，原件不改。主核实施会话 `01a1628d-395e-7763-9792-48bea90363a0` 为 gpt-6.1-sol / high；一个实施者承担所有本轮写入，独审尚待未参与实现／期待的上下文。
+本次唯一任务仍为 #130 / Draft #131，同分支起点 `5df866f7a8040d047d3f1b2e2ee54a2ad5c8e1c7`；完整产品 BASE 仍为 `62bd6e4ef42eacd7a22b898ee538650a7b920747`。所有者原件 `references/JMR_SMART_FALL_VANILLA_ACTION_FIX_20261022_v1.zip`（ZIP SHA256 `BEC582454AC83F3748F63CF8E4B43FFB4F88F29AEEEE975134BE212992A4351A`）已检查全部成员无根路径／父目录越界，在新的 `.local/smart-fall-vanilla-action-fix-20261022-154207/JMR_SMART_FALL_VANILLA_ACTION_FIX_20261022_v1/` 解压，README 与00／01／02全文读取，原件不改。主调度已核实实施会话使用 gpt-6.1-sol / high；一个实施者承担所有本轮写入，独审尚待未参与实现／期待的上下文。
 
 本次明确纠正：自动化只能获得相同初态下原版手动合法操作能够取得的能力。前节“有限激活一次／周期账本／OFF观察”与其 PASS 期待是已撤销政策的历史；不是本次 PASS，不再解释为用户曾批准造资源。`3cffcbc` 引入 PrepareResource 三条授予、CanGrant 候选兜底及七bit账本，测试又以“无预充社交瓶必须救人”为成功，因而未对照原版空中换装本身不产生资格。更早 `ba096176` 已引入 Jump／Rocket／Up release 字段直接置真，以及原坐骑按类型 CanMount→SetMount；旧检查覆盖消费或新坐骑接管，却没有同初态持续按住必须先真实 Release 的对照，也没有 CCed／物品缺失等完整重新激活门禁。当前按行为删除与修复，保留3cff中正反向CanSwap归还冲突修复，不整提交回退。
 
@@ -248,7 +248,7 @@ R1新回归通过真实 BeginWorld、Player.Update BeginPlayer/EndPlayer 自动�
 
 本次所有者新委托原件为 `references/JMR_FALL_PERF_REFORGE_FIX_20261022_v1/`，README及00—04全文读取、六份SHA与SHA256SUMS一致，原件只读持久保留，不入Git。本轮明确替代上节等待体验的停止状态，沿同Issue130/Draft131/分支续修；研究锚点与本轮增量基线为 `13107fbd131856dc2c2d9bd21916189efd6e7982`，产品原现装仍为632b904。任务完整产品BASE继续62bd6e4，不把最后记录提交当新的已装产品。
 
-主调度Astra/Max只读；Processing实施整合者Sol/High独占Processing四生产文件、直接检查、共享layout fixture、原则/Processing文档、公共构建/Git/正式证据；SmartFall实施者Sol/High独占SmartFallHost/Geometry、MovementControls、SmartFall/MovementUi检查及移动合同设计。模型均核实际turn_context；整合者01a16321-81ce-7913-85da-290f2c7b7aab、SmartFall01a16322-1295-7eb2-bb5e-32864a0e511f，model=gpt-6.1-sol/effort=high；未改全局配置。最小checkpoint、原SHA核验与文件责任在 `.local/fall-perf-reforge-20261022/`。四既有外来资产原样保留不提交。
+主调度Astra/Max只读；Processing实施整合者Sol/High独占Processing四生产文件、直接检查、共享layout fixture、原则/Processing文档、公共构建/Git/正式证据；SmartFall实施者Sol/High独占SmartFallHost/Geometry、MovementControls、SmartFall/MovementUi检查及移动合同设计。两位实施者的会话元数据均确认使用 gpt-6.1-sol/high；未改全局配置。最小checkpoint、原SHA核验与文件责任在 `.local/fall-perf-reforge-20261022/`。四既有外来资产原样保留不提交。
 
 重铸同因链：首次实现ed294fa（主线squash b873fbe）已把真实按下/意图与CanStartActions合用，quote及press按outer Frame计龄；后继be72de加自动执行世界步门时未分离存续。原版1.4.5.8 Main.DoUpdate在输入前早退，宿主BeginUpdate仍清mapped/finalized，postfix业务仍到达；空epoch便错误造down或撤销owned/pressReady，OwnPress/手动收费仍被执行门否决，外层Frame又使合法报价/按下老化。旧Sample每次AfterMapping/AfterKeyboardRefresh，只漏Draw的“跳帧”无法覆盖。只定向核当前Main早退、DrawInventory按钮门/移出清cooldown及原Roll，不重做历史调查。
 
@@ -285,13 +285,13 @@ SmartFall实际危险、有球尚未Due的Capture每pass96次：原horizon48反�
 
 ## 2026-10-22 防摔性能与重铸续修正式交付
 
-固定产品源码／普通完整包／现装来源均为 `628890a5782bee46c2bfb58478643fa6614e7f9a`，分支 `codex/smart-fall-protection`；后续本节纯交付记录HEAD与产品SHA分别记录，不为文字重包重装。未参与实现或期待起草的repair_reviewer（实际session `01a1633f-078f-7370-b39c-c6753c72bbc8`，Sol/High）完成本轮13107fb→628890a完整24文件及直接传播集中独审，结论 **PASS / APPROVED_FOR_STAGE**，无返修finding。原报告 `.local/fall-perf-reforge-20261022/review/independent-review-628890a.md` SHA256 `51E8DC799C51251AA2E178108CFDA49C88836EAC9ED1E3E93844A5997BA7E0C4`；主调度已全文核查／hash及现场并对精确628890a整体准入。独立identity-check核六项原ID适用true／exit0／STABLE／原日志hash及Visual当前源／Host字节一致，未重签或重跑有效专项。
+固定产品源码／普通完整包／现装来源均为 `628890a5782bee46c2bfb58478643fa6614e7f9a`，分支 `codex/smart-fall-protection`；后续本节纯交付记录HEAD与产品SHA分别记录，不为文字重包重装。未参与实现或期待起草的独立审查者（Sol/High）完成本轮13107fb→628890a完整24文件及直接传播集中独审，结论 **PASS / APPROVED_FOR_STAGE**，无返修finding。原报告 `.local/fall-perf-reforge-20261022/review/independent-review-628890a.md` SHA256 `51E8DC799C51251AA2E178108CFDA49C88836EAC9ED1E3E93844A5997BA7E0C4`；主调度已全文核查／hash及现场并对精确628890a整体准入。独立identity-check核六项原ID适用true／exit0／STABLE／原日志hash及Visual当前源／Host字节一致，未重签或重跑有效专项。
 
 沿既有DevelopmentCandidate正式reader生成 `candidate-fixed-628890a/development-candidate.json`，SHA256 `5D8D602DFEF687FE5C4448A200003302BCAE88F06D3A1F58A0B83075161F12AE`，目录位于上述.local任务根；`stage-readback.json`确认 taskAcceptance PASS／6必要证明、实际207目录。历史native-NpcSkeletonBoss原FAIL及93 NOT_RUN／NOT_EXECUTED、其余原成绩保持身份；fullQualification=INCOMPLETE、releaseEligible=false、installationAuthorized=false。包与安装许可来自所有者原件00／04及主精确候选整体准入，记录字段本身不授予权限。
 
 实际执行既有 `build-phase0s-validation-package.ps1 -Profile ContinuousProcessing -StageDevelopmentRecord <最终记录> -ApprovedRetainedAssets <原四资产声明> -OutputDirectory outputs/fall-perf-reforge-20261022-628890a`，生成普通完整 **Release / net472 / x86**，SDK10.0.203。完整17成员／10安装载荷，全部既有功能、辅助瞄准及worker保留，非诊断包、非最小DLL。ZIP `outputs/fall-perf-reforge-20261022-628890a/JueMingR-Continuous-Processing-628890a5782bee46c2bfb58478643fa6614e7f9a.zip`，**2,353,368字节**，SHA256 `3CC3774D02286F69CB838C052F6938ABF1CB52643640C3E974115D3490250B32`。同目录 `phase-0-s-build-record.json` SHA256 `83A196079F83039F8375974B1133291CD8A37F23EEFC5C3EC7D6B98ABBE4FC90`；普通Release结构、完整payload／manifest／依赖、包成员与archive身份由正式入口核验。clean=false仅四声明外来资产，产品已提交；未Related／Full、双构建或重新业务矩阵。
 
-原授权目标仍 `F:/games/gameplats/steam/steamapps/common/Terraria`。安装前再次核准确632b904旧包、receipt `A7E426310E943DD81EE077A23DB341EDE38A94CE9BC0AB1C79CB6FF34786206B`、owned payload、原版EXE身份及无Terraria／server／worker进程。12项旧受控文件轻量备份至 `.local/fall-perf-reforge-20261022/smart-fall-backup-628890a-20261022T190951/`，逐项复制读回，backup.json SHA256 `39C6BEB690A366211ED76E2E70485B6EBF45CC80E0B18BCF048E9F40D55092ED`。官方旧Restore exit0／RESTORE_COMPLETE→新Install exit0／INSTALL_COMPLETE；随后一次formal owner／10载荷／receipt读回PASS，完成 `2026-10-22T19:09:54.2144732+08:00`。新receipt SHA256 `B0E39900AF7A609210A1EBCBABC08F5D689100DA2E9897B556EDEAC55AE58EE1`。
+原授权目标仍 `<当时经确认的 Steam Terraria 安装目录>`。安装前再次核准确632b904旧包、receipt `A7E426310E943DD81EE077A23DB341EDE38A94CE9BC0AB1C79CB6FF34786206B`、owned payload、原版EXE身份及无Terraria／server／worker进程。12项旧受控文件轻量备份至 `.local/fall-perf-reforge-20261022/smart-fall-backup-628890a-20261022T190951/`，逐项复制读回，backup.json SHA256 `39C6BEB690A366211ED76E2E70485B6EBF45CC80E0B18BCF048E9F40D55092ED`。官方旧Restore exit0／RESTORE_COMPLETE→新Install exit0／INSTALL_COMPLETE；随后一次formal owner／10载荷／receipt读回PASS，完成 `2026-10-22T19:09:54.2144732+08:00`。新receipt SHA256 `B0E39900AF7A609210A1EBCBABC08F5D689100DA2E9897B556EDEAC55AE58EE1`。
 
 实际安装结果 `.local/fall-perf-reforge-20261022/smart-fall-install-628890a-result.json` SHA256 `C753E652435CEC6A194CF0D1926B4CD5816485191B43627FB2958B7C3B2FDB75`；两官方日志、install-execution.log及delivery-receipt.md保同目录。恢复入口为新包Restore-Phase0S.ps1；若所有者明确需要回前包，先新Restore，再 `outputs/smart-fall-vanilla-20261022-632b904/JueMingR-Continuous-Processing-632b90499a858c791074c686cf2a5113a9f00ece/Install-Phase0S.ps1`。没有回装演练、第二次独立安装审计、全用户目录哈希；没有启动或操作真实游戏、存档、JueMingRData、强杀或改系统音量。保留新安装供本人体验。
 

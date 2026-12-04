@@ -1,4 +1,4 @@
-# g07 配对计时与自然 Draw 阻断原件
+# g07 配对计时与自然 Draw 阻断摘要
 
 这是首里程碑后的隔离验证载荷 `uncommitted-dry-wind-clock-g07`，不是已提交源码的最终包。Host SHA `0E12FC88C66F3A12689B0ACF545E3E2726962364EF07FCBB68D7B02E44446D5A` / MVID `acb6c341-68a1-4369-b81a-f257372320f1`；全部四模块实载身份见各原日志。`raw-manifest.json` 核所有原始复制件长度及 SHA；不包含 DLL、用户数据或世界。后续 g08 分阶段需求修复的成绩不能追认到这里。
 
@@ -17,4 +17,4 @@
 
 预算时钟更正：g05 将 Runtime 私有 updateTick 与原生 Main.GameUpdateCount 混用，同一真实帧 CompletedWorld 可重置 spent/exceeded。因此旧 g05 r10/r11 帧末 Exceeded=false **不能排除 BeforeNpc 超预算**，旧日志不回写；早先“首发非预算断点”的结论撤回。g07 统一实际 GUC 后 r15 首发是实际 Enhanced 已出生，随后预算清空展示；不能放松 Basic 预览相容门。r12/r13 因 Harmony 对 out 参数写回已全部排除，见上一批独审材料。
 
-本目录的 ContinuousCombatMeasure.cs 为当前私有测量源码，保留后来新增专项路由；四计时窗口采用相同预分配采样/天气/计时边界，不能声称源码逐字就是每次执行版本。正式构建源码身份与累计检查仍待最终干净提交和固定包验证。
+本地留存的 ContinuousCombatMeasure.cs 为当时的私有测量源码，保留后来新增专项路由；四计时窗口采用相同预分配采样/天气/计时边界，不能声称源码逐字就是每次执行版本。正式构建源码身份与累计检查仍待最终干净提交和固定包验证。
