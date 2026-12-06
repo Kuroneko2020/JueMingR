@@ -293,7 +293,7 @@ namespace JueMingR.TerrariaHost.F5
         internal CombatIntervalDrag CombatInterval {get;private set;}
         internal void AttachCombat(Combat.HostCombat owner)
         {
-            combat=owner;renderer.CombatControls=new CombatControls(owner);CombatInterval=new CombatIntervalDrag(owner,State);renderer.CombatInterval=CombatInterval;
+            combat=owner;renderer.CombatControls=new CombatControls(owner,new CombatWhipTagSlots());CombatInterval=new CombatIntervalDrag(owner,State);renderer.CombatInterval=CombatInterval;
             var prior=State.BeforeLeave;State.BeforeLeave=page=>{if(prior!=null && !prior(page))return false;CombatInterval.Cancel();return true;};
         }
         internal Fishing.FishingPresentation FishingUi {get;private set;}

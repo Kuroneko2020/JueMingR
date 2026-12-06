@@ -36,7 +36,7 @@ namespace JueMingR.TerrariaHost.F5
         AboutCopyGroup, AboutRevealHidden, EnableJourney, DisableJourney,
         CombatAutoClickOn, CombatAutoClickOff, CombatFlailOn, CombatFlailOff, CombatSwitchOn, CombatSwitchOff,
         CombatRevolverOn, CombatRevolverOff, CombatStringOn, CombatStringOff, CombatFacingOn, CombatFacingOff,
-        CombatReportOn, CombatReportOff, CombatGoblinOn, CombatGoblinOff, CombatInterval,
+        CombatReportOn, CombatReportOff, CombatGoblinOn, CombatGoblinOff, CombatWhipAutoSwitchOn, CombatWhipAutoSwitchOff, CombatInterval, CombatWhipTagSlots,
         ObservationPolicy,ObservationCenter,ObservationDummy,ObservationRadius,
         ObservationCollisionOn,ObservationCollisionOff,ObservationPathOn,ObservationPathOff,ObservationMarker,ObservationAimOn,ObservationAimOff,
         EnableViewUnlock, DisableViewUnlock, ViewZoomMinus, ViewZoomTrack, ViewZoomPlus, ViewZoomValue,
@@ -220,7 +220,7 @@ namespace JueMingR.TerrariaHost.F5
                 CombatObservationControls.AddRows(elements,TextSize,observation,ref y);
                 CombatObservationControls.AddHiddenPathRow(elements,TextSize,ref y,hiddenVisible);
                 CombatExperimentControls.AddRows(elements,TextSize,ref y,hiddenVisible);
-                CombatControls.AddRows(elements,TextSize,ref y,0,6);GuidanceControls.AddRows(elements,TextSize,ref y,8);CombatControls.AddRows(elements,TextSize,ref y,6,2);
+                CombatControls.AddRows(elements,TextSize,ref y,0,6);GuidanceControls.AddRows(elements,TextSize,ref y,8);CombatControls.AddRows(elements,TextSize,ref y,6,CombatControls.Names.Length-6);
             }
             else if (currentPage == 1 || currentPage == 2) GuidanceControls.AddRows(elements, TextSize, ref y, currentPage, hiddenVisible);
             if (currentPage == 1) JourneyControls.AddRows(elements, TextSize, ref y, hiddenVisible);
