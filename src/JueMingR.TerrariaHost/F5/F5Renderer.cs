@@ -41,6 +41,10 @@ namespace JueMingR.TerrariaHost.F5
         internal int ZoomMeasurements { get; private set; }
 #endif
         internal MovementControls MovementControls { get; set; }
+        internal SmartFallConfigurationPopup SmartFallPopup { get; set; }
+        private readonly Items.ItemsRenderer smartFallSurface = new Items.ItemsRenderer();
+        private readonly Action paintSmartFall;
+        internal Func<string, float, F5Size> SmartFallMeasure => hintMeasure;
         internal BlueprintControls BlueprintControls { get; set; }
         internal BlueprintReplacementPopup BlueprintReplacementPopup { get; set; }
         internal CombatControls CombatControls {get;set;}
@@ -205,10 +209,46 @@ namespace JueMingR.TerrariaHost.F5
                     Text(batch, line.Text, new Vector2(layout.HelpPanel.X + line.Rect.X, layout.HelpPanel.Y + line.Rect.Y), line.TextScale, Color.White, line.TextSize);
             }
         }
+        internal void DrawSmartFallPopup()
+        {
+            var popup = SmartFallPopup;
+            if (popup?.Visible != true || popup.Title == null || !smartFallSurface.Refresh() ||
+                !ReferenceEquals(font, FontAssets.MouseText?.Value)) return;
+            smartFallSurface.Pass(popup.Transform, popup.Panel, paintSmartFall);
+        }
+
+        private void PaintSmartFallPopup()
+        {
+            var popup = SmartFallPopup;
+            var batch = Main.spriteBatch;
+            var view = popup.View;
+            smartFallSurface.Panel(popup.Panel);
+            smartFallSurface.Label(popup.Title);
+            smartFallSurface.Cross(popup.CloseRect, true);
+            if (popup.Maximum > 0)
+            {
+                int rows = (popup.EndCell - popup.FirstCell + popup.Columns - 1) / popup.Columns;
+                float thumb = Math.Max(12, view.Height * rows / (rows + popup.Maximum));
+                Decoration(batch, new F5Rect(view.Right + 3, view.Y, 2, view.Height), Color.Black * .35f);
+                Decoration(batch, new F5Rect(view.Right + 2, view.Y + (view.Height - thumb) * popup.Scroll / popup.Maximum,
+                    4, thumb), Color.White * .75f);
+            }
+            int hover = popup.Hovered;
+            bool enabled = popup.Enabled;
+            for (int index = popup.FirstCell; index < popup.EndCell; index++)
+            {
+                // The virtual grid uses Capture's measured button and corner
+                // check, without the ordinary F5 selected underline.
+                F5ControlRenderer.Button(batch, pixel, button, font, popup.Cell(index), hover == index, enabled, null,
+                    view.X, popup.CellOffsetY, subduedWhenDisabled: true, pressed: popup.Pressed == index && hover == index,
+                    transform: popup.Transform);
+                if (popup.IsAllowed(index)) smartFallSurface.Selection(popup.CellRect(index));
+            }
+        }
         private void PopupRule(SpriteBatch batch, float x, float y, float width)
         { batch.Draw(pixel, new Vector2(x, y), new Rectangle(0, 0, 1, 1), Color.White * .25f, 0, Vector2.Zero, new Vector2(width, 1), SpriteEffects.None, 0); }
 
-        internal F5Renderer() { measure = Measure; hintMeasure = MeasureHint; }
+        internal F5Renderer() { measure = Measure; hintMeasure = MeasureHint; paintSmartFall = PaintSmartFallPopup; }
         private F5Size MeasureHint(string text, float scale)
         { var size = PopupMeasure(text, scale); return new F5Size(size.Width + 4, size.Height + 4, size.OffsetX - 2, size.OffsetY - 2); }
 
@@ -429,6 +469,9 @@ namespace JueMingR.TerrariaHost.F5
             target = default(F5Rect);
             if (BlueprintReplacementPopup?.Visible == true)
                 return state.Visible && BlueprintReplacementPopup.CanHint && !blocked ? BlueprintReplacementPopup.Hint(state.PointerX, state.PointerY, out target) : null;
+            var pointer = new Vector2(state.PointerX, state.PointerY);
+            if (SmartFallPopup?.Contains(pointer) == true)
+                return state.Visible && !blocked ? SmartFallPopup.Hint(pointer, out target) : null;
             if(CaptureUi!=null && CaptureUi.Visible && CaptureUi.Contains(state.PointerX,state.PointerY))
                 return state.Visible && CaptureUi.CanHint && !blocked?CaptureUi.Hint(state.PointerX,state.PointerY,out target):null;
             if(FishingUi!=null && state.Page==7 && FishingUi.Visible && FishingUi.Contains(state.PointerX,state.PointerY))
@@ -626,8 +669,6 @@ namespace JueMingR.TerrariaHost.F5
             bool roundedOuter = false, bool fractionalSurface = false)
         { UiSurface.Panel(batch, pixel, rect, texture, tint, roundedOuter, fractionalSurface); }
 
-        private void Fill(SpriteBatch batch, F5Rect rect, Color color)
-        { batch.Draw(pixel, new Rectangle((int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height), color); }
         private void DrawAboutTitle(SpriteBatch batch,F5Element element,F5Rect rect,float progress)
         {
             float factor=1+.05f*progress,scale=element.TextScale*factor;
@@ -653,6 +694,7 @@ namespace JueMingR.TerrariaHost.F5
             // Dispose only our GPU objects; font and skin textures belong to Terraria assets.
             if (clipped != null) { clipped.Dispose(); clipped = null; }
             if (roundCap != null) { roundCap.Dispose(); roundCap = null; }
+            smartFallSurface.Dispose();
             icons.Dispose();
             sponsorImages.Dispose();
         }

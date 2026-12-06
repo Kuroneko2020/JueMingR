@@ -73,7 +73,7 @@ namespace NativeWorldTextProbe
             string candidate = Path.Combine(Program.Repository,
                 "artifacts/build/Debug/work/bin/JueMingR.TerrariaHost/x86/Debug/net472/JueMingR.TerrariaHost.dll");
             string version = FileVersionInfo.GetVersionInfo(candidate).ProductVersion;
-            var identity = System.Text.RegularExpressions.Regex.Match(version ?? "", @"^0\.2\.1\+([a-f0-9]{40})$");
+            var identity = System.Text.RegularExpressions.Regex.Match(version ?? "", @"^0\.2\.2\+([a-f0-9]{40})$");
             Require(identity.Success, "current ordinary Host reports the assigned version and source identity: " + version);
             string package = "continuous-processing-" + identity.Groups[1].Value;
             string root = Path.Combine(Terraria.Program.SavePath, "composition");
