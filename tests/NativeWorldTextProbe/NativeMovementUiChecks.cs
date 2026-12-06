@@ -50,25 +50,38 @@ namespace NativeWorldTextProbe
                 var controls=Get(Get(shell,"renderer"),"MovementControls");
                 Require(!(bool)Get(controls,"ConfigurationExpanded"), "Fall permission configuration remains initially collapsed.");
                 var savedPermissions=Get(movement,"SmartFallProtection");
+                float parentHeight=(float)Get(Get(state,"Layout"),"ContentHeight");
                 h.ClickCommand("MovementFallConfigure");
-                Require((bool)Get(controls,"ConfigurationExpanded") && h.Elements().Any(e=>GetOptional(e,"Command")?.ToString()=="MovementFallDeny12"),"All thirteen permission controls expand while the main switch is off.");
-                Call(state,"ScrollTo",(float)Get(Get(state,"Layout"),"MaxScroll"));h.Frame();
-                h.ClickCommand("MovementFallDeny12");
+                var fallPopup=Get(shell,"smartFallPopup");
+                Require((bool)Get(controls,"ConfigurationExpanded") && (bool)Get(fallPopup,"Visible") &&
+                    !h.Elements().Any(e=>GetOptional(e,"Command")?.ToString()=="MovementFallDeny12") &&
+                    (float)Get(Get(state,"Layout"),"ContentHeight")==parentHeight,
+                    "all thirteen permissions open in an anchored popup without extending the movement page");
+                var popupView=Get(fallPopup,"View");var popupPanel=Get(fallPopup,"Panel");
+                Require((float)Get(popupPanel,"X")>=0 && (float)Get(popupPanel,"Y")>=0 &&
+                    (float)Get(popupPanel,"Right")*Main.UIScale<=PlayerInput.OriginalScreenSize.X &&
+                    (float)Get(popupPanel,"Bottom")*Main.UIScale<=PlayerInput.OriginalScreenSize.Y,
+                    "the anchored movement popup fits the physical screen");
+                while((int)Get(fallPopup,"Scroll")<(int)Get(fallPopup,"Maximum"))
+                    h.Wheel(NativeToolsUiChecks.Point(popupView)*Main.UIScale,-120);
+                var spiderwebDeny=Call(fallPopup,"DenyButton",12);
+                h.Click(NativeToolsUiChecks.Point(spiderwebDeny)*Main.UIScale);
                 Require(!(bool)Call(Get(movement,"SmartFallProtection"),"Allows",12) && !(bool)Call(movement,"IsEnabled",3),"Scrolled spiderweb hitbox changes only its persisted permission while main remains off.");
-                h.Hover(h.Command("MovementFallDeny12"));Render(game,shell,Path.Combine(output,"movement-cobweb-permission.png"));
+                Render(game,shell,Path.Combine(output,"movement-cobweb-permission.png"));
                 var preferences=Get(movement,"preferences");
                 NativeQuickItemChecks.Until(()=>{h.Frame();return Get(Get(preferences,"Snapshot"),"Status").ToString()=="Saved";});
                 string preferencePath=(string)Get(Get(preferences,"storage"),"path");
                 var reopened=new JueMingR.Features.Movement.MovementPreferenceCodec().Decode(File.ReadAllBytes(preferencePath)).SmartFallProtection;
                 Require(!reopened.Cobweb && !reopened.Enabled,"The actual click persists spiderweb OFF independently of the main switch in a fresh file/codec read.");
                 for(int capability=0;capability<12;capability++)Require(reopened.Allows(capability)==(bool)Call(savedPermissions,"Allows",capability),"Saved/reopened spiderweb permission preserves original bit "+capability);
+                h.Click(NativeToolsUiChecks.Point(Get(fallPopup,"CloseRect"))*Main.UIScale);Require(!(bool)Get(fallPopup,"Visible"),"the popup's native close button retires its interaction state");
                 Call(shell,"CloseAndSubmitPosition");h.Frame();h.Open();h.Navigate(11);
-                if(!(bool)Get(controls,"ConfigurationExpanded"))h.ClickCommand("MovementFallConfigure");
-                Call(state,"ScrollTo",(float)Get(Get(state,"Layout"),"MaxScroll"));h.Frame();
-                Require(!(bool)Call(Get(movement,"SmartFallProtection"),"Allows",12) && h.Command("MovementFallDeny12")!=null,"Actual F5 reopen retains the saved row and scrollable hitbox.");
-                h.ClickCommand((bool)Call(savedPermissions,"Allows",12)?"MovementFallAllow12":"MovementFallDeny12");
-                Call(state,"ScrollTo",0f);h.Frame();h.ClickCommand("MovementFallConfigure");
-                Require(!(bool)Get(controls,"ConfigurationExpanded"),"Same real configuration button collapses permission rows.");
+                h.ClickCommand("MovementFallConfigure");
+                fallPopup=Get(shell,"smartFallPopup");
+                Require(!(bool)Call(Get(movement,"SmartFallProtection"),"Allows",12) && (bool)Get(fallPopup,"Visible"),"Actual F5 reopen reads the saved spiderweb permission.");
+                h.Click(NativeToolsUiChecks.Point(Call(fallPopup,"AllowButton",12))*Main.UIScale);
+                h.ClickCommand("MovementFallConfigure");
+                Require(!(bool)Get(controls,"ConfigurationExpanded"),"Same real configuration button closes the permission popup.");
                 for(int capability=0;capability<13;capability++)Require((bool)Call(Get(movement,"SmartFallProtection"),"Allows",capability)==(bool)Call(savedPermissions,"Allows",capability),"Permission fixture returns loaded bit "+capability);
                 for (int i = 0; i < ids.Length; i++) Require(registry.Find(ids[i]) != null, "real shared registry owns action " + ids[i]);
                 Require(Get(movement, "DashMode").ToString() == "DoubleTap", "OFF presentation begins with the specified mode");
@@ -144,7 +157,7 @@ namespace NativeWorldTextProbe
                 Require((bool)Get(popup, "Visible") && !(bool)Get(popup, "Capturing"), "real non-recording modal remains open");
                 Gate(game, context, false, "actual-binding-modal-outside");
                 h.ClickPopup("Close"); h.Frame(); h.Frame();
-                Console.WriteLine("PASS MOVEMENT UI actual native input/F5 navigation/four rows,OFF mode/owning settings,100/150% renderer+hitboxes,four shared record/save/toggle feedback,real world Session and F5/backpack/text/record/modal pointer gates; physical focus/IME/owner-experience=NOT_EVALUATED");
+                Console.WriteLine("PASS MOVEMENT UI actual native input/F5 navigation/four rows, anchored internally scrolling smart-fall popup, OFF mode/owning settings,100/150% renderer+hitboxes,four shared record/save/toggle feedback,real world Session and F5/backpack/text/record/modal pointer gates; physical focus/IME/owner-experience=NOT_EVALUATED");
             }
             finally
             {
@@ -259,6 +272,14 @@ namespace NativeWorldTextProbe
             }
             internal void Click(Vector2 point)
             { Pointer((int)point.X, (int)point.Y, false); Frame(); Pointer((int)point.X, (int)point.Y, true); Frame(); Pointer((int)point.X, (int)point.Y, false); Frame(); Frame(); }
+            internal void Wheel(Vector2 point, int delta)
+            {
+                Pointer((int)point.X, (int)point.Y, false);
+                PlayerInput.ScrollWheelDelta = PlayerInput.ScrollWheelDeltaForUI = delta;
+                Frame();
+                PlayerInput.ScrollWheelDelta = PlayerInput.ScrollWheelDeltaForUI = 0;
+                Frame();
+            }
             internal void ClickCommand(string command) { Click(Point(Command(command))); }
             internal void Hover(object element) { var point = Point(element); Pointer((int)point.X, (int)point.Y, false); Frame(); }
             internal void Navigate(int page)

@@ -34,7 +34,7 @@ namespace JueMingR.TerrariaHost.F5
             internal int SwitchLoadout = -1;
             internal bool IsSlot, Owner;
             internal bool WeaponCandidate, ActiveWeapon;
-            internal bool ActorOverlay,ActorState,ManualRecall;
+            internal bool ActorOverlay,ActorState,ManualRecall,ManualRevive;
             internal bool ModelSelector, TextOnly;
             internal int TeamIcon=-1;
             internal CompanionInventoryArea Area;
@@ -117,7 +117,8 @@ namespace JueMingR.TerrariaHost.F5
         // acquire only its own masked buffer.
         TextEditBuffer ITextEditSession.Editor => editor;
         internal bool Visible { get; private set; }
-        internal bool Captured => dragging || armedKey != null || leftTail || rightTail || ModelDropdownOpen || fishingPane?.Captured == true;
+        internal bool Captured => dragging || armedKey != null || leftTail || rightTail || ModelDropdownOpen ||
+            fishingPane?.Captured == true || nursePaymentPopup?.Captured == true;
         // A retired auto-teleport click is already filtered by physical source.
         // Retain its pointer tail without blanking co-bound keyboard actions.
         internal bool ClaimsMappedPointer => dragging || armedKey != null || leftTail && !autoTeleportLeftTail ||
@@ -158,6 +159,7 @@ namespace JueMingR.TerrariaHost.F5
             textInput = new TextEditInput(this, new PasswordClipboard());
             aiInput = new CompanionAiInput(this);
             autoTeleportPopup = new AutoTeleportPopup(this);
+            nursePaymentPopup = new NursePaymentPopup(this);
         }
         internal void Toggle(F5Rect anchor)
         { ToggleCore(false); }
@@ -243,6 +245,7 @@ namespace JueMingR.TerrariaHost.F5
             CloseAiPresentation();
             RetireFishingPane();
             autoTeleportPopup.Close();
+            nursePaymentPopup.Close();
             Visible = false; ready = false; armedKey = null; confirmingReset = false; deletionTarget = null; CloseSupplyPopup();
             CancelSelectionModes();
             SelectStorage(CompanionInventoryArea.Inventory, false);
@@ -259,6 +262,7 @@ namespace JueMingR.TerrariaHost.F5
             if (Visible && ready && !PasswordPromptVisible && page >= ChatPage) PrepareAiInput();
             if (SupplyPopupVisible) PrepareSupplyPopup(resources);
             autoTeleportPopup.Prepare();
+            nursePaymentPopup.Prepare();
             PrepareFishingPane(transform, physical, resources);
         }
         private void PrepareWindow(Matrix transform, Vector2 physical, bool resources)
@@ -555,7 +559,8 @@ namespace JueMingR.TerrariaHost.F5
             if (!panel.Contains(point.X, point.Y)) host.CancelItemGesture();
             bool hadModelDropdown = ModelDropdownOpen;
             if (!hadSupplyPopup) PrepareCore(transform, physical, resources);
-            if (autoTeleportPopup.Process(keys, point, left, right, wheel)) return;
+            if (autoTeleportPopup.Process(keys, point, left, right, wheel) ||
+                nursePaymentPopup.Process(point, left, right, wheel)) return;
             if (ProcessFishingPane(keys, point, focused, wheel, left, right)) return;
             bool escape = !wasEditing && Editor == null && input.Hotkeys.IsNew((int)Keys.Escape);
             if (ProcessModelDropdown(point, left, right, wheel, escape))
@@ -756,6 +761,7 @@ namespace JueMingR.TerrariaHost.F5
                 });
             if (SupplyPopupVisible) DrawSupplyPopup();
             autoTeleportPopup.Draw();
+            nursePaymentPopup.Draw();
             fishingPane?.DrawPopup(null);
             if (page == ModelPage) DrawModelDropdown();
             if (hint.Visible && Editor == null && !Captured) renderer.Pass(matrix, hint.Panel, () => { renderer.Panel(hint.Panel); foreach (var line in hint.Lines) renderer.Label(new F5Element(F5ElementKind.Text,line.Rect.Offset(hint.Panel.X+8,hint.Panel.Y+8),line.Text,line.TextSize,line.TextScale,F5Command.None)); });

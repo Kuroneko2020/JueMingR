@@ -17,6 +17,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             internal CompanionSupplyCatalog.Option Option;
             internal bool Allowed, Partial, Complete;
+            internal bool ChosenPane;
             internal int Stock = -1;
             internal string Detail;
             internal F5Rect Rect;
@@ -33,6 +34,7 @@ namespace JueMingR.TerrariaHost.F5
         private readonly List<SupplyCard> supplyCells = new List<SupplyCard>();
         private readonly PreparedItemIcons supplyIcons = new PreparedItemIcons();
         private readonly Dictionary<int, int> supplyStock = new Dictionary<int, int>();
+        private readonly Dictionary<int, int> playerSupplyStock = new Dictionary<int, int>();
         private Control supplyAnchor;
         private CompanionSetting? supplySetting;
         private CompanionSupplyKind supplyKind;
@@ -64,7 +66,7 @@ namespace JueMingR.TerrariaHost.F5
             supplyAnchor = anchor;
             supplyProfile = profile.Id; supplyEpoch = profile.DataEpoch; supplySession = host.CreationSessionToken;
             supplyTitle = CompanionHotkeys.Name(setting) + " · 配置";
-            supplyExplanation = supplyKind == CompanionSupplyKind.Buff ? "点击左栏添加，右栏移除" :
+            supplyExplanation = supplyKind == CompanionSupplyKind.Buff ? "左栏取自玩家背包/可用虚空袋，右栏撤销队友许可" :
                 supplyKind == CompanionSupplyKind.Growth ? "已勾选的成长物品允许自动使用" : "已勾选的药品允许自动使用";
             supplyLayoutDirty = true;
             hint.Hide();
@@ -75,7 +77,7 @@ namespace JueMingR.TerrariaHost.F5
             supplySetting = null; supplyAnchor = null; supplyOptions = null; supplySaved = null;
             supplyPress = null; supplyClosePress = false;
             supplyLeftGesture = supplyRightGesture = false;
-            supplyAvailable.Cards.Clear(); supplyChosen.Cards.Clear(); supplyCells.Clear(); supplyIcons.Clear(); supplyStock.Clear();
+            supplyAvailable.Cards.Clear(); supplyChosen.Cards.Clear(); supplyCells.Clear(); supplyIcons.Clear(); supplyStock.Clear(); playerSupplyStock.Clear();
             supplyAvailable.FirstRow = supplyChosen.FirstRow = 0;
         }
 
@@ -89,12 +91,10 @@ namespace JueMingR.TerrariaHost.F5
             var options = CompanionSupplyCatalog.Options(supplyKind);
             if (supplyRevision != profile.Revision || !ReferenceEquals(options, supplyOptions))
             {
-                var behavior = profile.Behavior;
-                int[] saved = SupplyTypes(behavior, supplyKind);
+                int[] saved = SupplyTypes(profile.Behavior, supplyKind);
                 if (!ReferenceEquals(options, supplyOptions) || !saved.SequenceEqual(supplySaved))
                 {
                     supplyOptions = options; supplySaved = saved;
-                    BuildSupplyCards();
                     supplyLayoutDirty = true;
                 }
                 supplyRevision = profile.Revision;
@@ -105,14 +105,16 @@ namespace JueMingR.TerrariaHost.F5
                 supplyPress = null; supplyClosePress = false;
                 supplyLayoutDirty = true;
             }
-            bool layout = supplyLayoutDirty;
-            if (layout) { LayoutSupplyPopup(); supplyLayoutDirty = false; }
-            if (resources) supplyIcons.Prepare();
-            if (layout || unchecked((int)(Main.GameUpdateCount - nextSupplyStock)) >= 0)
+            bool refreshStock = supplyLayoutDirty || unchecked((int)(Main.GameUpdateCount - nextSupplyStock)) >= 0;
+            if (refreshStock)
             {
                 nextSupplyStock = Main.GameUpdateCount + 20;
-                RefreshSupplyStock(host.GetBody(selected));
+                RefreshSupplyStock(host.GetBody(selected), Main.LocalPlayer);
+                BuildSupplyCards();
+                supplyLayoutDirty = true;
             }
+            if (supplyLayoutDirty) { LayoutSupplyPopup(); supplyLayoutDirty = false; }
+            if (resources) supplyIcons.Prepare();
         }
 
         private void BuildSupplyCards()
@@ -125,9 +127,29 @@ namespace JueMingR.TerrariaHost.F5
             {
                 int matches = option.Types.Count(saved.Contains);
                 int allowed = exclusions ? option.Types.Length - matches : matches;
-                var card = new SupplyCard { Option = option, Allowed = allowed == option.Types.Length, Partial = allowed > 0 && allowed < option.Types.Length };
-                if (card.Allowed) selectedCount++;
-                (supplyKind == CompanionSupplyKind.Buff && card.Allowed ? supplyChosen : supplyAvailable).Cards.Add(card);
+                bool complete = allowed == option.Types.Length;
+                bool partial = allowed > 0 && allowed < option.Types.Length;
+                if (complete || partial) selectedCount++;
+                if (supplyKind != CompanionSupplyKind.Buff)
+                {
+                    var card = new SupplyCard { Option = option, Allowed = complete, Partial = partial };
+                    SetSupplyCardStock(card);
+                    supplyAvailable.Cards.Add(card);
+                    continue;
+                }
+
+                if (complete || partial)
+                {
+                    var chosen = new SupplyCard { Option = option, Allowed = complete, Partial = partial, ChosenPane = true };
+                    SetSupplyCardStock(chosen);
+                    supplyChosen.Cards.Add(chosen);
+                }
+                if (!complete && StockCount(playerSupplyStock, option.Types) > 0)
+                {
+                    var available = new SupplyCard { Option = option, Partial = partial };
+                    SetSupplyCardStock(available);
+                    supplyAvailable.Cards.Add(available);
+                }
             }
             supplySummary = "已选 " + selectedCount + " / " + supplyOptions.Count;
         }
@@ -176,22 +198,35 @@ namespace JueMingR.TerrariaHost.F5
             }
         }
 
-        private void RefreshSupplyStock(Player body)
+        private void RefreshSupplyStock(Player companion, Player player)
         {
-            // Read the usable inventory/bag once for the visible menu. Stock is
-            // feedback only: an empty stack never removes a lasting permission.
-            CompanionSupplyCatalog.CountStock(body, supplyKind, supplyStock);
-            foreach (var card in supplyCells)
-            {
-                int count = 0;
-                foreach (int type in card.Option.Types)
-                    if (supplyStock.TryGetValue(type, out int quantity)) count += quantity;
-                bool complete = supplyKind == CompanionSupplyKind.Growth && CompanionSupplyCatalog.GrowthComplete(body, card.Option.Icon.type);
-                if (card.Stock == count && card.Complete == complete) continue;
-                card.Stock = count; card.Complete = complete;
-                string permission = card.Partial ? "部分允许" : card.Allowed ? "已允许" : "未允许";
-                card.Detail = card.Option.Name + " · " + permission + " · " + (complete ? "已完成" : count == 0 ? "缺货" : "持有 " + count);
-            }
+            // Stock chooses candidate visibility but never grants or removes a
+            // saved permission. The right column reports only the AI's stock.
+            CompanionSupplyCatalog.CountStock(companion, supplyKind, supplyStock);
+            playerSupplyStock.Clear();
+            if (supplyKind == CompanionSupplyKind.Buff)
+                CompanionSupplyCatalog.CountStock(player, supplyKind, playerSupplyStock);
+        }
+
+        private static int StockCount(Dictionary<int, int> stock, int[] types)
+        {
+            int count = 0;
+            foreach (int type in types) if (stock.TryGetValue(type, out int quantity)) count += quantity;
+            return count;
+        }
+
+        private void SetSupplyCardStock(SupplyCard card)
+        {
+            Dictionary<int, int> stock = card.ChosenPane || supplyKind != CompanionSupplyKind.Buff ? supplyStock : playerSupplyStock;
+            int[] visibleTypes = card.ChosenPane
+                ? card.Option.Types.Where(type => supplySaved.Contains(type)).ToArray()
+                : card.Option.Types.ToArray();
+            int count = StockCount(stock, visibleTypes);
+            bool complete = supplyKind == CompanionSupplyKind.Growth && CompanionSupplyCatalog.GrowthComplete(host.GetBody(selected), card.Option.Icon.type);
+            card.Stock = count; card.Complete = complete;
+            string permission = card.Partial ? "部分允许" : card.Allowed ? "已允许" : "未允许";
+            string source = card.ChosenPane ? "队友持有 " : "玩家持有 ";
+            card.Detail = card.Option.Name + " · " + permission + " · " + (complete ? "已完成" : count == 0 ? "缺货" : source + count);
         }
 
         private SupplyCard SupplyCardAt(Vector2 point)
@@ -240,7 +275,9 @@ namespace JueMingR.TerrariaHost.F5
                         hit.Allowed == supplyPress.Allowed && hit.Partial == supplyPress.Partial && hit.Rect.Equals(supplyPressedRect))
                     {
                         bool exclusions = supplyKind == CompanionSupplyKind.Life || supplyKind == CompanionSupplyKind.Mana;
-                        EditBehavior(b => UpdateSupplyTypes(b, supplyKind, hit.Option.Types, exclusions == hit.Allowed));
+                        bool add = exclusions == hit.Allowed;
+                        if (supplyKind == CompanionSupplyKind.Buff) add = !hit.ChosenPane;
+                        EditBehavior(b => UpdateSupplyTypes(b, supplyKind, hit.Option.Types, add));
                     }
                 }
                 if (!left) { supplyLeftGesture = false; supplyPress = null; supplyClosePress = false; }

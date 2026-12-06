@@ -134,6 +134,29 @@ namespace NativeWorldTextProbe
                 Require(a.dead && !Profile(host,first).Behavior.AutoRespawn && a.inventory[12].type==ItemID.WoodenBow,"recall/rejoin preserves real death, preference and resource ownership");
                 var on=Profile(host,first).Behavior;on.AutoRespawn=true;Call(host,"SetBehavior",first,on);Step(context,a,b);
                 Require(!a.dead && Profile(host,first).Behavior.MainWeapons.Single().SlotHint==12,"re-enabling continues the existing zero timer and retains a valid preference");
+                var manual = Profile(host,second).Behavior; manual.AutoRespawn=false; Call(host,"SetBehavior",second,manual);
+                b.immune=false;b.immuneTime=0;Array.Clear(b.hurtCooldowns,0,b.hurtCooldowns.Length);
+                b.Hurt(PlayerDeathReason.ByCustomReason("isolated manual revive button"),99999,0);
+                Require(b.dead && !manual.AutoRespawn,"second actor death fixture keeps automatic respawn disabled");
+                object[] reviveState={second,null,null};
+                Require((bool)Call(host,"ManualReviveState",reviveState) && !(bool)reviveState[1],
+                    "manual revive control is shown but disabled while the native timer remains");
+                long activation=(long)Call(host,"ActivationGeneration",second),epochSecond=Profile(host,second).DataEpoch;
+                int ownerWormholes=human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack);
+                int companionWormholes=b.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack);
+                Require(!(bool)Call(host,"TryManualRevive",second,(long)Get(host,"CreationSessionToken"),activation,epochSecond,b) && b.dead,
+                    "manual revive rejects an early click without changing the dead body");
+                int reviveTimer=b.respawnTimer;
+                for(int i=0;i<reviveTimer+2;i++)Step(context,a,b);
+                reviveState=new object[]{second,null,null};
+                Require(b.dead && b.respawnTimer==0 && (bool)Call(host,"ManualReviveState",reviveState) && (bool)reviveState[1],
+                    "the manual revive control becomes available only after the original timer reaches zero");
+                activation=(long)Call(host,"ActivationGeneration",second);
+                Require((bool)Call(host,"TryManualRevive",second,(long)Get(host,"CreationSessionToken"),activation,epochSecond,b) &&
+                    !b.dead && !Profile(host,second).Behavior.AutoRespawn &&
+                    human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==ownerWormholes &&
+                    b.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==companionWormholes,
+                    "explicit button action invokes the existing death-revive spawn without enabling auto-respawn or spending wormholes");
                 a.inventory[49]=a.inventory[12];a.inventory[12]=new Item();
                 var live=Call(host,"Owned",a);
                 Call(host,"CaptureActorState",live,null,null);

@@ -47,7 +47,8 @@ namespace NativeWorldTextProbe
         private CompanionBehavior Behavior => NativeCompanionConfigurationChecks.Profile(host, id).Behavior;
         private object[] Cards => ((IEnumerable)Get(window, "supplyCells")).Cast<object>().ToArray();
         private static int[] Types(object card) => (int[])Get(Get(card, "Option"), "Types");
-        private object Card(int type) => Cards.Single(card => Types(card).Contains(type));
+        private object Card(int type) => Cards.FirstOrDefault(card => Types(card).Contains(type) && !(bool)Get(card, "ChosenPane")) ??
+            Cards.Single(card => Types(card).Contains(type));
         private static Vector2 Center(object rect) => NativeToolsUiChecks.Point(rect);
         private void PointAt(object card) => frame(Center(Get(card, "Rect")), false, Neutral, 0);
         private void ClickRect(object rect)
@@ -73,13 +74,18 @@ namespace NativeWorldTextProbe
             Require(Equals(Call(host, "NursePlayerCoins", id), false), "allowing nurse treatment by default does not include the player's purse");
             int lifeBeforePermission = body.statLife;
             long coinsBeforePermission = NativeRecoveryServiceChecks.Total(Main.LocalPlayer);
-            click("nurse-player-coins/允许/");
+            click("config-Nurse/配置/");
+            var nursePopup = Get(window, "nursePaymentPopup");
+            Require((bool)Get(nursePopup, "Visible"), "nurse payer permission opens from the nurse configuration row");
+            ClickRect(Get(nursePopup, "allow"));
             Require(Equals(Call(host, "NursePlayerCoins", id), true) && body.statLife == lifeBeforePermission &&
                 NativeRecoveryServiceChecks.Total(Main.LocalPlayer) == coinsBeforePermission,
                 "the real F5 click permits the current companion's shortfall, but does not buy any treatment");
-            click("nurse-player-coins/不允许/");
+            ClickRect(Get(nursePopup, "deny"));
             Require(Equals(Call(host, "NursePlayerCoins", id), false) && Behavior.AllowNurse,
                 "revoking the player's wallet leaves the independent nurse treatment setting on");
+            ClickRect(Get(nursePopup, "close"));
+            Require(!(bool)Get(nursePopup, "Visible"), "the nurse payer window closes independently");
             click("config-Life/关闭/"); click("config-Furniture/开启/");
             Require(!Behavior.HealthRecoveryEnabled && Behavior.AllowNurse && Behavior.FurnitureEnabled, "nurse and furniture have independent parent rows beside potion recovery");
             click("config-Nurse/关闭/"); click("config-Furniture/关闭/");
@@ -148,6 +154,50 @@ namespace NativeWorldTextProbe
             ClickCard(ItemID.LuckPotionGreater);
             Require(!Behavior.AllowedBuffTypes.Contains(ItemID.LuckPotionLesser) && !Behavior.AllowedBuffTypes.Contains(ItemID.LuckPotion) &&
                 Behavior.AllowedBuffTypes.Contains(ItemID.LuckPotionGreater), "selecting greater luck leaves the two other strengths disabled");
+
+            var human = Main.LocalPlayer;
+            var oldHumanItem = human.inventory[20];
+            var oldHumanBag = human.inventory[21];
+            var oldPlayerVault = human.bank4.item[0];
+            var oldCompanionStock = body.inventory[35];
+            try
+            {
+                human.inventory[20] = new Item(ItemID.IronskinPotion) { stack = 1 };
+                human.inventory[21] = new Item(ItemID.VoidLens);
+                human.bank4.item[0] = new Item(ItemID.RegenerationPotion) { stack = 2 };
+                body.inventory[35] = new Item(ItemID.IronskinPotion) { stack = 2 };
+                var buffBehavior = Behavior;
+                buffBehavior.AllowedBuffTypes = new[] { (int)ItemID.IronskinPotion, (int)ItemID.RegenerationPotion };
+                Require((bool)Call(host, "SetBehavior", id, buffBehavior), "seed two existing AI buff permissions for the right-hand pane");
+                AccessTools.Field(typeof(Main), "_gameUpdateCount").SetValue(null, Main.GameUpdateCount + 20);
+                prepare();
+                Require(Cards.Any(card => Types(card).Contains(ItemID.IronskinPotion)) &&
+                    Cards.Any(card => Types(card).Contains(ItemID.RegenerationPotion)),
+                    "player main inventory and currently open void bag supply only held buff candidates");
+                var chosen = Get(window, "supplyChosen");
+                var available = Get(window, "supplyAvailable");
+                Require(((IEnumerable)Get(chosen, "Cards")).Cast<object>().Any(card => Types(card).Contains(ItemID.IronskinPotion)) &&
+                    ((IEnumerable)Get(chosen, "Cards")).Cast<object>().Any(card => Types(card).Contains(ItemID.RegenerationPotion)) &&
+                    ((IEnumerable)Get(available, "Cards")).Cast<object>().Any(card => Types(card).Contains(ItemID.IronskinPotion)),
+                    "the right pane shows only AI permissions and stock, while the player-stock left pane can offer the same item");
+                var saved = Behavior.AllowedBuffTypes.ToArray();
+                human.inventory[21].SetDefaults(ItemID.ClosedVoidBag);
+                AccessTools.Field(typeof(Main), "_gameUpdateCount").SetValue(null, Main.GameUpdateCount + 20);
+                prepare();
+                Require(!Cards.Any(card => Types(card).Contains(ItemID.RegenerationPotion)) &&
+                    Behavior.AllowedBuffTypes.SequenceEqual(saved) &&
+                    ((IEnumerable)Get(chosen, "Cards")).Cast<object>().Any(card => Types(card).Contains(ItemID.IronskinPotion)),
+                    "closing the human void bag removes its candidate without erasing AI permission or borrowed stock display");
+                PointAt(Cards.First(card => Types(card).Contains(ItemID.IronskinPotion) && !(bool)Get(card, "ChosenPane")));
+                capture("companion-config-buff-owned-stock");
+            }
+            finally
+            {
+                human.inventory[20] = oldHumanItem;
+                human.inventory[21] = oldHumanBag;
+                human.bank4.item[0] = oldPlayerVault;
+                body.inventory[35] = oldCompanionStock;
+            }
 
             var oldWeak = body.inventory[33]; var oldStrong = body.inventory[34];
             body.inventory[33] = new Item(ItemID.LuckPotionLesser); body.inventory[34] = new Item(ItemID.LuckPotionGreater);

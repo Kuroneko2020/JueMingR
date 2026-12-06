@@ -102,8 +102,6 @@ namespace JueMingR.TerrariaHost.F5
         internal void SetBlueprintLibraryVisible(bool value) { blueprintLibraryVisible = value; }
         internal void SetBlueprintContentHeight(float height) { if (page == 6) ContentHeight = Math.Max(0, height); }
         internal void SetMovementMode(Features.Movement.ContinuousDashMode value) { movementMode = value; }
-        private bool movementConfiguration, builtMovementConfiguration;
-        internal void SetMovementConfiguration(bool expanded) { movementConfiguration = expanded; }
         internal void SetObservationOptions(Features.Combat.ObservationOptions value)
         {
             if(observation.ClearLine!=value.ClearLine || observation.MouseCenter!=value.MouseCenter || observation.Dummy!=value.Dummy || observation.Marker!=value.Marker || observation.Aim!=value.Aim)observationRevision++;
@@ -169,7 +167,7 @@ namespace JueMingR.TerrariaHost.F5
         // Qualification changes affect both pages that own hidden names. A
         // stable qualification remains a cache hit even while the pointer moves.
         internal bool Matches(float width, float height, float scale, int currentPage)
-        { return Generation > 0 && width == screenWidth && height == screenHeight && scale == uiScale && page == currentPage && (currentPage != 6 || builtBlueprintActive == blueprintActive && builtBlueprintOperation == blueprintOperation && builtBlueprintPreviewRevision == blueprintPreviewRevision && builtBlueprintAttached == BlueprintAttached && builtBlueprintLibraryVisible == blueprintLibraryVisible) && (currentPage != 11 || builtMovementMode == movementMode && builtMovementConfiguration == movementConfiguration) && (currentPage != 1 && currentPage != 8 || builtHiddenVisible == hiddenVisible) && (currentPage != 8 || builtObservationRevision == observationRevision) && (currentPage != 9 || builtInformationRevision == informationRevision) && (currentPage != 2 || builtDeathRevision == deathRevision && builtAnnouncementWidth == announcementWidth) && (currentPage != 5 || builtAboutRevision == About.Revision); }
+        { return Generation > 0 && width == screenWidth && height == screenHeight && scale == uiScale && page == currentPage && (currentPage != 6 || builtBlueprintActive == blueprintActive && builtBlueprintOperation == blueprintOperation && builtBlueprintPreviewRevision == blueprintPreviewRevision && builtBlueprintAttached == BlueprintAttached && builtBlueprintLibraryVisible == blueprintLibraryVisible) && (currentPage != 11 || builtMovementMode == movementMode) && (currentPage != 1 && currentPage != 8 || builtHiddenVisible == hiddenVisible) && (currentPage != 8 || builtObservationRevision == observationRevision) && (currentPage != 9 || builtInformationRevision == informationRevision) && (currentPage != 2 || builtDeathRevision == deathRevision && builtAnnouncementWidth == announcementWidth) && (currentPage != 5 || builtAboutRevision == About.Revision); }
 
         internal void Ensure(float width, float height, float scale, int currentPage,
             object font, Func<string, F5Size> measureText)
@@ -237,7 +235,7 @@ namespace JueMingR.TerrariaHost.F5
             if (currentPage == 2) MapControls.AddRows(elements, TextSize, ref y);
             if (currentPage == 2) FootprintControls.AddRows(elements, TextSize, ref y);
             if (currentPage == 2) AnnouncementControls.AddRows(elements, TextSize, ref y, announcementWidth);
-            if (currentPage == 11 && MovementAttached) MovementControls.AddRows(elements, TextSize, ref y, movementMode, movementConfiguration);
+            if (currentPage == 11 && MovementAttached) MovementControls.AddRows(elements, TextSize, ref y, movementMode);
             builtMovementMode = movementMode;
             // Capture XOR edits do not affect these rows. The editor source and
             // preview revision retire held confirmation targets before release.
@@ -246,7 +244,6 @@ namespace JueMingR.TerrariaHost.F5
             builtBlueprintPreviewRevision = blueprintPreviewRevision;
             builtBlueprintAttached = BlueprintAttached;
             builtBlueprintLibraryVisible = blueprintLibraryVisible;
-            builtMovementConfiguration = movementConfiguration;
             ContentHeight = Math.Max(0, y - 6);
             screenWidth = width; screenHeight = height; uiScale = scale; page = currentPage;
             builtInformationRevision = informationRevision;

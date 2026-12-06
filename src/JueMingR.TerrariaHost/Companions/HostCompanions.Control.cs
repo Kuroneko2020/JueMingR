@@ -259,6 +259,41 @@ namespace JueMingR.TerrariaHost.Companions
                 a.Status = a.Fishing.Status;
         }
 
+        internal bool ManualReviveState(Guid id, out bool canRevive, out string reason)
+        {
+            canRevive = false;
+            reason = null;
+            if (!actors.TryGetValue(id, out var actor) || !actor.Ready || actor.Closing || actor.Faulted ||
+                !actor.Body.active || !actor.Body.dead || !ReferenceEquals(Owned(actor.Body), actor) ||
+                !profiles.OwnsActivation(id, actor.Generation) || !ReferenceEquals(world, Main.ActiveWorldFileData) ||
+                !ReferenceEquals(owner, Main.ActivePlayerFileData?.Player) || actor.Profile.PermanentlyDead || actor.PermanentDeathPending || actor.Body.ghost ||
+                actor.Preferences.AutoRespawn)
+                return false;
+            int seconds = (Math.Max(0, actor.Body.respawnTimer) + 59) / 60;
+            canRevive = seconds == 0;
+            if (!canRevive) reason = "复活倒计时还剩 " + seconds + " 秒。";
+            return true;
+        }
+
+        internal bool TryManualRevive(Guid id, long ownerSession, long activation, long dataEpoch, Player expectedBody)
+        {
+            if (ownerSession != CreationSessionToken || !actors.TryGetValue(id, out var actor) ||
+                !actor.Ready || actor.Closing || actor.Faulted || !actor.Body.active || !actor.Body.dead ||
+                !ReferenceEquals(Owned(actor.Body), actor) || !profiles.OwnsActivation(id, activation) ||
+                !ReferenceEquals(world, Main.ActiveWorldFileData) || !ReferenceEquals(owner, Main.ActivePlayerFileData?.Player) ||
+                actor.Generation != activation || actor.Profile.DataEpoch != dataEpoch ||
+                !ReferenceEquals(actor.Body, expectedBody) || !actor.Body.dead || actor.Profile.PermanentlyDead ||
+                actor.PermanentDeathPending || actor.Body.ghost || actor.Preferences.AutoRespawn || actor.Body.respawnTimer > 0)
+                return Result(false, "队友状态已变化，未执行复活。");
+
+            Spawn(actor, PlayerSpawnContext.ReviveFromDeath);
+            actor.DeathObserved = false;
+            if (actor.Connection != null)
+                using (CompanionHooks.Enter(actor, actor.Aim))
+                    NetMessage.SendData(12, -1, -1, null, actor.Body.whoAmI, (byte)PlayerSpawnContext.ReviveFromDeath);
+            return Result(true, "队友已复活。");
+        }
+
         private static bool FreeHand(Player p)
         { return !p.UsingOrReusingItem && p.itemTime<=0; }
 

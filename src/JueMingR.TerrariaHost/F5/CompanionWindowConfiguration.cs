@@ -4,6 +4,7 @@ using System.Linq;
 using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.Companions;
 using JueMingR.TerrariaHost.Hotkeys;
+using Terraria;
 
 namespace JueMingR.TerrariaHost.F5
 {
@@ -15,12 +16,10 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly string[] LifeActions = { "智能", "快速", "关闭", "配置", "键" };
         private static readonly string[] RecallActions = { "传送", "键" };
         private static readonly string[] RecallButtonOnly = { "传送" };
-        private static readonly string[] NursePaymentActions = { "允许", "不允许" };
+        private static readonly string[] NursePaymentActions = { "开启", "关闭", "配置" };
         private const string ManualRecallControl = "manual-wormhole";
         private static readonly F5RowDescription autoTeleportDescription = new F5RowDescription("auto-warp",
             "到达条件后AI尝试自动传送到玩家");
-        private static readonly F5RowDescription nursePaymentDescription = new F5RowDescription("nurse-payment",
-            "仅此队友在本世界加入期间");
         private F5Rect configurationViewport, configurationNameRect;
         private string configurationName;
         private CompanionProfile deletionTarget;
@@ -32,7 +31,7 @@ namespace JueMingR.TerrariaHost.F5
         private void RetireConfigurationInput()
         {
             RetireFishingPane();
-            CloseSupplyPopup(); autoTeleportPopup.Close(); confirmingReset = false; deletionTarget = null; CancelEdit();
+            CloseSupplyPopup(); autoTeleportPopup.Close(); nursePaymentPopup.Close(); confirmingReset = false; deletionTarget = null; CancelEdit();
         }
 
         private void BuildConfiguration(CompanionProfile profile, float row)
@@ -68,7 +67,7 @@ namespace JueMingR.TerrariaHost.F5
             ConfigurationPair(profile, behavior, CompanionSetting.Buff, CompanionSetting.Growth);
             ConfigurationPair(profile, behavior, CompanionSetting.Nurse, CompanionSetting.Furniture);
             ConfigurationPair(profile, behavior, CompanionSetting.Respawn, null, recall: true);
-            ConfigurationPair(profile, behavior, CompanionSetting.AutoTeleportEnabled, null, nursePayment: true);
+            ConfigurationPair(profile, behavior, CompanionSetting.AutoTeleportEnabled, null);
 
             if (host.SaveFailed(selected))
                 ConfigurationAction("retry-save", "保存失败 · 重试保存", () => Command(() => host.RetrySave(selected)), row);
@@ -169,48 +168,14 @@ namespace JueMingR.TerrariaHost.F5
         }
 
         private void ConfigurationPair(CompanionProfile profile, CompanionBehavior behavior, CompanionSetting left, CompanionSetting? right,
-            bool recall = false, bool nursePayment = false)
+            bool recall = false)
         {
             float x = configurationViewport.X, width = (configurationViewport.Width - 8) / 2;
             float leftEnd = contentY, rightEnd = contentY;
             ConfigurationRow(profile, behavior, left, x, width, ref leftEnd);
             if (right.HasValue) ConfigurationRow(profile, behavior, right.Value, x + width + 8, width, ref rightEnd);
             if (recall) ConfigurationRecall(profile, x + width + 8, width, ref rightEnd);
-            if (nursePayment) ConfigurationNursePayment(profile, x + width + 8, width, ref rightEnd);
             contentY = Math.Max(leftEnd, rightEnd);
-        }
-
-        private void ConfigurationNursePayment(CompanionProfile profile, float x, float width, ref float y)
-        {
-            bool? allowed = host.NursePlayerCoins(profile.Id);
-            long activation = host.ActivationGeneration(profile.Id), session = host.CreationSessionToken, dataEpoch = profile.DataEpoch;
-            rowElements.Clear();
-            new F5RowLayout(rowElements, measure).Row(ref y, x, width, "玩家补护士差价", NursePaymentActions,
-                description: nursePaymentDescription);
-            int actionIndex = 0;
-            foreach (var element in rowElements)
-            {
-                var bounds = element.Rect;
-                if (element.Kind == F5ElementKind.Panel) AddActorHeader(bounds, configurationViewport);
-                else if (element.Kind == F5ElementKind.Text)
-                {
-                    if (ConfigurationVisible(bounds)) labels.Add(element);
-                }
-                else
-                {
-                    int index = actionIndex++;
-                    if (!ConfigurationVisible(bounds)) continue;
-                    bool enable = index == 0;
-                    string text = NursePaymentActions[index];
-                    var button = ConfigurationButton("nurse-player-coins/" + text + "/" + session + "/" + activation + "/" + dataEpoch,
-                        text, bounds, () => Command(() => host.SetNursePlayerCoins(profile.OwnerId, profile.Id,
-                            session, activation, dataEpoch, enable)), (allowed ?? false) == enable, !enable);
-                    button.Element = element;
-                    button.Enabled = allowed.HasValue;
-                    button.Hint = allowed.HasValue ? "队友先付，你只补差价。队友复活、收回、换角色或离开世界后需要重新开启。" :
-                        "队友加入世界后可允许补差。";
-                }
-            }
         }
 
         private void ConfigurationRecall(CompanionProfile profile, float x, float width, ref float y)
@@ -241,15 +206,28 @@ namespace JueMingR.TerrariaHost.F5
             long activation = host.ActivationGeneration(profile.Id);
             long session = host.CreationSessionToken;
             long epoch = profile.DataEpoch;
+            Player expectedBody = host.GetBody(profile.Id);
+            bool manualRevive = host.ManualReviveState(profile.Id, out bool canRevive, out string reason);
             // Both manual buttons bind the pressed target and body. Rechecking
             // shared availability on release still cannot admit a replacement.
-            var control = ConfigurationButton(key, "传送", bounds, () =>
+            var control = ConfigurationButton(key, manualRevive ? "复活" : "传送", bounds, () =>
             {
                 var current = CurrentProfile();
                 if (current?.Id == profile.Id && current.OwnerId == profile.OwnerId && current.DataEpoch == epoch &&
-                    host.CreationSessionToken == session && host.ActivationGeneration(profile.Id) == activation)
-                    host.TryManualRecall(profile.Id);
+                    host.CreationSessionToken == session && host.ActivationGeneration(profile.Id) == activation &&
+                    ReferenceEquals(host.GetBody(profile.Id), expectedBody))
+                {
+                    if (host.ManualReviveState(profile.Id, out bool mayRevive, out _))
+                    {
+                        if (mayRevive) host.TryManualRevive(profile.Id, session, activation, epoch, expectedBody);
+                    }
+                    else host.TryManualRecall(profile.Id);
+                }
             });
+            control.ProfileId = profile.Id;
+            control.ManualRevive = manualRevive;
+            control.Enabled = manualRevive ? canRevive : host.QueryManualRecall(profile.Id, out reason);
+            if (reason != null) control.Hint = reason;
             control.Key += "/" + session + "/" + activation;
             control.ManualRecall = true;
             return control;
@@ -265,7 +243,7 @@ namespace JueMingR.TerrariaHost.F5
             {
                 hotkeyAnchorSession = host.DeletionViewSession;
                 if (hotkeyAnchorSession == 0) return;
-                CloseSupplyPopup(); autoTeleportPopup.Close(); HotkeyClicked(id, control.Rect);
+                CloseSupplyPopup(); autoTeleportPopup.Close(); nursePaymentPopup.Close(); HotkeyClicked(id, control.Rect);
             };
             control.Hint = hint;
         }
@@ -280,7 +258,8 @@ namespace JueMingR.TerrariaHost.F5
             bool automaticTeleport = setting == CompanionSetting.AutoTeleportEnabled;
             bool available = !occupied && (activity ? mode != 0 || host.CanStartFishing(profile.OwnerId, profile.Id)
                 : !CompanionBehavior.IsFishingSetting(setting) || host.CanUseFishingPreferences(profile.Id));
-            string[] actions = setting == CompanionSetting.FishingStorage ? FishingStorageActions :
+            string[] actions = setting == CompanionSetting.Nurse ? NursePaymentActions :
+                setting == CompanionSetting.FishingStorage ? FishingStorageActions :
                 setting == CompanionSetting.Life ? LifeActions :
                 setting == CompanionSetting.Mana || setting == CompanionSetting.Buff || setting == CompanionSetting.Growth || automaticTeleport ?
                     ConfigurableActions : SwitchActions;
@@ -321,14 +300,19 @@ namespace JueMingR.TerrariaHost.F5
                 else if (activity && !available) button.Hint = "人物加入世界并可以行动后，才能开启钓鱼模式。";
                 if (configure)
                 {
-                    if (automaticTeleport)
+                    if (setting == CompanionSetting.Nurse)
                     {
-                        button.Execute = () => { CloseSupplyPopup(); autoTeleportPopup.Toggle(profile); hint.Hide(); };
+                        button.Execute = () => { CloseSupplyPopup(); autoTeleportPopup.Close(); ToggleNursePaymentPopup(profile, button); hint.Hide(); };
+                        nursePaymentAnchor = button;
+                    }
+                    else if (automaticTeleport)
+                    {
+                        button.Execute = () => { CloseSupplyPopup(); nursePaymentPopup.Close(); autoTeleportPopup.Toggle(profile); hint.Hide(); };
                         autoTeleportAnchor = button;
                     }
                     else
                     {
-                        button.Execute = () => { autoTeleportPopup.Close(); ToggleSupplyPopup(profile, setting, button); };
+                        button.Execute = () => { autoTeleportPopup.Close(); nursePaymentPopup.Close(); ToggleSupplyPopup(profile, setting, button); };
                         if (supplySetting == setting) supplyAnchor = button;
                     }
                 }

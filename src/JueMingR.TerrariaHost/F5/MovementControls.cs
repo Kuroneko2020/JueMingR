@@ -30,9 +30,13 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly F5RowDescription fall = new F5RowDescription(ActionIds[3], "使用身上的装备或物品自动防摔");
         private static readonly F5RowDescription cobweb = new F5RowDescription(ActionIds[3], "允许消耗背包中的蜘蛛网进行防摔");
         internal bool ConfigurationExpanded { get; private set; }
+        internal SmartFallProtectionOptions Protection => owner.SmartFallProtection;
+        internal bool CanEditProtection => owner.ControlsEnabled;
+        internal bool SetProtection(int capability, bool allowed) => owner.ControlsEnabled && owner.SetSmartFallPermission(capability, allowed);
+        internal void CloseConfiguration() => ConfigurationExpanded = false;
         private readonly IMovementControls owner;
         internal MovementControls(IMovementControls owner) { this.owner = owner; }
-        internal static void AddRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y, ContinuousDashMode mode, bool expanded = false)
+        internal static void AddRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y, ContinuousDashMode mode)
         {
             var rows = new F5RowLayout(elements, measure);
             for (int i = 0; i < ActionIds.Length; i++)
@@ -49,13 +53,6 @@ namespace JueMingR.TerrariaHost.F5
                 var key = elements[elements.Count - 1];
                 elements[elements.Count - 1] = new F5Element(key.Kind, key.Rect, key.Text, key.TextSize, key.TextScale, key.Command, ActionIds[i], key.Description, key.HintRect);
             }
-            if (expanded)
-                for (int i = 0; i < CapabilityNames.Length; i++)
-                {
-                    int capability = i;
-                    rows.Row(ref y, 12, 510, CapabilityNames[i], new[] { "允许", "禁用" },
-                        text => (F5Command)((int)F5Command.MovementFallAllow0 + capability * 2 + (text == "允许" ? 0 : 1)), i == 12 ? cobweb : null);
-                }
         }
         private static F5Command On(int feature) { return feature == 0 ? F5Command.MovementJumpOn : feature == 1 ? F5Command.MovementDashOn : feature == 2 ? F5Command.MovementTeleportOn : F5Command.MovementFallOn; }
         private static F5Command Off(int feature) { return feature == 0 ? F5Command.MovementJumpOff : feature == 1 ? F5Command.MovementDashOff : feature == 2 ? F5Command.MovementTeleportOff : F5Command.MovementFallOff; }

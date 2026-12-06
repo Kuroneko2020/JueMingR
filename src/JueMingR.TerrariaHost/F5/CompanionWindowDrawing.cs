@@ -26,10 +26,27 @@ namespace JueMingR.TerrariaHost.F5
                     c.Enabled = host.CanChangeCompanionPresence(selected, recall, out string reason);
                     c.Hint = reason ?? (recall ? "退出当前世界并保存人物" : "加入当前世界");
                 }
-                if (c.ManualRecall)
+                if (c.ManualRecall || c.ManualRevive)
                 {
-                    c.Enabled = host.QueryManualRecall(selected, out string reason);
-                    c.Hint = reason ?? "把AI队友传送到玩家，消耗虫洞药水";
+                    bool showRevive = host.ManualReviveState(c.ProfileId, out bool canRevive, out string reviveReason);
+                    if (c.ManualRevive != showRevive)
+                    {
+                        c.ManualRevive = showRevive;
+                        c.ManualRecall = !showRevive;
+                        c.Text = showRevive ? "复活" : "传送";
+                        c.Element = new F5Element(F5ElementKind.Button, c.Rect, c.Text,
+                            measure(c.Text, .7f), .7f, F5Command.None);
+                    }
+                    if (showRevive)
+                    {
+                        c.Enabled = canRevive;
+                        c.Hint = reviveReason ?? "按队友的床或世界出生点复活，不消耗虫洞药水";
+                    }
+                    else
+                    {
+                        c.Enabled = host.QueryManualRecall(c.ProfileId, out string reason);
+                        c.Hint = reason ?? "把AI队友传送到玩家，消耗虫洞药水";
+                    }
                 }
                 if(c.TeamIcon>=0)c.Selected=body!=null&&body.team==c.TeamIcon;
             }

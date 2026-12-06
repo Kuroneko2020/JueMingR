@@ -17,6 +17,12 @@ namespace JueMingR.TerrariaHost.Companions
             ItemID.ArtisanLoaf, ItemID.AegisCrystal, ItemID.AegisFruit, ItemID.ArcaneCrystal,
             ItemID.GalaxyPearl, ItemID.GummyWorm, ItemID.Ambrosia, ItemID.TorchGodsFavor, ItemID.MinecartPowerup
         };
+
+        internal static int[] NewCompanionGrowthDefaults()
+        {
+            return GrowthTypes.Select(type => (int)type).ToArray();
+        }
+
         internal sealed class Option
         {
             internal readonly Item Icon;
