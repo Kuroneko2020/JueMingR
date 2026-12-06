@@ -85,6 +85,7 @@ namespace NativeWorldTextProbe
             var registry=(HotkeyRegistry)Get(hotkeys,"Registry");
             var action=registry.Find(ActionId);
             var controls=Get(Get(gesture.Shell,"renderer"),"CombatControls");
+            var feedback=Get(context,"ShortFeedback");
             int slots=p.maxTagEffects, mode=Main.GameMode; bool extraAccessory=p.extraAccessory;
             try
             {
@@ -151,9 +152,12 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(()=>{Call(combat,"Poll");return settings.Ready;});
                 Require(settings.Value.EnabledMask==WhipMask && settings.AcceptedCommandId>command,
                     "scrolled F5 action changes only the new bit");
-                Require(action.Invoke(HotkeyContext.SinglePlayer),"the registered shortcut uses the same persisted switch");
-                NativeQuickItemChecks.Until(()=>{Call(combat,"Poll");return settings.Ready;});
-                Require(settings.Value.EnabledMask==0,"shortcut can independently turn the new switch off again");
+                Require(Notices().Length==0,"the F5 button does not publish shortcut feedback");
+                InvokeShortcut(false,"自动切鞭 已关闭");
+                InvokeShortcut(true,"自动切鞭 已开启");
+                gesture.Click(gesture.Find("CombatWhipAutoSwitchOff"));
+                NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return settings.Ready;});
+                Require(settings.Value.EnabledMask==0 && Notices().Length==0,"the F5 OFF commit retires the earlier shortcut receipt without publishing a new one");
             }
             finally
             {
@@ -165,7 +169,25 @@ namespace NativeWorldTextProbe
                 Call(gesture.Shell,"CloseAndSubmitPosition");
                 gesture.Restore();
             }
-            Console.WriteLine("PASS automatic whip switch F5 CPU: real layout at two scales, fixed field, original equip sources, empty default binding and persisted commands.");
+            Console.WriteLine("PASS automatic whip switch F5 CPU: real layout at two scales, fixed field, original equip sources, default unbound, F5 commit and bidirectional committed shortcut feedback.");
+
+            object[] Notices()=>NativeShortFeedbackChecks.Entries(feedback)
+                .Where(entry=>(string)Get(entry,"Id")==ActionId).ToArray();
+
+            void InvokeShortcut(bool enabled,string text)
+            {
+                long prior=settings.AcceptedCommandId;
+                Require(action.Invoke(HotkeyContext.SinglePlayer),"the registered shortcut uses the same persisted switch");
+                Require(settings.Busy && settings.AcceptedCommandId>prior &&
+                    settings.Value.Enabled(CombatOptions.WhipAutoSwitchFeature)!=enabled && Notices().Length==0,
+                    "an accepted shortcut retires its previous notice and waits for the actual save");
+                NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return settings.Ready;});
+                var notices=Notices();
+                Require(settings.CompletionSucceeded && settings.CompletedCommandId==settings.AcceptedCommandId &&
+                    settings.Value.EnabledMask==(enabled?WhipMask:0) && notices.Length==1 &&
+                    (string)Get(notices[0],"Text")==text,
+                    "the real committed shortcut produces exactly one matching local result: "+text);
+            }
         }
 
         private static float X(object element,string property)=>(float)Get(Get(element,"Rect"),property);
