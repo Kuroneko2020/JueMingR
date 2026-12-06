@@ -208,8 +208,10 @@ namespace JueMingR.TerrariaHost.F5
             long epoch = profile.DataEpoch;
             Player expectedBody = host.GetBody(profile.Id);
             bool manualRevive = host.ManualReviveState(profile.Id, out bool canRevive, out string reason);
-            // Both manual buttons bind the pressed target and body. Rechecking
-            // shared availability on release still cannot admit a replacement.
+            // The label and action are one press-time choice. A death/respawn
+            // transition can change this button into the other operation while
+            // the pointer is held, so the old release must retire without
+            // being reinterpreted as a different action.
             var control = ConfigurationButton(key, manualRevive ? "复活" : "传送", bounds, () =>
             {
                 var current = CurrentProfile();
@@ -217,18 +219,20 @@ namespace JueMingR.TerrariaHost.F5
                     host.CreationSessionToken == session && host.ActivationGeneration(profile.Id) == activation &&
                     ReferenceEquals(host.GetBody(profile.Id), expectedBody))
                 {
-                    if (host.ManualReviveState(profile.Id, out bool mayRevive, out _))
+                    bool currentManualRevive = host.ManualReviveState(profile.Id, out bool mayRevive, out _);
+                    if (currentManualRevive != manualRevive) return;
+                    if (manualRevive)
                     {
                         if (mayRevive) host.TryManualRevive(profile.Id, session, activation, epoch, expectedBody);
                     }
-                    else host.TryManualRecall(profile.Id);
+                    else if (host.QueryManualRecall(profile.Id, out _)) host.TryManualRecall(profile.Id);
                 }
             });
             control.ProfileId = profile.Id;
             control.ManualRevive = manualRevive;
             control.Enabled = manualRevive ? canRevive : host.QueryManualRecall(profile.Id, out reason);
             if (reason != null) control.Hint = reason;
-            control.Key += "/" + session + "/" + activation;
+            control.Key += "/" + session + "/" + activation + "/" + (manualRevive ? "revive" : "recall");
             control.ManualRecall = true;
             return control;
         }

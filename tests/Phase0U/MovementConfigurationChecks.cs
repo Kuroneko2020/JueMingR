@@ -28,53 +28,69 @@ namespace Terraria
             foreach (var element in layout.Elements)
                 Require((int)element.Command < (int)F5Command.MovementFallAllow0 || (int)element.Command > (int)F5Command.MovementFallDeny12,
                     "permission buttons are owned by the popup rather than inserted into the movement page");
-            for (int i = 0; i < 13; i++)
-            {
-                var allow = (F5Command)((int)F5Command.MovementFallAllow0 + 2 * i); var deny = allow + 1;
-                Require(layout.Elements.Count(e => e.Command == allow) == 1 && layout.Elements.Count(e => e.Command == deny) == 1, "each permission has unique hit targets");
-                Require(controls.Selected(allow) == Color.LightGreen, "default permission selection");
-                controls.Execute(deny); Require(!owner.SmartFallProtection.Allows(i) && !owner.IsEnabled(3), "permission changes without enabling main");
-                Require(controls.Selected(deny) == Color.IndianRed, "disabled permission selected");
-                controls.Execute(allow);
-            }
-            controls.Execute(F5Command.MovementFallOn); Require(owner.IsEnabled(3), "fourth main command targets rescue");
-            Require(!owner.IsEnabled(0) && !owner.IsEnabled(1) && !owner.IsEnabled(2), "rescue does not enable neighbouring features");
-            controls.Execute(F5Command.MovementFallOff); controls.Execute(F5Command.MovementFallConfigure);
-            layout.Ensure(1280, 720, 1.5f, 11, font, measure);
-            Require(!layout.Elements.Any(e => e.Command == F5Command.MovementFallAllow0), "closing removes permission hit targets");
-            controls.Execute(F5Command.MovementFallConfigure);
             var popup = new SmartFallConfigurationPopup(controls);
             Func<string, float, F5Size> popupMeasure = (text, scale) => new F5Size(text.Length * 12 * scale, 20 * scale);
             Matrix scaled = Matrix.CreateScale(1.5f);
+            Vector2 fullScreen = new Vector2(1280, 720);
             var anchor = new F5Rect(140, 145, 88, 28);
-            popup.Prepare(anchor, scaled, new Vector2(1280, 440), font, 1, popupMeasure);
-            Require(popup.Maximum > 0 && popup.Panel.Bottom * scaled.M22 <= 440,
+            popup.Prepare(anchor, scaled, fullScreen, font, 1, popupMeasure);
+            Require(popup.Maximum == 0 && popup.Panel.Bottom * scaled.M22 <= fullScreen.Y,
+                "a full viewport presents all permissions inside the anchored popup");
+            for (int i = 0; i < 13; i++)
+                Require(popup.AllowButton(i).Width > 0 && popup.DenyButton(i).Width > 0 &&
+                    popup.AllowButton(i).Y >= popup.View.Y && popup.DenyButton(i).Bottom <= popup.View.Bottom,
+                    "each permission has an independent popup hit target inside its view");
+            Action<F5Rect> click = rect =>
+            {
+                var point = new Vector2(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+                popup.Process(true, default(KeyboardState), point, true, true, 0, scaled, fullScreen, font, 1, popupMeasure);
+                popup.Process(true, default(KeyboardState), point, false, false, 0, scaled, fullScreen, font, 1, popupMeasure);
+            };
+            for (int i = 0; i < 13; i++)
+            {
+                Require(popup.IsAllowed(i), "default popup permission selection");
+                click(popup.DenyButton(i));
+                Require(!owner.SmartFallProtection.Allows(i) && !owner.IsEnabled(3), "popup permission changes without enabling main");
+                click(popup.AllowButton(i));
+                Require(owner.SmartFallProtection.Allows(i), "the same popup target restores its permission");
+            }
+            controls.Execute(F5Command.MovementFallOn); Require(owner.IsEnabled(3), "fourth main command targets rescue");
+            Require(!owner.IsEnabled(0) && !owner.IsEnabled(1) && !owner.IsEnabled(2), "rescue does not enable neighbouring features");
+            controls.Execute(F5Command.MovementFallOff);
+            click(popup.CloseRect);
+            layout.Ensure(1280, 720, 1.5f, 11, font, measure);
+            Require(!popup.Visible && !layout.Elements.Any(e => e.Command == F5Command.MovementFallAllow0), "closing removes popup and page permission hit targets");
+            controls.Execute(F5Command.MovementFallConfigure);
+            Vector2 shortScreen = new Vector2(1280, 440);
+            popup.Prepare(anchor, scaled, shortScreen, font, 1, popupMeasure);
+            Require(popup.Maximum > 0 && popup.Panel.Bottom * scaled.M22 <= shortScreen.Y,
                 "a short scaled viewport keeps the anchored popup on-screen and scrolls internally");
             var popupPoint = new Vector2(popup.View.X + popup.View.Width / 2, popup.View.Y + popup.View.Height / 2);
             for (int i = 0; i < popup.Maximum; i++)
                 popup.Process(true, default(KeyboardState), popupPoint, false, false, -120, scaled,
-                    new Vector2(1280, 440), font, 1, popupMeasure);
+                    shortScreen, font, 1, popupMeasure);
             Require(popup.Scroll == popup.Maximum && popup.AllowButton(12).Y < popup.View.Bottom,
                 "internal scrolling reaches the final permission row");
             var denyLast = popup.DenyButton(12);
             var spiderweb = new Vector2(denyLast.X + denyLast.Width / 2, denyLast.Y + denyLast.Height / 2);
             popup.Process(true, default(KeyboardState), spiderweb, true, true, 0, scaled,
-                new Vector2(1280, 440), font, 1, popupMeasure);
+                shortScreen, font, 1, popupMeasure);
             popup.Process(true, default(KeyboardState), spiderweb, false, false, 0, scaled,
-                new Vector2(1280, 440), font, 1, popupMeasure);
+                shortScreen, font, 1, popupMeasure);
             Require(!owner.SmartFallProtection.Allows(12) && !owner.IsEnabled(3),
                 "a scrolled popup click edits spiderweb permission without changing the main switch");
-            var denyVisible = popup.DenyButton(popup.Scroll);
-            var first = new Vector2(denyVisible.X + denyVisible.Width / 2, denyVisible.Y + denyVisible.Height / 2);
-            popup.Process(true, default(KeyboardState), first, true, true, 0, scaled,
-                new Vector2(1280, 440), font, 1, popupMeasure);
-            popup.Process(true, default(KeyboardState), first, true, false, 0, Matrix.Identity,
-                new Vector2(1280, 360), font, 1, popupMeasure);
-            popup.Process(true, default(KeyboardState), first, false, false, 0, Matrix.Identity,
-                new Vector2(1280, 360), font, 1, popupMeasure);
-            Require(owner.SmartFallProtection.Allows(popup.Scroll), "a scale or viewport change retires the old armed permission click");
-            popup.Process(false, default(KeyboardState), first, false, false, 0, Matrix.Identity,
-                new Vector2(1280, 360), font, 1, popupMeasure);
+            var allowLast = popup.AllowButton(12);
+            var staleRelease = new Vector2(allowLast.X + allowLast.Width / 2, allowLast.Y + allowLast.Height / 2);
+            popup.Process(true, default(KeyboardState), staleRelease, true, true, 0, scaled,
+                shortScreen, font, 1, popupMeasure);
+            Vector2 changedScreen = new Vector2(1280, 360);
+            popup.Process(true, default(KeyboardState), staleRelease, true, false, 0, Matrix.Identity,
+                changedScreen, font, 1, popupMeasure);
+            popup.Process(true, default(KeyboardState), staleRelease, false, false, 0, Matrix.Identity,
+                changedScreen, font, 1, popupMeasure);
+            Require(!owner.SmartFallProtection.Allows(12), "a scale or viewport change retires the old armed permission click");
+            popup.Process(false, default(KeyboardState), staleRelease, false, false, 0, Matrix.Identity,
+                changedScreen, font, 1, popupMeasure);
             Require(!popup.Visible && !popup.OwnsPointer, "losing the active presentation closes the popup and retires pointer ownership");
             Console.WriteLine("PASS movement layout: four rows, anchored-popup entry, stable page layout and thirteen independent permissions; CPU only");
         }

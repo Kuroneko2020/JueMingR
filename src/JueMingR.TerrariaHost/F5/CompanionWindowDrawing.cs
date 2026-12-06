@@ -36,6 +36,12 @@ namespace JueMingR.TerrariaHost.F5
                         c.Text = showRevive ? "复活" : "传送";
                         c.Element = new F5Element(F5ElementKind.Button, c.Rect, c.Text,
                             measure(c.Text, .7f), .7f, F5Command.None);
+                        // An already armed release belongs to the action mode
+                        // shown when it was pressed, so changing the label also
+                        // retires that control's input identity.
+                        int modeSeparator = c.Key.LastIndexOf('/');
+                        if (modeSeparator >= 0)
+                            c.Key = c.Key.Substring(0, modeSeparator + 1) + (showRevive ? "revive" : "recall");
                     }
                     if (showRevive)
                     {
