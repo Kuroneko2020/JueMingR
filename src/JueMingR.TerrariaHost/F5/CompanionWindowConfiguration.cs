@@ -203,36 +203,50 @@ namespace JueMingR.TerrariaHost.F5
 
         private Control ManualRecallButton(string key, CompanionProfile profile, F5Rect bounds)
         {
-            long activation = host.ActivationGeneration(profile.Id);
-            long session = host.CreationSessionToken;
-            long epoch = profile.DataEpoch;
-            Player expectedBody = host.GetBody(profile.Id);
             bool manualRevive = host.ManualReviveState(profile.Id, out bool canRevive, out string reason);
-            // The label and action are one press-time choice. A death/respawn
-            // transition can change this button into the other operation while
-            // the pointer is held, so the old release must retire without
-            // being reinterpreted as a different action.
-            var control = ConfigurationButton(key, manualRevive ? "复活" : "传送", bounds, () =>
+            Action CreateAction(bool reviveAtCreation)
             {
-                var current = CurrentProfile();
-                if (current?.Id == profile.Id && current.OwnerId == profile.OwnerId && current.DataEpoch == epoch &&
-                    host.CreationSessionToken == session && host.ActivationGeneration(profile.Id) == activation &&
-                    ReferenceEquals(host.GetBody(profile.Id), expectedBody))
+                var pressedProfile = CurrentProfile();
+                if (pressedProfile?.Id != profile.Id) return () => { };
+                long activation = host.ActivationGeneration(profile.Id);
+                long session = host.CreationSessionToken;
+                long epoch = pressedProfile.DataEpoch;
+                Player expectedBody = host.GetBody(profile.Id);
+                Guid ownerId = pressedProfile.OwnerId;
+                return () =>
                 {
-                    bool currentManualRevive = host.ManualReviveState(profile.Id, out bool mayRevive, out _);
-                    if (currentManualRevive != manualRevive) return;
-                    if (manualRevive)
+                    var current = CurrentProfile();
+                    if (current?.Id == profile.Id && current.OwnerId == ownerId && current.DataEpoch == epoch &&
+                        host.CreationSessionToken == session && host.ActivationGeneration(profile.Id) == activation &&
+                        ReferenceEquals(host.GetBody(profile.Id), expectedBody))
                     {
-                        if (mayRevive) host.TryManualRevive(profile.Id, session, activation, epoch, expectedBody);
+                        bool currentManualRevive = host.ManualReviveState(profile.Id, out bool mayRevive, out _);
+                        if (currentManualRevive != reviveAtCreation) return;
+                        if (reviveAtCreation)
+                        {
+                            if (mayRevive) host.TryManualRevive(profile.Id, session, activation, epoch, expectedBody);
+                        }
+                        else if (host.QueryManualRecall(profile.Id, out _)) host.TryManualRecall(profile.Id);
                     }
-                    else if (host.QueryManualRecall(profile.Id, out _)) host.TryManualRecall(profile.Id);
-                }
-            });
+                };
+            }
+            var control = ConfigurationButton(key, manualRevive ? "复活" : "传送", bounds, CreateAction(manualRevive));
             control.ProfileId = profile.Id;
             control.ManualRevive = manualRevive;
-            control.Enabled = manualRevive ? canRevive : host.QueryManualRecall(profile.Id, out reason);
+            control.ManualActionFactory = CreateAction;
+            control.ManualActionBaseKey = control.Key;
+            control.ManualActionMode = manualRevive;
+            control.ManualActionEnabled = manualRevive ? canRevive : host.QueryManualRecall(profile.Id, out reason);
+            control.ManualActionReason = reason;
+            control.Enabled = control.ManualActionEnabled;
             if (reason != null) control.Hint = reason;
-            control.Key += "/" + session + "/" + activation + "/" + (manualRevive ? "revive" : "recall");
+            control.ManualActionSession = host.CreationSessionToken;
+            control.ManualActionActivation = host.ActivationGeneration(profile.Id);
+            control.ManualActionEpoch = profile.DataEpoch;
+            control.ManualActionBody = host.GetBody(profile.Id);
+            control.ActionVersion = ++manualActionVersion;
+            control.Key = control.ManualActionBaseKey + "/" + control.ManualActionSession + "/" +
+                control.ManualActionActivation + "/" + control.ManualActionEpoch + "/manual/" + control.ActionVersion;
             control.ManualRecall = true;
             return control;
         }

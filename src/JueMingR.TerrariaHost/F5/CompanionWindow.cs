@@ -21,7 +21,7 @@ namespace JueMingR.TerrariaHost.F5
         internal const string ActionId = "companions.manage";
         private sealed class Control
         {
-            internal string Key, Text, HotkeyId;
+            internal string Key, Text, HotkeyId, ManualActionBaseKey, ManualActionReason;
             internal F5Rect Rect;
             internal bool Enabled = true, Selected, Off;
             internal Action Execute;
@@ -34,7 +34,11 @@ namespace JueMingR.TerrariaHost.F5
             internal int SwitchLoadout = -1;
             internal bool IsSlot, Owner;
             internal bool WeaponCandidate, ActiveWeapon;
-            internal bool ActorOverlay,ActorState,ManualRecall,ManualRevive;
+            internal bool ActorOverlay,ActorState,ManualRecall,ManualRevive,ManualActionEnabled;
+            internal long ActionVersion, ManualActionSession, ManualActionActivation, ManualActionEpoch;
+            internal bool ManualActionMode;
+            internal Func<bool,Action> ManualActionFactory;
+            internal Player ManualActionBody;
             internal bool ModelSelector, TextOnly;
             internal int TeamIcon=-1;
             internal CompanionInventoryArea Area;
@@ -83,6 +87,8 @@ namespace JueMingR.TerrariaHost.F5
         private F5Element editElement;
         private TextEditBuffer editor;
         private string armedKey, notice;
+        private Action armedExecute;
+        private long armedActionVersion, manualActionVersion;
         private F5Rect panel, listView, bodyView, field;
         private F5Rect titleBar, ownerView, companionView;
         private int ownerOffset, ownerMaximum, ownerGearPage, companionGearPage;
@@ -144,7 +150,7 @@ namespace JueMingR.TerrariaHost.F5
         internal void BlockForHotkeyPopup(Vector2 point, int wheel)
         {
             pointer = point; OwnsPointer = true; ConsumeWheel = wheel != 0;
-            armedKey = null; rightSlot = null; rightRepeat = 0;
+            armedKey = null; armedExecute = null; armedActionVersion = 0; rightSlot = null; rightRepeat = 0;
             previousLeft = PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed;
             previousRight = PlayerInput.MouseInfo.RightButton == ButtonState.Pressed;
             leftTail |= previousLeft; rightTail |= previousRight;
@@ -179,7 +185,7 @@ namespace JueMingR.TerrariaHost.F5
             // become a fresh slot press when this upper surface appears.
             previousLeft = PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed;
             previousRight = PlayerInput.MouseInfo.RightButton == ButtonState.Pressed; rightRepeat=0; rightSlot=null;
-            armedKey = null; generation++;
+            armedKey = null; armedExecute = null; armedActionVersion = 0; generation++;
         }
         internal bool Contains(float x, float y) => Visible && ready &&
             (panel.Contains(x, y) || SupplyPopupVisible && supplyPanel.Contains(x, y) || autoTeleportPopup.Contains(x, y) ||
@@ -246,7 +252,7 @@ namespace JueMingR.TerrariaHost.F5
             RetireFishingPane();
             autoTeleportPopup.Close();
             nursePaymentPopup.Close();
-            Visible = false; ready = false; armedKey = null; confirmingReset = false; deletionTarget = null; CloseSupplyPopup();
+            Visible = false; ready = false; armedKey = null; armedExecute = null; armedActionVersion = 0; confirmingReset = false; deletionTarget = null; CloseSupplyPopup();
             CancelSelectionModes();
             SelectStorage(CompanionInventoryArea.Inventory, false);
             ResetPasswordPresentation();
@@ -306,7 +312,7 @@ namespace JueMingR.TerrariaHost.F5
                 RefreshItemPresentation(resources); RefreshDynamicPresentation(); RefreshNotice(); return;
             }
             if (!panel.Equals(next) || matrix != transform || screen != physical || skin != renderer.Generation)
-            { host.CancelItemGesture(); armedKey = null; rightSlot = null; generation++; }
+            { host.CancelItemGesture(); armedKey = null; armedExecute = null; armedActionVersion = 0; rightSlot = null; generation++; }
             panel = next; matrix = transform; screen = physical; skin = renderer.Generation;
             float row = rowHeight;
             titleBar = new F5Rect(panel.X + 8, panel.Y + 4, width - 56, row);
@@ -351,7 +357,7 @@ namespace JueMingR.TerrariaHost.F5
                     host.RetryArchive);
                 retry.Hint = host.ArchiveNotice;
             }
-            icons.EndVisibleSet(); if (resources) icons.Prepare(); if(pressed!=null) { var replacement=controls.Find(c=>c.Key==pressed.Key); if(replacement==null||!replacement.Enabled||!replacement.Rect.Equals(pressed.Rect)){armedKey=null;generation++;} }
+            icons.EndVisibleSet(); if (resources) icons.Prepare(); if(pressed!=null) { var replacement=controls.Find(c=>c.Key==pressed.Key); if(replacement==null||!replacement.Enabled||!replacement.Rect.Equals(pressed.Rect)){armedKey=null;armedExecute=null;armedActionVersion=0;generation++;} }
             ready = true; LayoutBuilds++; contentInvalidated=false; CaptureView(); RefreshDynamicPresentation(); RefreshNotice(); PrepareEditPresentation();
         }
         private void BuildList(float row)
@@ -399,7 +405,7 @@ namespace JueMingR.TerrariaHost.F5
             if (value >= ChatPage && (!showCompanionAiPages || page == value)) return;
             host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); LeaveAiPage(); page = value; bodyOffset = 0; notice = null; Invalidate();
         }
-        private void Invalidate() { armedKey = null; generation++; }
+        private void Invalidate() { armedKey = null; armedExecute = null; armedActionVersion = 0; generation++; }
         private void Translate(float x, float y)
         {
             panel = panel.Offset(x, y); listView = listView.Offset(x, y); bodyView = bodyView.Offset(x, y);
@@ -609,17 +615,21 @@ namespace JueMingR.TerrariaHost.F5
                 {
                     dragStartPosition = requestedPosition; dragStartPositioned = userPositioned;
                     requestedPosition = new Vector2(panel.X, panel.Y); grabOffset = point - requestedPosition;
-                    dragging = userPositioned = true; armedKey = null;
+                    dragging = userPositioned = true; armedKey = null; armedExecute = null; armedActionVersion = 0;
                 }
                 else
                 {
                     armedKey = hit?.Key; armedGeneration = generation;
+                    armedExecute = hit?.Execute;
+                    armedActionVersion = hit?.ActionVersion ?? 0;
                     if (hit == null && aiInput.Editor != null) BlurAiInput();
                 }
             }
-            if (!wasDragging && !left && previousLeft && armedKey != null && armedGeneration == generation && hit?.Key == armedKey)
+            if (!wasDragging && !left && previousLeft && armedKey != null && armedGeneration == generation &&
+                hit?.Key == armedKey && hit.ActionVersion == armedActionVersion)
             {
-                var execute = hit.Execute; armedKey = null; execute?.Invoke();
+                var execute = armedExecute; armedKey = null; armedExecute = null; armedActionVersion = 0;
+                execute?.Invoke();
                 if (Visible) PrepareCore(transform, physical, resources);
             }
             ReleaseTails(left, right, true); previousLeft = left; previousRight = right; PrepareHint();
@@ -628,7 +638,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             ConsumeLeft = leftTail; ConsumeRight = rightTail;
             if (!focused) return;
-            if (!left) { leftTail = autoTeleportLeftTail = false; armedKey = null; }
+            if (!left) { leftTail = autoTeleportLeftTail = false; armedKey = null; armedExecute = null; armedActionVersion = 0; }
             if (!right) rightTail = autoTeleportRightTail = false;
         }
         public bool RequestFinish()
