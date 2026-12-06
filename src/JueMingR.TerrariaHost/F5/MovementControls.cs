@@ -28,11 +28,11 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly F5RowDescription doubleTap = new F5RowDescription(ActionIds[1], "双击按住方向键冲刺");
         private static readonly F5RowDescription teleport = new F5RowDescription(ActionIds[2], "传送杖点击到物块内时，传送到附近空地");
         private static readonly F5RowDescription fall = new F5RowDescription(ActionIds[3], "使用身上的装备或物品自动防摔");
-        private static readonly F5RowDescription cobweb = new F5RowDescription(ActionIds[3], "允许消耗背包中的蜘蛛网进行防摔");
+        internal const string CobwebHint = "允许消耗背包中的蜘蛛网进行防摔";
         internal bool ConfigurationExpanded { get; private set; }
         internal SmartFallProtectionOptions Protection => owner.SmartFallProtection;
         internal bool CanEditProtection => owner.ControlsEnabled;
-        internal bool SetProtection(int capability, bool allowed) => owner.ControlsEnabled && owner.SetSmartFallPermission(capability, allowed);
+        internal bool ToggleProtection(int capability) => CanEditProtection && owner.SetSmartFallPermission(capability, !Protection.Allows(capability));
         internal void CloseConfiguration() => ConfigurationExpanded = false;
         private readonly IMovementControls owner;
         internal MovementControls(IMovementControls owner) { this.owner = owner; }
@@ -56,14 +56,12 @@ namespace JueMingR.TerrariaHost.F5
         }
         private static F5Command On(int feature) { return feature == 0 ? F5Command.MovementJumpOn : feature == 1 ? F5Command.MovementDashOn : feature == 2 ? F5Command.MovementTeleportOn : F5Command.MovementFallOn; }
         private static F5Command Off(int feature) { return feature == 0 ? F5Command.MovementJumpOff : feature == 1 ? F5Command.MovementDashOff : feature == 2 ? F5Command.MovementTeleportOff : F5Command.MovementFallOff; }
-        internal static bool Owns(F5Command command) { return command >= F5Command.MovementJumpOn && command <= F5Command.MovementFallDeny12; }
-        private static bool Permission(F5Command command) => command >= F5Command.MovementFallAllow0 && command <= F5Command.MovementFallDeny12;
+        internal static bool Owns(F5Command command) { return command >= F5Command.MovementJumpOn && command <= F5Command.MovementFallConfigure; }
         private static int Feature(F5Command command) { return command == F5Command.MovementJumpOn || command == F5Command.MovementJumpOff ? 0 : command == F5Command.MovementTeleportOn || command == F5Command.MovementTeleportOff ? 2 : command >= F5Command.MovementFallOn ? 3 : 1; }
-        internal bool Available(F5Command command) { return Owns(command) && (command == F5Command.MovementDashMode || command == F5Command.MovementFallConfigure || Permission(command) ? owner.ControlsEnabled : owner.Available(Feature(command))); }
+        internal bool Available(F5Command command) { return Owns(command) && (command == F5Command.MovementDashMode || command == F5Command.MovementFallConfigure ? owner.ControlsEnabled : owner.Available(Feature(command))); }
         internal Color? Selected(F5Command command)
         {
             if (!Owns(command) || command == F5Command.MovementDashMode || command == F5Command.MovementFallConfigure) return null;
-            if (Permission(command)) { int index = (int)command - (int)F5Command.MovementFallAllow0; bool allowed = owner.SmartFallProtection.Allows(index / 2); return index % 2 == 0 && allowed ? Color.LightGreen : index % 2 == 1 && !allowed ? (Color?)Color.IndianRed : null; }
             int feature = Feature(command); return command == On(feature) && owner.IsEnabled(feature) ? Color.LightGreen : command == Off(feature) && !owner.IsEnabled(feature) ? (Color?)Color.IndianRed : null;
         }
         internal void Execute(F5Command command)
@@ -71,7 +69,6 @@ namespace JueMingR.TerrariaHost.F5
             if (!Available(command)) return;
             if (command == F5Command.MovementDashMode) owner.SetDashMode(owner.DashMode == ContinuousDashMode.Hold ? ContinuousDashMode.DoubleTap : ContinuousDashMode.Hold);
             else if (command == F5Command.MovementFallConfigure) ConfigurationExpanded = !ConfigurationExpanded;
-            else if (Permission(command)) { int index = (int)command - (int)F5Command.MovementFallAllow0; owner.SetSmartFallPermission(index / 2, index % 2 == 0); }
             else { int feature = Feature(command); owner.SetEnabled(feature, command == On(feature)); }
         }
         internal string Hint(F5Command command)

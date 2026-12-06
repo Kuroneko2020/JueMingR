@@ -158,11 +158,11 @@ namespace NativeWorldTextProbe
                 dying=a;a.immune=false;a.immuneTime=0;Array.Clear(a.hurtCooldowns,0,a.hurtCooldowns.Length);a.Hurt(PlayerDeathReason.ByCustomReason("isolated disabled auto respawn"),99999,0);
                 int timer=a.respawnTimer;
                 string remaining=(string)Call(host,"RespawnStatus",first);
-                Require(timer>60 && remaining.Contains(((timer+59)/60).ToString()) && remaining.Contains("自动复活已关闭"),"disabled auto respawn projects its actual nonzero timer plus disabled state");
+                Require(timer>60 && remaining=="还剩 "+((timer+59)/60)+" 秒","disabled auto respawn projects its actual rounded-up native countdown");
                 for(int i=0;i<60;i++)Step(context,a,b);
                 Require(a.dead && a.respawnTimer<timer && (string)Call(host,"RespawnStatus",first)!=remaining,"real death timer decrements and refreshes while auto-respawn is disabled");
                 for(int i=0;i<timer+2;i++)Step(context,a,b);
-                Require(a.dead && a.respawnTimer==0 && (string)Call(host,"RespawnStatus",first)=="自动复活已关闭，等待手动开启","disabled auto respawn advances native dead state to zero without artificial spawn");
+                Require(a.dead && a.respawnTimer==0 && (string)Call(host,"RespawnStatus",first)=="","disabled auto respawn advances to zero without artificial spawn or an obsolete header");
                 Saved(host,first);Recall(host,first);Require((bool)Call(host,"Join",first),"dead auto-off body can rejoin its actual archive");a=(Player)Call(host,"GetBody",first);
                 Require(a.dead && !Profile(host,first).Behavior.AutoRespawn && a.inventory[12].type==ItemID.WoodenBow,"recall/rejoin preserves real death, preference and resource ownership");
                 var on=Profile(host,first).Behavior;on.AutoRespawn=true;Call(host,"SetBehavior",first,on);Step(context,a,b);
@@ -172,8 +172,9 @@ namespace NativeWorldTextProbe
                 b.Hurt(PlayerDeathReason.ByCustomReason("isolated manual revive button"),99999,0);
                 Require(b.dead && !manual.AutoRespawn,"second actor death fixture keeps automatic respawn disabled");
                 object[] reviveState={second,null,null};
-                Require((bool)Call(host,"ManualReviveState",reviveState) && !(bool)reviveState[1],
-                    "manual revive control is shown but disabled while the native timer remains");
+                Require((bool)Call(host,"ManualReviveState",reviveState) && !(bool)reviveState[1] &&
+                    (string)reviveState[2]=="还剩 "+((b.respawnTimer+59)/60)+" 秒",
+                    "manual revive control is disabled with the exact live countdown");
                 long activation=(long)Call(host,"ActivationGeneration",second),epochSecond=Profile(host,second).DataEpoch;
                 int ownerWormholes=human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack);
                 int companionWormholes=b.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack);
@@ -193,13 +194,14 @@ namespace NativeWorldTextProbe
                 Set(window,"selected",second);Set(window,"page",1);Call(window,"Invalidate");
                 Call(window,"PrepareLayout",Matrix.Identity,new Vector2(1280,900));
                 var pressedRevive=ManualRecallControl(context,host,second);
+                Call(window,"RefreshDynamicPresentation");
                 var actionRect=Get(pressedRevive,"Rect");
                 var actionPoint=new Vector2((float)Get(actionRect,"X")+5,(float)Get(actionRect,"Y")+5);
                 string reviveKey=(string)Get(pressedRevive,"Key");
                 long reviveVersion=(long)Get(pressedRevive,"ActionVersion");
                 var staleRevive=(Action)Get(pressedRevive,"Execute");
-                Require((bool)Get(pressedRevive,"ManualRevive") && (bool)Get(pressedRevive,"ManualActionMode"),
-                    "the prepared manual action identity includes its revive mode");
+                Require((bool)Get(pressedRevive,"ManualRevive") && (bool)Get(pressedRevive,"ManualActionMode") &&
+                    (string)Get(pressedRevive,"Hint")=="点击复活", "the prepared ready action shows the revive prompt");
                 ManualRecallInput(window,actionPoint,false);ManualRecallInput(window,actionPoint,true);
                 Require((bool)Get(window,"Captured"),"native mouse-down arms the visible revive action through CompanionWindow input dispatch");
                 Require((bool)Call(host,"TryManualRevive",second,(long)Get(host,"CreationSessionToken"),activation,epochSecond,b) &&
@@ -207,6 +209,8 @@ namespace NativeWorldTextProbe
                     human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==ownerWormholes &&
                     b.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==companionWormholes,
                     "explicit button action invokes the existing death-revive spawn without enabling auto-respawn or spending wormholes");
+                b.position=human.position+new Vector2(300,0);
+                Vector2 beforeStaleRelease=b.position;
                 Call(window,"RefreshDynamicPresentation");
                 ManualRecallInput(window,actionPoint,false);
                 pressedRevive=ManualRecallControl(context,host,second);
@@ -216,35 +220,30 @@ namespace NativeWorldTextProbe
                 Require(!(bool)Get(pressedRevive,"ManualRevive") && !(bool)Get(pressedRevive,"ManualActionMode") &&
                     recallKey!=reviveKey && recallVersion>reviveVersion,
                     "release dispatch refreshes revive-to-recall mode and increments the visible action version");
-                Require(human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==ownerWormholes,
-                    "release of the retired revive gesture does not spend a wormhole");
+                Require(b.position==beforeStaleRelease && human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==ownerWormholes,
+                    "release of the retired revive gesture does not invoke an eligible ordinary recall");
                 Require(!(bool)Get(window,"Captured"),"release dispatch retires the held revive gesture");
-                int recallSlot=Array.FindIndex(human.inventory,item=>item==null||item.IsAir);
-                Require(recallSlot>=0,"isolated owner inventory has a real empty wormhole source slot");
-                human.inventory[recallSlot].SetDefaults(ItemID.WormholePotion);
-                b.position=human.position+new Vector2(300,0);
                 object[] recallAdmission={second,null};
-                Require((bool)Call(host,"QueryManualRecall",recallAdmission),
-                    "the current recall mode has a real safe destination and payable wormhole source: "+recallAdmission[1]);
-                int wormholesBeforeStaleRelease=human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack);
+                Require((bool)Call(host,"QueryManualRecall",recallAdmission) && (string)Get(pressedRevive,"Hint")=="传送AI到玩家",
+                    "the current recall mode has a safe destination and the normal hover: "+recallAdmission[1]);
                 var priorRecallFeedback=Get(host,"ManualRecallFeedback");int staleRecallFeedback=0;
                 Set(host,"ManualRecallFeedback",new Action<Guid,string,bool>((_,__,___)=>staleRecallFeedback++));
-                try
-                {
-                    Set(window,"selected",second);
-                    staleRevive();
-                }
-                finally { Set(window,"selected",priorUiSelection);Set(host,"ManualRecallFeedback",priorRecallFeedback); }
-                Require(!b.dead && staleRecallFeedback==0 &&
-                    human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==wormholesBeforeStaleRelease,
-                    "a stale revive press cannot become a recall when the body has already revived");
+                try { staleRevive(); }
+                finally { Set(host,"ManualRecallFeedback",priorRecallFeedback); }
+                Require(!b.dead && b.position==beforeStaleRelease && staleRecallFeedback==0 &&
+                    human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==ownerWormholes,
+                    "a stale revive delegate cannot become a recall when the body has already revived");
                 ManualRecallInput(window,actionPoint,false);ManualRecallInput(window,actionPoint,true);ManualRecallInput(window,actionPoint,false);
-                Require(human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==wormholesBeforeStaleRelease-1 &&
-                    Vector2.Distance(b.position,human.position)<Vector2.Distance(new Vector2(human.position.X+300,human.position.Y),human.position),
-                    "a fresh mouse-down/release on the current recall action performs its eligible paid native recall");
-                int wormholesBeforeRetiredRecall=human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack);
+                Require(human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==ownerWormholes &&
+                    b.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==companionWormholes && b.teleportStyle==3 &&
+                    Vector2.Distance(b.position,human.position)<Vector2.Distance(beforeStaleRelease,human.position),
+                    "a fresh press/release performs the native recall without changing either inventory");
+                b.position=beforeStaleRelease;
+                Call(window,"RefreshDynamicPresentation");
                 var staleRecall=(Action)Get(pressedRevive,"Execute");
+                long heldRecallVersion=(long)Get(pressedRevive,"ActionVersion");
                 ManualRecallInput(window,actionPoint,false);ManualRecallInput(window,actionPoint,true);
+                Require((bool)Get(window,"Captured"),"a fresh eligible recall is held when the body dies");
                 b.immune=false;b.immuneTime=0;Array.Clear(b.hurtCooldowns,0,b.hurtCooldowns.Length);
                 b.Hurt(PlayerDeathReason.ByCustomReason("manual action mode changes while pressed"),99999,0);
                 b.respawnTimer=0;
@@ -258,14 +257,12 @@ namespace NativeWorldTextProbe
                 string reviveAgainKey=(string)Get(pressedRevive,"Key");
                 long reviveAgainVersion=(long)Get(pressedRevive,"ActionVersion");
                 Require((bool)Get(pressedRevive,"ManualRevive") && (bool)Get(pressedRevive,"ManualActionMode") &&
-                    reviveAgainKey!=recallKey && reviveAgainVersion>recallVersion,
-                    "release dispatch refreshes recall-to-revive mode and increments the visible action version");
-                Require(b.dead && human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==wormholesBeforeRetiredRecall,
-                    "release of the retired recall gesture leaves the actor dead and preserves the wormhole");
+                    reviveAgainKey!=recallKey && reviveAgainVersion>heldRecallVersion && (string)Get(pressedRevive,"Hint")=="点击复活",
+                    "release dispatch refreshes recall-to-revive mode and retires the held version");
+                Require(b.dead && human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==ownerWormholes,
+                    "release of the retired recall gesture leaves the actor dead");
                 Require(!(bool)Get(window,"Captured"),"release dispatch retires the held recall gesture");
-                Set(window,"selected",second);
-                try { staleRecall(); }
-                finally { Set(window,"selected",priorUiSelection); }
+                staleRecall();
                 Require(b.dead && b.respawnTimer==0,
                     "a stale recall press cannot revive when the actor dies before release");
                 activation=(long)Call(host,"ActivationGeneration",second);

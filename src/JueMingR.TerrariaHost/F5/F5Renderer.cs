@@ -41,6 +41,10 @@ namespace JueMingR.TerrariaHost.F5
         internal int ZoomMeasurements { get; private set; }
 #endif
         internal MovementControls MovementControls { get; set; }
+        internal SmartFallConfigurationPopup SmartFallPopup { get; set; }
+        private readonly Items.ItemsRenderer smartFallSurface = new Items.ItemsRenderer();
+        private readonly Action paintSmartFall;
+        internal Func<string, float, F5Size> SmartFallMeasure => hintMeasure;
         internal BlueprintControls BlueprintControls { get; set; }
         internal BlueprintReplacementPopup BlueprintReplacementPopup { get; set; }
         internal CombatControls CombatControls {get;set;}
@@ -205,73 +209,46 @@ namespace JueMingR.TerrariaHost.F5
                     Text(batch, line.Text, new Vector2(layout.HelpPanel.X + line.Rect.X, layout.HelpPanel.Y + line.Rect.Y), line.TextScale, Color.White, line.TextSize);
             }
         }
-        internal void DrawSmartFallPopup(SmartFallConfigurationPopup popup)
+        internal void DrawSmartFallPopup()
         {
-            if (popup?.Visible != true) return;
-            SpriteBatch batch = Main.spriteBatch;
-            F5Rect panel = popup.Panel;
-            Panel(batch, panel, background, Color.White, true);
-            var title = "智能防摔设置";
-            var titleSize = hintMeasure(title, .7f);
-            Text(batch, title, new Vector2(panel.X + 10, panel.Y + 6), .7f, Color.White, titleSize);
-            Panel(batch, popup.CloseRect, row, Color.White, true);
-            Text(batch, "×", new Vector2(popup.CloseRect.X + 8, popup.CloseRect.Y + 2), .8f, Color.White, hintMeasure("×", .8f));
-            var view = popup.View;
-            Panel(batch, view, row, new Color(205, 205, 205));
-            Rectangle oldScissor = batch.GraphicsDevice.ScissorRectangle;
-            RasterizerState oldRasterizer = batch.GraphicsDevice.RasterizerState;
-            BlendState oldBlend = batch.GraphicsDevice.BlendState;
-            DepthStencilState oldDepth = batch.GraphicsDevice.DepthStencilState;
-            SamplerState oldSampler = batch.GraphicsDevice.SamplerStates[0];
-            batch.End();
-            try
-            {
-                if (clipped == null) clipped = new RasterizerState { CullMode = CullMode.None, ScissorTestEnable = true };
-                batch.GraphicsDevice.ScissorRectangle = F5ControlRenderer.ContentClip(view, Main.UIScaleMatrix, oldScissor);
-                batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp,
-                    DepthStencilState.None, clipped, null, Main.UIScaleMatrix);
-                if (popup.Maximum > 0)
-                {
-                    var track = new F5Rect(view.Right - 5, view.Y + 2, 3, view.Height - 4);
-                    Fill(batch, track, Color.Black * .35f);
-                    Fill(batch, new F5Rect(track.X - 1, popup.ThumbY, 5, popup.ThumbHeight), Color.White * .75f);
-                }
-                for (int index = 0; index < MovementControls.CapabilityNames.Length; index++)
-                {
-                    var allow = popup.AllowButton(index);
-                    if (allow.Bottom <= view.Y || allow.Y >= view.Bottom) continue;
-                    string name = MovementControls.CapabilityNames[index];
-                    if (index == 12) name = "允许消耗背包中的蜘蛛网";
-                    var nameRect = new F5Rect(view.X + 5, allow.Y, Math.Max(0, allow.X - view.X - 10), popup.RowHeight);
-                    var nameSize = hintMeasure(name, .62f);
-                    Text(batch, name, new Vector2(nameRect.X, nameRect.Y + (nameRect.Height - nameSize.Height) / 2), .62f, Color.White, nameSize);
-                    DrawPermission("允许", allow, popup.IsAllowed(index), popup.Enabled);
-                    DrawPermission("禁用", popup.DenyButton(index), !popup.IsAllowed(index), popup.Enabled);
-                }
-                batch.End();
-            }
-            finally
-            {
-                batch.GraphicsDevice.ScissorRectangle = oldScissor;
-                batch.GraphicsDevice.RasterizerState = oldRasterizer;
-                batch.GraphicsDevice.BlendState = oldBlend;
-                batch.GraphicsDevice.DepthStencilState = oldDepth;
-                batch.GraphicsDevice.SamplerStates[0] = oldSampler;
-                batch.Begin(SpriteSortMode.Deferred, null, null, null, null, null, Main.UIScaleMatrix);
-            }
+            var popup = SmartFallPopup;
+            if (popup?.Visible != true || popup.Title == null || !smartFallSurface.Refresh() ||
+                !ReferenceEquals(font, FontAssets.MouseText?.Value)) return;
+            smartFallSurface.Pass(popup.Transform, popup.Panel, paintSmartFall);
+        }
 
-            void DrawPermission(string text, F5Rect rect, bool selected, bool enabled)
+        private void PaintSmartFallPopup()
+        {
+            var popup = SmartFallPopup;
+            var batch = Main.spriteBatch;
+            var view = popup.View;
+            smartFallSurface.Panel(popup.Panel);
+            smartFallSurface.Label(popup.Title);
+            smartFallSurface.Cross(popup.CloseRect, true);
+            if (popup.Maximum > 0)
             {
-                var element = new F5Element(F5ElementKind.Button, rect, text, hintMeasure(text, .62f), .62f, F5Command.None);
-                F5ControlRenderer.Button(batch, pixel, button, font, element,
-                    rect.Contains(Main.MouseScreen.X / Main.UIScaleMatrix.M11, Main.MouseScreen.Y / Main.UIScaleMatrix.M22),
-                    enabled, selected ? (Color?)Color.LightGreen : null, transform: Main.UIScaleMatrix);
+                int rows = (popup.EndCell - popup.FirstCell + popup.Columns - 1) / popup.Columns;
+                float thumb = Math.Max(12, view.Height * rows / (rows + popup.Maximum));
+                Decoration(batch, new F5Rect(view.Right + 3, view.Y, 2, view.Height), Color.Black * .35f);
+                Decoration(batch, new F5Rect(view.Right + 2, view.Y + (view.Height - thumb) * popup.Scroll / popup.Maximum,
+                    4, thumb), Color.White * .75f);
+            }
+            int hover = popup.Hovered;
+            bool enabled = popup.Enabled;
+            for (int index = popup.FirstCell; index < popup.EndCell; index++)
+            {
+                // The virtual grid uses Capture's measured button and corner
+                // check, without the ordinary F5 selected underline.
+                F5ControlRenderer.Button(batch, pixel, button, font, popup.Cell(index), hover == index, enabled, null,
+                    view.X, popup.CellOffsetY, subduedWhenDisabled: true, pressed: popup.Pressed == index && hover == index,
+                    transform: popup.Transform);
+                if (popup.IsAllowed(index)) smartFallSurface.Selection(popup.CellRect(index));
             }
         }
         private void PopupRule(SpriteBatch batch, float x, float y, float width)
         { batch.Draw(pixel, new Vector2(x, y), new Rectangle(0, 0, 1, 1), Color.White * .25f, 0, Vector2.Zero, new Vector2(width, 1), SpriteEffects.None, 0); }
 
-        internal F5Renderer() { measure = Measure; hintMeasure = MeasureHint; }
+        internal F5Renderer() { measure = Measure; hintMeasure = MeasureHint; paintSmartFall = PaintSmartFallPopup; }
         private F5Size MeasureHint(string text, float scale)
         { var size = PopupMeasure(text, scale); return new F5Size(size.Width + 4, size.Height + 4, size.OffsetX - 2, size.OffsetY - 2); }
 
@@ -492,6 +469,9 @@ namespace JueMingR.TerrariaHost.F5
             target = default(F5Rect);
             if (BlueprintReplacementPopup?.Visible == true)
                 return state.Visible && BlueprintReplacementPopup.CanHint && !blocked ? BlueprintReplacementPopup.Hint(state.PointerX, state.PointerY, out target) : null;
+            var pointer = new Vector2(state.PointerX, state.PointerY);
+            if (SmartFallPopup?.Contains(pointer) == true)
+                return state.Visible && !blocked ? SmartFallPopup.Hint(pointer, out target) : null;
             if(CaptureUi!=null && CaptureUi.Visible && CaptureUi.Contains(state.PointerX,state.PointerY))
                 return state.Visible && CaptureUi.CanHint && !blocked?CaptureUi.Hint(state.PointerX,state.PointerY,out target):null;
             if(FishingUi!=null && state.Page==7 && FishingUi.Visible && FishingUi.Contains(state.PointerX,state.PointerY))
@@ -689,8 +669,6 @@ namespace JueMingR.TerrariaHost.F5
             bool roundedOuter = false, bool fractionalSurface = false)
         { UiSurface.Panel(batch, pixel, rect, texture, tint, roundedOuter, fractionalSurface); }
 
-        private void Fill(SpriteBatch batch, F5Rect rect, Color color)
-        { batch.Draw(pixel, new Rectangle((int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height), color); }
         private void DrawAboutTitle(SpriteBatch batch,F5Element element,F5Rect rect,float progress)
         {
             float factor=1+.05f*progress,scale=element.TextScale*factor;
@@ -716,6 +694,7 @@ namespace JueMingR.TerrariaHost.F5
             // Dispose only our GPU objects; font and skin textures belong to Terraria assets.
             if (clipped != null) { clipped.Dispose(); clipped = null; }
             if (roundCap != null) { roundCap.Dispose(); roundCap = null; }
+            smartFallSurface.Dispose();
             icons.Dispose();
             sponsorImages.Dispose();
         }

@@ -143,7 +143,7 @@ namespace JueMingR.TerrariaHost.F5
         internal Guid HotkeyProfile => Visible && page == 1 ? selected : Guid.Empty;
         internal int HotkeyGeneration => generation;
         internal bool HasHotkeyAnchor(string id, F5Rect bounds) => Visible && ready && page == 1 && !PasswordPromptVisible && !SupplyPopupVisible &&
-            !autoTeleportPopup.Visible && fishingPane?.Visible != true &&
+            !autoTeleportPopup.Visible && !nursePaymentPopup.Visible && fishingPane?.Visible != true &&
             hotkeyAnchorSession != 0 && hotkeyAnchorSession == host.DeletionViewSession &&
             (CurrentProfile()?.DataEpoch ?? 0) == viewDataEpoch &&
             controls.Exists(c => c.HotkeyId == id && c.Rect.Equals(bounds));
@@ -326,7 +326,7 @@ namespace JueMingR.TerrariaHost.F5
             // Only a structural projection/identity change retires an armed button.
             // Visible item values refresh in place on the fast path above.
             var pressed=armedKey==null?null:controls.Find(c=>c.Key==armedKey);
-            controls.Clear(); labels.Clear(); groups.Clear(); actorHeaders.Clear(); supplyAnchor=null; autoTeleportAnchor=null;
+            controls.Clear(); labels.Clear(); groups.Clear(); actorHeaders.Clear(); supplyAnchor=null; autoTeleportAnchor=null; nursePaymentAnchor=null;
             configurationNameRect=default(F5Rect); configurationViewport=bodyView; selectedStatusLabel=respawnLabel=-1; icons.BeginVisibleSet();
             Text("AI 队友", new F5Rect(panel.X + 12, panel.Y + 4, width - 64, row));
             Button("close", "×", new F5Rect(panel.Right - 40, panel.Y + 4, 30, row), Close);
@@ -345,7 +345,7 @@ namespace JueMingR.TerrariaHost.F5
                 // replace those cells now, before hit testing or caching its epoch.
                 controls.RemoveRange(bodyControlStart, controls.Count - bodyControlStart);
                 labels.RemoveRange(bodyLabelStart, labels.Count - bodyLabelStart);
-                icons.BeginVisibleSet(); groups.Clear(); actorHeaders.Clear(); supplyAnchor=null; autoTeleportAnchor=null;
+                icons.BeginVisibleSet(); groups.Clear(); actorHeaders.Clear(); supplyAnchor=null; autoTeleportAnchor=null; nursePaymentAnchor=null;
                 selectedStatusLabel=respawnLabel=-1; bodyOffsetClamped = false;
                 BuildSelected(row);
             }

@@ -269,11 +269,15 @@ namespace JueMingR.TerrariaHost.Companions
                 !ReferenceEquals(owner, Main.ActivePlayerFileData?.Player) || actor.Profile.PermanentlyDead || actor.PermanentDeathPending || actor.Body.ghost ||
                 actor.Preferences.AutoRespawn)
                 return false;
-            int seconds = (Math.Max(0, actor.Body.respawnTimer) + 59) / 60;
+            int seconds = RespawnSeconds(actor.Body);
             canRevive = seconds == 0;
-            if (!canRevive) reason = "复活倒计时还剩 " + seconds + " 秒。";
+            if (!canRevive) reason = ManualReviveCountdown(seconds);
             return true;
         }
+
+        private static int RespawnSeconds(Player body) => (Math.Max(0, body.respawnTimer) + 59) / 60;
+
+        private static string ManualReviveCountdown(int seconds) => "还剩 " + seconds + " 秒";
 
         internal bool TryManualRevive(Guid id, long ownerSession, long activation, long dataEpoch, Player expectedBody)
         {

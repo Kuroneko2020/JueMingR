@@ -1,7 +1,7 @@
 using System;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
-using Terraria;
+using Microsoft.Xna.Framework.Input;
 
 namespace JueMingR.TerrariaHost.F5
 {
@@ -18,19 +18,23 @@ namespace JueMingR.TerrariaHost.F5
 
         private sealed class NursePaymentPopup
         {
-            private enum Hit { None, Close, Allow, Deny }
+            private const string ToggleLabel = "允许玩家付款";
+            private const string ToggleHint = "AI 钱币不足时，玩家补足护士治疗差价。";
+            private enum Hit { None, Close, Toggle }
 
             private readonly CompanionWindow window;
             private Guid owner, profile;
             private long epoch, session, activation;
-            private F5Rect panel, title, explanation, close, allow, deny, anchorRect;
+            private F5Rect panel, close, toggle, anchorRect;
+            private F5Element toggleElement;
             private Matrix matrix;
             private Vector2 screen;
             private int skin;
             private Hit pressed;
+            private bool? pressedPermission;
             private bool capturedLeft;
             internal bool Visible { get; private set; }
-            internal bool Captured => Visible && (capturedLeft || window.OwnsPointer);
+            internal bool Captured => Visible && capturedLeft;
 
             internal NursePaymentPopup(CompanionWindow window) { this.window = window; }
 
@@ -43,7 +47,6 @@ namespace JueMingR.TerrariaHost.F5
                 activation = window.host.ActivationGeneration(target.Id);
                 anchorRect = anchor.Rect;
                 Visible = true;
-                pressed = Hit.None;
             }
 
             private bool Matches(CompanionProfile current) => Visible && current != null && current.Id == profile &&
@@ -52,8 +55,10 @@ namespace JueMingR.TerrariaHost.F5
 
             internal void Close()
             {
+                if (Visible) window.hint.Hide();
                 Visible = false;
                 pressed = Hit.None;
+                pressedPermission = null;
                 capturedLeft = false;
                 panel = default(F5Rect);
                 profile = owner = Guid.Empty;
@@ -71,23 +76,26 @@ namespace JueMingR.TerrariaHost.F5
                 if (panel.Width > 0 && F5PopupPlacement.SameAnchor(anchorRect, window.nursePaymentAnchor.Rect) &&
                     matrix == window.matrix && screen == window.screen && skin == window.skin) return;
                 pressed = Hit.None;
+                pressedPermission = null;
+                window.hint.Hide();
                 anchorRect = window.nursePaymentAnchor.Rect;
                 matrix = window.matrix;
                 screen = window.screen;
                 skin = window.skin;
-                panel = F5PopupPlacement.Place(anchorRect, 270, 132, screen.X / matrix.M11, screen.Y / matrix.M22);
-                title = new F5Rect(panel.X + 10, panel.Y + 5, panel.Width - 52, 30);
-                close = new F5Rect(panel.Right - 34, panel.Y + 5, 26, 26);
-                explanation = new F5Rect(panel.X + 10, panel.Y + 34, panel.Width - 20, 30);
-                allow = new F5Rect(panel.X + 12, panel.Y + 72, 116, 34);
-                deny = new F5Rect(panel.Right - 128, panel.Y + 72, 116, 34);
+                var size = window.measure(ToggleLabel, .7f);
+                float row = Math.Max(30, (float)Math.Ceiling(size.Height) + 10);
+                float width = (float)Math.Ceiling(size.Width) + 32;
+                panel = F5PopupPlacement.Place(anchorRect, width + row + 22, row + 16,
+                    screen.X / matrix.M11, screen.Y / matrix.M22);
+                toggle = new F5Rect(panel.X + 8, panel.Y + 8, width, row);
+                close = new F5Rect(toggle.Right + 6, toggle.Y, row, row);
+                toggleElement = new F5Element(F5ElementKind.Button, toggle, ToggleLabel, size, .7f, F5Command.None);
             }
 
             private Hit Target(Vector2 point)
             {
                 if (close.Contains(point.X, point.Y)) return Hit.Close;
-                if (allow.Contains(point.X, point.Y)) return Hit.Allow;
-                if (deny.Contains(point.X, point.Y)) return Hit.Deny;
+                if (toggle.Contains(point.X, point.Y)) return Hit.Toggle;
                 return Hit.None;
             }
 
@@ -98,20 +106,21 @@ namespace JueMingR.TerrariaHost.F5
                 if (!Visible) return false;
                 bool inside = panel.Contains(point.X, point.Y);
                 bool newLeft = left && !window.previousLeft;
-                bool escape = window.input.Hotkeys.IsNew((int)Microsoft.Xna.Framework.Input.Keys.Escape);
+                bool escape = window.input.Hotkeys.IsNew((int)Keys.Escape);
                 if (!inside && !capturedLeft && !escape) return false;
                 window.OwnsPointer = true;
                 window.ConsumeWheel = wheel != 0;
+                if (inside && (newLeft || right && !window.previousRight)) window.ClaimAutoTeleportClick(left, right);
                 if (escape)
                 {
-                    window.input.ConsumeCancellation((int)Microsoft.Xna.Framework.Input.Keys.Escape);
+                    window.input.ConsumeCancellation((int)Keys.Escape);
                     Close();
                 }
                 else if (newLeft)
                 {
                     capturedLeft = true;
                     pressed = Target(point);
-                    window.ClaimAutoTeleportClick(left, right);
+                    pressedPermission = pressed == Hit.Toggle ? window.host.NursePlayerCoins(profile) : null;
                 }
                 else if (capturedLeft && !left)
                 {
@@ -119,45 +128,42 @@ namespace JueMingR.TerrariaHost.F5
                     pressed = Hit.None;
                     capturedLeft = false;
                     if (hit == Target(point)) Execute(hit);
+                    pressedPermission = null;
                 }
                 window.armedKey = null;
-                window.hint.Hide();
                 window.ReleaseTails(left, right, true);
                 window.previousLeft = left;
                 window.previousRight = right;
+                if (Visible && !left && !right && Target(point) == Hit.Toggle)
+                    window.hint.Prepare(ToggleHint, toggle,
+                        new F5Rect(8, 8, screen.X / matrix.M11 - 16, screen.Y / matrix.M22 - 16), window.renderer, window.measure);
+                else window.hint.Hide();
                 return true;
             }
 
             private void Execute(Hit hit)
             {
                 if (hit == Hit.Close) { Close(); return; }
-                if (hit != Hit.Allow && hit != Hit.Deny || !Matches(window.CurrentProfile())) return;
-                bool enabled = hit == Hit.Allow;
+                // A release can only invert the state that the same gesture
+                // saw on the same activation. An unavailable actor has no toggle.
+                if (hit != Hit.Toggle || !Matches(window.CurrentProfile()) || !pressedPermission.HasValue ||
+                    window.host.NursePlayerCoins(profile) != pressedPermission) return;
+                bool enabled = !pressedPermission.Value;
                 window.Command(() => window.host.SetNursePlayerCoins(owner, profile, session, activation, epoch, enabled));
-                window.contentInvalidated = true;
             }
 
             internal void Draw()
             {
-                if (!Visible) return;
+                if (!Visible || panel.Width <= 0) return;
                 bool? current = window.host.NursePlayerCoins(profile);
                 var renderer = window.renderer;
                 renderer.Pass(matrix, panel, () =>
                 {
                     renderer.Panel(panel);
-                    renderer.Text("玩家补护士差价", title, Color.White, .7f);
-                    renderer.Text("AI先付钱币，余额不足时才使用玩家钱币补差。", explanation, Color.White, .6f);
                     renderer.Cross(close, true);
-                    DrawButton("允许", allow, current == true, pressed == Hit.Allow);
-                    DrawButton("不允许", deny, current == false, pressed == Hit.Deny);
+                    renderer.Button(toggleElement, selected: current.HasValue, enabled: current.HasValue, off: current == false,
+                        hovered: toggle.Contains(window.pointer.X, window.pointer.Y), pressed: pressed == Hit.Toggle);
                 });
-            }
-
-            private void DrawButton(string text, F5Rect bounds, bool selected, bool down)
-            {
-                var element = new F5Element(F5ElementKind.Button, bounds, text, window.measure(text, .7f), .7f, F5Command.None);
-                window.renderer.Button(element, false, selected, false,
-                    bounds.Contains(window.pointer.X, window.pointer.Y), down);
             }
         }
     }

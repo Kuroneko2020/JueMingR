@@ -16,7 +16,6 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly string[] LifeActions = { "智能", "快速", "关闭", "配置", "键" };
         private static readonly string[] RecallActions = { "传送", "键" };
         private static readonly string[] RecallButtonOnly = { "传送" };
-        private static readonly string[] NursePaymentActions = { "开启", "关闭", "配置" };
         private const string ManualRecallControl = "manual-wormhole";
         private static readonly F5RowDescription autoTeleportDescription = new F5RowDescription("auto-warp",
             "到达条件后AI尝试自动传送到玩家");
@@ -276,11 +275,10 @@ namespace JueMingR.TerrariaHost.F5
             bool automaticTeleport = setting == CompanionSetting.AutoTeleportEnabled;
             bool available = !occupied && (activity ? mode != 0 || host.CanStartFishing(profile.OwnerId, profile.Id)
                 : !CompanionBehavior.IsFishingSetting(setting) || host.CanUseFishingPreferences(profile.Id));
-            string[] actions = setting == CompanionSetting.Nurse ? NursePaymentActions :
-                setting == CompanionSetting.FishingStorage ? FishingStorageActions :
+            string[] actions = setting == CompanionSetting.FishingStorage ? FishingStorageActions :
                 setting == CompanionSetting.Life ? LifeActions :
-                setting == CompanionSetting.Mana || setting == CompanionSetting.Buff || setting == CompanionSetting.Growth || automaticTeleport ?
-                    ConfigurableActions : SwitchActions;
+                setting == CompanionSetting.Nurse || setting == CompanionSetting.Mana || setting == CompanionSetting.Buff ||
+                    setting == CompanionSetting.Growth || automaticTeleport ? ConfigurableActions : SwitchActions;
             if (HotkeyClicked == null) actions = actions.Take(actions.Length - 1).ToArray();
             rowElements.Clear();
             new F5RowLayout(rowElements, measure).Row(ref y, x, width, CompanionHotkeys.Name(setting), actions,
@@ -394,8 +392,8 @@ namespace JueMingR.TerrariaHost.F5
 
         private static void UpdateSupplyTypes(CompanionBehavior b, CompanionSupplyKind kind, int[] members, bool add)
         {
-            // Only an explicit group edit changes its concrete member types.
-            // Retain all existing types outside the displayed definition.
+            // Edit only the displayed card's types; buff cards carry one type.
+            // Retain existing permissions outside that selection.
             var types = new SortedSet<int>(SupplyTypes(b, kind));
             if (add) types.UnionWith(members); else types.ExceptWith(members);
             switch (kind)

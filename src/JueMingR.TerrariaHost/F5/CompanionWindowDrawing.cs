@@ -67,16 +67,8 @@ namespace JueMingR.TerrariaHost.F5
                         c.Key = c.ManualActionBaseKey + "/" + currentSession + "/" + currentActivation + "/" +
                             currentEpoch + "/manual/" + c.ActionVersion;
                     }
-                    if (showRevive)
-                    {
-                        c.Enabled = enabled;
-                        c.Hint = reason ?? "按队友的床或世界出生点复活，不消耗虫洞药水";
-                    }
-                    else
-                    {
-                        c.Enabled = enabled;
-                        c.Hint = reason ?? "把AI队友传送到玩家，消耗虫洞药水";
-                    }
+                    c.Enabled = enabled;
+                    c.Hint = reason ?? (showRevive ? "点击复活" : "传送AI到玩家");
                 }
                 if(c.TeamIcon>=0)c.Selected=body!=null&&body.team==c.TeamIcon;
             }
