@@ -57,6 +57,7 @@ namespace JueMingR.TerrariaHost.F5
         private readonly string[] intervalLabels=new string[31];
         private readonly F5Size[] intervalSizes=new F5Size[31];
         private object intervalFont;
+        private readonly F5Size[] whipSlotsSizes=new F5Size[F5.CombatControls.WhipSlotsLabels.Length];
         internal DeathControls DeathControls { get; set; }
         internal MapControls MapControls { get; set; }
         internal AnnouncementControls AnnouncementControls { get; set; }
@@ -274,7 +275,13 @@ namespace JueMingR.TerrariaHost.F5
             state.Layout.Ensure(width, height, scale, state.Page, font, measure);
             if (state.Page == 2 && ViewZoom != null) PrepareZoomValue(state.Layout);
             if(state.Page==8 && !ReferenceEquals(intervalFont,font))
-            {for(int i=0;i<=30;i++){intervalLabels[i]="间隔 "+i;intervalSizes[i]=state.Layout.TextSize(intervalLabels[i],.65f);}for(int i=0;i<=50;i++){radiusLabels[i]="鼠标半径："+i+"格";radiusSizes[i]=state.Layout.TextSize(radiusLabels[i],.70f);}intervalFont=font;}
+            {
+                for(int i=0;i<=30;i++){intervalLabels[i]="间隔 "+i;intervalSizes[i]=state.Layout.TextSize(intervalLabels[i],.65f);}
+                for(int i=0;i<=50;i++){radiusLabels[i]="鼠标半径："+i+"格";radiusSizes[i]=state.Layout.TextSize(radiusLabels[i],.70f);}
+                for(int i=0;i<whipSlotsSizes.Length;i++)
+                    whipSlotsSizes[i]=state.Layout.TextSize(F5.CombatControls.WhipSlotsLabels[i],F5.CombatControls.WhipSlotsTextScale);
+                intervalFont=font;
+            }
             // Dynamic pages clamp after committing their real content height.
             // Ensure's temporary empty height must not reset their offset.
             if (state.Page != 0 && state.Page != 1 && state.Page != 4 && (state.Page != 6 || !(BlueprintControls?.LibraryVisible ?? false)) && !(FishingUi!=null && state.Page==7) && !(RecoveryUi!=null && state.Page==10)) state.ClampScroll();
@@ -387,6 +394,13 @@ namespace JueMingR.TerrariaHost.F5
                             Decoration(batch,new F5Rect(track.X,track.Y+6,track.Width*value/30,2),tint);
                             Decoration(batch,new F5Rect(track.X+track.Width*value/30-3,track.Y,6,14),tint);
                         }
+                        if(element.Command==F5Command.CombatWhipTagSlots)
+                        {
+                            int index=CombatControls?.WhipSlotsTextIndex??0;
+                            var size=whipSlotsSizes[index];
+                            Text(batch,F5.CombatControls.WhipSlotsLabels[index],new Vector2(rect.X+4,rect.Y+(rect.Height-size.Height)/2),
+                                F5.CombatControls.WhipSlotsTextScale,index==0?Color.Gray:Color.White,size);
+                        }
                         if(element.Command==F5Command.ObservationRadius && CombatRadius!=null)
                         {
                             int value=CombatRadius.Value;var track=CombatRadiusDrag.TrackIn(rect,element.TextSize.Width);var size=radiusSizes[value];
@@ -492,7 +506,7 @@ namespace JueMingR.TerrariaHost.F5
                 state.PointerX, state.PointerY, out target);
             if (name != null) return name.Description.Text;
             if(state.Page==8 && CombatControls!=null)
-                foreach(var element in state.Layout.Elements)if(element.Command==F5Command.CombatInterval)
+                foreach(var element in state.Layout.Elements)if(element.Command==F5Command.CombatInterval || element.Command==F5Command.CombatWhipTagSlots)
                 {
                     var field=F5HintLayout.Intersect(element.Rect.Offset(view.X,view.Y-state.Scroll),visible);
                     if(field.Contains(state.PointerX,state.PointerY)){target=field;return CombatControls.Hint(element.Command);}
