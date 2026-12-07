@@ -38,12 +38,12 @@ namespace NativeWorldTextProbe
                 Main.screenWidth=size[0];Main.screenHeight=size[1];PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=size[2]/100f;
                 UiFrame(context,Vector2.Zero,false);UiFrame(context,Vector2.Zero,false,Keys.F5);UiFrame(context,Vector2.Zero,false);Nav(context,8);
                 var layout=Get(state,"Layout");var elements=((IEnumerable)Get(layout,"Elements")).Cast<object>().ToArray();
-                string[] names={"自动连点","链球连击","光剑快切","完美左轮","省力魔法绳","自动转向","装备提示","自动汇报","哥布林必死","自动切鞭"};
+                string[] names={"自动连点","链球连击","自动切鞭","光剑快切","完美左轮","省力魔法绳","自动转向","装备提示","自动汇报","哥布林必死"};
                 var labels=names.Select(n=>elements.Single(e=>(string)GetOptional(e,"Text")==n)).ToArray();
-                Require(labels.Zip(labels.Skip(1),(a,b)=>(float)Get(Get(a,"Rect"),"Y")<(float)Get(Get(b,"Rect"),"Y")).All(x=>x),"existing combat rows retain their relative order with auto whip last");
+                Require(labels.Zip(labels.Skip(1),(a,b)=>(float)Get(Get(a,"Rect"),"Y")<(float)Get(Get(b,"Rect"),"Y")).All(x=>x),"combat rows keep the owner-requested order with auto whip directly under flail");
                 var field=elements.Single(e=>Get(e,"Command").ToString()=="CombatInterval");
                 Require((float)Get(Get(field,"Rect"),"Width")-66==108,"owner-requested track doubles from 54 to 108 logical pixels");
-                Require(Math.Abs(CenterY(field)-CenterY(labels[2]))<.01f,"interval remains vertically centered in quick-switch row");
+                Require(Math.Abs(CenterY(field)-CenterY(labels[3]))<.01f,"interval remains vertically centered in quick-switch row");
                 Image("page");
                 int priorGeneration=(int)Get(layout,"Generation");float priorRowY=(float)Get(Get(labels[0],"Rect"),"Y");
                 Observation(context,graphics,output,size);
@@ -54,7 +54,7 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("VISUAL layout before="+priorGeneration+" current="+Get(layout,"Generation")+" autoClickY old="+priorRowY+" current="+Get(Get(labels[0],"Rect"),"Y"));
                 if(size[1]==760)
                 {
-                    string[] descriptions={"补全原版不支持连点的物品","长按右键触发连击","按住右键快切快捷栏的光剑","按住左键最大程度发挥左轮威力","装备魔法绳后长按左键实现连点效果","固定方向的武器可以随时转头了","还得是穿渔夫套打boss","boss战结束后自动汇报","rnm 还钱！！","按实际buff栏位自动切快捷栏的鞭子"};
+                    string[] descriptions={"补全原版不支持连点的物品","长按右键触发连击","按实际buff栏位自动切快捷栏的鞭子","按住右键快切快捷栏的光剑","按住左键最大程度发挥左轮威力","装备魔法绳后长按左键实现连点效果","固定方向的武器可以随时转头了","还得是穿渔夫套打boss","boss战结束后自动汇报","rnm 还钱！！"};
                     for(int i=0;i<labels.Length;i++)
                     {
                         UiFrame(context,Position(labels[i]),false);Image("description-"+i);

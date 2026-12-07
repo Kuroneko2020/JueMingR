@@ -52,16 +52,20 @@ namespace JueMingR.TerrariaHost.F5
         {this.host=host;this.whipSlots=whipSlots;}
         private static F5RowDescription[] Descriptions()
         {var result=new F5RowDescription[Names.Length];for(int i=0;i<result.Length;i++)result[i]=new F5RowDescription(Actions[i],Help[i]);return result;}
+        // Display positions only. Feature ids, F5 commands, persisted settings
+        // and hotkey actions keep their own indices, so 自动切鞭 can sit
+        // directly under 链球连击 without moving any stored bit or command.
+        private static readonly int[] Order={0,1,CombatOptions.WhipAutoSwitchFeature,2,3,4,5,6,7};
         internal static void AddRows(List<F5Element> elements,Func<string,float,F5Size> measure,ref float y,int first,int count)
         {
             var rows=new F5RowLayout(elements,measure);
             for(int i=first;i<first+count;i++)
             {
-                int feature=i;
+                int feature=Order[i];
                 var field=F5Command.None;
                 float fieldWidth=174;
-                if(i==2)field=F5Command.CombatInterval;
-                if(i==CombatOptions.WhipAutoSwitchFeature)
+                if(feature==2)field=F5Command.CombatInterval;
+                if(feature==CombatOptions.WhipAutoSwitchFeature)
                 {
                     field=F5Command.CombatWhipTagSlots;
                     // Reserve one width for every live value and the unavailable state.
@@ -70,9 +74,9 @@ namespace JueMingR.TerrariaHost.F5
                         fieldWidth=Math.Max(fieldWidth,measure(label,WhipSlotsTextScale).Width);
                     fieldWidth+=8;
                 }
-                rows.Row(ref y,0,522,Names[i],field==F5Command.None?ToggleActions:FieldActions,
-                    label=>Command(feature,field,label),descriptions[i],fieldWidth);
-                var key=elements[elements.Count-1];elements[elements.Count-1]=new F5Element(key.Kind,key.Rect,key.Text,key.TextSize,key.TextScale,F5Command.None,Actions[i]);
+                rows.Row(ref y,0,522,Names[feature],field==F5Command.None?ToggleActions:FieldActions,
+                    label=>Command(feature,field,label),descriptions[feature],fieldWidth);
+                var key=elements[elements.Count-1];elements[elements.Count-1]=new F5Element(key.Kind,key.Rect,key.Text,key.TextSize,key.TextScale,F5Command.None,Actions[feature]);
             }
         }
         private static F5Command Command(int feature,F5Command field,string label)
