@@ -22,7 +22,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
-        private bool supported, hasGoal;
+        private bool supported, hasGoal, jumpHolding;
         private Vector2 lastGoal, lastStallFeet;
         private int stuckChecks, sequence;
         private uint lastStallCheck, unstickUntil, lastRescue, lastJumpFrame;
@@ -98,6 +98,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // 先退两步再换向走。脱困期间不按跳，否则有翅膀时会直接起飞。
                 bool backing = unstickUntil - now > UnstickFrames - UnstickBackFrames;
                 frame.Move = backing ? unstickDirection : -unstickDirection;
+                jumpHolding = false;
                 return frame;
             }
 
@@ -107,6 +108,7 @@ namespace JueMingR.TerrariaHost.Companions
                 frame.Status = "停留";
                 stuckChecks = 0;
                 lastStallFeet = feet;
+                jumpHolding = false;
                 return frame;
             }
 
@@ -124,7 +126,10 @@ namespace JueMingR.TerrariaHost.Companions
             else if (!supported)
             {
                 frame.Move = direction;
-                frame.Jump = dy > 8f && CanRise(state);
+                // 起跳后上升期间继续按住跳才跳得高；目标在上方且有上升手段时也按住。
+                bool rising = body.velocity.Y * body.gravDir < 0f;
+                if (!rising) jumpHolding = false;
+                frame.Jump = jumpHolding && rising || dy > 8f && CanRise(state);
                 if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown && FallingIsFatal(body))
                     TryRescue(body, state, ref frame);
             }
@@ -149,7 +154,12 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
 
-            if (frame.Jump && supported) lastJumpFrame = now;
+            if (frame.Jump && supported)
+            {
+                lastJumpFrame = now;
+                jumpHolding = true;
+            }
+            else if (supported) jumpHolding = false;
             TrackStall(feet, frame.Move != 0 ? frame.Move : direction, frame.Move != 0, now);
             return frame;
         }
