@@ -18,7 +18,6 @@ namespace JueMingR.TerrariaHost.Companions
         private const int RescueCooldown = 12;
         private const int JumpInterval = 20;
         private const float StallMoved = 2f;
-        private const float RiseHorizontalWindow = 48f;
         private const float TaskArrivedHorizontal = 8f, TaskArrivedVertical = 16f;
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
@@ -89,7 +88,8 @@ namespace JueMingR.TerrariaHost.Companions
             lastGoal = feetGoal;
             hasGoal = true;
             float dx = feetGoal.X - feet.X;
-            float dy = (feetGoal.Y - feet.Y) * body.gravDir;
+            // 原版 Y 向下为正：身体比目标低时 rise 为正，即需要上升。
+            float dy = (feet.Y - feetGoal.Y) * body.gravDir;
             int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
             uint now = Main.GameUpdateCount;
 
@@ -124,8 +124,7 @@ namespace JueMingR.TerrariaHost.Companions
             else if (!supported)
             {
                 frame.Move = direction;
-                // 只有目标在上方且水平已经接近时才上升；落后不是上升的理由。
-                frame.Jump = dy > 8f && Math.Abs(dx) <= RiseHorizontalWindow && CanRise(state);
+                frame.Jump = dy > 8f && CanRise(state);
                 if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown && FallingIsFatal(body))
                     TryRescue(body, state, ref frame);
             }
@@ -140,7 +139,7 @@ namespace JueMingR.TerrariaHost.Companions
                     else if (!step.Ground) { leaving = true; leavingFrom = step.Position; }
                 }
                 if (blocked) frame.Jump = JumpAllowed(now);
-                else if (dy > 16f && Math.Abs(dx) <= RiseHorizontalWindow) { frame.Jump = JumpAllowed(now); leaving = true; }
+                else if (dy > 16f) { frame.Jump = JumpAllowed(now); leaving = true; }
                 else if (dy < -16f) { frame.Drop = true; leaving = true; }
                 if (leaving && !CanLeaveGround(body, state, leavingFrom))
                 {
