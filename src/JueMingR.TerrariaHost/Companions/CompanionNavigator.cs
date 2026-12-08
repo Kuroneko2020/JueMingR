@@ -19,6 +19,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const int JumpInterval = 20;
         private const float StallMoved = 2f;
         private const float HeadRoom = 16f;
+        private const int IgnoreAirborneFrames = 45;
         private const float TaskArrivedHorizontal = 8f, TaskArrivedVertical = 16f;
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
@@ -26,7 +27,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool supported, hasGoal, jumpHolding;
         private Vector2 lastGoal, lastStallFeet;
         private int stuckChecks, sequence;
-        private uint lastStallCheck, unstickUntil, lastRescue, lastJumpFrame;
+        private uint lastStallCheck, unstickUntil, lastRescue, lastJumpFrame, ownerAirborneSince;
         private int unstickDirection;
 
         internal bool PylonConfirmed => false;
@@ -93,6 +94,14 @@ namespace JueMingR.TerrariaHost.Companions
             float dy = (feet.Y - feetGoal.Y) * body.gravDir;
             int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
             uint now = Main.GameUpdateCount;
+            // 主人刚离地的一小段时间只跟水平方向：随意一跳不该让队友跟着跳。
+            // 主人持续在空中（真的在飞）才把高度差当成要追上。
+            if (ownerInAir)
+            {
+                if (ownerAirborneSince == 0) ownerAirborneSince = now;
+                if (now - ownerAirborneSince < IgnoreAirborneFrames && dy > 0f) dy = 0f;
+            }
+            else ownerAirborneSince = 0;
 
             if (now < unstickUntil)
             {
@@ -147,7 +156,8 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 bool headRoom = CompanionTerrain.HasHeadRoom(body, HeadRoom);
                 if (blocked) frame.Jump = headRoom && JumpAllowed(now);
-                else if (dy > 16f) { frame.Jump = headRoom && JumpAllowed(now); leaving = true; }
+                // 目标在上方时落地即可再跳，和真人按住空格一样；只有贴墙试跳才留间隔。
+                else if (dy > 16f) { frame.Jump = headRoom; leaving = true; }
                 // 目标在下方：顺地走能下降就只走；否则脚下是可穿平台才按"下"；
                 // 都不是就走出边缘，由下面的防摔判定决定能不能走。
                 else if (dy < -16f && !strideDescends)
