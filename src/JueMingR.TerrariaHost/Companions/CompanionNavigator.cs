@@ -191,7 +191,8 @@ namespace JueMingR.TerrariaHost.Companions
                     else strideDescends = (step.Position.Y - body.position.Y) * body.gravDir > .5f;
                 }
                 bool headRoom = CompanionTerrain.HasHeadRoom(body, HeadRoom);
-                bool wantJump = headRoom && (blocked ? JumpAllowed(now) : dy > 16f);
+                // 目标在上方但飞行时间已耗尽时不跳：落地并松开跳才会回满飞行时间。
+                bool wantJump = headRoom && (blocked ? JumpAllowed(now) : dy > 16f && !FlightSpent(state));
                 // 原版起跳要求按下沿：连续按住不会起跳，所以按住一帧后必须先松一帧。
                 if (wantJump)
                 {
@@ -276,9 +277,18 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool CanFly(CompanionMobilitySnapshot state) =>
-            state.Wings > 0 || state.RocketAvailable || state.MountFly || state.MountHover || state.UnlimitedWings;
+            state.UnlimitedWings || state.Wings > 0 && state.WingTime > 0f || state.RocketAvailable ||
+            state.MountFly || state.MountHover;
 
         private static bool CanRise(CompanionMobilitySnapshot state) => CanFly(state) || state.ExtraJumps > 0;
+
+        private static bool HasFlightGear(CompanionMobilitySnapshot state) =>
+            state.Wings > 0 || state.RocketBoots > 0 || state.MountFly || state.MountHover || state.UnlimitedWings;
+
+        // 有飞行道具但飞行时间已耗尽：原版要站在地上并松开跳才回满，
+        // 这时继续原地连跳会让它永远恢复不了。
+        private static bool FlightSpent(CompanionMobilitySnapshot state) =>
+            HasFlightGear(state) && !CanFly(state) && state.ExtraJumps <= 0;
 
         // 已经在致命下落里：优先钩爪，否则用翅膀/火箭靴/二段跳自救。
         private void TryRescue(Player body, CompanionMobilitySnapshot state, ref CompanionMobilityFrame frame)
