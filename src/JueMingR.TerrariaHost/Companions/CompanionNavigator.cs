@@ -11,21 +11,22 @@ namespace JueMingR.TerrariaHost.Companions
     // 离开地面前是否致命由智能防摔判定，有空中自救手段时直接放行。
     internal sealed class CompanionNavigator
     {
-        private const int ProgressCheckFrames = 20;
+        private const int StallWindow = 10;
         private const int StallChecksBeforeUnstick = 2;
         private const int UnstickFrames = 24;
         private const int UnstickBackFrames = 10;
         private const int RescueCooldown = 12;
-        private const float ProgressMargin = 6f;
+        private const int JumpInterval = 20;
+        private const float StallMoved = 2f;
+        private const float RiseHorizontalWindow = 48f;
         private const float TaskArrivedHorizontal = 8f, TaskArrivedVertical = 16f;
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
-        private bool supported, hasGoal, hasAnchor;
-        private Vector2 lastGoal, progressAnchor;
-        private float anchorDistance;
-        private int stallChecks, sequence;
-        private uint lastProgressCheck, unstickUntil, lastRescue;
+        private bool supported, hasGoal;
+        private Vector2 lastGoal, lastStallFeet;
+        private int stuckChecks, sequence;
+        private uint lastStallCheck, unstickUntil, lastRescue, lastJumpFrame;
         private int unstickDirection;
 
         internal bool PylonConfirmed => false;
@@ -52,16 +53,11 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal void ResetPosition()
         {
-            hasAnchor = false;
-            stallChecks = 0;
+            stuckChecks = 0;
             unstickUntil = 0;
         }
 
-        internal void IntentChanged(CompanionMobilityState native)
-        {
-            hasAnchor = false;
-            stallChecks = 0;
-        }
+        internal void IntentChanged(CompanionMobilityState native) => stuckChecks = 0;
 
         internal bool TaskArrived(Player body, Vector2 goal)
         {
@@ -99,10 +95,9 @@ namespace JueMingR.TerrariaHost.Companions
 
             if (now < unstickUntil)
             {
-                // 先退两步，再换向走，必要时带一次跳；不询问任何路线。
+                // 先退两步再换向走。脱困期间不按跳，否则有翅膀时会直接起飞。
                 bool backing = unstickUntil - now > UnstickFrames - UnstickBackFrames;
                 frame.Move = backing ? unstickDirection : -unstickDirection;
-                frame.Jump = !backing && supported;
                 return frame;
             }
 
@@ -110,16 +105,15 @@ namespace JueMingR.TerrariaHost.Companions
                 (!desired.RequiresStableSupport || supported))
             {
                 frame.Status = "停留";
-                hasAnchor = false;
-                stallChecks = 0;
-                lastProgressCheck = now;
+                stuckChecks = 0;
+                lastStallFeet = feet;
                 return frame;
             }
 
             if (emergency)
             {
                 frame.Move = threatDirection != 0 ? threatDirection : direction;
-                frame.Jump = supported || CanRise(state);
+                frame.Jump = supported && JumpAllowed(now);
                 frame.Vertical = state.Wet ? -1 : 0;
             }
             else if (state.Wet && !state.Shimmer)
@@ -130,20 +124,23 @@ namespace JueMingR.TerrariaHost.Companions
             else if (!supported)
             {
                 frame.Move = direction;
-                frame.Jump = dy > 8f && CanRise(state);
-                if (now - lastRescue >= RescueCooldown && SmartFallCapabilities.Risk(body)) TryRescue(body, state, ref frame);
+                // 只有目标在上方且水平已经接近时才上升；落后不是上升的理由。
+                frame.Jump = dy > 8f && Math.Abs(dx) <= RiseHorizontalWindow && CanRise(state);
+                if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown && FallingIsFatal(body))
+                    TryRescue(body, state, ref frame);
             }
             else
             {
                 frame.Move = direction;
                 Vector2 leavingFrom = body.position;
-                bool leaving = false;
+                bool leaving = false, blocked = false;
                 if (direction != 0 && TryStepAhead(body, direction, out var step))
                 {
-                    if (step.Wall) { frame.Jump = true; leaving = true; }
+                    if (step.Wall) { blocked = true; leaving = true; }
                     else if (!step.Ground) { leaving = true; leavingFrom = step.Position; }
                 }
-                if (dy > 16f) { frame.Jump = true; leaving = true; }
+                if (blocked) frame.Jump = JumpAllowed(now);
+                else if (dy > 16f && Math.Abs(dx) <= RiseHorizontalWindow) { frame.Jump = JumpAllowed(now); leaving = true; }
                 else if (dy < -16f) { frame.Drop = true; leaving = true; }
                 if (leaving && !CanLeaveGround(body, state, leavingFrom))
                 {
@@ -153,9 +150,12 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
 
-            TrackProgress(body, feet, Math.Abs(dx) + Math.Abs(dy), direction, now);
+            if (frame.Jump && supported) lastJumpFrame = now;
+            TrackStall(feet, frame.Move != 0 ? frame.Move : direction, frame.Move != 0, now);
             return frame;
         }
+
+        private bool JumpAllowed(uint now) => now - lastJumpFrame >= JumpInterval;
 
         // 前方一小步用原版接触模拟：不撞墙就走，撞墙才改跳。未知地形不预设受阻。
         private static bool TryStepAhead(Player body, int direction, out CompanionNativeContact.Step step)
@@ -176,6 +176,16 @@ namespace JueMingR.TerrariaHost.Companions
             if (!contact.Found) return false;
             float impact = Math.Min(body.maxFallSpeed, Math.Abs(body.gravity) * contact.Ticks);
             return !SmartFallCapabilities.ProspectiveRisk(body, contact, from.Y, impact);
+        }
+
+        // 只认"从当前高度落到预测落点"是否致命，不用身体的实时下落起点，避免误判成一直在坠落。
+        private static bool FallingIsFatal(Player body)
+        {
+            long reads = 0;
+            var contact = SmartFallGeometry.Contact(body, ref reads);
+            if (!contact.Found) return false;
+            float impact = Math.Min(body.maxFallSpeed, body.velocity.Y * body.gravDir + Math.Abs(body.gravity) * contact.Ticks);
+            return SmartFallCapabilities.ProspectiveRisk(body, contact, body.position.Y, impact);
         }
 
         private static bool HasAerialRescue(Player body, CompanionMobilitySnapshot state)
@@ -212,23 +222,24 @@ namespace JueMingR.TerrariaHost.Companions
             if (CanRise(state)) frame.Jump = true;
         }
 
-        private void TrackProgress(Player body, Vector2 feet, float distance, int direction, uint now)
+        // 卡住只认"按着方向键但身体没动"。跟不上主人时身体在动，不算卡住。
+        private void TrackStall(Vector2 feet, int pushingDirection, bool pushing, uint now)
         {
-            if (now - lastProgressCheck < ProgressCheckFrames) return;
-            lastProgressCheck = now;
-            if (!hasAnchor || distance < anchorDistance - ProgressMargin)
+            if (!pushing || !supported)
             {
-                hasAnchor = true;
-                progressAnchor = feet;
-                anchorDistance = distance;
-                stallChecks = 0;
+                stuckChecks = 0;
+                lastStallFeet = feet;
+                lastStallCheck = now;
                 return;
             }
-            if (++stallChecks < StallChecksBeforeUnstick) return;
-            stallChecks = 0;
-            hasAnchor = false;
+            if (now - lastStallCheck < StallWindow) return;
+            lastStallCheck = now;
+            stuckChecks = Vector2.DistanceSquared(feet, lastStallFeet) < StallMoved * StallMoved ? stuckChecks + 1 : 0;
+            lastStallFeet = feet;
+            if (stuckChecks < StallChecksBeforeUnstick) return;
+            stuckChecks = 0;
             unstickUntil = now + UnstickFrames;
-            unstickDirection = direction != 0 ? -direction : body.direction != 0 ? -body.direction : 1;
+            unstickDirection = pushingDirection != 0 ? -pushingDirection : 1;
         }
 
         private static CompanionMobilityFrame Idle() => new CompanionMobilityFrame
