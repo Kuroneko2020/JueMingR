@@ -20,6 +20,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const float StallMoved = 2f;
         private const float HeadRoom = 16f;
         private const float JumpRiseSpeed = 3f;
+        private const float GoalRiseSpeed = 3f;
         private const int ConfirmAirborneFrames = 4;
         private const int IgnoreAirborneFrames = 90;
         private const float TaskArrivedHorizontal = 8f, TaskArrivedVertical = 16f;
@@ -31,7 +32,8 @@ namespace JueMingR.TerrariaHost.Companions
         private int stuckChecks, sequence;
         private uint lastStallCheck, unstickUntil, lastRescue, lastJumpFrame;
         private int ownerAirFrames;
-        private bool chasingHeight;
+        private bool chasingHeight, hasLastGoalY, jumpHeldLastFrame;
+        private float lastGoalY;
         private int unstickDirection;
 
         internal bool PylonConfirmed => false;
@@ -87,6 +89,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (body.CCed || state.Controlled || !body.active || body.dead)
             {
                 frame.Status = "停留";
+                jumpHeldLastFrame = frame.Jump;
                 return frame;
             }
 
@@ -98,11 +101,16 @@ namespace JueMingR.TerrariaHost.Companions
             float dy = (feet.Y - feetGoal.Y) * body.gravDir;
             int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
             uint now = Main.GameUpdateCount;
+            // 主人是否正在起跳：既看速度，也看目标位置这一帧有没有突然升高。
+            // 轨迹采样滞后一帧，只看速度会在主人起跳的头一两帧误判成"主人在高处"。
+            float goalRise = hasLastGoalY ? (lastGoalY - feetGoal.Y) * body.gravDir : 0f;
+            lastGoalY = feetGoal.Y;
+            hasLastGoalY = true;
+            bool ownerJumping = targetVelocity.Y * body.gravDir < -JumpRiseSpeed || goalRise > GoalRiseSpeed;
             bool traceBlocked = false, traceStrideDescends = false, traceHeadRoom = false, traceLeaving = false, traceCanLeave = true;
-            // 主人空中时的高度差是否当真：刚离地、还在起跳上升、或自己够不着都不当真，只跟水平；
+            // 主人空中时的高度差是否当真：刚离地或还在起跳上升都不当真，只跟水平；
             // 持续在空中且不再上升（真的在飞）才追高度；主人落地一律按真实高度差。
             // 连续几帧都报在空中才算离地，避免平台上的状态抖动让它忽跳忽停。
-            bool ownerJumping = targetVelocity.Y * body.gravDir < -JumpRiseSpeed;
             if (!ownerInAir)
             {
                 ownerAirFrames = 0;
@@ -122,6 +130,7 @@ namespace JueMingR.TerrariaHost.Companions
                 frame.Activation = CompanionMovementActivation.ReleaseHook;
                 frame.Sequence = ++sequence;
                 Trace(now, dx, dy, ownerInAir, targetVelocity.Y, supported, false, false, false, false, true, frame, false, true);
+                jumpHeldLastFrame = frame.Jump;
                 return frame;
             }
 
@@ -132,6 +141,7 @@ namespace JueMingR.TerrariaHost.Companions
                 frame.Move = backing ? unstickDirection : -unstickDirection;
                 jumpHolding = false;
                 Trace(now, dx, dy, ownerInAir, targetVelocity.Y, supported, false, false, false, false, true, frame, true, state.GrappleAttached);
+                jumpHeldLastFrame = frame.Jump;
                 return frame;
             }
 
@@ -143,6 +153,7 @@ namespace JueMingR.TerrariaHost.Companions
                 lastStallFeet = feet;
                 jumpHolding = false;
                 Trace(now, dx, dy, ownerInAir, targetVelocity.Y, supported, false, false, false, false, true, frame, false, state.GrappleAttached);
+                jumpHeldLastFrame = frame.Jump;
                 return frame;
             }
 
@@ -180,9 +191,13 @@ namespace JueMingR.TerrariaHost.Companions
                     else strideDescends = (step.Position.Y - body.position.Y) * body.gravDir > .5f;
                 }
                 bool headRoom = CompanionTerrain.HasHeadRoom(body, HeadRoom);
-                if (blocked) frame.Jump = headRoom && JumpAllowed(now);
-                // 目标在上方时落地即可再跳，和真人按住空格一样；只有贴墙试跳才留间隔。
-                else if (dy > 16f) { frame.Jump = headRoom; leaving = true; }
+                bool wantJump = headRoom && (blocked ? JumpAllowed(now) : dy > 16f);
+                // 原版起跳要求按下沿：连续按住不会起跳，所以按住一帧后必须先松一帧。
+                if (wantJump)
+                {
+                    frame.Jump = !jumpHeldLastFrame;
+                    if (!blocked) leaving = true;
+                }
                 // 目标在下方：顺地走能下降就只走；否则脚下是可穿平台才按"下"；
                 // 都不是就走出边缘，由下面的防摔判定决定能不能走。
                 else if (dy < -16f && !strideDescends)
@@ -210,6 +225,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (supported) jumpHolding = false;
             TrackStall(feet, frame.Move != 0 ? frame.Move : direction, frame.Move != 0, now);
+            jumpHeldLastFrame = frame.Jump;
             Trace(now, dx, dy, ownerInAir, targetVelocity.Y, supported, traceBlocked, traceStrideDescends,
                 traceHeadRoom, traceLeaving, traceCanLeave, frame, false, state.GrappleAttached);
             return frame;
