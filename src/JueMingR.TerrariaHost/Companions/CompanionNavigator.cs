@@ -18,7 +18,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const int RescueCooldown = 12;
         private const int JumpInterval = 20;
         private const float StallMoved = 2f;
-        private const float DropWindow = 32f;
+        private const float HeadRoom = 16f;
         private const float TaskArrivedHorizontal = 8f, TaskArrivedVertical = 16f;
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
@@ -138,16 +138,23 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 frame.Move = direction;
                 Vector2 leavingFrom = body.position;
-                bool leaving = false, blocked = false;
-                if (direction != 0 && TryStepAhead(body, direction, out var step))
+                bool leaving = false, blocked = false, strideDescends = false;
+                if (direction != 0 && CompanionTerrain.TryStride(body, direction, out var step))
                 {
                     if (step.Wall) { blocked = true; leaving = true; }
                     else if (!step.Ground) { leaving = true; leavingFrom = step.Position; }
+                    else strideDescends = (step.Position.Y - body.position.Y) * body.gravDir > .5f;
                 }
-                if (blocked) frame.Jump = JumpAllowed(now);
-                else if (dy > 16f) { frame.Jump = JumpAllowed(now); leaving = true; }
-                // 只有基本站在目标正上方才按"下"；顺路走得到时不按，否则在斜坡和平台上会直接穿下去。
-                else if (dy < -16f && Math.Abs(dx) <= DropWindow) { frame.Drop = true; leaving = true; }
+                bool headRoom = CompanionTerrain.HasHeadRoom(body, HeadRoom);
+                if (blocked) frame.Jump = headRoom && JumpAllowed(now);
+                else if (dy > 16f) { frame.Jump = headRoom && JumpAllowed(now); leaving = true; }
+                // 目标在下方：顺地走能下降就只走；否则脚下是可穿平台才按"下"；
+                // 都不是就走出边缘，由下面的防摔判定决定能不能走。
+                else if (dy < -16f && !strideDescends)
+                {
+                    leaving = true;
+                    if (CompanionTerrain.TryDropThrough(body, out _)) frame.Drop = true;
+                }
                 if (leaving && !CanLeaveGround(body, state, leavingFrom))
                 {
                     frame.Move = 0;
@@ -167,15 +174,6 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private bool JumpAllowed(uint now) => now - lastJumpFrame >= JumpInterval;
-
-        // 前方一小步用原版接触模拟：不撞墙就走，撞墙才改跳。未知地形不预设受阻。
-        private static bool TryStepAhead(Player body, int direction, out CompanionNativeContact.Step step)
-        {
-            float stride = Math.Max(7f, Math.Abs(body.velocity.X) + 2f);
-            var contact = CompanionNativeContact.PlatformContact.Native(body, false, body.stairFall);
-            var move = new Vector2(direction * stride, Math.Max(.05f, body.gravity) * body.gravDir);
-            return CompanionNativeContact.TryMove(body, body.position, move, contact, true, out step);
-        }
 
         // 离开地面之前：有空中自救手段就直接放行，否则必须判定落点摔不死。
         private static bool CanLeaveGround(Player body, CompanionMobilitySnapshot state, Vector2 from)
