@@ -622,7 +622,7 @@ namespace JueMingR.TerrariaHost.Companions
             foreach (var wait in actor.Combat.ProbeWaits)
             {
                 if (wait.Sight == null || Main.GameUpdateCount - wait.Tick >= ParkedProbeInterval ||
-                    wait.TerrainEdit != navigationWorld.EditRevision || wait.Facing != actor.Body.direction ||
+                    wait.TerrainEdit != 0 || wait.Facing != actor.Body.direction ||
                     !wait.Opportunity.Choice.SamePair(probe) || wait.TargetWidth != probe.Target.width ||
                     wait.TargetHeight != probe.Target.height) continue;
                 var opportunity = ObserveOpportunity(actor, probe);
@@ -654,7 +654,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Opportunity = ObserveOpportunity(actor, probe), Sight = sight.FreezeCells(),
                 Forecast = terrain != null && terrain.Count <= 64 ? terrain : null,
-                Tick = Main.GameUpdateCount, TerrainEdit = navigationWorld.EditRevision, Facing = actor.Body.direction,
+                Tick = Main.GameUpdateCount, TerrainEdit = 0, Facing = actor.Body.direction,
                 TargetWidth = probe.Target.width, TargetHeight = probe.Target.height
             };
         }

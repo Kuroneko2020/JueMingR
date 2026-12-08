@@ -49,11 +49,6 @@ namespace JueMingR.TerrariaHost.Companions
             using (CompanionNativeContact.BeginReadScope()) Navigator.Observe(body, state);
         }
 
-        internal void AdvanceMovement(Player body, CompanionMobilityState state, NavigationBudget budget)
-        {
-            using (CompanionNativeContact.BeginReadScope()) Navigator.Advance(body, state, OwnerTrail, budget);
-        }
-
         private int NextThreatStamp()
         {
             if (++threatStamp == int.MaxValue) { Array.Clear(seenThreats, 0, seenThreats.Length); threatStamp = 1; }

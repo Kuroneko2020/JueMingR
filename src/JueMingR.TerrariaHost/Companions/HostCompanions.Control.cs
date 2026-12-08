@@ -125,7 +125,6 @@ namespace JueMingR.TerrariaHost.Companions
             bool fishingTail = a.FishingLine.Ending;
             if (!fishingTail) PrepareFishingLocation(a);
             fishingTail = a.FishingLine.Ending;
-            a.Behavior.Navigator.BindWorld(navigationWorld);
             a.Behavior.OwnerTrail=FishingFollowsOwner(a)?ObserveFollowOwner():null;
             a.Behavior.TaskTravel = fishingTail ? null : a.TaskTravel;
             a.Behavior.TaskControlId = a.TaskControlId;

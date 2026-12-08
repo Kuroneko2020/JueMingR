@@ -197,6 +197,22 @@ namespace JueMingR.TerrariaHost.Companions
             wingSampledHover = body.TryingToHoverDown && body.controlJump && body.wingTime > 0 && !body.isPerformingJump_DownDash;
         }
 
+        private static int DashSource(Player body)
+        {
+            int mount = body.mount.Active ? body.mount.Type : -1;
+            // CanDash allows equipped sources to operate while mounted. Only
+            // the four Chillets replace the equipped source in DashMovement.
+            if (mount >= MountID.Chillet && mount <= MountID.TrustyChilletIgnis) return 6;
+            if (mount >= 0 && !MountID.Sets.CanDash[mount]) return 0;
+            switch (body.dashType)
+            {
+                case 1: case 2: case 5: return body.dashType;
+                case 3: return body.solarShields > 0 || body.dashDelay < 0 ? 3 : 0;
+                // Native type 4 has an active tail but no acquisition or start.
+                default: return 0;
+            }
+        }
+
         private void ObserveWingModes(Player body)
         {
             int wings = body.wingsLogic;
@@ -257,7 +273,7 @@ namespace JueMingR.TerrariaHost.Companions
             Observed.WallSide = body.slideDir;
             Observed.WallGrip = body.spikedBoots;
             Observed.Sliding = body.sliding;
-            Observed.DashType = CompanionDashMotion.Source(body);
+            Observed.DashType = DashSource(body);
             Observed.DashDelay = body.dashDelay;
             Observed.DashReady = Observed.DashType > 0 && body.dashDelay == 0 && !body.controlDash && !body.CCed;
             Observed.DashKind = body.dash;

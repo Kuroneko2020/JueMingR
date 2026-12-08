@@ -159,63 +159,6 @@ namespace JueMingR.TerrariaHost.Companions
             return Known(x, y) && Main.tile[x, y].nactive() && Main.tile[x, y].type == TileID.TeleportationPylon;
         }
 
-        internal static void ReadPylonLinks(Player body, NavigationBudget budget, List<NavigationTransition> links,
-            Point? source, Point? destination)
-        {
-            var pylons = Main.PylonSystem?.Pylons;
-            if (pylons == null || pylons.Count < 2 || !budget.TryExpand(pylons.Count)) return;
-            // A registered exit can feed another walking/flying segment.
-            // The original request still owns biome/boss/NPC admission.
-            // Charge once for each registration, so a full list does not
-            // repeatedly stop part-way through its Cartesian pairs.
-            foreach (var exit in pylons)
-            {
-                var exitTile = new Point(exit.PositionInTiles.X, exit.PositionInTiles.Y);
-                if (destination.HasValue && destination.Value != exitTile) continue;
-                Vector2 end = PylonTopLeft(body, exit) + new Vector2(body.width * .5f, body.gravDir > 0 ? body.height : 0);
-                bool exitKnown = Known(exitTile.X, exitTile.Y);
-                if (exitKnown && !PylonPresent(exit)) continue;
-                // The exit has a different native footprint for every
-                // lawful graph stance. The actual PylonAt check still uses
-                // the current actor when its transport input is dispatched.
-                foreach (var entry in pylons)
-                {
-                    if (entry.PositionInTiles == exit.PositionInTiles) continue;
-                    var entryTile = new Point(entry.PositionInTiles.X, entry.PositionInTiles.Y);
-                    if (source.HasValue && source.Value != entryTile) continue;
-                    var from = entry.PositionInTiles.ToWorldCoordinates(24f, 64f);
-                    bool entryKnown = Known(entry.PositionInTiles.X, entry.PositionInTiles.Y);
-                    if (entryKnown && !PylonPresent(entry)) continue;
-                    links.Add(new NavigationTransition(NavigationAction.Facility, from, end,
-                        entryTile, exitTile,
-                        irreversible: true, detail: NavigationTraversalDetail.Pylon));
-                }
-            }
-        }
-
-        internal static void ReadPortalLinks(Player body, NavigationBudget budget, List<NavigationTransition> links)
-        {
-            if (!anyPortal() || body.mount.Active) return;
-            int[,] known = portals();
-            Vector2 footOffset = new Vector2(body.width * .5f, body.gravDir > 0 ? body.height : 0);
-            for (int owner = 0; owner < known.GetLength(0); owner++)
-                for (int side = 0; side < 2; side++)
-                {
-                    if (known[owner, side] < 0) continue;
-                    if (!budget.TryExpand()) return;
-                    if (!PortalPair(known, owner, side, out var from, out var to)) continue;
-                    Vector2 exit = portalOut(body.Size, to.Center, to.ai[0], out _, out _);
-                    Vector2 end = exit + footOffset;
-                    Vector2 entry = from.Center + footOffset - body.Size * .5f;
-                    Point fromTile = from.Center.ToTileCoordinates(), toTile = to.Center.ToTileCoordinates();
-                    if (Known(fromTile.X, fromTile.Y) && Known(toTile.X, toTile.Y) &&
-                        !ClearBody(exit, body.width, body.height, 32)) continue;
-                    links.Add(new NavigationTransition(NavigationAction.Facility, entry, end,
-                        fromTile, toTile, irreversible: true,
-                        detail: NavigationTraversalDetail.Portal, interactionPosition: from.Center));
-                }
-        }
-
         private static bool PortalPair(int[,] known, int owner, int side, out Projectile from, out Projectile to)
         {
             from = to = null;

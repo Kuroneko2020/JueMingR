@@ -333,12 +333,10 @@ namespace JueMingR.TerrariaHost.Companions
                 if (owner?.active != true || owner.dead) return TaskOutcome("waiting","正在等主人重新出现。");
                 var ownerFeet = CompanionNativeContact.Feet(owner);
                 var latest = ownerFeet.ToTileCoordinates();
-                bool contactChanged = explicitDestination && site.StandAnchor is NavigationStandAnchor previous &&
-                    OwnerDestinationContactChanged(owner, ownerFeet, previous, site, actor.TaskTravel);
                 // A native owner warp retires the saved stand even across an
                 // adjacent wall. Ordinary movement on one support retains
                 // the existing route until the usual positional threshold.
-                if (ownerWarpRevision != site.OwnerWarpRevision || contactChanged ||
+                if (ownerWarpRevision != site.OwnerWarpRevision ||
                     Math.Abs(latest.X - site.X) > 2 || Math.Abs(latest.Y - site.Y) > 2)
                 {
                     UpdateOwnerDestination(site, owner, ownerWarpRevision);
@@ -429,20 +427,6 @@ namespace JueMingR.TerrariaHost.Companions
                 travel.StableArrivalAt = now;
             }
             return travel.StableArrivalFrames >= requiredFrames;
-        }
-
-        private static bool OwnerDestinationContactChanged(Player owner, Vector2 feet, NavigationStandAnchor previous,
-            ArrivalSearch site, TaskTravel travel)
-        {
-            if (previous.Gravity != owner.gravDir) return true;
-            if (previous.Grounded == true && Vector2.DistanceSquared(feet, previous.Feet) < 8f * 8f) return false;
-            if (!CompanionNativeContact.TryOwnerSupport(owner, out bool supported, out _) || !supported) return false;
-            if (previous.Grounded == true) return !CompanionGroundRun.ConnectGroundTarget(owner, previous.Feet);
-            // The previous airborne or unloaded pose was not a contact. A
-            // natural landing may prove another side within the same two tiles.
-            // Compare its native connection to the old projected stand.
-            return travel == null || !ReferenceEquals(travel.Destination, site) ||
-                !CompanionGroundRun.ConnectGroundTarget(owner, travel.Feet);
         }
 
         private bool TryTaskArrival(TaskExecution execution, out ArrivalSearch site, out string error)

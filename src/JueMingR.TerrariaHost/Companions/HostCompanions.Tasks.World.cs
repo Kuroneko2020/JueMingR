@@ -643,7 +643,8 @@ namespace JueMingR.TerrariaHost.Companions
             (hand.Slot < 0 || ReferenceEquals(actor.Body.inventory[hand.Slot],hand.Source) && hand.Source.type == hand.Type &&
              hand.Source.stack == hand.Stack) &&
             (hand.Critter != null ? TaskCritterCurrent(hand.Critter,hand.CritterGeneration) &&
-                CompanionMotionAction.Near(actor.Body.Center,hand.Critter.Center,36f,32f) : WorldTileHandCurrent(actor,hand));
+                Math.Abs(actor.Body.Center.X-hand.Critter.Center.X)<=36f &&
+                Math.Abs(actor.Body.Center.Y-hand.Critter.Center.Y)<=32f : WorldTileHandCurrent(actor,hand));
 
         private bool WorldTileHandCurrent(Actor actor,TaskWorldHand hand) => ActorTileReachReady(actor.Body) &&
             ReferenceEquals(actor.TaskWork?.Current, hand.Execution) && WorldWorkTravelReady(hand.Execution) &&

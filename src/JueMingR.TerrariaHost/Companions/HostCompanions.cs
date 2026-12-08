@@ -98,10 +98,6 @@ namespace JueMingR.TerrariaHost.Companions
             internal JueMingR.Platform.Combat.NpcTrajectory AimTimeline;internal PredictionTerrain.CellLease AimTerrain;internal long AimRevision;
             internal JueMingR.Platform.Combat.PredictionPlayerMotion? AimPlayer;internal uint AimPlayerTick,AimPlayerAnchor;
             internal long LastAimAttempt;
-            internal ulong LastNavigationGrant;
-#if DEBUG
-            internal uint LastNavigationRequestStep = UInt32.MaxValue;
-#endif
             internal CompanionBehaviorHost Behavior=new CompanionBehaviorHost();
             internal readonly CompanionMobilityState Mobility = new CompanionMobilityState();
             internal CompanionAutoTeleport AutoTeleport;
@@ -152,8 +148,8 @@ namespace JueMingR.TerrariaHost.Companions
         private long ownerWarpRevision;
         private Actor planningActor;
         private long planningSession;
-        private long navigationPlanningSession;
-        private uint navigationPlanningStep = UInt32.MaxValue;
+        private long tacticalPlanningSession;
+        private uint tacticalPlanningStep = UInt32.MaxValue;
         private Actor tacticalPlanningActor;
         private uint tacticalPlanningTurn;
 
@@ -180,13 +176,6 @@ namespace JueMingR.TerrariaHost.Companions
             planningActors.Clear();
         }
         private readonly List<Actor> planningActors = new List<Actor>();
-        private readonly NavigationWorld navigationWorld = new NavigationWorld();
-        private readonly NavigationBudget navigationBudget = new NavigationBudget(2600, 96, 48);
-        private ulong navigationGrant;
-        private bool navigationActive;
-#if DEBUG
-        internal NavigationBudget NavigationBudgetOverride = null;
-#endif
         private long aimAttempt;
         private uint aimSelectionStep=UInt32.MaxValue;
         private Actor aimSelected;
@@ -515,8 +504,6 @@ namespace JueMingR.TerrariaHost.Companions
             RetireArchiveIdentity(settleCraft);
             PumpDukeFishing(retiring:true);
             SetFishingPage(Guid.Empty, Guid.Empty);
-            navigationWorld.Reset();
-            navigationActive=false;
             owner=null;world=null;taskNpcWitnesses.Clear();taskTalkItems.Clear();taskTalkItemOrder.Clear();EndPasswordSession();prediction.EndWorld();CompanionThreatField.Reset();EndRetiringConnectionSession();steam.Dispose();ClearWorldSources();
         }
         private void RetireArchiveIdentity(bool settleCraft)
@@ -643,19 +630,17 @@ namespace JueMingR.TerrariaHost.Companions
             FlushSourceRequests();RequestSharedTerrain();
             if(actors.Count==0)
             {
-                if(navigationActive){navigationWorld.Reset();navigationActive=false;}
                 ownerTrail?.BreakSegment();
                 ownerTrail=null;
                 return;
             }
             EnsureTaskSearchFrame();
-            if(navigationPlanningSession!=session || navigationPlanningStep!=Main.GameUpdateCount)
+            if(tacticalPlanningSession!=session || tacticalPlanningStep!=Main.GameUpdateCount)
             {
-                navigationPlanningStep=Main.GameUpdateCount;
-                navigationPlanningSession=session;
+                tacticalPlanningStep=Main.GameUpdateCount;
+                tacticalPlanningSession=session;
                 planningActors.Clear();
                 bool observedOwner=false;
-                Actor navigationActor = null;
                 foreach (var a in actors.Values)
                     if (a.Ready && !a.Closing && !a.Faulted && a.Body.active && !a.Body.dead)
                     {
@@ -670,19 +655,6 @@ namespace JueMingR.TerrariaHost.Companions
                             a.Behavior.OwnerTrail=ownerTrail;
                         }
                         else a.Behavior.OwnerTrail=null;
-                        var navigator = a.Behavior.Navigator;
-                        // A settled bank holder bypasses Decide's route goal.
-                        // Its old route must not consume another body's turn.
-                        bool settledFishing = a.Fishing?.Hold == true && navigator.Supported && !navigator.TemporaryControl &&
-                            !navigator.ActionCommitted;
-                        if (PlanningEligible(a) && !settledFishing && navigator.NeedsPlanning(a.Body, a.Mobility))
-                        {
-#if DEBUG
-                            a.LastNavigationRequestStep = Main.GameUpdateCount;
-#endif
-                            if (navigationActor == null || a.LastNavigationGrant < navigationActor.LastNavigationGrant)
-                                navigationActor = a;
-                        }
                     }
                 if (!observedOwner && ownerTrail!=null)
                 { ownerTrail.BreakSegment(); ownerTrail=null; }
@@ -690,21 +662,6 @@ namespace JueMingR.TerrariaHost.Companions
                 // body still stages its own controls before its one update.
                 tacticalPlanningActor = planningActors.Count == 0 ? null : planningActors[(int)(tacticalPlanningTurn++ %
                     (uint)planningActors.Count)];
-                if(navigationActor != null)
-                {
-                    navigationActive=true;
-                    var actor=navigationActor;
-                    // Eligibility can change every native step. Age belongs to
-                    // the actor so entering or leaving the set cannot steal a turn.
-                    actor.LastNavigationGrant = ++navigationGrant;
-                    var budget=navigationBudget;
-#if DEBUG
-                    if(NavigationBudgetOverride!=null)budget=NavigationBudgetOverride;
-#endif
-                    budget.Reset();
-                    try { actor.Behavior.AdvanceMovement(actor.Body,actor.Mobility,budget); }
-                    catch(Exception e) { CloseActor(actor,e.Message); }
-                }
                 planningActors.Clear();
             }
             foreach(var a in actors.Values.ToArray())

@@ -394,7 +394,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (state.Result != CompanionMobilityResult.Completed) RejectMobility(state);
                     break;
                 case CompanionMovementActivation.Teleporter:
-                    if (!CompanionMobilityWiring.TryDestination(body, tile, out state.ExpectedExit)) { RejectMobility(state); break; }
+                    if (!CompanionTeleporter.TryDestination(body, tile, out state.ExpectedExit)) { RejectMobility(state); break; }
                     using (var scope = CompanionHooks.Enter(actor, state.Target))
                     {
                         if (Main.netMode == 0) CompanionHooks.MobilitySwitch(tile);
