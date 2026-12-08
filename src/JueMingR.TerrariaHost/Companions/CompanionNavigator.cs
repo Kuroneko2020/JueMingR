@@ -19,7 +19,9 @@ namespace JueMingR.TerrariaHost.Companions
         private const int JumpInterval = 20;
         private const float StallMoved = 2f;
         private const float HeadRoom = 16f;
-        private const int IgnoreAirborneFrames = 45;
+        private const float SettledSpeed = .5f;
+        private const int IgnoreAirborneFrames = 90;
+        private const int ChaseExitFrames = 30;
         private const float TaskArrivedHorizontal = 8f, TaskArrivedVertical = 16f;
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
@@ -28,6 +30,8 @@ namespace JueMingR.TerrariaHost.Companions
         private Vector2 lastGoal, lastStallFeet;
         private int stuckChecks, sequence;
         private uint lastStallCheck, unstickUntil, lastRescue, lastJumpFrame, ownerAirborneSince;
+        private bool chasingHeight;
+        private int chaseMisses;
         private int unstickDirection;
 
         internal bool PylonConfirmed => false;
@@ -94,14 +98,28 @@ namespace JueMingR.TerrariaHost.Companions
             float dy = (feet.Y - feetGoal.Y) * body.gravDir;
             int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
             uint now = Main.GameUpdateCount;
-            // 主人刚离地的一小段时间只跟水平方向：随意一跳不该让队友跟着跳。
-            // 主人持续在空中（真的在飞）才把高度差当成要追上。
-            if (ownerInAir)
+            // 主人空中时的高度差是否当真：离地不足一段时间、还在上升、或自己够不着，都不当真。
+            // 主人落地后一律按真实高度差行动。
+            if (!ownerInAir)
             {
-                if (ownerAirborneSince == 0) ownerAirborneSince = now;
-                if (now - ownerAirborneSince < IgnoreAirborneFrames && dy > 0f) dy = 0f;
+                ownerAirborneSince = 0;
+                chasingHeight = true;
+                chaseMisses = 0;
             }
-            else ownerAirborneSince = 0;
+            else
+            {
+                if (ownerAirborneSince == 0)
+                {
+                    ownerAirborneSince = now;
+                    chasingHeight = false;
+                    chaseMisses = 0;
+                }
+                bool settled = now - ownerAirborneSince >= IgnoreAirborneFrames &&
+                    targetVelocity.Y * body.gravDir >= -SettledSpeed && CanReach(state, dy);
+                if (settled) { chasingHeight = true; chaseMisses = 0; }
+                else if (chasingHeight && ++chaseMisses >= ChaseExitFrames) chasingHeight = false;
+            }
+            if (!chasingHeight && dy > 0f) dy = 0f;
 
             if (now < unstickUntil)
             {
@@ -217,6 +235,29 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool CanRise(CompanionMobilitySnapshot state) =>
             state.Wings > 0 || state.RocketAvailable || state.MountFly || state.MountHover ||
             state.UnlimitedWings || state.ExtraJumps > 0;
+
+        // 一次普通起跳能升多高：按原版起跳速度与重力逐帧累加到速度归零。
+        private static float JumpApex(CompanionMobilitySnapshot state)
+        {
+            float height = 0f, speed = state.JumpSpeed;
+            for (int tick = 0; tick < 60 && speed > 0f; tick++)
+            {
+                height += speed;
+                speed -= Math.Abs(state.Gravity);
+            }
+            return height;
+        }
+
+        // 主人高出这么多时自己够不够得着：普通跳（有二段跳算两段）以内算够得着，
+        // 有持续飞行能力也算；否则不追高度，只走水平。
+        private static bool CanReach(CompanionMobilitySnapshot state, float rise)
+        {
+            if (rise <= 0f) return true;
+            float apex = JumpApex(state);
+            if (state.ExtraJumps > 0) apex *= 2f;
+            return rise <= apex || state.Wings > 0 || state.RocketAvailable || state.MountFly ||
+                state.MountHover || state.UnlimitedWings;
+        }
 
         // 已经在致命下落里：优先钩爪，否则用翅膀/火箭靴/二段跳自救。
         private void TryRescue(Player body, CompanionMobilitySnapshot state, ref CompanionMobilityFrame frame)
