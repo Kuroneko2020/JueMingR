@@ -18,6 +18,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const int RescueCooldown = 12;
         private const int JumpInterval = 20;
         private const float StallMoved = 2f;
+        private const float DropWindow = 32f;
         private const float TaskArrivedHorizontal = 8f, TaskArrivedVertical = 16f;
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
@@ -145,7 +146,8 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (blocked) frame.Jump = JumpAllowed(now);
                 else if (dy > 16f) { frame.Jump = JumpAllowed(now); leaving = true; }
-                else if (dy < -16f) { frame.Drop = true; leaving = true; }
+                // 只有基本站在目标正上方才按"下"；顺路走得到时不按，否则在斜坡和平台上会直接穿下去。
+                else if (dy < -16f && Math.Abs(dx) <= DropWindow) { frame.Drop = true; leaving = true; }
                 if (leaving && !CanLeaveGround(body, state, leavingFrom))
                 {
                     frame.Move = 0;
