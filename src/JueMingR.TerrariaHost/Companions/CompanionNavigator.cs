@@ -328,7 +328,8 @@ namespace JueMingR.TerrariaHost.Companions
                 CompanionNavTrace.DumpTerrain(body, feetGoal, now, "periodic");
             }
             // 被安全判定挡住也算"想走却没动"，否则会永久站着。
-            TrackStall(feet, frame.Move != 0 ? frame.Move : direction, frame.Move != 0 || safetyBlocked, now);
+            // 跟着路线走时不触发卡住退避：路线自带过期放弃，两边互相打断会让它原地打转。
+            if (route == null) TrackStall(feet, frame.Move != 0 ? frame.Move : direction, frame.Move != 0 || safetyBlocked, now);
             return frame;
         }
 
