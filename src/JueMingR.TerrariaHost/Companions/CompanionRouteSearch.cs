@@ -50,6 +50,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool LastSearchReachedGoal { get; private set; }
         // 上一次搜索是否把能走的都走完了；预算或窗口用尽不算。
         internal bool LastSearchExhausted { get; private set; }
+        internal int LastNodeCount { get; private set; }
+        internal int LastPredictions { get; private set; }
 
         // 记录一条走不通的边；地形指纹变了或过期后自动失效。
         internal void Block(Vector2 from, Vector2 to, uint now) =>
@@ -113,6 +115,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             LastSearchExhausted = open.Count == 0 && !windowLimited;
+            LastNodeCount = nodes.Count;
+            LastPredictions = predictions;
             if (best == 0) return false;
             path = new List<CompanionRouteStep>();
             for (int index = best; index > 0; index = nodes[index].Parent)

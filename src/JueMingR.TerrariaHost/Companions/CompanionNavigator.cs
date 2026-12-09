@@ -34,6 +34,8 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly CompanionRouteSearch routeSearch = new CompanionRouteSearch();
         private List<CompanionRouteStep> route;
         private int routeIndex, stalledTicks, noRouteTicks;
+        private string traceBranch = "none";
+        private bool traceBlocked, traceEdge, traceSafety, traceSearched, traceFound;
         private Vector2 lastProgressFeet;
         private uint lastDumpTick;
         private uint lastRouteRequest, routeProgressAt;
@@ -108,9 +110,12 @@ namespace JueMingR.TerrariaHost.Companions
             var frame = Idle();
             var state = native.Observed;
             awaitingCell = null;
+            uint now = Main.GameUpdateCount;
             if (body.CCed || state.Controlled || !body.active || body.dead)
             {
                 frame.Status = "停留";
+                traceBranch = "cced";
+                RecordFrame(body, state, CompanionNativeContact.Feet(body), feetGoal, now, frame, ownerInAir, targetVelocity, 0f, 0f);
                 return frame;
             }
 
@@ -121,7 +126,6 @@ namespace JueMingR.TerrariaHost.Companions
             // 原版 Y 向下为正：身体比目标低时 rise 为正，即需要上升。
             float dy = (feet.Y - feetGoal.Y) * body.gravDir;
             int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
-            uint now = Main.GameUpdateCount;
             // 主人是否正在起跳：既看速度，也看目标位置这一帧有没有突然升高。
             // 轨迹采样滞后一帧，只看速度会在主人起跳的头一两帧误判成"主人在高处"。
             float goalRise = hasLastGoalY ? (lastGoalY - feetGoal.Y) * body.gravDir : 0f;
@@ -149,6 +153,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 frame.Activation = CompanionMovementActivation.ReleaseHook;
                 frame.Sequence = ++sequence;
+                traceBranch = "hook";
+                RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
                 return frame;
             }
 
@@ -160,6 +166,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (supported && JumpAllowed(now) && CompanionFallSafety.CanJump(body, state, frame.Move))
                     frame.Jump = !jumpHeldLastFrame;
                 jumpHeldLastFrame = frame.Jump;
+                traceBranch = "emergency";
+                RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
                 return frame;
             }
 
@@ -182,6 +190,8 @@ namespace JueMingR.TerrariaHost.Companions
                 frame.Move = move;
                 jumpHolding = false;
                 jumpHeldLastFrame = false;
+                traceBranch = "unstick";
+                RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
                 return frame;
             }
 
@@ -193,10 +203,14 @@ namespace JueMingR.TerrariaHost.Companions
                 lastStallFeet = feet;
                 jumpHolding = false;
                 jumpHeldLastFrame = false;
+                traceBranch = "arrive";
+                RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
                 return frame;
             }
 
-            bool safetyBlocked = false, traceBlocked = false, traceEdge = false;
+            bool safetyBlocked = false;
+            traceBlocked = traceEdge = false;
+            traceSearched = traceFound = false;
             if (state.Wet && !state.Shimmer)
             {
                 frame.Move = direction;
@@ -204,6 +218,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (!supported)
             {
+                traceBranch = "air";
                 frame.Move = direction;
                 bool rising = body.velocity.Y * body.gravDir < 0f;
                 if (!rising) jumpHolding = false;
@@ -218,11 +233,13 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (route != null && routeIndex < route.Count)
             {
+                traceBranch = "route";
                 // 路线接管移动：只复核这一步现在是否还成立，不再跑本能层的跳跃与防摔否决。
                 if (!FollowRoute(body, state, feet, now, ref frame)) route = null;
             }
             else
             {
+                traceBranch = "ground";
                 frame.Move = direction;
                 bool blocked = false, strideDescends = false, edgeAhead = false;
                 Vector2 edgeFrom = body.position;
@@ -282,12 +299,14 @@ namespace JueMingR.TerrariaHost.Companions
             if (route == null && supported && (safetyBlocked || stuckChecks > 0) && now - lastRouteRequest >= RouteCooldown)
             {
                 lastRouteRequest = now;
+                traceSearched = true;
                 if (routeSearch.TryFind(body, state, feetGoal, now, out var found))
                 {
                     route = found;
                     routeIndex = 0;
                     routeProgressAt = now;
                     noRouteTicks = 0;
+                    traceFound = true;
                 }
                 else
                 {
@@ -296,40 +315,52 @@ namespace JueMingR.TerrariaHost.Companions
                     if (noRouteTicks >= 90 && now - lastDumpTick > 300)
                     {
                         lastDumpTick = now;
-                        CompanionNavTrace.DumpTerrain(body, feetGoal, now);
+                        CompanionNavTrace.DumpTerrain(body, feetGoal, now, "no-route");
                     }
                 }
             }
-            if ((now & 7) == 0)
-            try
+            traceSafety = safetyBlocked;
+            if (Vector2.DistanceSquared(feet, lastProgressFeet) > 8f * 8f) { lastProgressFeet = feet; stalledTicks = 0; }
+            else if (stalledTicks < 100000) stalledTicks++;
+            RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
+            if (now - lastDumpTick > 30)
             {
-                if (Vector2.DistanceSquared(feet, lastProgressFeet) > 8f * 8f)
-                {
-                    lastProgressFeet = feet;
-                    stalledTicks = 0;
-                }
-                else if (stalledTicks < 100000) stalledTicks++;
-                CompanionNavTrace.Record(string.Format(
-                    "{0} {1:F0} {2:F0} {3} {4} {5} {6:F1} {7} {8} {9} {10} {11} {12} {13} {14} {15:F0} {16:F0} {17} {18} {19} {20} {21} {22} {23:F2} {24:F2}",
-                    now, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y, supported ? 1 : 0,
-                    traceBlocked ? 1 : 0, traceEdge ? 1 : 0, safetyBlocked ? 1 : 0, route != null ? 1 : 0, routeIndex, route == null ? 0 : route.Count,
-                    routeSearch.LastSearchReachedGoal ? 1 : 0,
-                    route != null && routeIndex < route.Count ? route[routeIndex].Feet.X : 0f, route != null && routeIndex < route.Count ? route[routeIndex].Feet.Y : 0f,
-                    frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, now < unstickUntil ? 1 : 0, state.GrappleAttached ? 1 : 0,
-                    awaitingCell.HasValue ? 1 : 0, body.velocity.X, body.velocity.Y));
-                if (stalledTicks >= 90 && lastDumpTick == 0 || stalledTicks >= 90 && now - lastDumpTick > 600)
-                {
-                    lastDumpTick = now;
-                    CompanionNavTrace.DumpTerrain(body, feetGoal, now);
-                }
+                lastDumpTick = now;
+                CompanionNavTrace.DumpTerrain(body, feetGoal, now, "periodic");
             }
-            catch { CompanionNavTrace.Disable(); }
             // 被安全判定挡住也算"想走却没动"，否则会永久站着。
             TrackStall(feet, frame.Move != 0 ? frame.Move : direction, frame.Move != 0 || safetyBlocked, now);
             return frame;
         }
 
         private bool JumpAllowed(uint now) => now - lastJumpFrame >= JumpInterval;
+
+        // 逐帧诊断：位置、速度、按键、判断分支、路线与搜索结果。
+        private void RecordFrame(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 feetGoal, uint now,
+            CompanionMobilityFrame frame, bool ownerInAir, Vector2 targetVelocity, float dx, float dy)
+        {
+            if (!CompanionNavTrace.Enabled) return;
+            try
+            {
+                CompanionNavTrace.Record(string.Format(
+                    "{0} {1} {2:F1} {3:F1} {4:F2} {5:F2} {6} {7:F1} {8:F1} {9:F1} {10:F1} {11} {12} {13} {14:F1} {15} {16} {17} {18} {19} {20:F1} {21:F1} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32} {33} {34} {35} {36} {37} {38} {39} {40} {41} {42}",
+                    now, traceBranch, feet.X, feet.Y, body.velocity.X, body.velocity.Y, supported ? 1 : 0,
+                    feetGoal.X, feetGoal.Y, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y,
+                    traceBlocked ? 1 : 0, traceEdge ? 1 : 0, traceSafety ? 1 : 0,
+                    route != null ? 1 : 0, routeIndex, route == null ? 0 : route.Count,
+                    route != null && routeIndex < route.Count ? route[routeIndex].Feet.X : 0f,
+                    route != null && routeIndex < route.Count ? route[routeIndex].Feet.Y : 0f,
+                    routeSearch.LastSearchReachedGoal ? 1 : 0, routeSearch.LastSearchExhausted ? 1 : 0,
+                    frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, frame.Vertical,
+                    (int)frame.Activation, frame.Sequence,
+                    body.controlLeft ? 1 : 0, body.controlRight ? 1 : 0, body.controlUp ? 1 : 0, body.controlDown ? 1 : 0,
+                    body.controlJump ? 1 : 0, body.controlDash ? 1 : 0,
+                    now < unstickUntil ? 1 : 0, state.GrappleAttached ? 1 : 0, awaitingCell.HasValue ? 1 : 0,
+                    stuckChecks, stalledTicks, traceSearched ? 1 : 0, traceFound ? 1 : 0,
+                    routeSearch.LastNodeCount, routeSearch.LastPredictions));
+            }
+            catch { CompanionNavTrace.Disable(); }
+        }
 
         // 跟路线：每帧只复核下一步现在是否还成立；不成立就把这条边记入失败记忆并放弃整条路线。
         private bool FollowRoute(Player body, CompanionMobilitySnapshot state, Vector2 feet, uint now, ref CompanionMobilityFrame frame)
