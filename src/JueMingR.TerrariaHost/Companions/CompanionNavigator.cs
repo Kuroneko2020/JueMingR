@@ -194,7 +194,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return frame;
             }
 
-            bool safetyBlocked = false;
+            bool safetyBlocked = false, traceBlocked = false, traceEdge = false;
             if (state.Wet && !state.Shimmer)
             {
                 frame.Move = direction;
@@ -272,6 +272,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (CompanionTerrain.TryDropThrough(body, out _) && CompanionFallSafety.CanDropThrough(body, state)) frame.Drop = true;
                     else safetyBlocked = true;
                 }
+                traceBlocked = blocked;
+                traceEdge = edgeAhead;
                 if (edgeAhead && !CompanionFallSafety.CanWalkOff(body, state, edgeFrom))
                 {
                     frame.Move = 0;
@@ -297,6 +299,14 @@ namespace JueMingR.TerrariaHost.Companions
                     routeProgressAt = now;
                 }
             }
+            if ((now & 7) == 0)
+                CompanionNavTrace.Record(string.Format(
+                    "{0} {1:F0} {2:F0} {3} {4} {5} {6:F1} {7} {8} {9} {10} {11} {12} {13} {14:F0} {15:F0} {16} {17} {18} {19} {20} {21}",
+                    now, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y, supported ? 1 : 0,
+                    traceBlocked ? 1 : 0, traceEdge ? 1 : 0, safetyBlocked ? 1 : 0, route != null ? 1 : 0, routeIndex, route == null ? 0 : route.Count,
+                    route != null && routeIndex < route.Count ? route[routeIndex].X : 0f, route != null && routeIndex < route.Count ? route[routeIndex].Y : 0f,
+                    frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, now < unstickUntil ? 1 : 0, state.GrappleAttached ? 1 : 0,
+                    awaitingCell.HasValue ? 1 : 0));
             // 被安全判定挡住也算"想走却没动"，否则会永久站着。
             TrackStall(feet, frame.Move != 0 ? frame.Move : direction, frame.Move != 0 || safetyBlocked, now);
             return frame;

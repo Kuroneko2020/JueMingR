@@ -44,6 +44,8 @@ namespace NativeWorldTextProbe
                 OwnerHopNoMimic(host, profiles, human);
                 StuckRetreat(host, profiles, human);
                 DetourDrop(host, profiles, human);
+                StairClimb(host, profiles, human);
+                PlatformToGround(host, profiles, human);
                 WorkloadBound(host, profiles, human);
             }
             finally
@@ -178,6 +180,63 @@ namespace NativeWorldTextProbe
                 Require(reached, "detour: a blocked upper level is left by dropping to the lower floor and walking around");
                 Require(run.Body.active && !run.Body.dead, "detour: the companion survives the drop");
                 if (predictions != null) Require(worst <= 600, "detour: a route search tick stays within the bounded prediction budget");
+            }
+        }
+
+        // 斜向楼梯：从地面一路走上右侧的斜坡楼梯，到主人身边。
+        private static void StairClimb(object host, object profiles, Player human)
+        {
+            const int floor = 70, first = 60, steps = 10;
+            const float x = 50 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-stairs", x, floor, () =>
+            {
+                Fill(30, 110, floor, TileID.Stone);
+                for (int i = 0; i < steps; i++)
+                {
+                    int column = first + i, row = floor - 1 - i;
+                    for (int fill = row + 1; fill < floor; fill++) Fill(column, column, fill, TileID.Stone);
+                    Tile tile = Main.tile[column, row];
+                    tile.active(true); tile.type = TileID.Stone;
+                    tile.slope(2);
+                }
+            }))
+            {
+                human.Bottom = new Vector2((first + steps) * 16 + 8, (floor - steps) * 16);
+                bool reached = false;
+                for (int tick = 0; tick < 600 && !reached; tick++)
+                {
+                    run.StepOwner(Vector2.Zero);
+                    reached = Math.Abs(run.Body.Center.X - human.Center.X) <= 48f &&
+                        Math.Abs(run.Body.Bottom.Y - human.Bottom.Y) <= 24f;
+                }
+                Console.WriteLine(FormattableString.Invariant(
+                    $"INSTINCT stairs reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
+                Require(reached, "stairs: the companion walks up a diagonal staircase to its owner");
+            }
+        }
+
+        // 基地平台到地面：队友在高处平台上，主人在下方远处地面。
+        private static void PlatformToGround(object host, object profiles, Player human)
+        {
+            const int floor = 70, platform = 62;
+            const float x = 50 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-plat", x, platform, () =>
+            {
+                Fill(30, 110, floor, TileID.Stone);
+                Fill(44, 56, platform, TileID.Platforms);
+            }))
+            {
+                human.Bottom = new Vector2(78 * 16 + 8, floor * 16);
+                bool reached = false;
+                for (int tick = 0; tick < 600 && !reached; tick++)
+                {
+                    run.StepOwner(Vector2.Zero);
+                    reached = Math.Abs(run.Body.Bottom.Y - floor * 16) < 4f &&
+                        Math.Abs(run.Body.Center.X - human.Center.X) <= 48f;
+                }
+                Console.WriteLine(FormattableString.Invariant(
+                    $"INSTINCT platformGround reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
+                Require(reached, "platformGround: the companion leaves a high platform and reaches an owner on the ground below");
             }
         }
 
