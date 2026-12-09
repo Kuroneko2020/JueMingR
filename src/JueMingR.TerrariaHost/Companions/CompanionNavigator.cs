@@ -33,7 +33,7 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
         private readonly CompanionRouteSearch routeSearch = new CompanionRouteSearch();
         private List<CompanionRouteStep> route;
-        private int routeIndex, stalledTicks;
+        private int routeIndex, stalledTicks, noRouteTicks;
         private Vector2 lastProgressFeet;
         private uint lastDumpTick;
         private uint lastRouteRequest, routeProgressAt;
@@ -287,6 +287,17 @@ namespace JueMingR.TerrariaHost.Companions
                     route = found;
                     routeIndex = 0;
                     routeProgressAt = now;
+                    noRouteTicks = 0;
+                }
+                else
+                {
+                    noRouteTicks += RouteCooldown;
+                    // 搜索找不到路的那一刻打印周围地形：这是它过不去的直接证据。
+                    if (noRouteTicks >= 90 && now - lastDumpTick > 300)
+                    {
+                        lastDumpTick = now;
+                        CompanionNavTrace.DumpTerrain(body, feetGoal, now);
+                    }
                 }
             }
             if ((now & 7) == 0)
