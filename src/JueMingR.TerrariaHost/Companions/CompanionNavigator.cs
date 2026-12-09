@@ -21,6 +21,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const int JumpInterval = 20;
         private const int RouteCooldown = 45;
         private const int RouteAbandonFrames = 45;
+        private const uint EscapeVerdictTicks = 300;
         private const float StallMoved = 2f;
         private const float HeadRoom = 16f;
         private const float JumpRiseSpeed = 3f;
@@ -32,6 +33,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
         private readonly CompanionRouteSearch routeSearch = new CompanionRouteSearch();
+        private struct EscapeVerdict { internal uint Until; internal bool Ok; }
+        private readonly Dictionary<long, EscapeVerdict> escapeVerdicts = new Dictionary<long, EscapeVerdict>();
         private List<CompanionRouteStep> route;
         private int routeIndex;
         private uint lastRouteRequest, routeProgressAt;
@@ -169,7 +172,19 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     if (CompanionTerrain.TryStride(body, move, out var retreat))
                     {
-                        if (!retreat.Ground && !CompanionFallSafety.CanWalkOff(body, state, retreat.Position)) move = 0;
+                        if (!retreat.Ground)
+                        {
+                            // 退避同样不能走进只进不出的地方。
+                            if (!CompanionFallSafety.CanWalkOff(body, state, retreat.Position) ||
+                                !CompanionTerrain.TryEdgeLanding(body, move, out var retreatFeet) ||
+                                !CanEscapeFrom(body, state, retreatFeet, feet, feetGoal, now, false)) move = 0;
+                        }
+                        else
+                        {
+                            var retreatCell = CompanionTerrain.FeetOf(body, retreat.Position);
+                            if (CellKey(retreatCell) != CellKey(feet) &&
+                                !CanEscapeFrom(body, state, retreatCell, feet, feetGoal, now, true)) move = 0;
+                        }
                     }
                     else
                     {
@@ -202,7 +217,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (!supported)
             {
-                frame.Move = direction;
+                // 空中横向移动同样可能把它带进只进不出的地方（例如站在边缘被判成没支撑）。
+                frame.Move = direction != 0 && !AirMoveIsEscapable(body, state, feet, direction, feetGoal, now) ? 0 : direction;
                 bool rising = body.velocity.Y * body.gravDir < 0f;
                 if (!rising) jumpHolding = false;
                 // 上升期间按住跳才跳得高；钩爪挂着时不按，避免拔钩。
@@ -230,7 +246,18 @@ namespace JueMingR.TerrariaHost.Companions
                     {
                         if (step.Wall) blocked = true;
                         else if (!step.Ground) { edgeAhead = true; edgeFrom = step.Position; }
-                        else strideDescends = (step.Position.Y - body.position.Y) * body.gravDir > .5f;
+                        else
+                        {
+                            strideDescends = (step.Position.Y - body.position.Y) * body.gravDir > .5f;
+                            // 走进新格子前确认从那里还出得来，否则宁可停下也不进只进不出的地方。
+                            var destFeet = CompanionTerrain.FeetOf(body, step.Position);
+                            if (CellKey(destFeet) != CellKey(feet) &&
+                                !CanEscapeFrom(body, state, destFeet, feet, feetGoal, now, true))
+                            {
+                                frame.Move = 0;
+                                safetyBlocked = true;
+                            }
+                        }
                     }
                     else
                     {
@@ -247,18 +274,28 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     // 原版起跳要求按下沿：连续按住不会起跳，所以按住一帧后必须先松一帧。
                     frame.Jump = !jumpHeldLastFrame;
-                    if (!CompanionFallSafety.CanJump(body, state, direction)) { frame.Jump = false; safetyBlocked = true; }
+                    if (!CompanionFallSafety.CanJump(body, state, direction) ||
+                        !CompanionTerrain.TryJumpLanding(body, state, direction, out var jumpFeet) ||
+                        !CanEscapeFrom(body, state, jumpFeet, feet, feetGoal, now, false))
+                    {
+                        frame.Jump = false;
+                        safetyBlocked = true;
+                    }
                 }
                 // 目标在下方：顺地走能下降就只走；否则脚下是可穿平台才按"下"；
                 // 都不是就走出边缘。两者都要先过防摔判定。
                 else if (dy < -16f && !strideDescends)
                 {
-                    if (CompanionTerrain.TryDropThrough(body, out _) && CompanionFallSafety.CanDropThrough(body, state)) frame.Drop = true;
+                    if (CompanionTerrain.TryDropThrough(body, out _) && CompanionFallSafety.CanDropThrough(body, state) &&
+                        CompanionTerrain.TryDropLanding(body, out var dropFeet) &&
+                        CanEscapeFrom(body, state, dropFeet, feet, feetGoal, now, false)) frame.Drop = true;
                     else safetyBlocked = true;
                 }
                 traceBlocked = blocked;
                 traceEdge = edgeAhead;
-                if (edgeAhead && !CompanionFallSafety.CanWalkOff(body, state, edgeFrom))
+                if (edgeAhead && (!CompanionFallSafety.CanWalkOff(body, state, edgeFrom) ||
+                    !CompanionTerrain.TryEdgeLanding(body, direction, out var edgeFeet) ||
+                    !CanEscapeFrom(body, state, edgeFeet, feet, feetGoal, now, false)))
                 {
                     frame.Move = 0;
                     safetyBlocked = true;
@@ -303,6 +340,52 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool JumpAllowed(uint now) => now - lastJumpFrame >= JumpInterval;
 
+        private static long CellKey(Vector2 feet) =>
+            ((long)(int)(feet.X / 8f) << 32) | (uint)(int)(feet.Y / 8f + 100000f);
+
+        // 下落或走进新格子都是不可逆的：执行前必须确认从那里还能走到目标，或者还能回到原来的地方。
+        // 只看"落点不摔死"不够——只进不出的地方就是这样把它困住的。
+        private bool CanEscapeFrom(Player body, CompanionMobilitySnapshot state, Vector2 from, Vector2 origin,
+            Vector2 goal, uint now, bool cheap)
+        {
+            long key = (((long)(int)(from.X / 8f) << 32) | (uint)(int)(from.Y / 8f + 100000f)) * 1000003L ^
+                ((((long)(int)(origin.X / 8f) << 32) | (uint)(int)(origin.Y / 8f + 100000f)) * 31L +
+                 (((long)(int)(goal.X / 8f) << 32) | (uint)(int)(goal.Y / 8f + 100000f)));
+            if (escapeVerdicts.TryGetValue(key, out var verdict) && now < verdict.Until) return verdict.Ok;
+            // 先用小预算判断；小预算说不出话时再用完整预算确认。
+            // 只有搜索把能走的都走完、证明确实到不了，才算"出不来"；预算或窗口不够时放行。
+            bool ok = cheap && Reaches(body, state, from, goal, now, 32, 160);
+            bool proven = false;
+            if (!ok)
+            {
+                ok = Reaches(body, state, from, goal, now, CompanionRouteSearch.MaxExpansions, CompanionRouteSearch.MaxPredictions);
+                proven = routeSearch.LastSearchExhausted;
+            }
+            if (!ok)
+            {
+                ok = Reaches(body, state, from, origin, now, CompanionRouteSearch.MaxExpansions, CompanionRouteSearch.MaxPredictions);
+                proven = proven && routeSearch.LastSearchExhausted;
+            }
+            if (!ok && !proven) ok = true;
+            escapeVerdicts[key] = new EscapeVerdict { Until = now + EscapeVerdictTicks, Ok = ok };
+            return ok;
+        }
+
+        private bool AirMoveIsEscapable(Player body, CompanionMobilitySnapshot state, Vector2 feet, int direction,
+            Vector2 goal, uint now)
+        {
+            var velocity = new Vector2(direction * Math.Max(Math.Abs(body.velocity.X), 3f), body.velocity.Y);
+            var landing = CompanionFallSafety.Sweep(body, body.position, velocity, false);
+            if (!landing.Found) return true;
+            var landingFeet = CompanionTerrain.FeetOf(body, new Vector2(landing.X, landing.Y));
+            return CanEscapeFrom(body, state, landingFeet, feet, goal, now, true);
+        }
+
+        private bool Reaches(Player body, CompanionMobilitySnapshot state, Vector2 from, Vector2 target, uint now,
+            int expansions, int predictions) =>
+            routeSearch.TryFindFrom(body, state, from, target, now, out _, expansions, predictions) &&
+            routeSearch.LastSearchReachedGoal;
+
         // 跟路线：每帧只复核下一步现在是否还成立；不成立就把这条边记入失败记忆并放弃整条路线。
         private bool FollowRoute(Player body, CompanionMobilitySnapshot state, Vector2 feet, uint now, ref CompanionMobilityFrame frame)
         {
@@ -317,7 +400,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (routeIndex >= route.Count) route = null;
                 return true;
             }
-            if (!StepStillValid(body, state, step, out int move) || now - routeProgressAt > RouteAbandonFrames)
+            if (!StepStillValid(body, state, step, out int move) || now - routeProgressAt > RouteAbandonFrames ||
+                !CanEscapeFrom(body, state, step.Feet, feet, lastGoal, now, step.Move == CompanionRouteMove.Walk))
             {
                 routeSearch.Block(previous, step.Feet, now);
                 return false;

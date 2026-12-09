@@ -46,6 +46,7 @@ namespace NativeWorldTextProbe
                 DetourDrop(host, profiles, human);
                 StairClimb(host, profiles, human);
                 PlatformToGround(host, profiles, human);
+                TrapPit(host, profiles, human);
                 WorkloadBound(host, profiles, human);
             }
             finally
@@ -237,6 +238,32 @@ namespace NativeWorldTextProbe
                 Console.WriteLine(FormattableString.Invariant(
                     $"INSTINCT platformGround reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
                 Require(reached, "platformGround: the companion leaves a high platform and reaches an owner on the ground below");
+            }
+        }
+
+        // 只进不出的坑：能走下去，但里面跳不回外面，也不通向主人。
+        private static void TrapPit(object host, object profiles, Player human)
+        {
+            const int upper = 68, pit = 72;
+            const float x = 60 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-trap", x, upper, () =>
+            {
+                Fill(30, 69, upper, TileID.Stone);
+                Fill(74, 110, upper, TileID.Stone);
+                Fill(70, 72, pit, TileID.Stone);
+                for (int row = upper - 6; row < pit; row++) Fill(73, 73, row, TileID.Stone);
+            }))
+            {
+                human.Bottom = new Vector2(80 * 16 + 8, upper * 16);
+                float lowest = 0f;
+                for (int tick = 0; tick < 400; tick++)
+                {
+                    run.StepOwner(Vector2.Zero);
+                    if (run.Body.Bottom.Y > lowest) lowest = run.Body.Bottom.Y;
+                }
+                Console.WriteLine(FormattableString.Invariant(
+                    $"INSTINCT trap lowest={lowest:F1} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1}"));
+                Require(lowest < (upper + 2) * 16, "trap: the companion does not walk into a pit it cannot leave");
             }
         }
 
