@@ -28,6 +28,8 @@ namespace JueMingR.TerrariaHost.Companions
             catch { path = null; }
         }
 
+        internal static void Disable() { path = null; }
+
         internal static void Record(string line)
         {
             if (path == null || lines >= MaxLines) return;
