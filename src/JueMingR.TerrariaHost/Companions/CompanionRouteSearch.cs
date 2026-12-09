@@ -103,6 +103,13 @@ namespace JueMingR.TerrariaHost.Companions
             for (int index = best; index > 0; index = nodes[index].Parent)
                 path.Add(new CompanionRouteStep { Feet = nodes[index].Feet, Move = nodes[index].Move });
             path.Reverse();
+            if (!LastSearchReachedGoal)
+            {
+                // 没到达目标时只保留可逆的走法：把"最接近目标"的兜底带进只进不出的地方，
+                // 它就再也出不来。到达目标的路线才允许包含下落。
+                int firstDrop = path.FindIndex(step => step.Move != CompanionRouteMove.Walk);
+                if (firstDrop >= 0) path.RemoveRange(firstDrop, path.Count - firstDrop);
+            }
             return path.Count > 0;
         }
 
