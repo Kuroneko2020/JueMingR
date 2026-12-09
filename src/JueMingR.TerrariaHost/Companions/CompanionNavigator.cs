@@ -238,6 +238,17 @@ namespace JueMingR.TerrariaHost.Companions
             else
             {
                 frame.Move = direction;
+                // 刹车距离预判：按当前速度再滑几帧的位置如果在危险边缘上，现在就主动反向刹车，
+                // 只松键的话身体会带着速度滑下去。
+                float brake = Math.Abs(body.velocity.X) * 6f + 12f;
+                if (direction != 0 &&
+                    !CompanionNativeContact.Supported(body, body.position + new Vector2(direction * brake, 0f), true) &&
+                    (!CompanionTerrain.TryEdgeLanding(body, direction, brake, out var probeFeet) ||
+                     !CanEscapeFrom(body, state, probeFeet, feet, feetGoal, now, false)))
+                {
+                    frame.Move = -direction;
+                    safetyBlocked = true;
+                }
                 bool blocked = false, strideDescends = false, edgeAhead = false;
                 Vector2 edgeFrom = body.position;
                 if (direction != 0)
@@ -297,7 +308,8 @@ namespace JueMingR.TerrariaHost.Companions
                     !CompanionTerrain.TryEdgeLanding(body, direction, out var edgeFeet) ||
                     !CanEscapeFrom(body, state, edgeFeet, feet, feetGoal, now, false)))
                 {
-                    frame.Move = 0;
+                    // 主动反向刹车：只松键时身体会带着速度滑下去。
+                    frame.Move = direction != 0 && Math.Abs(body.velocity.X) > .5f ? -direction : 0;
                     safetyBlocked = true;
                 }
             }
@@ -405,6 +417,16 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 routeSearch.Block(previous, step.Feet, now);
                 return false;
+            }
+            // 路线接管同样要按刹车距离预判：只松键时身体会带着速度滑进只进不出的地方。
+            float brake = Math.Abs(body.velocity.X) * 6f + 12f;
+            if (move != 0 &&
+                !CompanionNativeContact.Supported(body, body.position + new Vector2(move * brake, 0f), true) &&
+                (!CompanionTerrain.TryEdgeLanding(body, move, brake, out var probeFeet) ||
+                 !CanEscapeFrom(body, state, probeFeet, feet, lastGoal, now, false)))
+            {
+                frame.Move = -move;
+                return true;
             }
             frame.Move = move;
             if (step.Move == CompanionRouteMove.PlatformDrop && rdy < -8f) frame.Drop = true;

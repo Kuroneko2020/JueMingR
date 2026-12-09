@@ -9,9 +9,11 @@ namespace JueMingR.TerrariaHost.Companions
     {
         // 迈步：朝 direction 走一小步。steps:true 让原版 StepUp/StepDown 生效，
         // 所以一格台阶不会报 Wall（能走），两格以上才报 Wall（要跳）。
-        internal static bool TryStride(Player body, int direction, out CompanionNativeContact.Step step)
+        internal static bool TryStride(Player body, int direction, out CompanionNativeContact.Step step) =>
+            TryStride(body, direction, Math.Max(7f, Math.Abs(body.velocity.X) + 2f), out step);
+
+        internal static bool TryStride(Player body, int direction, float stride, out CompanionNativeContact.Step step)
         {
-            float stride = Math.Max(7f, Math.Abs(body.velocity.X) + 2f);
             var contact = CompanionNativeContact.PlatformContact.Native(body, false, body.stairFall);
             var move = new Vector2(direction * stride, Math.Max(.05f, body.gravity) * body.gravDir);
             return CompanionNativeContact.TryMove(body, body.position, move, contact, true, out step);
@@ -71,11 +73,14 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         // 走出边缘的真实落点（脚位）；前方是墙或没有落点返回 false。
-        internal static bool TryEdgeLanding(Player body, int direction, out Vector2 feet)
+        internal static bool TryEdgeLanding(Player body, int direction, out Vector2 feet) =>
+            TryEdgeLanding(body, direction, Math.Max(7f, Math.Abs(body.velocity.X) + 2f), out feet);
+
+        internal static bool TryEdgeLanding(Player body, int direction, float stride, out Vector2 feet)
         {
             feet = default;
             var contact = CompanionNativeContact.PlatformContact.Native(body, false, body.stairFall);
-            var move = new Vector2(direction * Math.Max(7f, Math.Abs(body.velocity.X) + 2f), Math.Max(.05f, body.gravity) * body.gravDir);
+            var move = new Vector2(direction * stride, Math.Max(.05f, body.gravity) * body.gravDir);
             if (!CompanionNativeContact.TryMove(body, body.position, move, contact, true, out var step)) return false;
             if (step.Wall || step.Ground) return false;
             var landing = CompanionFallSafety.Sweep(body, step.Position, Vector2.Zero, false);
