@@ -240,7 +240,7 @@ namespace JueMingR.TerrariaHost.Companions
                 frame.Move = direction;
                 // 刹车距离预判：按当前速度再滑几帧的位置如果在危险边缘上，现在就主动反向刹车，
                 // 只松键的话身体会带着速度滑下去。
-                float brake = Math.Abs(body.velocity.X) * 6f + 12f;
+                float brake = BrakeDistance(body, state);
                 if (direction != 0 &&
                     !CompanionNativeContact.Supported(body, body.position + new Vector2(direction * brake, 0f), true) &&
                     (!CompanionTerrain.TryEdgeLanding(body, direction, brake, out var probeFeet) ||
@@ -352,6 +352,15 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool JumpAllowed(uint now) => now - lastJumpFrame >= JumpInterval;
 
+        // 刹车距离：按身体实际减速能力估算（速度平方除以两倍减速度）。
+        // 实测被动减速约为 runSlowdown 的两倍，高速时线性估算会严重低估。
+        private static float BrakeDistance(Player body, CompanionMobilitySnapshot state)
+        {
+            float speed = Math.Abs(body.velocity.X);
+            float deceleration = Math.Max(.05f, state.RunSlowdown) * 2f;
+            return speed * speed / (2f * deceleration) + 16f;
+        }
+
         private static long CellKey(Vector2 feet) =>
             ((long)(int)(feet.X / 8f) << 32) | (uint)(int)(feet.Y / 8f + 100000f);
 
@@ -419,7 +428,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return false;
             }
             // 路线接管同样要按刹车距离预判：只松键时身体会带着速度滑进只进不出的地方。
-            float brake = Math.Abs(body.velocity.X) * 6f + 12f;
+            float brake = BrakeDistance(body, state);
             if (move != 0 &&
                 !CompanionNativeContact.Supported(body, body.position + new Vector2(move * brake, 0f), true) &&
                 (!CompanionTerrain.TryEdgeLanding(body, move, brake, out var probeFeet) ||
