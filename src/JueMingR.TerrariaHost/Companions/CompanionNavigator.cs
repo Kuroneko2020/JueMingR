@@ -336,13 +336,13 @@ namespace JueMingR.TerrariaHost.Companions
             try
             {
                 CompanionNavTrace.Record(string.Format(
-                    "{0} {1:F0} {2:F0} {3} {4} {5} {6:F1} {7} {8} {9} {10} {11} {12} {13} {14} {15:F0} {16:F0} {17} {18} {19} {20} {21} {22}",
+                    "{0} {1:F0} {2:F0} {3} {4} {5} {6:F1} {7} {8} {9} {10} {11} {12} {13} {14} {15:F0} {16:F0} {17} {18} {19} {20} {21} {22} {23:F2} {24:F2}",
                     now, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y, supported ? 1 : 0,
                     traceBlocked ? 1 : 0, traceEdge ? 1 : 0, safetyBlocked ? 1 : 0, route != null ? 1 : 0, routeIndex, route == null ? 0 : route.Count,
                     routeSearch.LastSearchReachedGoal ? 1 : 0,
                     route != null && routeIndex < route.Count ? route[routeIndex].Feet.X : 0f, route != null && routeIndex < route.Count ? route[routeIndex].Feet.Y : 0f,
                     frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, now < unstickUntil ? 1 : 0, state.GrappleAttached ? 1 : 0,
-                    awaitingCell.HasValue ? 1 : 0));
+                    awaitingCell.HasValue ? 1 : 0, body.velocity.X, body.velocity.Y));
             }
             catch { CompanionNavTrace.Disable(); }
             // 被安全判定挡住也算"想走却没动"，否则会永久站着。
