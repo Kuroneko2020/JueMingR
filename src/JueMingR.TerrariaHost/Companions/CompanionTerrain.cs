@@ -36,57 +36,5 @@ namespace JueMingR.TerrariaHost.Companions
                 new Vector2(0f, -rise * body.gravDir), contact, false, out var step) &&
                 Math.Abs(step.Position.Y - body.position.Y) >= rise - .5f;
         }
-
-        internal static Vector2 FeetOf(Player body, Vector2 topLeft) =>
-            topLeft + new Vector2(body.width * .5f, body.gravDir < 0 ? 0f : body.height);
-
-        // 穿平台的真实落点（脚位）；扫不到落点返回 false。
-        internal static bool TryDropLanding(Player body, out Vector2 feet)
-        {
-            feet = default;
-            var contact = CompanionNativeContact.PlatformContact.Native(body, true, body.stairFall);
-            float down = Math.Max(1f, body.gravity) * body.gravDir;
-            if (!CompanionNativeContact.TryMove(body, body.position, new Vector2(0f, down), contact, false, out var step)) return false;
-            if (step.Ground || (step.Position.Y - body.position.Y) * body.gravDir <= 0f) return false;
-            var landing = CompanionFallSafety.Sweep(body, step.Position, Vector2.Zero, true);
-            if (!landing.Found) return false;
-            feet = FeetOf(body, new Vector2(step.Position.X, landing.Y));
-            return true;
-        }
-
-        // 起跳的真实落点（脚位）：从起跳最高点带水平速度向下扫。
-        internal static bool TryJumpLanding(Player body, CompanionMobilitySnapshot state, int direction, out Vector2 feet)
-        {
-            feet = default;
-            float rise = 0f, speed = state.JumpSpeed, gravity = Math.Abs(body.gravity);
-            for (int tick = 0; tick < 120 && speed > 0f; tick++)
-            {
-                rise += speed;
-                speed -= gravity;
-            }
-            var apex = body.position - new Vector2(0f, rise * body.gravDir);
-            var velocity = new Vector2(direction * Math.Max(Math.Abs(body.velocity.X), 3f), 0f);
-            var landing = CompanionFallSafety.Sweep(body, apex, velocity, false);
-            if (!landing.Found) return false;
-            feet = FeetOf(body, new Vector2(landing.X, landing.Y));
-            return true;
-        }
-
-        // 走出边缘的真实落点（脚位）；前方是墙或没有落点返回 false。
-        internal static bool TryEdgeLanding(Player body, int direction, out Vector2 feet) =>
-            TryEdgeLanding(body, direction, Math.Max(7f, Math.Abs(body.velocity.X) + 2f), out feet);
-
-        internal static bool TryEdgeLanding(Player body, int direction, float stride, out Vector2 feet)
-        {
-            feet = default;
-            var contact = CompanionNativeContact.PlatformContact.Native(body, false, body.stairFall);
-            var move = new Vector2(direction * stride, Math.Max(.05f, body.gravity) * body.gravDir);
-            if (!CompanionNativeContact.TryMove(body, body.position, move, contact, true, out var step)) return false;
-            if (step.Wall || step.Ground) return false;
-            var landing = CompanionFallSafety.Sweep(body, step.Position, Vector2.Zero, false);
-            if (!landing.Found) return false;
-            feet = FeetOf(body, new Vector2(step.Position.X, landing.Y));
-            return true;
-        }
     }
 }

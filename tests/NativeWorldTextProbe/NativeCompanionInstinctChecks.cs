@@ -46,7 +46,7 @@ namespace NativeWorldTextProbe
                 DetourDrop(host, profiles, human);
                 StairClimb(host, profiles, human);
                 PlatformToGround(host, profiles, human);
-                TrapPit(host, profiles, human);
+                JumpOutPit(host, profiles, human);
                 WorkloadBound(host, profiles, human);
             }
             finally
@@ -241,12 +241,12 @@ namespace NativeWorldTextProbe
             }
         }
 
-        // 只进不出的坑：能走下去，但里面跳不回外面，也不通向主人。
-        private static void TrapPit(object host, object profiles, Player human)
+        // 能跳出来的坑：从里面跳得回外面，所以允许进去，并且应该走到主人身边。
+        private static void JumpOutPit(object host, object profiles, Player human)
         {
-            const int upper = 68, pit = 72;
+            const int upper = 68, pit = 71;
             const float x = 60 * 16 + 8;
-            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-trap", x, upper, () =>
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-jumppit", x, upper, () =>
             {
                 Fill(30, 69, upper, TileID.Stone);
                 Fill(74, 110, upper, TileID.Stone);
@@ -254,16 +254,17 @@ namespace NativeWorldTextProbe
                 for (int row = upper - 6; row < pit; row++) Fill(73, 73, row, TileID.Stone);
             }))
             {
-                human.Bottom = new Vector2(80 * 16 + 8, upper * 16);
-                float lowest = 0f;
-                for (int tick = 0; tick < 400; tick++)
+                human.Bottom = new Vector2(71 * 16 + 8, pit * 16);
+                bool reached = false;
+                for (int tick = 0; tick < 500 && !reached; tick++)
                 {
                     run.StepOwner(Vector2.Zero);
-                    if (run.Body.Bottom.Y > lowest) lowest = run.Body.Bottom.Y;
+                    reached = Math.Abs(run.Body.Bottom.Y - pit * 16) < 4f &&
+                        Math.Abs(run.Body.Center.X - human.Center.X) <= 48f;
                 }
                 Console.WriteLine(FormattableString.Invariant(
-                    $"INSTINCT trap lowest={lowest:F1} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1}"));
-                Require(lowest < (upper + 2) * 16, "trap: the companion does not walk into a pit it cannot leave");
+                    $"INSTINCT jumpPit reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
+                Require(reached, "jumpPit: a pit it can jump out of is entered and the owner inside is reached");
             }
         }
 

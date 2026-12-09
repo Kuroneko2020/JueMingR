@@ -7,7 +7,7 @@ using Terraria;
 
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal enum CompanionRouteMove { Walk, EdgeDrop, PlatformDrop }
+    internal enum CompanionRouteMove { Walk, EdgeDrop, PlatformDrop, Jump, Flight }
 
     internal struct CompanionRouteStep
     {
@@ -102,8 +102,13 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (Reached(node.Feet, goal)) { best = current; LastSearchReachedGoal = true; break; }
 
+                bool goalAbove = (nodes[current].Feet.Y - goal.Y) * body.gravDir > 16f;
                 for (int direction = -1; direction <= 1; direction += 2)
-                    Expand(body, current, direction, goal, now, ref best, ref bestScore);
+                {
+                    // 只有被墙挡住或目标在上方时才生成跳法：平时走路不生成，省下大量扫掠。
+                    if (Expand(body, current, direction, goal, now, ref best, ref bestScore) || goalAbove)
+                        ExpandJump(body, state, current, direction, goal, now, ref best, ref bestScore);
+                }
                 ExpandDrop(body, current, goal, now, ref best, ref bestScore);
             }
 
@@ -113,17 +118,10 @@ namespace JueMingR.TerrariaHost.Companions
             for (int index = best; index > 0; index = nodes[index].Parent)
                 path.Add(new CompanionRouteStep { Feet = nodes[index].Feet, Move = nodes[index].Move });
             path.Reverse();
-            if (!LastSearchReachedGoal)
-            {
-                // 没到达目标时只保留可逆的走法：把"最接近目标"的兜底带进只进不出的地方，
-                // 它就再也出不来。到达目标的路线才允许包含下落。
-                int firstDrop = path.FindIndex(step => step.Move != CompanionRouteMove.Walk);
-                if (firstDrop >= 0) path.RemoveRange(firstDrop, path.Count - firstDrop);
-            }
             return path.Count > 0;
         }
 
-        private void Expand(Player body, int from, int direction, Vector2 goal, uint now, ref int best, ref float bestScore)
+        private bool Expand(Player body, int from, int direction, Vector2 goal, uint now, ref int best, ref float bestScore)
         {
             var origin = nodes[from].Feet;
             var position = CompanionNativeContact.TopLeft(body, origin);
@@ -131,22 +129,52 @@ namespace JueMingR.TerrariaHost.Companions
             var move = new Vector2(direction * Stride, Math.Max(.05f, body.gravity) * body.gravDir);
             predictions++;
             if (!CompanionNativeContact.TryMoveShape(body, body.width, body.height, position, move, contact, true, out var step))
-                return;
-            if (step.Wall) return;
+                return false;
+            if (step.Wall) return true;
             if (step.Ground)
             {
                 var feet = FeetOf(body, step.Position);
-                if (IsBlocked(origin, feet, now)) return;
+                if (IsBlocked(origin, feet, now)) return false;
                 Add(body, from, feet, CompanionRouteMove.Walk, nodes[from].Cost + Stride / 3f, goal, ref best, ref bestScore);
-                return;
+                return false;
             }
             // 走出边缘：落点必须摔不死。
             predictions++;
             var landing = CompanionFallSafety.Sweep(body, step.Position, Vector2.Zero, false);
-            if (!CompanionFallSafety.LandingIsSafe(body, landing, step.Position.Y)) return;
+            if (!CompanionFallSafety.LandingIsSafe(body, landing, step.Position.Y)) return false;
             var dropped = FeetOf(body, new Vector2(step.Position.X, landing.Y));
-            if (IsBlocked(origin, dropped, now)) return;
+            if (IsBlocked(origin, dropped, now)) return false;
             Add(body, from, dropped, CompanionRouteMove.EdgeDrop, nodes[from].Cost + 4f, goal, ref best, ref bestScore);
+            return false;
+        }
+
+        // 起跳与飞行：按起跳速度与水平速度扫整条弧线，落点必须能站；能飞时再加一条更远的弧线。
+        private void ExpandJump(Player body, CompanionMobilitySnapshot state, int from, int direction, Vector2 goal,
+            uint now, ref int best, ref float bestScore)
+        {
+            var origin = nodes[from].Feet;
+            var position = CompanionNativeContact.TopLeft(body, origin);
+            float speed = Math.Max(Math.Abs(body.velocity.X), 3f);
+            bool flight = CompanionFallSafety.CanFly(state);
+            int variants = flight ? 3 : 2;
+            for (int variant = 0; variant < variants; variant++)
+            {
+                float up = variant == 0 ? state.JumpSpeed : variant == 1 ? state.JumpSpeed * .5f : Math.Max(state.JumpSpeed, 8f);
+                float horizontal = variant == 2 ? Math.Max(speed, 4f) : speed;
+                predictions++;
+                var landing = CompanionFallSafety.Sweep(body, position,
+                    new Vector2(direction * horizontal, -up * body.gravDir), false);
+                if (!landing.Found) continue;
+                // 能飞时空中可以自救，不要求落点本身安全。
+                if (!flight && !CompanionFallSafety.LandingIsSafe(body, landing, position.Y)) continue;
+                var feet = FeetOf(body, new Vector2(landing.X, landing.Y));
+                // 跳回原地或没有更接近目标的跳法不生成，否则会变成在墙边原地起跳。
+                if (Vector2.DistanceSquared(feet, origin) < 12f * 12f) continue;
+                if (Score(feet, goal) >= Score(origin, goal)) continue;
+                if (IsBlocked(origin, feet, now)) continue;
+                Add(body, from, feet, variant == 2 ? CompanionRouteMove.Flight : CompanionRouteMove.Jump,
+                    nodes[from].Cost + landing.Ticks * 1.2f + 3f, goal, ref best, ref bestScore);
+            }
         }
 
         private void ExpandDrop(Player body, int from, Vector2 goal, uint now, ref int best, ref float bestScore)
