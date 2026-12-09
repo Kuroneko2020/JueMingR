@@ -113,6 +113,10 @@ namespace NativeWorldTextProbe
                     run.StepOwner(new Vector2(0f, tick < 28 ? rise : Math.Min(rise, 0f)));
                     if (run.Body.controlJump) jumped = true;
                 }
+                // 主人回到地面再收尾，否则回收队友时容易超时。
+                human.Bottom = new Vector2(x, Floor * 16);
+                human.velocity = Vector2.Zero;
+                for (int tick = 0; tick < 4; tick++) run.StepOwner(Vector2.Zero);
                 Console.WriteLine(FormattableString.Invariant($"INSTINCT hop jumped={jumped} ownerBottom={human.Bottom.Y:F1} body={run.Body.Bottom.Y:F1}"));
                 Require(!jumped, "hop: an owner's casual hop on the same floor does not make the companion jump");
                 Require(Math.Abs(run.Body.Bottom.Y - Floor * 16) < 4f, "hop: the companion stays on the floor during the owner's hop");
