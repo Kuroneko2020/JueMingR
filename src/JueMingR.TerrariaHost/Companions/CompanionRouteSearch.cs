@@ -7,8 +7,16 @@ using Terraria;
 
 namespace JueMingR.TerrariaHost.Companions
 {
+    internal enum CompanionRouteMove { Walk, EdgeDrop, PlatformDrop }
+
+    internal struct CompanionRouteStep
+    {
+        internal Vector2 Feet;
+        internal CompanionRouteMove Move;
+    }
+
     // 近处绕路：在窗口内用原版碰撞试走法，找一条能更接近目标的落脚点序列。
-    // 只在记忆里保留失败边，不落盘；每一步执行前仍由本能层用同一套接触判定复核。
+    // 走不通的边记在内存里（带地形指纹与过期时间），下次搜索不再选它；不落盘。
     // 窗口外、长距离、钩爪/绳/轨道/坐骑/晶塔/开门都不在本步。
     internal sealed class CompanionRouteSearch
     {
@@ -16,21 +24,42 @@ namespace JueMingR.TerrariaHost.Companions
         internal const int MaxPredictions = 800;
         internal const int WindowTiles = 24;
         private const float Stride = 16f;
+        private const uint BlockTicks = 600;
 
         private struct Node
         {
             internal Vector2 Feet;
             internal float Cost;
             internal int Parent;
+            internal CompanionRouteMove Move;
+        }
+
+        private struct Blocked
+        {
+            internal uint Until;
+            internal int Terrain;
         }
 
         private readonly List<Node> nodes = new List<Node>();
         private readonly List<int> open = new List<int>();
         private readonly HashSet<long> visited = new HashSet<long>();
+        private readonly Dictionary<long, Blocked> blocked = new Dictionary<long, Blocked>();
         private int predictions;
 
-        // 返回从当前脚下到目标（或窗口内最接近目标的落脚点）的落脚点序列；找不到任何进展时返回 false。
-        internal bool TryFind(Player body, CompanionMobilitySnapshot state, Vector2 goal, out List<Vector2> path)
+        // 记录一条走不通的边；地形指纹变了或过期后自动失效。
+        internal void Block(Vector2 from, Vector2 to, uint now) =>
+            blocked[EdgeKey(from, to)] = new Blocked { Until = now + BlockTicks, Terrain = TerrainFingerprint(from, to) };
+
+        internal bool IsBlocked(Vector2 from, Vector2 to, uint now)
+        {
+            if (!blocked.TryGetValue(EdgeKey(from, to), out var entry)) return false;
+            if (now - entry.Until >= 0 && now >= entry.Until) { blocked.Remove(EdgeKey(from, to)); return false; }
+            if (entry.Terrain != TerrainFingerprint(from, to)) { blocked.Remove(EdgeKey(from, to)); return false; }
+            return true;
+        }
+
+        // 返回从当前脚下到目标（或窗口内最接近目标的落脚点）的走法序列；找不到任何进展时返回 false。
+        internal bool TryFind(Player body, CompanionMobilitySnapshot state, Vector2 goal, uint now, out List<CompanionRouteStep> path)
         {
             path = null;
             nodes.Clear();
@@ -39,7 +68,7 @@ namespace JueMingR.TerrariaHost.Companions
             predictions = 0;
 
             var start = CompanionNativeContact.Feet(body);
-            nodes.Add(new Node { Feet = start, Cost = 0f, Parent = -1 });
+            nodes.Add(new Node { Feet = start, Cost = 0f, Parent = -1, Move = CompanionRouteMove.Walk });
             visited.Add(Key(start));
             open.Add(0);
             int best = 0;
@@ -62,19 +91,19 @@ namespace JueMingR.TerrariaHost.Companions
                 if (Reached(node.Feet, goal)) { best = current; break; }
 
                 for (int direction = -1; direction <= 1; direction += 2)
-                    Expand(body, state, current, direction, goal, ref best, ref bestScore);
-                ExpandDrop(body, state, current, goal, ref best, ref bestScore);
+                    Expand(body, current, direction, goal, now, ref best, ref bestScore);
+                ExpandDrop(body, current, goal, now, ref best, ref bestScore);
             }
 
             if (best == 0) return false;
-            path = new List<Vector2>();
-            for (int index = best; index >= 0; index = nodes[index].Parent) path.Add(nodes[index].Feet);
+            path = new List<CompanionRouteStep>();
+            for (int index = best; index > 0; index = nodes[index].Parent)
+                path.Add(new CompanionRouteStep { Feet = nodes[index].Feet, Move = nodes[index].Move });
             path.Reverse();
-            return path.Count > 1;
+            return path.Count > 0;
         }
 
-        private void Expand(Player body, CompanionMobilitySnapshot state, int from, int direction, Vector2 goal,
-            ref int best, ref float bestScore)
+        private void Expand(Player body, int from, int direction, Vector2 goal, uint now, ref int best, ref float bestScore)
         {
             var origin = nodes[from].Feet;
             var position = CompanionNativeContact.TopLeft(body, origin);
@@ -86,18 +115,21 @@ namespace JueMingR.TerrariaHost.Companions
             if (step.Wall) return;
             if (step.Ground)
             {
-                Add(body, from, FeetOf(body, step.Position), nodes[from].Cost + Stride / 3f, goal, ref best, ref bestScore);
+                var feet = FeetOf(body, step.Position);
+                if (IsBlocked(origin, feet, now)) return;
+                Add(body, from, feet, CompanionRouteMove.Walk, nodes[from].Cost + Stride / 3f, goal, ref best, ref bestScore);
                 return;
             }
             // 走出边缘：落点必须摔不死。
             predictions++;
             var landing = CompanionFallSafety.Sweep(body, step.Position, Vector2.Zero, false);
             if (!CompanionFallSafety.LandingIsSafe(body, landing, step.Position.Y)) return;
-            Add(body, from, FeetOf(body, new Vector2(step.Position.X, landing.Y)), nodes[from].Cost + 4f, goal, ref best, ref bestScore);
+            var dropped = FeetOf(body, new Vector2(step.Position.X, landing.Y));
+            if (IsBlocked(origin, dropped, now)) return;
+            Add(body, from, dropped, CompanionRouteMove.EdgeDrop, nodes[from].Cost + 4f, goal, ref best, ref bestScore);
         }
 
-        private void ExpandDrop(Player body, CompanionMobilitySnapshot state, int from, Vector2 goal,
-            ref int best, ref float bestScore)
+        private void ExpandDrop(Player body, int from, Vector2 goal, uint now, ref int best, ref float bestScore)
         {
             var origin = nodes[from].Feet;
             var position = CompanionNativeContact.TopLeft(body, origin);
@@ -110,15 +142,17 @@ namespace JueMingR.TerrariaHost.Companions
             predictions++;
             var landing = CompanionFallSafety.Sweep(body, step.Position, Vector2.Zero, true);
             if (!CompanionFallSafety.LandingIsSafe(body, landing, step.Position.Y)) return;
-            Add(body, from, FeetOf(body, new Vector2(step.Position.X, landing.Y)), nodes[from].Cost + 5f, goal, ref best, ref bestScore);
+            var dropped = FeetOf(body, new Vector2(step.Position.X, landing.Y));
+            if (IsBlocked(origin, dropped, now)) return;
+            Add(body, from, dropped, CompanionRouteMove.PlatformDrop, nodes[from].Cost + 5f, goal, ref best, ref bestScore);
         }
 
-        private void Add(Player body, int parent, Vector2 feet, float cost, Vector2 goal, ref int best, ref float bestScore)
+        private void Add(Player body, int parent, Vector2 feet, CompanionRouteMove move, float cost, Vector2 goal,
+            ref int best, ref float bestScore)
         {
             if (Math.Abs(feet.X - nodes[0].Feet.X) > WindowTiles * 16f || Math.Abs(feet.Y - nodes[0].Feet.Y) > WindowTiles * 16f) return;
-            long key = Key(feet);
-            if (!visited.Add(key)) return;
-            nodes.Add(new Node { Feet = feet, Cost = cost, Parent = parent });
+            if (!visited.Add(Key(feet))) return;
+            nodes.Add(new Node { Feet = feet, Cost = cost, Parent = parent, Move = move });
             open.Add(nodes.Count - 1);
             float score = Score(feet, goal);
             if (score < bestScore)
@@ -156,5 +190,23 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static long Key(Vector2 feet) =>
             ((long)(int)(feet.X / 8f) << 32) | (uint)(int)(feet.Y / 8f + 100000f);
+
+        private static long EdgeKey(Vector2 from, Vector2 to) => Key(from) * 1000003L ^ Key(to);
+
+        // 边两端的瓦片指纹：地形变了就作废这条失败记忆。
+        private static int TerrainFingerprint(Vector2 from, Vector2 to)
+        {
+            int hash = 17;
+            int x0 = (int)(Math.Min(from.X, to.X) / 16f) - 2, x1 = (int)(Math.Max(from.X, to.X) / 16f) + 2;
+            int y0 = (int)(Math.Min(from.Y, to.Y) / 16f) - 2, y1 = (int)(Math.Max(from.Y, to.Y) / 16f) + 2;
+            for (int x = x0; x <= x1; x++)
+                for (int y = y0; y <= y1; y++)
+                {
+                    if (Main.tile == null || x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY) continue;
+                    Tile tile = Main.tile[x, y];
+                    hash = hash * 31 + (tile == null ? 0 : (tile.active() ? tile.type * 7 + tile.slope() * 3 + (tile.halfBrick() ? 1 : 0) : 5));
+                }
+            return hash;
+        }
     }
 }

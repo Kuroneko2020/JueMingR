@@ -32,7 +32,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
         private readonly CompanionRouteSearch routeSearch = new CompanionRouteSearch();
-        private List<Vector2> route;
+        private List<CompanionRouteStep> route;
         private int routeIndex;
         private uint lastRouteRequest, routeProgressAt;
         private bool supported, hasGoal, jumpHolding, hasLastGoalY, chasingHeight, jumpHeldLastFrame;
@@ -214,29 +214,13 @@ namespace JueMingR.TerrariaHost.Companions
                 if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown && CompanionFallSafety.FallingIsFatal(body))
                     TryRescue(body, state, ref frame);
             }
+            else if (route != null && routeIndex < route.Count)
+            {
+                // 路线接管移动：只复核这一步现在是否还成立，不再跑本能层的跳跃与防摔否决。
+                if (!FollowRoute(body, state, feet, now, ref frame)) route = null;
+            }
             else
             {
-                // 有路线时按路线走：路线只是建议，仍走同一套接触与防摔判定。
-                if (route != null && routeIndex < route.Count)
-                {
-                    var target = route[routeIndex];
-                    float rdx = target.X - feet.X;
-                    float rdy = (feet.Y - target.Y) * body.gravDir;
-                    if (Math.Abs(rdx) <= 10f && Math.Abs(rdy) <= 12f)
-                    {
-                        routeIndex++;
-                        routeProgressAt = now;
-                        if (routeIndex >= route.Count) route = null;
-                    }
-                    else
-                    {
-                        direction = Math.Abs(rdx) > 2f ? Math.Sign(rdx) : 0;
-                        // 路线要求向下且脚下是可穿平台时才按"下"，否则靠走出边缘。
-                        if (rdy < -12f && CompanionTerrain.TryDropThrough(body, out _) &&
-                            CompanionFallSafety.CanDropThrough(body, state)) frame.Drop = true;
-                        if (now - routeProgressAt > RouteAbandonFrames) route = null;
-                    }
-                }
                 frame.Move = direction;
                 bool blocked = false, strideDescends = false, edgeAhead = false;
                 Vector2 edgeFrom = body.position;
@@ -292,10 +276,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (route == null && supported && (safetyBlocked || stuckChecks > 0) && now - lastRouteRequest >= RouteCooldown)
             {
                 lastRouteRequest = now;
-                if (routeSearch.TryFind(body, state, feetGoal, out var found))
+                if (routeSearch.TryFind(body, state, feetGoal, now, out var found))
                 {
                     route = found;
-                    routeIndex = 1;
+                    routeIndex = 0;
                     routeProgressAt = now;
                 }
             }
@@ -304,7 +288,7 @@ namespace JueMingR.TerrariaHost.Companions
                     "{0} {1:F0} {2:F0} {3} {4} {5} {6:F1} {7} {8} {9} {10} {11} {12} {13} {14:F0} {15:F0} {16} {17} {18} {19} {20} {21}",
                     now, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y, supported ? 1 : 0,
                     traceBlocked ? 1 : 0, traceEdge ? 1 : 0, safetyBlocked ? 1 : 0, route != null ? 1 : 0, routeIndex, route == null ? 0 : route.Count,
-                    route != null && routeIndex < route.Count ? route[routeIndex].X : 0f, route != null && routeIndex < route.Count ? route[routeIndex].Y : 0f,
+                    route != null && routeIndex < route.Count ? route[routeIndex].Feet.X : 0f, route != null && routeIndex < route.Count ? route[routeIndex].Feet.Y : 0f,
                     frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, now < unstickUntil ? 1 : 0, state.GrappleAttached ? 1 : 0,
                     awaitingCell.HasValue ? 1 : 0));
             // 被安全判定挡住也算"想走却没动"，否则会永久站着。
@@ -313,6 +297,49 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private bool JumpAllowed(uint now) => now - lastJumpFrame >= JumpInterval;
+
+        // 跟路线：每帧只复核下一步现在是否还成立；不成立就把这条边记入失败记忆并放弃整条路线。
+        private bool FollowRoute(Player body, CompanionMobilitySnapshot state, Vector2 feet, uint now, ref CompanionMobilityFrame frame)
+        {
+            var step = route[routeIndex];
+            var previous = routeIndex > 0 ? route[routeIndex - 1].Feet : feet;
+            float rdx = step.Feet.X - feet.X;
+            float rdy = (feet.Y - step.Feet.Y) * body.gravDir;
+            if (Math.Abs(rdx) <= 10f && Math.Abs(rdy) <= 14f)
+            {
+                routeIndex++;
+                routeProgressAt = now;
+                if (routeIndex >= route.Count) route = null;
+                return true;
+            }
+            if (!StepStillValid(body, state, step, out int move) || now - routeProgressAt > RouteAbandonFrames)
+            {
+                routeSearch.Block(previous, step.Feet, now);
+                return false;
+            }
+            frame.Move = move;
+            if (step.Move == CompanionRouteMove.PlatformDrop && rdy < -8f) frame.Drop = true;
+            return true;
+        }
+
+        private static bool StepStillValid(Player body, CompanionMobilitySnapshot state, CompanionRouteStep step, out int move)
+        {
+            move = 0;
+            float rdx = step.Feet.X - CompanionNativeContact.Feet(body).X;
+            int direction = Math.Abs(rdx) > 2f ? Math.Sign(rdx) : 0;
+            if (step.Move == CompanionRouteMove.PlatformDrop)
+            {
+                if (!CompanionTerrain.TryDropThrough(body, out _) || !CompanionFallSafety.CanDropThrough(body, state)) return false;
+                move = direction;
+                return true;
+            }
+            if (direction == 0) return true;
+            if (!CompanionTerrain.TryStride(body, direction, out var stride)) return false;
+            if (stride.Wall) return false;
+            if (!stride.Ground && !CompanionFallSafety.CanWalkOff(body, state, stride.Position)) return false;
+            move = direction;
+            return true;
+        }
 
         // 走出边缘：落点必须摔不死。
         // 已经在致命下落里：优先钩爪，否则用翅膀/火箭靴/二段跳自救。
