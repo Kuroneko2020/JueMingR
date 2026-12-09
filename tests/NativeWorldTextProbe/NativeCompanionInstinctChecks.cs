@@ -43,6 +43,7 @@ namespace NativeWorldTextProbe
                 StepJump(host, profiles, human);
                 OwnerHopNoMimic(host, profiles, human);
                 StuckRetreat(host, profiles, human);
+                DetourDrop(host, profiles, human);
                 WorkloadBound(host, profiles, human);
             }
             finally
@@ -144,6 +145,39 @@ namespace NativeWorldTextProbe
                 Console.WriteLine(FormattableString.Invariant($"INSTINCT wall startX={startX:F1} furthest={furthest:F1} retreated={retreated:F1}"));
                 Require(furthest > startX + 16f, "wall: the companion first approaches the obstacle");
                 Require(retreated < furthest - 16f, "wall: a blocked companion backs away instead of standing forever");
+            }
+        }
+
+        // 必须绕路：上层被墙堵死，只能退到平台边缘跳下去，再从下层绕到主人身边。
+        private static void DetourDrop(object host, object profiles, Player human)
+        {
+            const int upper = 60, lower = 70;
+            const float x = 60 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-detour", x, upper, () =>
+            {
+                Fill(45, 69, upper, TileID.Stone);
+                Fill(30, 95, lower, TileID.Stone);
+                for (int row = upper - 20; row < upper; row++) Fill(70, 70, row, TileID.Stone);
+            }))
+            {
+                human.Bottom = new Vector2(82 * 16 + 8, lower * 16);
+                var predictions = PredictionsProperty(host);
+                int worst = 0;
+                bool reached = false;
+                for (int tick = 0; tick < 900 && !reached; tick++)
+                {
+                    int before = ReadPredictions(predictions);
+                    run.StepOwner(Vector2.Zero);
+                    int after = ReadPredictions(predictions);
+                    if (before >= 0 && after >= 0 && after - before > worst) worst = after - before;
+                    reached = Math.Abs(run.Body.Bottom.Y - lower * 16) < 4f &&
+                        Math.Abs(run.Body.Center.X - human.Center.X) <= 48f;
+                }
+                Console.WriteLine(FormattableString.Invariant(
+                    $"INSTINCT detour reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom} worstPredictionsPerTick={worst}"));
+                Require(reached, "detour: a blocked upper level is left by dropping to the lower floor and walking around");
+                Require(run.Body.active && !run.Body.dead, "detour: the companion survives the drop");
+                if (predictions != null) Require(worst <= 600, "detour: a route search tick stays within the bounded prediction budget");
             }
         }
 
