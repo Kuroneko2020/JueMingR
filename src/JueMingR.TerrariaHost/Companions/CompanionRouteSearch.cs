@@ -45,6 +45,8 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly HashSet<long> visited = new HashSet<long>();
         private readonly Dictionary<long, Blocked> blocked = new Dictionary<long, Blocked>();
         private int predictions;
+        // 上一次搜索是否真正到达目标；否则只返回窗口内最接近目标的落脚点。
+        internal bool LastSearchReachedGoal { get; private set; }
 
         // 记录一条走不通的边；地形指纹变了或过期后自动失效。
         internal void Block(Vector2 from, Vector2 to, uint now) =>
@@ -66,6 +68,7 @@ namespace JueMingR.TerrariaHost.Companions
             open.Clear();
             visited.Clear();
             predictions = 0;
+            LastSearchReachedGoal = false;
 
             var start = CompanionNativeContact.Feet(body);
             nodes.Add(new Node { Feet = start, Cost = 0f, Parent = -1, Move = CompanionRouteMove.Walk });
@@ -88,7 +91,7 @@ namespace JueMingR.TerrariaHost.Companions
                     bestScore = score;
                     best = current;
                 }
-                if (Reached(node.Feet, goal)) { best = current; break; }
+                if (Reached(node.Feet, goal)) { best = current; LastSearchReachedGoal = true; break; }
 
                 for (int direction = -1; direction <= 1; direction += 2)
                     Expand(body, current, direction, goal, now, ref best, ref bestScore);

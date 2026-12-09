@@ -285,7 +285,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if ((now & 7) == 0)
                 CompanionNavTrace.Record(string.Format(
-                    "{0} {1:F0} {2:F0} {3} {4} {5} {6:F1} {7} {8} {9} {10} {11} {12} {13} {14:F0} {15:F0} {16} {17} {18} {19} {20} {21}",
+                    "{0} {1:F0} {2:F0} {3} {4} {5} {6:F1} {7} {8} {9} {10} {11} {12} {13} {14} {15:F0} {16:F0} {17} {18} {19} {20} {21} {22}",
                     now, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y, supported ? 1 : 0,
                     traceBlocked ? 1 : 0, traceEdge ? 1 : 0, safetyBlocked ? 1 : 0, route != null ? 1 : 0, routeIndex, route == null ? 0 : route.Count,
                     route != null && routeIndex < route.Count ? route[routeIndex].Feet.X : 0f, route != null && routeIndex < route.Count ? route[routeIndex].Feet.Y : 0f,
