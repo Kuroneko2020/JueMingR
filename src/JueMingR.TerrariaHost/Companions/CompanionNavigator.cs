@@ -285,15 +285,23 @@ namespace JueMingR.TerrariaHost.Companions
             return LandingIsSafe(body, contact, body.position.Y);
         }
 
-        // 起跳：按起跳初速度与水平移动扫掠，落点必须摔不死。
+        // 起跳：先按原版起跳速度与重力算出最高点，再从最高点带水平速度向下扫。
+        // 直接从地面扫整条弧线时，低重力下弧线会超出扫掠视野而被误判成危险。
         private static bool CanJump(Player body, CompanionMobilitySnapshot state, int direction)
         {
             if (HasAerialRescue(body, state)) return true;
+            float rise = 0f, speed = state.JumpSpeed, gravity = Math.Abs(body.gravity);
+            for (int tick = 0; tick < 120 && speed > 0f; tick++)
+            {
+                rise += speed;
+                speed -= gravity;
+            }
+            var apex = body.position - new Vector2(0f, rise * body.gravDir);
             long reads = 0;
-            var velocity = new Vector2(direction * Math.Max(Math.Abs(body.velocity.X), 3f), -state.JumpSpeed * body.gravDir);
-            var contact = SmartFallGeometry.Contact(body.position, velocity, body.width, body.height, body.gravity,
+            var velocity = new Vector2(direction * Math.Max(Math.Abs(body.velocity.X), 3f), 0f);
+            var contact = SmartFallGeometry.Contact(apex, velocity, body.width, body.height, body.gravity,
                 body.maxFallSpeed, body.gravDir, false, ref reads);
-            return LandingIsSafe(body, contact, body.position.Y);
+            return LandingIsSafe(body, contact, apex.Y);
         }
 
         // 扫不到落点说明落差超出 48 tick 视野（远超 25 格致命阈值），按危险处理。
@@ -405,7 +413,8 @@ namespace JueMingR.TerrariaHost.Companions
             MountTypePlusOne = 0,
             DoorPass = 0,
             DoorFamily = CompanionDoorFamily.None,
-            Status = null
+            // 状态栏与宿主消费方要求非空：移动中沿用既有文案，停留与被控时改为"停留"。
+            Status = "跟随中"
         };
     }
 }

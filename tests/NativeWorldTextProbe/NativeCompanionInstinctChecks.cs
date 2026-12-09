@@ -1,0 +1,188 @@
+using System;
+using System.Reflection;
+using HarmonyLib;
+using JueMingR.Platform.Companions;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+using static NativeWorldTextProbe.NativeInformationChecks;
+
+namespace NativeWorldTextProbe
+{
+    // 第一步本能层的跟随断言：能走就走、遇坎试跳、卡住会退避、主人起跳不跟跳，
+    // 以及每帧原版预测次数的工作量上界。旧路线与走廊的检查随实现删除，不在本文件。
+    internal static class NativeCompanionInstinctChecks
+    {
+        private const int Width = 160;
+        private const int Height = 160;
+        private const int Floor = 60;
+
+        internal static void Run(object context)
+        {
+            new Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(AccessTools.Method(typeof(Player), "Spawn"),
+                HarmonyPatchType.Prefix, "JueMingR.Tests.QuickItemOutlets");
+            Main.spawnTileX = 60; Main.spawnTileY = 58;
+            Main.leftWorld = Main.topWorld = 0; Main.rightWorld = Main.maxTilesX * 16; Main.bottomWorld = Main.maxTilesY * 16;
+            Fill(2, 118, Floor, TileID.Stone);
+            NativeCompanionCoreLifecycleChecks.PrepareHuman();
+            var host = Get(context, "Companions");
+            var profiles = Get(host, "profiles");
+            NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); Call(host, "Update", 0UL); return (bool)Get(profiles, "Ready"); });
+            var originalTiles = Main.tile;
+            int oldWidth = Main.maxTilesX, oldHeight = Main.maxTilesY;
+            float oldRight = Main.rightWorld, oldBottom = Main.bottomWorld;
+            var human = Main.LocalPlayer;
+            var ownerStart = human.position;
+            var ownerSpeed = human.velocity;
+            try
+            {
+                Main.maxTilesX = Width; Main.maxTilesY = Height;
+                Main.rightWorld = Width * 16; Main.bottomWorld = Height * 16;
+                Terraria.Initializers.WingStatsInitializer.Load();
+                FlatWalk(host, profiles, human);
+                StepJump(host, profiles, human);
+                OwnerHopNoMimic(host, profiles, human);
+                StuckRetreat(host, profiles, human);
+                WorkloadBound(host, profiles, human);
+            }
+            finally
+            {
+                Main.tile = originalTiles;
+                Main.maxTilesX = oldWidth; Main.maxTilesY = oldHeight;
+                Main.rightWorld = oldRight; Main.bottomWorld = oldBottom;
+                human.position = ownerStart; human.velocity = ownerSpeed;
+            }
+        }
+
+        // 能走就走：平地上跟随主人，全程不按跳。
+        private static void FlatWalk(object host, object profiles, Player human)
+        {
+            const float x = 60 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-flat", x, Floor, () => Fill(2, 118, Floor, TileID.Stone)))
+            {
+                float startX = run.Body.Center.X;
+                bool jumped = false;
+                for (int tick = 0; tick < 140; tick++)
+                {
+                    run.StepToward(new Vector2(x + 240, Floor * 16), new Vector2(3.2f, 0));
+                    if (run.Body.controlJump) jumped = true;
+                }
+                Console.WriteLine(FormattableString.Invariant($"INSTINCT flat startX={startX:F1} endX={run.Body.Center.X:F1} jumped={jumped} bottom={run.Body.Bottom.Y:F1}"));
+                Require(run.Body.Center.X > startX + 60f, "flat: the companion advances toward a moving owner on the same floor");
+                Require(!jumped, "flat: walking toward a same-floor owner never presses jump");
+                Require(Math.Abs(run.Body.Bottom.Y - Floor * 16) < 4f, "flat: the companion stays on the floor");
+            }
+        }
+
+        // 遇坎试跳：前方两格高的台阶，主人站在台阶上，队友必须起跳。
+        private static void StepJump(object host, object profiles, Player human)
+        {
+            const float x = 60 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-step", x, Floor, () =>
+            {
+                Fill(2, 118, Floor, TileID.Stone);
+                Fill(70, 83, Floor - 1, TileID.Stone);
+                Fill(70, 83, Floor - 2, TileID.Stone);
+            }))
+            {
+                human.Bottom = new Vector2(76 * 16 + 8, (Floor - 2) * 16);
+                bool jumped = false;
+                float highest = float.MaxValue;
+                for (int tick = 0; tick < 240; tick++)
+                {
+                    run.StepOwner(Vector2.Zero);
+                    if (run.Body.controlJump) jumped = true;
+                    if (run.Body.Bottom.Y < highest) highest = run.Body.Bottom.Y;
+                }
+                Console.WriteLine(FormattableString.Invariant($"INSTINCT step jumped={jumped} highest={highest:F1} bottom={run.Body.Bottom.Y:F1} owner={human.Bottom.Y:F1}"));
+                Require(jumped, "step: a two-tile step between the companion and its owner produces a jump");
+                Require(highest < Floor * 16 - 24f, "step: the companion actually rises above the lower floor");
+            }
+        }
+
+        // 主人随意起跳不跟跳：主人离地期间队友不按跳。
+        private static void OwnerHopNoMimic(object host, object profiles, Player human)
+        {
+            const float x = 60 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-hop", x, Floor, () => Fill(2, 118, Floor, TileID.Stone)))
+            {
+                bool jumped = false;
+                for (int tick = 0; tick < 60; tick++)
+                {
+                    float rise = tick < 14 ? -4f : tick < 28 ? 0f : 4f;
+                    run.StepOwner(new Vector2(0f, tick < 28 ? rise : Math.Min(rise, 0f)));
+                    if (run.Body.controlJump) jumped = true;
+                }
+                Console.WriteLine(FormattableString.Invariant($"INSTINCT hop jumped={jumped} ownerBottom={human.Bottom.Y:F1} body={run.Body.Bottom.Y:F1}"));
+                Require(!jumped, "hop: an owner's casual hop on the same floor does not make the companion jump");
+                Require(Math.Abs(run.Body.Bottom.Y - Floor * 16) < 4f, "hop: the companion stays on the floor during the owner's hop");
+            }
+        }
+
+        // 卡住会退避换向：被高墙挡住时不永久站着，会离开原位。
+        private static void StuckRetreat(object host, object profiles, Player human)
+        {
+            const float x = 60 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-wall", x, Floor, () =>
+            {
+                Fill(2, 118, Floor, TileID.Stone);
+                for (int row = Floor - 20; row < Floor; row++) Fill(70, 70, row, TileID.Stone);
+            }))
+            {
+                human.Bottom = new Vector2(80 * 16 + 8, Floor * 16);
+                float startX = run.Body.Center.X, furthest = startX, retreated = float.MaxValue;
+                for (int tick = 0; tick < 300; tick++)
+                {
+                    run.StepOwner(Vector2.Zero);
+                    if (run.Body.Center.X > furthest) furthest = run.Body.Center.X;
+                    if (tick > 60 && run.Body.Center.X < retreated) retreated = run.Body.Center.X;
+                }
+                Console.WriteLine(FormattableString.Invariant($"INSTINCT wall startX={startX:F1} furthest={furthest:F1} retreated={retreated:F1}"));
+                Require(furthest > startX + 16f, "wall: the companion first approaches the obstacle");
+                Require(retreated < furthest - 16f, "wall: a blocked companion backs away instead of standing forever");
+            }
+        }
+
+        // 工作量：每帧的原版预测次数有上界。
+        private static void WorkloadBound(object host, object profiles, Player human)
+        {
+            const float x = 60 * 16 + 8;
+            var predictions = PredictionsProperty(host);
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-workload", x, Floor, () => Fill(2, 118, Floor, TileID.Stone)))
+            {
+                int worst = 0;
+                for (int tick = 0; tick < 140; tick++)
+                {
+                    int before = ReadPredictions(predictions);
+                    run.StepToward(new Vector2(x + 240, Floor * 16), new Vector2(3.2f, 0));
+                    int after = ReadPredictions(predictions);
+                    if (before >= 0 && after >= 0 && after - before > worst) worst = after - before;
+                }
+                Console.WriteLine(FormattableString.Invariant($"INSTINCT workload worstPredictionsPerTick={worst} available={predictions != null}"));
+                if (predictions == null)
+                {
+                    Console.WriteLine("INSTINCT workload: prediction counter unavailable in this configuration; bound not asserted");
+                    return;
+                }
+                Require(worst <= 64, "workload: one follow tick stays within the bounded native prediction budget");
+            }
+        }
+
+        private static PropertyInfo PredictionsProperty(object host) =>
+            host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionNativeContact")
+                ?.GetProperty("Predictions", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+
+        private static int ReadPredictions(PropertyInfo property) =>
+            property == null ? -1 : (int)property.GetValue(null);
+
+        private static void Fill(int start, int end, int y, ushort type)
+        {
+            for (int x = start; x <= end; x++)
+            {
+                Tile tile = Main.tile[x, y];
+                tile.active(true); tile.type = type;
+                if (type == TileID.Platforms) tile.frameX = tile.frameY = 0;
+            }
+        }
+    }
+}
