@@ -7,8 +7,9 @@ using Terraria;
 namespace JueMingR.TerrariaHost.Companions
 {
     // 跟随用本能层：能走就走、遇坎本地试跳、卡住先退两步再换向。
-    // 这里不做路线证明，也没有任何"无路就站着"的出口；长距离绕行由后续实现接入。
-    // 离开地面前是否致命由智能防摔判定，有空中自救手段时直接放行。
+    // 不做路线证明；判不出来时退两步换向再试，不允许永久站着。
+    // 离开地面前是否致命由智能防摔判定，有可用的空中自救手段时直接放行。
+    // 长距离绕行、开门、晶塔等由后续实现接入。
     internal sealed class CompanionNavigator
     {
         private const int StallWindow = 10;
@@ -27,14 +28,12 @@ namespace JueMingR.TerrariaHost.Companions
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
-        private bool supported, hasGoal, jumpHolding;
+        private bool supported, hasGoal, jumpHolding, hasLastGoalY, chasingHeight, jumpHeldLastFrame;
         private Vector2 lastGoal, lastStallFeet;
-        private int stuckChecks, sequence;
-        private uint lastStallCheck, unstickUntil, lastRescue, lastJumpFrame;
-        private int ownerAirFrames;
-        private bool chasingHeight, hasLastGoalY, jumpHeldLastFrame;
         private float lastGoalY;
-        private int unstickDirection;
+        private int stuckChecks, sequence, ownerAirFrames, unstickDirection;
+        private uint lastStallCheck, unstickUntil, lastRescue, lastJumpFrame;
+        private Point? awaitingCell;
 
         internal bool PylonConfirmed => false;
         internal int PylonCandidates => 0;
@@ -42,14 +41,14 @@ namespace JueMingR.TerrariaHost.Companions
         internal NavigationQueryStatus QueryStatus => NavigationQueryStatus.Idle;
         internal bool Supported => supported;
         internal bool TemporaryControl => false;
-        internal Point? AwaitingCell => null;
+        // 迈步或净空查询踩到未加载区块时交出缺失格，宿主据此请求地形。
+        internal Point? AwaitingCell => awaitingCell;
         internal Point? AwaitingRouteCell => null;
         internal bool HasBoundedFollowWait => false;
 
         internal bool TemporaryStandpointFailed(Vector2 feet) => false;
         internal CompanionNavigationProgress ReadTaskProgress(Vector2 feetGoal) => default;
         internal Vector2 DeliveredTravelAxis(CompanionMovementDelivery delivery, Vector2 feet) => Vector2.Zero;
-        internal bool NeedsPlanning(Player body, CompanionMobilityState native) => false;
         internal bool HasTaskPylonReceipt(Guid job, Point? source, Point? destination) => false;
         internal bool HasTaskPylonPending(Guid job, CompanionMobilityState native) => false;
         internal void CarryPylonReceipt(Guid previousJob, Guid nextJob) { }
@@ -58,13 +57,26 @@ namespace JueMingR.TerrariaHost.Companions
         internal void RecordDelivery(CompanionMovementDelivery delivery) { }
         internal void Observe(Player body, CompanionMobilityState native) => supported = CompanionNativeContact.ObservedSupport(body);
 
+        // 位置突变（传送、换身体）后清掉所有与"当前位置"绑定的状态。
         internal void ResetPosition()
         {
             stuckChecks = 0;
             unstickUntil = 0;
+            lastRescue = 0;
+            lastJumpFrame = 0;
+            lastStallCheck = 0;
+            jumpHolding = false;
+            jumpHeldLastFrame = false;
+            hasLastGoalY = false;
+            ownerAirFrames = 0;
+            awaitingCell = null;
         }
 
-        internal void IntentChanged(CompanionMobilityState native) => stuckChecks = 0;
+        internal void IntentChanged(CompanionMobilityState native)
+        {
+            stuckChecks = 0;
+            hasLastGoalY = false;
+        }
 
         internal bool TaskArrived(Player body, Vector2 goal)
         {
@@ -86,10 +98,10 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var frame = Idle();
             var state = native.Observed;
+            awaitingCell = null;
             if (body.CCed || state.Controlled || !body.active || body.dead)
             {
                 frame.Status = "停留";
-                jumpHeldLastFrame = frame.Jump;
                 return frame;
             }
 
@@ -107,7 +119,6 @@ namespace JueMingR.TerrariaHost.Companions
             lastGoalY = feetGoal.Y;
             hasLastGoalY = true;
             bool ownerJumping = targetVelocity.Y * body.gravDir < -JumpRiseSpeed || goalRise > GoalRiseSpeed;
-            bool traceBlocked = false, traceStrideDescends = false, traceHeadRoom = false, traceLeaving = false, traceCanLeave = true;
             // 主人空中时的高度差是否当真：刚离地或还在起跳上升都不当真，只跟水平；
             // 持续在空中且不再上升（真的在飞）才追高度；主人落地一律按真实高度差。
             // 连续几帧都报在空中才算离地，避免平台上的状态抖动让它忽跳忽停。
@@ -124,46 +135,60 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!chasingHeight && dy > 0f) dy = 0f;
 
-            // 钩爪救生之后一旦站稳就松钩，否则会一直挂在上面。
+            // 钩爪救生之后一旦站稳就松钩；挂着时绝不能按跳，原版按下沿会拔掉全部钩爪。
             if (state.GrappleAttached && supported)
             {
                 frame.Activation = CompanionMovementActivation.ReleaseHook;
                 frame.Sequence = ++sequence;
-                Trace(now, dx, dy, ownerInAir, targetVelocity.Y, supported, false, false, false, false, true, frame, false, true);
+                return frame;
+            }
+
+            // 紧急避险优先于脱困：被卡住的退避不能挡住逃生。
+            if (emergency)
+            {
+                frame.Move = threatDirection != 0 ? threatDirection : direction;
+                frame.Vertical = state.Wet ? -1 : 0;
+                if (supported && JumpAllowed(now) && CanJump(body, state, frame.Move))
+                    frame.Jump = !jumpHeldLastFrame;
                 jumpHeldLastFrame = frame.Jump;
                 return frame;
             }
 
             if (now < unstickUntil)
             {
-                // 先退两步再换向走。脱困期间不按跳，否则有翅膀时会直接起飞。
-                bool backing = unstickUntil - now > UnstickFrames - UnstickBackFrames;
-                frame.Move = backing ? unstickDirection : -unstickDirection;
+                // 一直朝远离障碍的方向走：不按跳，也不走下会摔死的落差。
+                int move = unstickDirection;
+                if (move != 0)
+                {
+                    if (CompanionTerrain.TryStride(body, move, out var retreat))
+                    {
+                        if (!retreat.Ground && !CanWalkOff(body, state, retreat.Position)) move = 0;
+                    }
+                    else
+                    {
+                        awaitingCell = retreat.MissingCell;
+                        move = 0;
+                    }
+                }
+                frame.Move = move;
                 jumpHolding = false;
-                Trace(now, dx, dy, ownerInAir, targetVelocity.Y, supported, false, false, false, false, true, frame, true, state.GrappleAttached);
-                jumpHeldLastFrame = frame.Jump;
+                jumpHeldLastFrame = false;
                 return frame;
             }
 
-            if (!emergency && Math.Abs(dx) <= desired.Horizontal && Math.Abs(dy) <= desired.Vertical &&
+            if (Math.Abs(dx) <= desired.Horizontal && Math.Abs(dy) <= desired.Vertical &&
                 (!desired.RequiresStableSupport || supported))
             {
                 frame.Status = "停留";
                 stuckChecks = 0;
                 lastStallFeet = feet;
                 jumpHolding = false;
-                Trace(now, dx, dy, ownerInAir, targetVelocity.Y, supported, false, false, false, false, true, frame, false, state.GrappleAttached);
-                jumpHeldLastFrame = frame.Jump;
+                jumpHeldLastFrame = false;
                 return frame;
             }
 
-            if (emergency)
-            {
-                frame.Move = threatDirection != 0 ? threatDirection : direction;
-                frame.Jump = supported && JumpAllowed(now);
-                frame.Vertical = state.Wet ? -1 : 0;
-            }
-            else if (state.Wet && !state.Shimmer)
+            bool safetyBlocked = false;
+            if (state.Wet && !state.Shimmer)
             {
                 frame.Move = direction;
                 frame.Vertical = dy > 8f ? -1 : dy < -8f ? 1 : 0;
@@ -171,52 +196,59 @@ namespace JueMingR.TerrariaHost.Companions
             else if (!supported)
             {
                 frame.Move = direction;
-                // 没有持续飞行能力时，起跳后上升期间按住跳才跳得高；有翅膀等持续飞行能力时
-                // 按住跳会一直飞，所以只在目标仍在上方时按住。
                 bool rising = body.velocity.Y * body.gravDir < 0f;
                 if (!rising) jumpHolding = false;
-                frame.Jump = jumpHolding && rising && !CanFly(state) || dy > 8f && CanRise(state);
+                // 上升期间按住跳才跳得高；钩爪挂着时不按，避免拔钩。
+                // 需要新的起跳（二段跳）时必须先松一帧，连续按住不会触发。
+                bool holdHeight = jumpHolding && rising && !CanFly(state);
+                bool wantRise = dy > 8f && CanRise(state) && !state.GrappleAttached;
+                if (holdHeight) frame.Jump = true;
+                else if (wantRise) frame.Jump = CanFly(state) || !jumpHeldLastFrame;
                 if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown && FallingIsFatal(body))
                     TryRescue(body, state, ref frame);
             }
             else
             {
                 frame.Move = direction;
-                Vector2 leavingFrom = body.position;
-                bool leaving = false, blocked = false, strideDescends = false;
-                if (direction != 0 && CompanionTerrain.TryStride(body, direction, out var step))
+                bool blocked = false, strideDescends = false, edgeAhead = false;
+                Vector2 edgeFrom = body.position;
+                if (direction != 0)
                 {
-                    if (step.Wall) { blocked = true; leaving = true; }
-                    else if (!step.Ground) { leaving = true; leavingFrom = step.Position; }
-                    else strideDescends = (step.Position.Y - body.position.Y) * body.gravDir > .5f;
+                    if (CompanionTerrain.TryStride(body, direction, out var step))
+                    {
+                        if (step.Wall) blocked = true;
+                        else if (!step.Ground) { edgeAhead = true; edgeFrom = step.Position; }
+                        else strideDescends = (step.Position.Y - body.position.Y) * body.gravDir > .5f;
+                    }
+                    else
+                    {
+                        // 未加载区块：停在已加载区域边上等宿主请求地形，不走进未知区域。
+                        awaitingCell = step.MissingCell;
+                        frame.Move = 0;
+                        safetyBlocked = true;
+                    }
                 }
-                bool headRoom = CompanionTerrain.HasHeadRoom(body, HeadRoom);
+                bool headRoom = blocked || dy > 16f ? CompanionTerrain.HasHeadRoom(body, HeadRoom) : false;
                 // 目标在上方但飞行时间已耗尽时不跳：落地并松开跳才会回满飞行时间。
                 bool wantJump = headRoom && (blocked ? JumpAllowed(now) : dy > 16f && !FlightSpent(state));
-                // 原版起跳要求按下沿：连续按住不会起跳，所以按住一帧后必须先松一帧。
                 if (wantJump)
                 {
+                    // 原版起跳要求按下沿：连续按住不会起跳，所以按住一帧后必须先松一帧。
                     frame.Jump = !jumpHeldLastFrame;
-                    if (!blocked) leaving = true;
+                    if (!CanJump(body, state, direction)) { frame.Jump = false; safetyBlocked = true; }
                 }
                 // 目标在下方：顺地走能下降就只走；否则脚下是可穿平台才按"下"；
-                // 都不是就走出边缘，由下面的防摔判定决定能不能走。
+                // 都不是就走出边缘。两者都要先过防摔判定。
                 else if (dy < -16f && !strideDescends)
                 {
-                    leaving = true;
-                    if (CompanionTerrain.TryDropThrough(body, out _)) frame.Drop = true;
+                    if (CompanionTerrain.TryDropThrough(body, out _) && CanDropThrough(body, state)) frame.Drop = true;
+                    else safetyBlocked = true;
                 }
-                if (leaving && !CanLeaveGround(body, state, leavingFrom))
+                if (edgeAhead && !CanWalkOff(body, state, edgeFrom))
                 {
                     frame.Move = 0;
-                    frame.Jump = false;
-                    frame.Drop = false;
-                    traceCanLeave = false;
+                    safetyBlocked = true;
                 }
-                traceBlocked = blocked;
-                traceStrideDescends = strideDescends;
-                traceHeadRoom = headRoom;
-                traceLeaving = leaving;
             }
 
             if (frame.Jump && supported)
@@ -225,53 +257,68 @@ namespace JueMingR.TerrariaHost.Companions
                 jumpHolding = true;
             }
             else if (supported) jumpHolding = false;
-            TrackStall(feet, frame.Move != 0 ? frame.Move : direction, frame.Move != 0, now);
             jumpHeldLastFrame = frame.Jump;
-            Trace(now, dx, dy, ownerInAir, targetVelocity.Y, supported, traceBlocked, traceStrideDescends,
-                traceHeadRoom, traceLeaving, traceCanLeave, frame, false, state.GrappleAttached);
+            // 被安全判定挡住也算"想走却没动"，否则会永久站着。
+            TrackStall(feet, frame.Move != 0 ? frame.Move : direction, frame.Move != 0 || safetyBlocked, now);
             return frame;
-        }
-
-        // 一次性诊断（Issue #203）：每 16 帧记一行，定位后删除。
-        private void Trace(uint now, float dx, float dy, bool ownerInAir, float ownerVy, bool supported,
-            bool blocked, bool strideDescends, bool headRoom, bool leaving, bool canLeave,
-            CompanionMobilityFrame frame, bool unstick, bool hooked)
-        {
-            if ((now & 15) != 0) return;
-            CompanionNavTrace.Record(string.Format(
-                "{0} {1:F1} {2:F1} {3} {4} {5} {6:F2} {7} {8} {9} {10} {11} {12} {13} {14} {15} {16} {17}",
-                now, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, ownerVy, supported ? 1 : 0,
-                blocked ? 1 : 0, strideDescends ? 1 : 0, headRoom ? 1 : 0, leaving ? 1 : 0, canLeave ? 1 : 0,
-                frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, unstick ? 1 : 0, hooked ? 1 : 0));
         }
 
         private bool JumpAllowed(uint now) => now - lastJumpFrame >= JumpInterval;
 
-        // 离开地面之前：有空中自救手段就直接放行，否则必须判定落点摔不死。
-        private static bool CanLeaveGround(Player body, CompanionMobilitySnapshot state, Vector2 from)
+        // 走出边缘：落点必须摔不死。
+        private static bool CanWalkOff(Player body, CompanionMobilitySnapshot state, Vector2 from)
         {
             if (HasAerialRescue(body, state)) return true;
             long reads = 0;
             var contact = SmartFallGeometry.Contact(from, Vector2.Zero, body.width, body.height, body.gravity,
                 body.maxFallSpeed, body.gravDir, false, ref reads);
-            if (!contact.Found) return false;
-            float impact = Math.Min(body.maxFallSpeed, Math.Abs(body.gravity) * contact.Ticks);
-            return !SmartFallCapabilities.ProspectiveRisk(body, contact, from.Y, impact);
+            return LandingIsSafe(body, contact, from.Y);
         }
 
-        // 只认"从当前高度落到预测落点"是否致命，不用身体的实时下落起点，避免误判成一直在坠落。
+        // 穿平台：按着"下"扫掠，平台视为可穿过，落点才是真正的下方。
+        private static bool CanDropThrough(Player body, CompanionMobilitySnapshot state)
+        {
+            if (HasAerialRescue(body, state)) return true;
+            long reads = 0;
+            var contact = SmartFallGeometry.Contact(body.position, Vector2.Zero, body.width, body.height, body.gravity,
+                body.maxFallSpeed, body.gravDir, true, ref reads);
+            return LandingIsSafe(body, contact, body.position.Y);
+        }
+
+        // 起跳：按起跳初速度与水平移动扫掠，落点必须摔不死。
+        private static bool CanJump(Player body, CompanionMobilitySnapshot state, int direction)
+        {
+            if (HasAerialRescue(body, state)) return true;
+            long reads = 0;
+            var velocity = new Vector2(direction * Math.Max(Math.Abs(body.velocity.X), 3f), -state.JumpSpeed * body.gravDir);
+            var contact = SmartFallGeometry.Contact(body.position, velocity, body.width, body.height, body.gravity,
+                body.maxFallSpeed, body.gravDir, false, ref reads);
+            return LandingIsSafe(body, contact, body.position.Y);
+        }
+
+        // 扫不到落点说明落差超出 48 tick 视野（远超 25 格致命阈值），按危险处理。
+        private static bool LandingIsSafe(Player body, SmartFallContact contact, float fromY)
+        {
+            if (!contact.Found) return false;
+            float impact = Math.Min(body.maxFallSpeed, Math.Abs(body.gravity) * contact.Ticks);
+            return !SmartFallCapabilities.ProspectiveRisk(body, contact, fromY, impact);
+        }
+
+        // 空中：扫不到落点同样按致命处理，否则最深的坠落反而不自救。
         private static bool FallingIsFatal(Player body)
         {
             long reads = 0;
             var contact = SmartFallGeometry.Contact(body, ref reads);
-            if (!contact.Found) return false;
+            if (!contact.Found) return true;
             float impact = Math.Min(body.maxFallSpeed, body.velocity.Y * body.gravDir + Math.Abs(body.gravity) * contact.Ticks);
             return SmartFallCapabilities.ProspectiveRisk(body, contact, body.position.Y, impact);
         }
 
+        // 钩爪必须真的能用：被诅咒、禁用物品或被控制时手里有钩爪也放不出去。
         private static bool HasAerialRescue(Player body, CompanionMobilitySnapshot state)
         {
             if (CanRise(state)) return true;
+            if (body.noItems || body.cursed || body.CCed || state.HandBusy) return false;
             var hook = body.QuickGrapple_GetItemToUse();
             return hook != null && !hook.IsAir && state.HookRange > 0f;
         }
@@ -295,22 +342,27 @@ namespace JueMingR.TerrariaHost.Companions
         {
             lastRescue = Main.GameUpdateCount;
             var hook = body.QuickGrapple_GetItemToUse();
-            if (hook != null && !hook.IsAir && state.HookRange > 0f && !state.GrappleAttached)
+            if (hook != null && !hook.IsAir && state.HookRange > 0f && !state.GrappleAttached &&
+                !body.noItems && !body.cursed && !body.CCed && !state.HandBusy)
             {
                 long reads = 0;
                 var contact = SmartFallGeometry.Contact(body, ref reads);
-                var plan = rescueHook.Find(body, hook, contact, ref reads);
-                if (plan.Found)
+                // 扫不到落点时钩爪规划拿不到可用窗口，改用飞行或二段跳自救。
+                if (contact.Found)
                 {
-                    frame.Activation = CompanionMovementActivation.Hook;
-                    frame.WorldX = plan.Target.X;
-                    frame.WorldY = plan.Target.Y;
-                    frame.Sequence = ++sequence;
-                    frame.EmergencyHand = true;
-                    return;
+                    var plan = rescueHook.Find(body, hook, contact, ref reads);
+                    if (plan.Found)
+                    {
+                        frame.Activation = CompanionMovementActivation.Hook;
+                        frame.WorldX = plan.Target.X;
+                        frame.WorldY = plan.Target.Y;
+                        frame.Sequence = ++sequence;
+                        frame.EmergencyHand = true;
+                        return;
+                    }
                 }
             }
-            if (CanRise(state)) frame.Jump = true;
+            if (CanRise(state)) frame.Jump = !jumpHeldLastFrame;
         }
 
         // 卡住只认"按着方向键但身体没动"。跟不上主人时身体在动，不算卡住。
@@ -330,7 +382,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (stuckChecks < StallChecksBeforeUnstick) return;
             stuckChecks = 0;
             unstickUntil = now + UnstickFrames;
-            unstickDirection = pushingDirection != 0 ? -pushingDirection : 1;
+            // 退避方向与上一次相反，避免每次都退同一侧。
+            unstickDirection = pushingDirection != 0 ? -pushingDirection : (unstickDirection == 0 ? 1 : -unstickDirection);
         }
 
         private static CompanionMobilityFrame Idle() => new CompanionMobilityFrame

@@ -26,10 +26,6 @@ namespace JueMingR.TerrariaHost.Companions
                 !step.Ground && (step.Position.Y - body.position.Y) * body.gravDir > 0f;
         }
 
-        // 净空：身体盒在给定位置放不放得下。
-        internal static bool CanStand(Player body, Vector2 position) =>
-            CompanionMobilityGeometry.ClearBody(position, body.width, body.height);
-
         // 头顶净空：向上抬 rise 像素会不会顶到东西。
         internal static bool HasHeadRoom(Player body, float rise)
         {

@@ -930,8 +930,7 @@ namespace JueMingR.TerrariaHost
                     throw new InvalidOperationException("The Phase 0-T runtime was already initialized.");
                 }
 
-                preferences = new HostPreferences(gameDirectory);
-                JueMingR.TerrariaHost.Companions.CompanionNavTrace.Initialize(gameDirectory);
+                preferences = new HostPreferences(gameDirectory);
 #if JMR_BLUEPRINT_DIAGNOSTIC
                 JueMingR.TerrariaHost.Blueprint.BlueprintBuildTrace.Initialize(gameDirectory,PackageId,Terraria.Main.versionNumber);
 #endif
