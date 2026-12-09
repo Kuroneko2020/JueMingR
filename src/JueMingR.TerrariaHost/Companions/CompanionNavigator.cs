@@ -21,7 +21,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const int JumpInterval = 20;
         private const int RouteCooldown = 45;
         private const int RouteAbandonFrames = 45;
-        private const float StallMoved = 2f;
+        private const float StallProgress = 2f;
         private const float HeadRoom = 16f;
         private const float JumpRiseSpeed = 3f;
         private const float GoalRiseSpeed = 3f;
@@ -200,7 +200,6 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 frame.Status = "停留";
                 stuckChecks = 0;
-                lastStallFeet = feet;
                 jumpHolding = false;
                 jumpHeldLastFrame = false;
                 traceBranch = "arrive";
@@ -343,7 +342,7 @@ namespace JueMingR.TerrariaHost.Companions
             try
             {
                 CompanionNavTrace.Record(string.Format(
-                    "{0} {1} {2:F1} {3:F1} {4:F2} {5:F2} {6} {7:F1} {8:F1} {9:F1} {10:F1} {11} {12} {13} {14:F1} {15} {16} {17} {18} {19} {20:F1} {21:F1} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32} {33} {34} {35} {36} {37} {38} {39} {40} {41} {42}",
+                    "{0} {1} {2:F1} {3:F1} {4:F2} {5:F2} {6} {7:F1} {8:F1} {9:F1} {10:F1} {11} {12} {13} {14:F1} {15} {16} {17} {18} {19} {20:F1} {21:F1} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32} {33} {34} {35} {36} {37} {38} {39} {40} {41} {42} {43} {44} {45}",
                     now, traceBranch, feet.X, feet.Y, body.velocity.X, body.velocity.Y, supported ? 1 : 0,
                     feetGoal.X, feetGoal.Y, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y,
                     traceBlocked ? 1 : 0, traceEdge ? 1 : 0, traceSafety ? 1 : 0,
@@ -449,9 +448,10 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         // 卡住只认"按着方向键但身体没动"。跟不上主人时身体在动，不算卡住。
+        // 卡住只认"没有朝推进方向前进"：原地起跳有上下位移但没有水平进展，必须算卡住。
         private void TrackStall(Vector2 feet, int pushingDirection, bool pushing, uint now)
         {
-            if (!pushing || !supported)
+            if (!pushing || pushingDirection == 0)
             {
                 stuckChecks = 0;
                 lastStallFeet = feet;
@@ -460,7 +460,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (now - lastStallCheck < StallWindow) return;
             lastStallCheck = now;
-            stuckChecks = Vector2.DistanceSquared(feet, lastStallFeet) < StallMoved * StallMoved ? stuckChecks + 1 : 0;
+            float progress = (feet.X - lastStallFeet.X) * pushingDirection;
+            stuckChecks = progress < StallProgress ? stuckChecks + 1 : 0;
             lastStallFeet = feet;
             if (stuckChecks < StallChecksBeforeUnstick) return;
             stuckChecks = 0;
