@@ -33,7 +33,9 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
         private readonly CompanionRouteSearch routeSearch = new CompanionRouteSearch();
         private List<CompanionRouteStep> route;
-        private int routeIndex;
+        private int routeIndex, stalledTicks;
+        private Vector2 lastProgressFeet;
+        private uint lastDumpTick;
         private uint lastRouteRequest, routeProgressAt;
         private bool supported, hasGoal, jumpHolding, hasLastGoalY, chasingHeight, jumpHeldLastFrame;
         private Vector2 lastGoal, lastStallFeet;
@@ -290,6 +292,12 @@ namespace JueMingR.TerrariaHost.Companions
             if ((now & 7) == 0)
             try
             {
+                if (Vector2.DistanceSquared(feet, lastProgressFeet) > 8f * 8f)
+                {
+                    lastProgressFeet = feet;
+                    stalledTicks = 0;
+                }
+                else if (stalledTicks < 100000) stalledTicks++;
                 CompanionNavTrace.Record(string.Format(
                     "{0} {1:F0} {2:F0} {3} {4} {5} {6:F1} {7} {8} {9} {10} {11} {12} {13} {14} {15:F0} {16:F0} {17} {18} {19} {20} {21} {22} {23:F2} {24:F2}",
                     now, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y, supported ? 1 : 0,
@@ -298,6 +306,11 @@ namespace JueMingR.TerrariaHost.Companions
                     route != null && routeIndex < route.Count ? route[routeIndex].Feet.X : 0f, route != null && routeIndex < route.Count ? route[routeIndex].Feet.Y : 0f,
                     frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, now < unstickUntil ? 1 : 0, state.GrappleAttached ? 1 : 0,
                     awaitingCell.HasValue ? 1 : 0, body.velocity.X, body.velocity.Y));
+                if (stalledTicks >= 90 && lastDumpTick == 0 || stalledTicks >= 90 && now - lastDumpTick > 600)
+                {
+                    lastDumpTick = now;
+                    CompanionNavTrace.DumpTerrain(body, feetGoal, now);
+                }
             }
             catch { CompanionNavTrace.Disable(); }
             // 被安全判定挡住也算"想走却没动"，否则会永久站着。

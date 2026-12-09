@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
@@ -29,6 +32,42 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal static void Disable() { path = null; }
+
+        // 卡住时把周围地形打印成字符地图：. 空 # 实心 = 平台 / \ 斜坡 h 半砖 D 门 ~ 液体 @ 队友 O 主人。
+        internal static void DumpTerrain(Player body, Vector2 goal, uint tick)
+        {
+            if (path == null) return;
+            try
+            {
+                int cx = (int)(body.Center.X / 16f), cy = (int)(body.Center.Y / 16f);
+                int gx = (int)(goal.X / 16f), gy = (int)((goal.Y - body.height) / 16f);
+                Record($"MAP tick={tick} body=({cx},{cy}) goal=({gx},{gy})");
+                for (int y = cy - 16; y <= cy + 16; y++)
+                {
+                    var line = new System.Text.StringBuilder("MAP ");
+                    for (int x = cx - 26; x <= cx + 26; x++)
+                    {
+                        char mark = '.';
+                        if (x == cx && y == cy) mark = '@';
+                        else if (x == gx && y == gy) mark = 'O';
+                        else if (Main.tile != null && x >= 0 && y >= 0 && x < Main.maxTilesX && y < Main.maxTilesY && Main.tile[x, y] != null)
+                        {
+                            Tile tile = Main.tile[x, y];
+                            if (tile.liquid > 0) mark = '~';
+                            else if (!tile.active()) mark = '.';
+                            else if (Main.tileSolidTop[tile.type]) mark = '=';
+                            else if (tile.slope() != 0) mark = tile.slope() == 1 || tile.slope() == 2 ? '/' : '\\';
+                            else if (tile.halfBrick()) mark = 'h';
+                            else if (tile.type == TileID.OpenDoor || tile.type == TileID.ClosedDoor) mark = 'D';
+                            else mark = Main.tileSolid[tile.type] ? '#' : '+';
+                        }
+                        line.Append(mark);
+                    }
+                    Record(line.ToString());
+                }
+            }
+            catch { Disable(); }
+        }
 
         internal static void Record(string line)
         {
