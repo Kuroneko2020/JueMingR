@@ -2,52 +2,48 @@ using System;
 using System.Collections.Generic;
 using JueMingR.Features.Movement;
 using JueMingR.TerrariaHost.Movement;
+using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
 
 namespace JueMingR.TerrariaHost.Companions
 {
-    // 跟随用本能层：能走就走、遇坎本地试跳、卡住先退两步再换向。
-    // 本能层走不通时才唤醒一次有界搜索；路线接管移动（含空中），按计划落点走。
-    // 不做路线证明；判不出来时退两步换向再试，不允许永久站着。
-    // 离开地面前是否致命由智能防摔判定，有可用的空中自救手段时直接放行。
-    // 长距离绕行、开门、晶塔等由后续实现接入。
+    // 导航器：目标理解（主人是否在起跳/空中、到达判定）与安全（防摔、紧急避险、钩爪救生）留在这一层；
+    // "具体怎么走"只由 CompanionStepSelector 一套判断决定，路线搜索只提供子目标、不再自己出按键。
+    //
+    // 为什么这样拆：之前本能层和路线接管各有一套"能不能走/够不够得着"，互相否决，
+    // 结果是简单的事也变得犹豫。现在只有一套打分，路线只给方向。
     internal sealed class CompanionNavigator
     {
-        private const int StallWindow = 10;
-        private const int StallChecksBeforeUnstick = 2;
-        private const int UnstickFrames = 24;
-        private const int UnstickBackFrames = 10;
-        private const int RescueCooldown = 12;
-        private const int JumpInterval = 20;
         private const int RouteCooldown = 45;
-        private const int RouteAbandonFrames = 45;
-        private const float StallProgress = 2f;
-        private const float HeadRoom = 16f;
+        private const int RouteAbandonFrames = 90;
+        private const int RescueCooldown = 12;
+        private const float GoalShift = 32f;
+        private const float Deviation = 6f;
+        private const int UnknownMargin = 24;
+        private const float ConfirmAirborneFrames = 4;
+        private const int IgnoreAirborneFrames = 90;
         private const float JumpRiseSpeed = 3f;
         private const float GoalRiseSpeed = 3f;
-        private const int ConfirmAirborneFrames = 4;
-        private const int IgnoreAirborneFrames = 90;
         private const float TaskArrivedHorizontal = 8f, TaskArrivedVertical = 16f;
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
         private readonly CompanionRouteSearch routeSearch = new CompanionRouteSearch();
+        private readonly CompanionStepSelector selector = new CompanionStepSelector();
+        private CompanionStepSelector.Program program;
+        private int programFrame;
         private List<CompanionRouteStep> route;
-        private int routeIndex, stalledTicks, noRouteTicks;
-        private string traceBranch = "none";
-        private bool traceBlocked, traceEdge, traceSafety, traceSearched, traceFound;
-        private Vector2 lastProgressFeet;
-        // 这条路线的起点：搜索开始时身体所在的位置，第一步的前提以它为准。
-        private Vector2 routeOrigin;
-        private uint lastDumpTick;
+        private int routeIndex;
         private uint lastRouteRequest, routeProgressAt;
-        private bool supported, hasGoal, jumpHolding, hasLastGoalY, chasingHeight, jumpHeldLastFrame;
-        private Vector2 lastGoal, lastStallFeet;
+        private bool supported, hasGoal;
+        private Vector2 lastGoal;
+        private bool hasLastGoalY, chasingHeight;
         private float lastGoalY;
-        private int stuckChecks, sequence, ownerAirFrames, unstickDirection;
-        private uint lastStallCheck, unstickUntil, lastRescue, lastJumpFrame;
+        private int sequence, ownerAirFrames;
+        private uint lastRescue, lastDumpTick;
         private Point? awaitingCell;
+        private string traceBranch = "none";
 
         internal bool PylonConfirmed => false;
         internal int PylonCandidates => 0;
@@ -71,16 +67,14 @@ namespace JueMingR.TerrariaHost.Companions
         internal void RecordDelivery(CompanionMovementDelivery delivery) { }
         internal void Observe(Player body, CompanionMobilityState native) => supported = CompanionNativeContact.ObservedSupport(body);
 
-        // 位置突变（传送、换身体）后清掉所有与"当前位置"绑定的状态。
+        // 位置突变（传送、换身体）后清掉所有与"当前位置"绑定的状态：预演和路线都从新位置重算。
         internal void ResetPosition()
         {
-            stuckChecks = 0;
-            unstickUntil = 0;
+            program = default;
+            programFrame = 0;
+            route = null;
+            routeIndex = 0;
             lastRescue = 0;
-            lastJumpFrame = 0;
-            lastStallCheck = 0;
-            jumpHolding = false;
-            jumpHeldLastFrame = false;
             hasLastGoalY = false;
             ownerAirFrames = 0;
             awaitingCell = null;
@@ -88,7 +82,10 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal void IntentChanged(CompanionMobilityState native)
         {
-            stuckChecks = 0;
+            program = default;
+            programFrame = 0;
+            route = null;
+            routeIndex = 0;
             hasLastGoalY = false;
         }
 
@@ -114,11 +111,13 @@ namespace JueMingR.TerrariaHost.Companions
             var state = native.Observed;
             awaitingCell = null;
             uint now = Main.GameUpdateCount;
+#if DEBUG
+            CompanionStepSelector.BeginTick();
+#endif
             if (body.CCed || state.Controlled || !body.active || body.dead)
             {
                 frame.Status = "停留";
                 traceBranch = "cced";
-                RecordFrame(body, state, CompanionNativeContact.Feet(body), feetGoal, now, frame, ownerInAir, targetVelocity, 0f, 0f);
                 return frame;
             }
 
@@ -137,7 +136,6 @@ namespace JueMingR.TerrariaHost.Companions
             bool ownerJumping = targetVelocity.Y * body.gravDir < -JumpRiseSpeed || goalRise > GoalRiseSpeed;
             // 主人空中时的高度差是否当真：刚离地或还在起跳上升都不当真，只跟水平；
             // 持续在空中且不再上升（真的在飞）才追高度；主人落地一律按真实高度差。
-            // 连续几帧都报在空中才算离地，避免平台上的状态抖动让它忽跳忽停。
             if (!ownerInAir)
             {
                 ownerAirFrames = 0;
@@ -157,44 +155,16 @@ namespace JueMingR.TerrariaHost.Companions
                 frame.Activation = CompanionMovementActivation.ReleaseHook;
                 frame.Sequence = ++sequence;
                 traceBranch = "hook";
-                RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
                 return frame;
             }
 
-            // 紧急避险优先于脱困：被卡住的退避不能挡住逃生。
+            // 紧急避险优先：被卡住时的挪动不能挡住逃生。
             if (emergency)
             {
                 frame.Move = threatDirection != 0 ? threatDirection : direction;
                 frame.Vertical = state.Wet ? -1 : 0;
-                if (supported && JumpAllowed(now) && CompanionFallSafety.CanJump(body, state, frame.Move))
-                    frame.Jump = !jumpHeldLastFrame;
-                jumpHeldLastFrame = frame.Jump;
+                if (supported && CompanionFallSafety.CanJump(body, state, frame.Move)) frame.Jump = true;
                 traceBranch = "emergency";
-                RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
-                return frame;
-            }
-
-            if (now < unstickUntil)
-            {
-                // 一直朝远离障碍的方向走：不按跳，也不走下会摔死的落差。
-                int move = unstickDirection;
-                if (move != 0)
-                {
-                    if (CompanionTerrain.TryStride(body, move, out var retreat))
-                    {
-                        if (!retreat.Ground && !CompanionFallSafety.CanWalkOff(body, state, retreat.Position)) move = 0;
-                    }
-                    else
-                    {
-                        awaitingCell = retreat.MissingCell;
-                        move = 0;
-                    }
-                }
-                frame.Move = move;
-                jumpHolding = false;
-                jumpHeldLastFrame = false;
-                traceBranch = "unstick";
-                RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
                 return frame;
             }
 
@@ -202,267 +172,116 @@ namespace JueMingR.TerrariaHost.Companions
                 (!desired.RequiresStableSupport || supported))
             {
                 frame.Status = "停留";
-                stuckChecks = 0;
-                jumpHolding = false;
-                jumpHeldLastFrame = false;
+                program = default;
+                programFrame = 0;
                 traceBranch = "arrive";
-                RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
                 return frame;
             }
 
-            bool safetyBlocked = false;
-            traceBlocked = traceEdge = false;
-            traceSearched = traceFound = false;
+            // 液体：预演没有覆盖液体（重力与跳跃参数都不同），这里保持原有游动。
             if (state.Wet && !state.Shimmer)
             {
                 frame.Move = direction;
                 frame.Vertical = dy > 8f ? -1 : dy < -8f ? 1 : 0;
-            }
-            else if (!supported)
-            {
-                traceBranch = "air";
-                // 路线接管空中：水平方向按这一步的落点修正，不再朝主人漂移；
-                // 也不再按住跳或为追高度再起跳——搜索的弧线是按单次起跳冲量扫出来的，
-                // 多按跳会让实际落点远高于计划落点，整条路线随即作废。
-                if (route != null && routeIndex < route.Count)
-                {
-                    float toLanding = route[routeIndex].Feet.X - feet.X;
-                    frame.Move = Math.Abs(toLanding) > 2f ? Math.Sign(toLanding) : 0;
-                    jumpHolding = false;
-                }
-                else
-                {
-                    frame.Move = direction;
-                    bool rising = body.velocity.Y * body.gravDir < 0f;
-                    if (!rising) jumpHolding = false;
-                    // 上升期间按住跳才跳得高；钩爪挂着时不按，避免拔钩。
-                    // 需要新的起跳（二段跳）时必须先松一帧，连续按住不会触发。
-                    bool holdHeight = jumpHolding && rising && !CompanionFallSafety.CanFly(state);
-                    bool wantRise = dy > 8f && CompanionFallSafety.CanRise(state) && !state.GrappleAttached;
-                    if (holdHeight) frame.Jump = true;
-                    else if (wantRise) frame.Jump = CompanionFallSafety.CanFly(state) || !jumpHeldLastFrame;
-                }
-                if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown && CompanionFallSafety.FallingIsFatal(body))
-                    TryRescue(body, state, ref frame);
-            }
-            else if (route != null && routeIndex < route.Count)
-            {
-                traceBranch = "route";
-                // 路线接管移动：只复核这一步现在是否还成立，不再跑本能层的跳跃与防摔否决。
-                if (!FollowRoute(body, state, feet, now, ref frame)) route = null;
-            }
-            else
-            {
-                traceBranch = "ground";
-                frame.Move = direction;
-                bool blocked = false, strideDescends = false, edgeAhead = false;
-                Vector2 edgeFrom = body.position;
-                if (direction != 0)
-                {
-                    if (CompanionTerrain.TryStride(body, direction, out var step))
-                    {
-                        if (step.Wall) blocked = true;
-                        else if (!step.Ground) { edgeAhead = true; edgeFrom = step.Position; }
-                        else strideDescends = (step.Position.Y - body.position.Y) * body.gravDir > .5f;
-                    }
-                    else
-                    {
-                        // 未加载区块：停在已加载区域边上等宿主请求地形，不走进未知区域。
-                        awaitingCell = step.MissingCell;
-                        frame.Move = 0;
-                        safetyBlocked = true;
-                    }
-                }
-                bool headRoom = blocked || dy > 16f ? CompanionTerrain.HasHeadRoom(body, HeadRoom) : false;
-                // 目标在上方但飞行时间已耗尽时不跳：落地并松开跳才会回满飞行时间。
-                bool wantJump = headRoom && (blocked ? JumpAllowed(now) : dy > 16f && !CompanionFallSafety.FlightSpent(state));
-                if (wantJump)
-                {
-                    // 原版起跳要求按下沿：连续按住不会起跳，所以按住一帧后必须先松一帧。
-                    frame.Jump = !jumpHeldLastFrame;
-                    if (!CompanionFallSafety.CanJump(body, state, direction))
-                    {
-                        frame.Jump = false;
-                        safetyBlocked = true;
-                    }
-                }
-                // 目标在下方：顺地走能下降就只走；否则脚下是可穿平台才按"下"；
-                // 都不是就走出边缘。两者都要先过防摔判定。
-                else if (dy < -16f && !strideDescends)
-                {
-                    if (CompanionTerrain.TryDropThrough(body, out _) && CompanionFallSafety.CanDropThrough(body, state)) frame.Drop = true;
-                    else safetyBlocked = true;
-                }
-                traceBlocked = blocked;
-                traceEdge = edgeAhead;
-                if (edgeAhead && !CompanionFallSafety.CanWalkOff(body, state, edgeFrom))
-                {
-                    frame.Move = 0;
-                    safetyBlocked = true;
-                }
+                traceBranch = "wet";
+                return frame;
             }
 
-            if (frame.Jump && supported)
+            // 未加载地形：停在已加载区域边上等宿主请求地形，不走进未知区域（客机行为不变）。
+            var unknown = WorldTileKnowledge.FirstUnknownSection(new Rectangle(
+                (int)(feet.X / 16f) - UnknownMargin, (int)(feet.Y / 16f) - UnknownMargin,
+                UnknownMargin * 2 + 1, UnknownMargin * 2 + 1));
+            if (unknown.HasValue)
             {
-                lastJumpFrame = now;
-                jumpHolding = true;
+                awaitingCell = unknown;
+                frame.Status = "停留";
+                traceBranch = "unknown";
+                return frame;
             }
-            else if (supported) jumpHolding = false;
-            jumpHeldLastFrame = frame.Jump;
-            // 本能层试不通时才唤醒一次有界搜索：能走就走仍然优先。
-            if (route == null && supported && (safetyBlocked || stuckChecks > 0) && now - lastRouteRequest >= RouteCooldown)
+
+            // 路线只给方向：子目标来自路线，怎么走过去由现选层决定。
+            Vector2 goal = feetGoal;
+            if (route != null)
+            {
+                AdvanceRoute(feet, now);
+                if (route != null) goal = route[routeIndex].Feet;
+            }
+            else if (!chasingHeight)
+            {
+                // 主人刚起跳或还在上升时不追高度：把目标高度压到当前脚点，只跟水平。
+                // 否则主人随便跳一下，队友就会跟着起跳。
+                goal.Y = feet.Y;
+            }
+
+            bool decide = program.Length == 0 || programFrame >= program.Length ||
+                Vector2.DistanceSquared(goal, program.Goal) > GoalShift * GoalShift ||
+                (program.Predicted != null && programFrame < program.Length &&
+                 Vector2.DistanceSquared(body.position, program.Predicted[programFrame]) > Deviation * Deviation);
+            if (decide)
+            {
+                selector.Choose(body, state, feet, goal, supported, desired, route == null, out program);
+                programFrame = 0;
+                traceBranch = route != null ? "select-route" : "select";
+            }
+
+            var input = CompanionStepSelector.InputAt(program, programFrame);
+            frame.Move = input.Left ? -1 : input.Right ? 1 : 0;
+            frame.Jump = input.Jump;
+            frame.Drop = input.Down;
+            programFrame++;
+
+            // 空中致命下落：优先钩爪，否则用翅膀/火箭靴/二段跳自救。
+            if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown &&
+                CompanionFallSafety.FallingIsFatal(body))
+                TryRescue(body, state, ref frame);
+
+            // 连续没进展才唤醒一次路线搜索，给现选层一个子目标；能走就走仍然优先。
+            if (route == null && supported && selector.NoProgressDecisions >= 2 &&
+                now - lastRouteRequest >= RouteCooldown)
             {
                 lastRouteRequest = now;
-                traceSearched = true;
                 if (routeSearch.TryFind(body, state, feetGoal, now, out var found))
                 {
                     route = found;
                     routeIndex = 0;
-                    routeOrigin = feet;
                     routeProgressAt = now;
-                    noRouteTicks = 0;
-                    traceFound = true;
                 }
-                else
+                else if (now - lastDumpTick > 300)
                 {
-                    noRouteTicks += RouteCooldown;
-                    // 搜索找不到路的那一刻打印周围地形：这是它过不去的直接证据。
-                    if (noRouteTicks >= 90 && now - lastDumpTick > 300)
-                    {
-                        lastDumpTick = now;
-                        CompanionNavTrace.DumpTerrain(body, feetGoal, now, "no-route");
-                    }
+                    lastDumpTick = now;
+                    CompanionNavTrace.DumpTerrain(body, feetGoal, now, "no-route");
                 }
             }
-            traceSafety = safetyBlocked;
-            if (Vector2.DistanceSquared(feet, lastProgressFeet) > 8f * 8f) { lastProgressFeet = feet; stalledTicks = 0; }
-            else if (stalledTicks < 100000) stalledTicks++;
+
             RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
-            if (now - lastDumpTick > 30)
-            {
-                lastDumpTick = now;
-                CompanionNavTrace.DumpTerrain(body, feetGoal, now, "periodic");
-            }
-            // 被安全判定挡住也算"想走却没动"，否则会永久站着。
-            // 跟着路线走时不触发卡住退避：路线自带过期放弃，两边互相打断会让它原地打转。
-            if (route == null) TrackStall(feet, frame.Move != 0 ? frame.Move : direction, frame.Move != 0 || safetyBlocked, now);
+#if DEBUG
+            CompanionStepSelector.EndTick();
+#endif
             return frame;
         }
 
-        private bool JumpAllowed(uint now) => now - lastJumpFrame >= JumpInterval;
-
-        // 逐帧诊断：位置、速度、按键、判断分支、路线与搜索结果。
-        private void RecordFrame(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 feetGoal, uint now,
-            CompanionMobilityFrame frame, bool ownerInAir, Vector2 targetVelocity, float dx, float dy)
+        // 路线只当子目标用：走到当前节点附近就推进到下一个；长时间没进展就放弃这条路线并记住这条边走不通。
+        private void AdvanceRoute(Vector2 feet, uint now)
         {
-            if (!CompanionNavTrace.Enabled) return;
-            try
+            if (routeIndex < route.Count)
             {
-                CompanionNavTrace.Record(string.Format(
-                    "{0} {1} {2:F1} {3:F1} {4:F2} {5:F2} {6} {7:F1} {8:F1} {9:F1} {10:F1} {11} {12} {13} {14:F1} {15} {16} {17} {18} {19} {20:F1} {21:F1} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32} {33} {34} {35} {36} {37} {38} {39} {40} {41} {42} {43} {44} {45}",
-                    now, traceBranch, feet.X, feet.Y, body.velocity.X, body.velocity.Y, supported ? 1 : 0,
-                    feetGoal.X, feetGoal.Y, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y,
-                    traceBlocked ? 1 : 0, traceEdge ? 1 : 0, traceSafety ? 1 : 0,
-                    route != null ? 1 : 0, routeIndex, route == null ? 0 : route.Count,
-                    route != null && routeIndex < route.Count ? route[routeIndex].Feet.X : 0f,
-                    route != null && routeIndex < route.Count ? route[routeIndex].Feet.Y : 0f,
-                    routeSearch.LastSearchReachedGoal ? 1 : 0, routeSearch.LastSearchExhausted ? 1 : 0,
-                    frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, frame.Vertical,
-                    (int)frame.Activation, frame.Sequence,
-                    body.controlLeft ? 1 : 0, body.controlRight ? 1 : 0, body.controlUp ? 1 : 0, body.controlDown ? 1 : 0,
-                    body.controlJump ? 1 : 0, body.controlDash ? 1 : 0,
-                    now < unstickUntil ? 1 : 0, state.GrappleAttached ? 1 : 0, awaitingCell.HasValue ? 1 : 0,
-                    stuckChecks, stalledTicks, traceSearched ? 1 : 0, traceFound ? 1 : 0,
-                    routeSearch.LastNodeCount, routeSearch.LastPredictions));
+                var step = route[routeIndex].Feet;
+                if (Math.Abs(step.X - feet.X) <= 12f && Math.Abs(step.Y - feet.Y) <= 16f)
+                {
+                    routeIndex++;
+                    routeProgressAt = now;
+                }
             }
-            catch { CompanionNavTrace.Disable(); }
-        }
-
-        // 跟路线：每帧只复核下一步现在是否还成立；不成立就把这条边记入失败记忆并放弃整条路线。
-        private bool FollowRoute(Player body, CompanionMobilitySnapshot state, Vector2 feet, uint now, ref CompanionMobilityFrame frame)
-        {
-            var step = route[routeIndex];
-            var origin = routeIndex > 0 ? route[routeIndex - 1].Feet : routeOrigin;
-            float rdx = step.Feet.X - feet.X;
-            float rdy = (feet.Y - step.Feet.Y) * body.gravDir;
-            if (Math.Abs(rdx) <= 10f && Math.Abs(rdy) <= 14f)
-            {
-                routeIndex++;
-                routeProgressAt = now;
-                if (routeIndex >= route.Count) route = null;
-                return true;
-            }
+            if (routeIndex >= route.Count) { route = null; return; }
             if (now - routeProgressAt > RouteAbandonFrames)
             {
-                routeSearch.Block(origin, step.Feet, now);
-                return false;
+                var origin = routeIndex > 0 ? route[routeIndex - 1].Feet : feet;
+                routeSearch.Block(origin, route[routeIndex].Feet, now);
+                route = null;
             }
-            if (!StepStillValid(body, state, step, out int move))
-            {
-                // 前提依赖身体所在的位置：身体被带离这一步的起点时先走回起点再复核，
-                // 站在起点上仍然不成立，才是这条边真的走不通。
-                if (!TryReturnToOrigin(body, state, origin, feet, out move))
-                {
-                    routeSearch.Block(origin, step.Feet, now);
-                    return false;
-                }
-                frame.Move = move;
-                return true;
-            }
-            if (step.Move == CompanionRouteMove.Jump)
-            {
-                // 起跳只需要按下沿；升空后由路线接管空中，不再按住跳。
-                frame.Move = move;
-                frame.Jump = !jumpHeldLastFrame;
-                return true;
-            }
-            frame.Move = move;
-            if (step.Move == CompanionRouteMove.PlatformDrop && rdy < -8f) frame.Drop = true;
-            return true;
         }
 
-        // 走回这一步的起点：已经站在起点上（水平误差内）时返回 false，由调用方记失败边。
-        private static bool TryReturnToOrigin(Player body, CompanionMobilitySnapshot state, Vector2 origin, Vector2 feet, out int move)
-        {
-            move = 0;
-            float back = origin.X - feet.X;
-            if (Math.Abs(back) <= 2f) return false;
-            int direction = Math.Sign(back);
-            if (!CompanionTerrain.TryStride(body, direction, out var stride)) return false;
-            if (stride.Wall) return false;
-            if (!stride.Ground && !CompanionFallSafety.CanWalkOff(body, state, stride.Position)) return false;
-            move = direction;
-            return true;
-        }
-
-        private static bool StepStillValid(Player body, CompanionMobilitySnapshot state, CompanionRouteStep step, out int move)
-        {
-            move = 0;
-            float rdx = step.Feet.X - CompanionNativeContact.Feet(body).X;
-            int direction = Math.Abs(rdx) > 2f ? Math.Sign(rdx) : 0;
-            if (step.Move == CompanionRouteMove.Jump)
-            {
-                // 起跳只需要头顶有空间；落点摔不摔得死由搜索时的弧线扫掠判定。
-                if (direction != 0 && !CompanionTerrain.HasHeadRoom(body, 16f)) return false;
-                move = direction;
-                return true;
-            }
-            if (step.Move == CompanionRouteMove.PlatformDrop)
-            {
-                if (!CompanionTerrain.TryDropThrough(body, out _) || !CompanionFallSafety.CanDropThrough(body, state)) return false;
-                move = direction;
-                return true;
-            }
-            if (direction == 0) return true;
-            if (!CompanionTerrain.TryStride(body, direction, out var stride)) return false;
-            if (stride.Wall) return false;
-            if (!stride.Ground && !CompanionFallSafety.CanWalkOff(body, state, stride.Position)) return false;
-            move = direction;
-            return true;
-        }
-
-        // 走出边缘：落点必须摔不死。
-        // 已经在致命下落里：优先钩爪，否则用翅膀/火箭靴/二段跳自救。
+        // 走出边缘与空中自救的致命判定都在 CompanionFallSafety；这里只负责把自救手段接出去。
         private void TryRescue(Player body, CompanionMobilitySnapshot state, ref CompanionMobilityFrame frame)
         {
             lastRescue = Main.GameUpdateCount;
@@ -487,30 +306,28 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                 }
             }
-            if (CompanionFallSafety.CanRise(state)) frame.Jump = !jumpHeldLastFrame;
+            if (CompanionFallSafety.CanRise(state)) frame.Jump = true;
         }
 
-        // 卡住只认"按着方向键但身体没动"。跟不上主人时身体在动，不算卡住。
-        // 卡住只认"没有朝推进方向前进"：原地起跳有上下位移但没有水平进展，必须算卡住。
-        private void TrackStall(Vector2 feet, int pushingDirection, bool pushing, uint now)
+        // 逐帧诊断：位置、速度、按键、判断分支、路线与现选程序。合并前必须随 CompanionNavTrace 一起删除。
+        private void RecordFrame(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 feetGoal, uint now,
+            CompanionMobilityFrame frame, bool ownerInAir, Vector2 targetVelocity, float dx, float dy)
         {
-            if (!pushing || pushingDirection == 0)
+            if (!CompanionNavTrace.Enabled) return;
+            try
             {
-                stuckChecks = 0;
-                lastStallFeet = feet;
-                lastStallCheck = now;
-                return;
+                CompanionNavTrace.Record(string.Format(
+                    "{0} {1} {2:F1} {3:F1} {4:F2} {5:F2} {6} {7:F1} {8:F1} {9:F1} {10:F1} {11} {12} {13} {14:F1} {15} {16} {17} {18} {19} {20} {21} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32}",
+                    now, traceBranch, feet.X, feet.Y, body.velocity.X, body.velocity.Y, supported ? 1 : 0,
+                    feetGoal.X, feetGoal.Y, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y,
+                    route != null ? 1 : 0, routeIndex, route == null ? 0 : route.Count,
+                    frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, frame.Vertical,
+                    (int)frame.Activation, frame.Sequence,
+                    body.controlLeft ? 1 : 0, body.controlRight ? 1 : 0, body.controlDown ? 1 : 0,
+                    body.controlJump ? 1 : 0, state.GrappleAttached ? 1 : 0, awaitingCell.HasValue ? 1 : 0,
+                    selector.NoProgressDecisions, program.Length, programFrame));
             }
-            if (now - lastStallCheck < StallWindow) return;
-            lastStallCheck = now;
-            float progress = (feet.X - lastStallFeet.X) * pushingDirection;
-            stuckChecks = progress < StallProgress ? stuckChecks + 1 : 0;
-            lastStallFeet = feet;
-            if (stuckChecks < StallChecksBeforeUnstick) return;
-            stuckChecks = 0;
-            unstickUntil = now + UnstickFrames;
-            // 退避方向与上一次相反，避免每次都退同一侧。
-            unstickDirection = pushingDirection != 0 ? -pushingDirection : (unstickDirection == 0 ? 1 : -unstickDirection);
+            catch { CompanionNavTrace.Disable(); }
         }
 
         private static CompanionMobilityFrame Idle() => new CompanionMobilityFrame

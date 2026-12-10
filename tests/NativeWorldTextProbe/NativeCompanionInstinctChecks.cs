@@ -48,8 +48,8 @@ namespace NativeWorldTextProbe
                 PlatformToGround(host, profiles, human);
                 JumpOutPit(host, profiles, human);
                 BlockStairs(host, profiles, human);
-                RoofDropBesideLedge(host, profiles, human);
                 WorkloadBound(host, profiles, human);
+                RoofDropBesideLedge(host, profiles, human);
             }
             finally
             {
@@ -340,11 +340,15 @@ namespace NativeWorldTextProbe
             }
         }
 
-        // 工作量：每帧的原版预测次数有上界。
+        // 工作量：每帧的原版预测次数有上界；现选层的逐帧预演步数也有上界。
         private static void WorkloadBound(object host, object profiles, Player human)
         {
             const float x = 60 * 16 + 8;
             var predictions = PredictionsProperty(host);
+            var selector = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionStepSelector");
+            var worstSteps = selector?.GetProperty("WorstStepsPerTick", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            var resetSteps = selector?.GetMethod("ResetWorst", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            resetSteps?.Invoke(null, null);
             using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-workload", x, Floor, () => Fill(2, 118, Floor, TileID.Stone)))
             {
                 int worst = 0;
@@ -355,13 +359,19 @@ namespace NativeWorldTextProbe
                     int after = ReadPredictions(predictions);
                     if (before >= 0 && after >= 0 && after - before > worst) worst = after - before;
                 }
-                Console.WriteLine(FormattableString.Invariant($"INSTINCT workload worstPredictionsPerTick={worst} available={predictions != null}"));
+                int forecast = worstSteps == null ? -1 : (int)worstSteps.GetValue(null);
+                Console.WriteLine(FormattableString.Invariant($"INSTINCT workload worstPredictionsPerTick={worst} available={predictions != null} worstForecastStepsPerTick={forecast}"));
                 if (predictions == null)
                 {
                     Console.WriteLine("INSTINCT workload: prediction counter unavailable in this configuration; bound not asserted");
-                    return;
                 }
-                Require(worst <= 64, "workload: one follow tick stays within the bounded native prediction budget");
+                else
+                {
+                    Require(worst <= 64, "workload: one follow tick stays within the bounded native prediction budget");
+                }
+                // 现选层每帧最多把"候选数 × 窗口帧数"推演完：候选最多 6 条，窗口按身体重力与起跳速度算、
+                // 上限 120 帧，所以结构上界是 720。这个断言证明它不会随时间无界增长。
+                Require(forecast >= 0 && forecast <= 720, "workload: one follow tick stays within the bounded forecast budget");
             }
         }
 
