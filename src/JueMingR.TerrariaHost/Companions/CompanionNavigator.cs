@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using JueMingR.Features.Movement;
 using JueMingR.TerrariaHost.Movement;
 using JueMingR.TerrariaHost.World;
@@ -19,8 +19,10 @@ namespace JueMingR.TerrariaHost.Companions
         // 路线走不通后的退避：同一片地形不必每 45 帧重搜一遍。
         private const uint RouteExhaustedBackoff = 300;
         // 路线是方向不是轨道：节点够近就算到了，后面几个节点里有一个够近也算接上。
+        // 但"到了"要够准：路线上的下一格常常是"从这一格起跳"或"从这一格穿下去"，
+        // 离得还远就换目标，身体会在够不着的位置去起跳（实测会顶到头顶的墙）。
         private const int RouteReattach = 3;
-        private const float RouteNearHorizontal = 24f, RouteNearVertical = 20f;
+        private const float RouteNearHorizontal = 12f, RouteNearVertical = 20f;
         private const float RouteProgressEpsilon = 8f;
         // 主人走开后旧路线作废的位移。
         private const float RouteGoalShift = 96f;
@@ -38,7 +40,6 @@ namespace JueMingR.TerrariaHost.Companions
         private const float GoalShift = 32f;
         private const float Deviation = 6f;
         private const int UnknownMargin = 24;
-        private const float ConfirmAirborneFrames = 4;
         private const int IgnoreAirborneFrames = 90;
         private const float JumpRiseSpeed = 3f;
         private const float GoalRiseSpeed = 3f;
@@ -171,6 +172,8 @@ namespace JueMingR.TerrariaHost.Companions
             bool ownerJumping = targetVelocity.Y * body.gravDir < -JumpRiseSpeed || goalRise > GoalRiseSpeed;
             // 主人空中时的高度差是否当真：刚离地或还在起跳上升都不当真，只跟水平；
             // 持续在空中且不再上升（真的在飞）才追高度；主人落地一律按真实高度差。
+            // 主人一离地就立刻改成"不追高度"：头几帧如果还沿用落地时的旧判断，
+            // 队友会去追主人那一下起跳的高度差，跟着跳起来。
             if (!ownerInAir)
             {
                 ownerAirFrames = 0;
@@ -179,8 +182,7 @@ namespace JueMingR.TerrariaHost.Companions
             else
             {
                 ownerAirFrames++;
-                if (ownerAirFrames >= ConfirmAirborneFrames)
-                    chasingHeight = ownerAirFrames >= IgnoreAirborneFrames && !ownerJumping;
+                chasingHeight = ownerAirFrames >= IgnoreAirborneFrames && !ownerJumping;
             }
             if (!chasingHeight && dy > 0f) dy = 0f;
 
@@ -364,7 +366,7 @@ namespace JueMingR.TerrariaHost.Companions
         // 只读不改：绘制与决定在同一个游戏线程上，这里不复制整条路线、也不分配。
         internal int CopyPredictedTrail(Vector2[] destination)
         {
-            var trail = program.Trail;
+            var trail = program.Predicted;
             if (trail == null || program.Length <= 0 || programFrame >= program.Length) return 0;
             int count = Math.Min(destination.Length, program.Length - programFrame + 1);
             Array.Copy(trail, programFrame, destination, 0, count);
@@ -392,6 +394,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (routeIndex >= nodes.Length) { route = null; return; }
             if (Vector2.DistanceSquared(feetGoal, route.RequestGoal) > RouteGoalShift * RouteGoalShift)
             {
+                
                 route = null;
                 return;
             }

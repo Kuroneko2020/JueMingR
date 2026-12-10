@@ -35,14 +35,11 @@ namespace JueMingR.TerrariaHost.Companions
             internal Kind Kind;
             internal int Direction, JumpHold, ReleasePrefix, Length;
             internal Vector2 Goal;
-            // 偏差判断用的共用缓冲：所有候选都往里写，最后写入的不一定是选中的那条。
+            // 这条程序自己的推演轨迹：每个候选一份缓冲，跑偏检查和路径线都读这一份。
             internal Vector2[] Predicted;
-            // 这条程序自己的推演轨迹（每个候选一份缓冲），路径线只读这一份。
-            internal Vector2[] Trail;
             internal bool Landed;
         }
 
-        private readonly Vector2[] bestTrail = new Vector2[MaxHorizon + 1];
         private readonly Vector2[] ownTrail = new Vector2[MaxHorizon + 1];
         private readonly Vector2[] awayTrail = new Vector2[MaxHorizon + 1];
         private readonly Vector2[] trialTrail = new Vector2[MaxHorizon + 1];
@@ -199,8 +196,10 @@ namespace JueMingR.TerrariaHost.Companions
                     arrived = true;
                     break;
                 }
-                // 穿平台：落地就算这个动作做完，按落点评分。
-                if (kind == Kind.Drop && leftSupport && grounded) break;
+                // 离开支撑又落地：这个动作到此为止，按落点评分，落地后朝哪走由下一次决定。
+                // 不这样算的话，"走下去再落地"会被一路算到窗口末尾（走出去几百像素），
+                // 永远选不上——绕路场景就卡在平台边缘这一步。
+                if (leftSupport && grounded) break;
             }
             if (rejected) return;
             bool rescue = CompanionFallSafety.HasAerialRescue(body, mobility);
@@ -226,9 +225,6 @@ namespace JueMingR.TerrariaHost.Companions
 
             bestCost = cost;
             any = true;
-            // 偏差判断沿用原来的共用缓冲（已验证的行为本步不动）；路径线要的是"这条程序自己的推演"，
-            // 所以另外抄一份到本候选专属的缓冲。
-            Array.Copy(trialTrail, bestTrail, frames + 1);
             Array.Copy(trialTrail, trail, frames + 1);
             best = new Program
             {
@@ -238,8 +234,7 @@ namespace JueMingR.TerrariaHost.Companions
                 ReleasePrefix = release,
                 Length = frames,
                 Goal = goal,
-                Predicted = bestTrail,
-                Trail = trail,
+                Predicted = trail,
                 Landed = grounded,
             };
         }

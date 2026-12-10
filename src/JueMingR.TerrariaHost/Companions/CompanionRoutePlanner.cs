@@ -318,10 +318,11 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     // 跳：同层或向上最多 MaxRiseRows 格，横向最多 ReachColumns 列。
                     // 先在原列起跳，再横向落到目标格上方；平台从下方穿过不挡。
+                    // 起跳列左右两列也要有头顶空间：身体比一格宽，站在这一列的边上起跳会顶到旁边的东西。
                     for (int rise = 0; rise <= grid.MaxRiseRows; rise++)
                     {
                         if (Outside(x, y - rise - BodyRows)) break;
-                        if (!grid.Corridor(x, x, y - rise - BodyRows, y - 1)) break;
+                        if (!grid.Corridor(x - 1, x + 1, y - rise - BodyRows, y - 1)) break;
                         int ny = y - rise;
                         for (int reach = 0; reach <= grid.ReachColumns; reach++)
                         {
