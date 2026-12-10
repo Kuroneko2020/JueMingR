@@ -47,6 +47,7 @@ namespace NativeWorldTextProbe
                 StairClimb(host, profiles, human);
                 PlatformToGround(host, profiles, human);
                 JumpOutPit(host, profiles, human);
+                BlockStairs(host, profiles, human);
                 WorkloadBound(host, profiles, human);
             }
             finally
@@ -265,6 +266,35 @@ namespace NativeWorldTextProbe
                 Console.WriteLine(FormattableString.Invariant(
                     $"INSTINCT jumpPit reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
                 Require(reached, "jumpPit: a pit it can jump out of is entered and the owner inside is reached");
+            }
+        }
+
+        // 整块台阶楼梯：每格高一格的整块砖，不是斜坡砖。
+        private static void BlockStairs(object host, object profiles, Player human)
+        {
+            const int ground = 70, steps = 15, first = 60;
+            const float x = 55 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-blockstairs", x, ground, () =>
+            {
+                Fill(30, 120, ground, TileID.Stone);
+                for (int i = 0; i < steps; i++)
+                {
+                    int column = first + i;
+                    for (int row = ground - 1 - i; row < ground; row++) Fill(column, column, row, TileID.Stone);
+                }
+            }))
+            {
+                human.Bottom = new Vector2((first + steps) * 16 + 8, (ground - steps) * 16);
+                bool reached = false;
+                for (int tick = 0; tick < 700 && !reached; tick++)
+                {
+                    run.StepOwner(Vector2.Zero);
+                    reached = Math.Abs(run.Body.Center.X - human.Center.X) <= 48f &&
+                        Math.Abs(run.Body.Bottom.Y - human.Bottom.Y) <= 24f;
+                }
+                Console.WriteLine(FormattableString.Invariant(
+                    $"INSTINCT blockStairs reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
+                Require(reached, "blockStairs: the companion climbs a staircase of full blocks to its owner");
             }
         }
 
