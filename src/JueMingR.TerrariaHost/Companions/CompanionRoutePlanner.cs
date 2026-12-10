@@ -1,0 +1,415 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using Microsoft.Xna.Framework;
+
+namespace JueMingR.TerrariaHost.Companions
+{
+    internal enum CompanionRouteStatus
+    {
+        None,
+        // 找到一条真正通向目标的路线。
+        Reached,
+        // 目标在区域内，但区域内确实无路可走。
+        Exhausted,
+        // 目标在区域内，但搜索撞到了区域边界：区域内的部分走完了，区域外还没看过。
+        // 这不等于无路，所以不交路线，也不当作"确实走不通"。
+        RegionLimited,
+        // 目标太远、不在本次区域内：给的是朝目标方向的一段。
+        Partial,
+        // 身体脚下没有能站的位置（空中且下方无支撑）。
+        NoStart,
+        // 目标附近没有能站的位置。
+        NoGoal,
+    }
+
+    // 路线上每一步是怎么走的。只用于"身体到位了没有"的判断，不用于出按键。
+    internal enum CompanionRouteMove { Walk, Jump, EdgeDrop, PlatformDrop }
+
+    internal sealed class CompanionRouteResult
+    {
+        internal int JobId;
+        internal CompanionRouteStatus Status;
+        // 要依次走到的落脚格；第一个是起点之后的那一格，最后一个通常就是目标格。
+        internal Point[] Nodes;
+        // Moves[i] 是走到 Nodes[i] 的那一步。
+        internal CompanionRouteMove[] Moves;
+        internal Point Goal;
+        internal int StartX, StartY;
+        internal Vector2 RequestGoal;
+        internal int TerrainHash;
+        internal Point? UnknownCell;
+        internal int Expanded;
+    }
+
+    // 长期路线层：在粗格子上找一条通向目标的落脚格序列，在后台线程里算。
+    //
+    // 分工：主线程抄一份有界快照（CompanionRouteGrid）交过来，这里只读快照、不碰任何原版状态；
+    // 算完把结果放进已发布表，主线程按任务编号来取。路线只给方向——按哪几个键、跳多高、
+    // 落点具体在哪一格，都由短期现选层按真实身体推演决定。
+    //
+    // 线程与收尾（性能治理规则第十二节）：
+    //   创建：第一次 Submit 时创建一条后台线程（IsBackground），没有请求时阻塞在 Monitor.Wait 上。
+    //   队列有界：待办只有一个槽，新的请求顶掉旧的，被顶掉的请求不会产生结果。
+    //   不积压：已发布结果没人取时超过上限就整表清空。
+    //   主线程等待点：没有。Submit 与 TryTake 只在锁内做引用交换，搜索全程在锁外。
+    //   停止：功能关闭时没有 Submit，线程一直睡着；世界切换时旧任务编号不再被取用，
+    //         残留结果按上限淘汰；进程退出时后台线程直接结束。
+    //
+    // 搜索只在一份快照上做，所以它永远只回答"按当时的地形和身体能力能不能走通"；
+    // 走不通或走偏由导航器按实际进展判断后重新要路线。
+    internal static class CompanionRoutePlanner
+    {
+        // 节点上限不小于区域格数（96×64），所以"预算用尽"不会先于"区域走完"发生：
+        // 拿不到路线就等于区域内确实无路，不会出现"给一条其实不通的路线"。
+        private const int MaxNodes = CompanionRouteGrid.MaxWidth * CompanionRouteGrid.MaxHeight;
+        private const int MaxPublished = 8;
+        private const int MaxBlocked = 16;
+        // 走不通的边记 20 秒；地形指纹变了立即作废。
+        private const uint BlockedTicks = 1200;
+        private const int BodyRows = 3;
+
+        private struct Blocked
+        {
+            internal long Edge;
+            internal int Terrain;
+            internal uint Until;
+        }
+
+        private static readonly object gate = new object();
+        private static readonly List<Blocked> blocked = new List<Blocked>(MaxBlocked);
+        private static readonly Dictionary<int, CompanionRouteResult> published = new Dictionary<int, CompanionRouteResult>(MaxPublished);
+        private static CompanionRouteGrid pending;
+        private static Thread worker;
+        private static bool computing;
+        private static int lastSubmitted;
+
+#if DEBUG
+        // 断言用：请求数与单次快照最大格数。只在调试构建里存在。
+        private static int requests, worstCells;
+        internal static int Requests => requests;
+        internal static int WorstCells => worstCells;
+#endif
+
+        // 后台是否还在忙（待办或正在算）：只给测试与诊断看，主线程从不等待它。
+        internal static bool Busy
+        {
+            get { lock (gate) return pending != null || computing; }
+        }
+
+        // 主线程：提交一次请求，返回任务编号。快照由调用方在游戏线程抄好。
+        internal static int Submit(CompanionRouteGrid grid)
+        {
+            lock (gate)
+            {
+                if (worker == null)
+                {
+                    worker = new Thread(Work) { IsBackground = true, Name = "JueMingR.CompanionRoute" };
+                    worker.Start();
+                }
+                grid.JobId = ++lastSubmitted;
+                pending = grid;
+#if DEBUG
+                requests++;
+                if (grid.Cells.Length > worstCells) worstCells = grid.Cells.Length;
+#endif
+                Monitor.Pulse(gate);
+                return grid.JobId;
+            }
+        }
+
+        // 主线程：取自己的结果。还没有结果返回 false。
+        internal static bool TryTake(int jobId, out CompanionRouteResult result)
+        {
+            result = null;
+            if (jobId < 0) return false;
+            lock (gate)
+            {
+                if (!published.TryGetValue(jobId, out result)) return false;
+                published.Remove(jobId);
+                return true;
+            }
+        }
+
+        // 主线程：请求是否已经被别人的新请求顶掉（被顶掉的请求永远不会有结果）。
+        internal static bool Superseded(int jobId)
+        {
+            if (jobId < 0) return true;
+            lock (gate) return jobId < lastSubmitted;
+        }
+
+        // 主线程：记一条走不通的边，下次搜索不再选它。
+        internal static void Block(Point from, Point to, int terrainHash, uint now)
+        {
+            long edge = EdgeKey(from, to);
+            lock (gate)
+            {
+                for (int i = 0; i < blocked.Count; i++)
+                    if (blocked[i].Edge == edge) { blocked.RemoveAt(i); break; }
+                if (blocked.Count >= MaxBlocked) blocked.RemoveAt(0);
+                blocked.Add(new Blocked { Edge = edge, Terrain = terrainHash, Until = now + BlockedTicks });
+            }
+        }
+
+        private static void Work()
+        {
+            while (true)
+            {
+                CompanionRouteGrid job;
+                lock (gate)
+                {
+                    while (pending == null) Monitor.Wait(gate);
+                    job = pending;
+                    pending = null;
+                    computing = true;
+                }
+                CompanionRouteResult result;
+                try
+                {
+                    result = Search(job);
+                }
+                catch
+                {
+                    // 搜索只读快照，出错只影响这一次请求：按"没有结果"交回，导航器退回本能层。
+                    result = new CompanionRouteResult { JobId = job.JobId, Status = CompanionRouteStatus.None };
+                }
+                lock (gate)
+                {
+                    computing = false;
+                    if (published.Count >= MaxPublished) published.Clear();
+                    published[job.JobId] = result;
+                }
+            }
+        }
+
+        private static CompanionRouteResult Search(CompanionRouteGrid grid)
+        {
+            var result = new CompanionRouteResult
+            {
+                JobId = grid.JobId,
+                TerrainHash = grid.TerrainHash,
+                UnknownCell = grid.UnknownCell,
+                StartX = grid.StartX,
+                StartY = grid.StartY,
+                RequestGoal = grid.RequestGoal,
+            };
+            if (!grid.TryStart(out Point start))
+            {
+                result.Status = CompanionRouteStatus.NoStart;
+                return result;
+            }
+            bool goalInRegion = grid.TryGoal(out Point goal);
+            if (!goalInRegion && grid.Inside(grid.GoalX, grid.GoalY))
+            {
+                result.Status = CompanionRouteStatus.NoGoal;
+                return result;
+            }
+            if (goalInRegion && goal == start)
+            {
+                result.Status = CompanionRouteStatus.Reached;
+                result.Goal = goal;
+                result.Nodes = Array.Empty<Point>();
+                result.Moves = Array.Empty<CompanionRouteMove>();
+                return result;
+            }
+
+            int capacity = grid.Width * grid.Height;
+            var first = new int[capacity];
+            for (int i = 0; i < capacity; i++) first[i] = -1;
+            var nodeX = new int[MaxNodes];
+            var nodeY = new int[MaxNodes];
+            var parent = new int[MaxNodes];
+            var cost = new float[MaxNodes];
+            var value = new float[MaxNodes];
+            var nodeMove = new CompanionRouteMove[MaxNodes];
+            var heap = new int[MaxNodes];
+            int heapCount = 0, count = 0;
+
+            HashSet<long> blockedEdges = SnapshotBlocked(grid);
+            int goalX = grid.GoalX, goalY = grid.GoalY;
+            Func<int, int, float> heuristic = (x, y) => Math.Abs(x - goalX) + Math.Abs(y - goalY);
+
+            // 搜索撞到区域边界就不算"无路"：区域外还有没看过的地形。
+            bool truncated = false;
+            bool Outside(int x, int y)
+            {
+                if (grid.Inside(x, y)) return false;
+                if (grid.InWorld(x, y)) truncated = true;
+                return true;
+            }
+
+            void Add(int from, int x, int y, float step, CompanionRouteMove move)
+            {
+                if (count >= MaxNodes) return;
+                int cell = (y - grid.Top) * grid.Width + (x - grid.Left);
+                if (first[cell] >= 0) return;
+                if (blockedEdges != null && blockedEdges.Contains(EdgeKey(new Point(nodeX[from], nodeY[from]), new Point(x, y)))) return;
+                nodeX[count] = x;
+                nodeY[count] = y;
+                parent[count] = from;
+                cost[count] = step;
+                value[count] = step + heuristic(x, y);
+                nodeMove[count] = move;
+                first[cell] = count;
+                int index = heapCount++;
+                while (index > 0)
+                {
+                    int up = (index - 1) / 2;
+                    if (value[heap[up]] <= value[count]) break;
+                    heap[index] = heap[up];
+                    index = up;
+                }
+                heap[index] = count;
+                count++;
+            }
+
+            int Pop()
+            {
+                int top = heap[0];
+                int last = heap[--heapCount];
+                int index = 0;
+                while (true)
+                {
+                    int child = index * 2 + 1;
+                    if (child >= heapCount) break;
+                    if (child + 1 < heapCount && value[heap[child + 1]] < value[heap[child]]) child++;
+                    if (value[heap[child]] >= value[last]) break;
+                    heap[index] = heap[child];
+                    index = child;
+                }
+                heap[index] = last;
+                return top;
+            }
+
+            nodeX[0] = start.X;
+            nodeY[0] = start.Y;
+            parent[0] = -1;
+            cost[0] = 0f;
+            value[0] = heuristic(start.X, start.Y);
+            first[(start.Y - grid.Top) * grid.Width + (start.X - grid.Left)] = 0;
+            heap[heapCount++] = 0;
+            count = 1;
+
+            int best = 0;
+            float bestValue = value[0];
+            bool reached = false;
+            while (heapCount > 0)
+            {
+                int current = Pop();
+                int x = nodeX[current], y = nodeY[current];
+                if (goalInRegion && x == goal.X && y == goal.Y) { best = current; reached = true; break; }
+                if (value[current] - cost[current] < bestValue)
+                {
+                    bestValue = value[current] - cost[current];
+                    best = current;
+                }
+                float g = cost[current];
+                for (int direction = -1; direction <= 1; direction += 2)
+                {
+                    int nx = x + direction;
+                    // 走：相邻列，同层或上下各一格台阶。
+                    for (int dy = -1; dy <= 1; dy++)
+                    {
+                        int ny = y + dy;
+                        if (Outside(nx, ny)) continue;
+                        if (!grid.Standable(nx, ny)) continue;
+                        if (!grid.Corridor(x, nx, Math.Min(y, ny) - BodyRows, Math.Max(y, ny) - 1)) continue;
+                        Add(current, nx, ny, g + 1 + Math.Abs(dy), CompanionRouteMove.Walk);
+                    }
+                    // 跳：同层或向上最多 MaxRiseRows 格，横向最多 ReachColumns 列。
+                    // 先在原列起跳，再横向落到目标格上方；平台从下方穿过不挡。
+                    for (int rise = 0; rise <= grid.MaxRiseRows; rise++)
+                    {
+                        if (Outside(x, y - rise - BodyRows)) break;
+                        if (!grid.Corridor(x, x, y - rise - BodyRows, y - 1)) break;
+                        int ny = y - rise;
+                        for (int reach = 0; reach <= grid.ReachColumns; reach++)
+                        {
+                            if (reach == 0 && rise == 0) continue;
+                            int tx = x + direction * reach;
+                            if (Outside(tx, ny)) continue;
+                            if (!grid.Standable(tx, ny)) continue;
+                            if (!grid.Corridor(x, tx, ny - BodyRows, ny - 1)) continue;
+                            Add(current, tx, ny, g + 2 + rise + reach, CompanionRouteMove.Jump);
+                        }
+                    }
+                    // 走出边缘：目标列脚下没有支撑时，沿这一列落到第一个支撑。
+                    if (Outside(nx, y)) continue;
+                    if (grid.Passable(nx, y) && !grid.Support(nx, y))
+                    {
+                        int landing = grid.FirstSupportBelow(nx, y + 1);
+                        // 扫到区域底还没找到支撑：区域下面可能还有地面，不能当无路。
+                        if (landing < 0 && grid.Top + grid.Height < grid.WorldHeight) truncated = true;
+                        if (landing > 0 && landing - y <= grid.MaxDropRows && grid.Standable(nx, landing) &&
+                            grid.Corridor(nx, nx, y - BodyRows, landing - 1))
+                            Add(current, nx, landing, g + 2 + (landing - y), CompanionRouteMove.EdgeDrop);
+                    }
+                }
+                // 穿平台：脚下是平台时，沿本列落到第一个支撑。
+                // 身体比一格宽：左右相邻列也得是平台，否则身体有一部分被实心砖托着，原版按"下"不会穿过去
+                // （Issue #203 的屋顶场景最初就卡在这里）。这一格站不住就换旁边能站的平台列。
+                if (grid.CanDropThrough && (grid.Cell(x, y) & CompanionRouteGrid.Platform) != 0 &&
+                    (grid.Cell(x - 1, y) & CompanionRouteGrid.Platform) != 0 &&
+                    (grid.Cell(x + 1, y) & CompanionRouteGrid.Platform) != 0)
+                {
+                    int landing = grid.FirstSupportBelow(x, y + 1);
+                    if (landing < 0 && grid.Top + grid.Height < grid.WorldHeight) truncated = true;
+                    if (landing > 0 && landing - y <= grid.MaxDropRows && grid.Standable(x, landing) &&
+                        grid.Corridor(x, x, y + 1, landing - 1))
+                        Add(current, x, landing, g + 2 + (landing - y), CompanionRouteMove.PlatformDrop);
+                }
+            }
+
+            result.Expanded = count;
+            result.Goal = goalInRegion ? goal : new Point(nodeX[best], nodeY[best]);
+            result.Status = reached ? CompanionRouteStatus.Reached
+                : goalInRegion ? (truncated ? CompanionRouteStatus.RegionLimited : CompanionRouteStatus.Exhausted)
+                : CompanionRouteStatus.Partial;
+            if (!reached && best == 0)
+            {
+                // 连一步进展都没有：不交路线。
+                if (goalInRegion && truncated) result.Status = CompanionRouteStatus.RegionLimited;
+                result.Nodes = Array.Empty<Point>();
+                result.Moves = Array.Empty<CompanionRouteMove>();
+                return result;
+            }
+            var path = new List<Point>();
+            var moves = new List<CompanionRouteMove>();
+            for (int index = best; index > 0; index = parent[index])
+            {
+                path.Add(new Point(nodeX[index], nodeY[index]));
+                moves.Add(nodeMove[index]);
+            }
+            path.Reverse();
+            moves.Reverse();
+            result.Nodes = path.ToArray();
+            result.Moves = moves.ToArray();
+            return result;
+        }
+
+        private static HashSet<long> SnapshotBlocked(CompanionRouteGrid grid)
+        {
+            lock (gate)
+            {
+                if (blocked.Count == 0) return null;
+                HashSet<long> set = null;
+                for (int i = blocked.Count - 1; i >= 0; i--)
+                {
+                    var entry = blocked[i];
+                    if (entry.Terrain != grid.TerrainHash || grid.CapturedAt >= entry.Until)
+                    {
+                        blocked.RemoveAt(i);
+                        continue;
+                    }
+                    if (set == null) set = new HashSet<long>();
+                    set.Add(entry.Edge);
+                }
+                return set;
+            }
+        }
+
+        // 坐标各占 14 位（原版世界最大 8400 格）。
+        private static long EdgeKey(Point from, Point to) =>
+            ((long)from.X << 42) | ((long)from.Y << 28) | ((long)to.X << 14) | (uint)to.Y;
+    }
+}

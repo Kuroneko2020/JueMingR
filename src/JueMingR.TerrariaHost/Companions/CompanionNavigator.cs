@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using JueMingR.Features.Movement;
 using JueMingR.TerrariaHost.Movement;
 using JueMingR.TerrariaHost.World;
@@ -17,6 +16,24 @@ namespace JueMingR.TerrariaHost.Companions
     {
         private const int RouteCooldown = 45;
         private const int RouteAbandonFrames = 90;
+        // 路线走不通后的退避：同一片地形不必每 45 帧重搜一遍。
+        private const uint RouteExhaustedBackoff = 300;
+        // 路线是方向不是轨道：节点够近就算到了，后面几个节点里有一个够近也算接上。
+        private const int RouteReattach = 3;
+        private const float RouteNearHorizontal = 24f, RouteNearVertical = 20f;
+        private const float RouteProgressEpsilon = 8f;
+        // 主人走开后旧路线作废的位移。
+        private const float RouteGoalShift = 96f;
+        // 重算上限：单次任务最多 100 次；5 秒内重算 4 次以上且离目标没有净进展就判路线失败。
+        private const int MaxReplans = 100;
+        private const uint ReplanWindow = 300;
+        private const int ReplanFailCount = 4;
+        private const float ReplanProgress = 16f;
+        // 判失败后主人挪开这么远才算"目标变了"，给路线层一次新的机会。
+        private const float RouteRetryShift = 384f;
+        // 走路线时的到位范围：比跟主人严格得多，因为路线上的下一格常常是"从这一格穿下去"。
+        private static readonly NavigationAcceptance routeAcceptance =
+            new NavigationAcceptance(NavigationGoalKind.Waypoint, 8f, 8f);
         private const int RescueCooldown = 12;
         private const float GoalShift = 32f;
         private const float Deviation = 6f;
@@ -29,13 +46,19 @@ namespace JueMingR.TerrariaHost.Companions
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
-        private readonly CompanionRouteSearch routeSearch = new CompanionRouteSearch();
         private readonly CompanionStepSelector selector = new CompanionStepSelector();
         private CompanionStepSelector.Program program;
         private int programFrame;
-        private List<CompanionRouteStep> route;
+        private CompanionRouteResult route;
         private int routeIndex;
-        private uint lastRouteRequest, routeProgressAt;
+        private int routeJobId = -1;
+        private float routeBest = float.MaxValue;
+        private uint lastRouteRequest, routeProgressAt, nextRouteAllowedAt;
+        private int replans, windowRequests;
+        private uint windowStart;
+        private float windowAnchor;
+        private bool routeFailed;
+        private Vector2 routeFailedGoal;
         private bool supported, hasGoal;
         private Vector2 lastGoal;
         private bool hasLastGoalY, chasingHeight;
@@ -72,21 +95,33 @@ namespace JueMingR.TerrariaHost.Companions
         {
             program = default;
             programFrame = 0;
-            route = null;
-            routeIndex = 0;
             lastRescue = 0;
             hasLastGoalY = false;
             ownerAirFrames = 0;
             awaitingCell = null;
+            ResetRouteTask();
         }
 
         internal void IntentChanged(CompanionMobilityState native)
         {
             program = default;
             programFrame = 0;
+            hasLastGoalY = false;
+            ResetRouteTask();
+        }
+
+        // 路线层的一次任务结束（到了主人身边、换了意图、换了位置）：重算次数与失败判定从头算。
+        private void ResetRouteTask()
+        {
             route = null;
             routeIndex = 0;
-            hasLastGoalY = false;
+            routeJobId = -1;
+            routeBest = float.MaxValue;
+            nextRouteAllowedAt = 0;
+            replans = 0;
+            windowRequests = 0;
+            windowStart = 0;
+            routeFailed = false;
         }
 
         internal bool TaskArrived(Player body, Vector2 goal)
@@ -174,6 +209,8 @@ namespace JueMingR.TerrariaHost.Companions
                 frame.Status = "停留";
                 program = default;
                 programFrame = 0;
+                // 到了主人身边就算完成一次跟随：路线层的重算次数与失败判定从头算。
+                ResetRouteTask();
                 traceBranch = "arrive";
                 return frame;
             }
@@ -199,12 +236,22 @@ namespace JueMingR.TerrariaHost.Companions
                 return frame;
             }
 
+            // 路线层的结果随时可能回来：先取结果，再决定这一步朝哪走。
+            PollRoute(body);
+
             // 路线只给方向：子目标来自路线，怎么走过去由现选层决定。
             Vector2 goal = feetGoal;
+            // 走路线时到位要准：路线上的下一格可能是"从这里穿平台下去"或"从这一格走出边缘"，
+            // 站得不够准就按不下去。跟主人时仍用主人自己的到达范围。
+            var acceptance = desired;
             if (route != null)
             {
-                AdvanceRoute(feet, now);
-                if (route != null) goal = route[routeIndex].Feet;
+                AdvanceRoute(body, feet, feetGoal, now);
+                if (route != null)
+                {
+                    goal = RouteFeet(route.Nodes[routeIndex]);
+                    acceptance = routeAcceptance;
+                }
             }
             else if (!chasingHeight)
             {
@@ -219,7 +266,7 @@ namespace JueMingR.TerrariaHost.Companions
                  Vector2.DistanceSquared(body.position, program.Predicted[programFrame]) > Deviation * Deviation);
             if (decide)
             {
-                selector.Choose(body, state, feet, goal, supported, desired, route == null, out program);
+                selector.Choose(body, state, feet, goal, supported, acceptance, route == null, out program);
                 programFrame = 0;
                 traceBranch = route != null ? "select-route" : "select";
             }
@@ -235,23 +282,19 @@ namespace JueMingR.TerrariaHost.Companions
                 CompanionFallSafety.FallingIsFatal(body))
                 TryRescue(body, state, ref frame);
 
-            // 连续没进展才唤醒一次路线搜索，给现选层一个子目标；能走就走仍然优先。
-            if (route == null && supported && selector.NoProgressDecisions >= 2 &&
-                now - lastRouteRequest >= RouteCooldown)
+            // 路线层只在现选层连续没进展、或上一条路线走不通被丢掉之后才要新路线；能走就走仍然优先。
+            // 重算有冷却、有次数上限；连续重算还没净进展就判失败，之后本任务只靠本能层，绝不站着等。
+            if (routeFailed && Vector2.DistanceSquared(feetGoal, routeFailedGoal) > RouteRetryShift * RouteRetryShift)
             {
-                lastRouteRequest = now;
-                if (routeSearch.TryFind(body, state, feetGoal, now, out var found))
-                {
-                    route = found;
-                    routeIndex = 0;
-                    routeProgressAt = now;
-                }
-                else if (now - lastDumpTick > 300)
-                {
-                    lastDumpTick = now;
-                    CompanionNavTrace.DumpTerrain(body, feetGoal, now, "no-route");
-                }
+                // 主人挪开了：目标变了，路线层重新有机会。
+                routeFailed = false;
+                replans = 0;
+                windowRequests = 0;
             }
+            if (route == null && !routeFailed && supported && routeJobId < 0 &&
+                selector.NoProgressDecisions >= 2 && now - lastRouteRequest >= RouteCooldown &&
+                now >= nextRouteAllowedAt)
+                RequestRoute(body, state, feet, feetGoal, now);
 
             RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
 #if DEBUG
@@ -260,25 +303,112 @@ namespace JueMingR.TerrariaHost.Companions
             return frame;
         }
 
-        // 路线只当子目标用：走到当前节点附近就推进到下一个；长时间没进展就放弃这条路线并记住这条边走不通。
-        private void AdvanceRoute(Vector2 feet, uint now)
+        // 向后台路线层要一次路线。快照在游戏线程抄，搜索在后台线程算，这里不等待。
+        private void RequestRoute(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 feetGoal, uint now)
         {
-            if (routeIndex < route.Count)
+            lastRouteRequest = now;
+            replans++;
+            float distance = Vector2.Distance(feet, feetGoal);
+            if (now - windowStart > ReplanWindow)
             {
-                var step = route[routeIndex].Feet;
-                if (Math.Abs(step.X - feet.X) <= 12f && Math.Abs(step.Y - feet.Y) <= 16f)
-                {
-                    routeIndex++;
-                    routeProgressAt = now;
-                }
+                windowStart = now;
+                windowRequests = 0;
+                windowAnchor = distance;
             }
-            if (routeIndex >= route.Count) { route = null; return; }
+            windowRequests++;
+            // 5 秒内重算 4 次以上、离目标却没有净进展：判路线失败。
+            if (windowRequests >= ReplanFailCount && distance > windowAnchor - ReplanProgress) routeFailed = true;
+            // 单次任务的重算上限。
+            if (replans >= MaxReplans) routeFailed = true;
+            if (routeFailed)
+            {
+                routeFailedGoal = feetGoal;
+                return;
+            }
+            routeJobId = CompanionRoutePlanner.Submit(CompanionRouteGrid.Capture(body, state, feet, feetGoal, now));
+        }
+
+        // 取后台算完的结果。只有真正通向目标的路线（或目标太远时朝目标方向的一段）才会被采用；
+        // 区域内确实无路时退避，缺地形时把缺的那一格交给宿主去要。
+        private void PollRoute(Player body)
+        {
+            if (routeJobId < 0) return;
+            if (!CompanionRoutePlanner.TryTake(routeJobId, out var result))
+            {
+                // 被别的队友的新请求顶掉的请求不会有结果：清掉，需要时再要。
+                if (CompanionRoutePlanner.Superseded(routeJobId)) routeJobId = -1;
+                return;
+            }
+            routeJobId = -1;
+            if (result.Status == CompanionRouteStatus.Reached || result.Status == CompanionRouteStatus.Partial)
+            {
+                route = result;
+                routeIndex = 0;
+                routeBest = float.MaxValue;
+                routeProgressAt = Main.GameUpdateCount;
+                return;
+            }
+            if (result.Status == CompanionRouteStatus.Exhausted || result.Status == CompanionRouteStatus.RegionLimited)
+                nextRouteAllowedAt = Main.GameUpdateCount + RouteExhaustedBackoff;
+            if (result.UnknownCell is Point missing) awaitingCell = missing;
+            if (CompanionNavTrace.Enabled && Main.GameUpdateCount - lastDumpTick > 300)
+            {
+                lastDumpTick = Main.GameUpdateCount;
+                CompanionNavTrace.DumpTerrain(body, result.RequestGoal, Main.GameUpdateCount, "no-route");
+            }
+        }
+
+        private static Vector2 RouteFeet(Point node) => new Vector2(node.X * 16 + 8, node.Y * 16);
+
+        // 路线只当方向用：到了或走过当前节点就往后换，后面几个节点里有一个够近也算接上（容忍偏差）；
+        // 主人走远了旧路线作废；长时间没进展就放弃这条路，并记住这一段走不通。
+        private void AdvanceRoute(Player body, Vector2 feet, Vector2 feetGoal, uint now)
+        {
+            var nodes = route.Nodes;
+            var moves = route.Moves;
+            for (int k = routeIndex; k < nodes.Length && k <= routeIndex + RouteReattach; k++)
+            {
+                var node = RouteFeet(nodes[k]);
+                if (Math.Abs(node.X - feet.X) > RouteNearHorizontal || Math.Abs(node.Y - feet.Y) > RouteNearVertical) continue;
+                // 下一步是"穿平台下去"时，身体必须整只脚都踩在平台上：
+                // 旁边有实心砖托着的话，原版按"下"不会动。没踩到就先停在这一格，朝这一格的正中走。
+                if (k + 1 < nodes.Length && moves[k + 1] == CompanionRouteMove.PlatformDrop && !OverPlatforms(body)) continue;
+                routeIndex = k + 1;
+                routeProgressAt = now;
+                routeBest = float.MaxValue;
+                break;
+            }
+            if (routeIndex >= nodes.Length) { route = null; return; }
+            if (Vector2.DistanceSquared(feetGoal, route.RequestGoal) > RouteGoalShift * RouteGoalShift)
+            {
+                route = null;
+                return;
+            }
+            var target = nodes[routeIndex];
+            float distance = Vector2.Distance(feet, RouteFeet(target));
+            if (distance < routeBest - RouteProgressEpsilon)
+            {
+                routeBest = distance;
+                routeProgressAt = now;
+            }
             if (now - routeProgressAt > RouteAbandonFrames)
             {
-                var origin = routeIndex > 0 ? route[routeIndex - 1].Feet : feet;
-                routeSearch.Block(origin, route[routeIndex].Feet, now);
+                var origin = routeIndex > 0 ? nodes[routeIndex - 1] : new Point(route.StartX, route.StartY);
+                CompanionRoutePlanner.Block(origin, target, route.TerrainHash, now);
                 route = null;
             }
+        }
+
+        // 身体整只脚都踩在平台上吗？平台旁边挨着实心砖时，原版按"下"也穿不过去（砖托着身体）。
+        private static bool OverPlatforms(Player body)
+        {
+            if (body.gravDir < 0f) return false;
+            int row = (int)Math.Round(body.Bottom.Y / 16f);
+            int left = (int)Math.Floor(body.position.X / 16f);
+            int right = (int)Math.Floor((body.position.X + body.width - 0.01f) / 16f);
+            for (int x = left; x <= right; x++)
+                if (CompanionRouteGrid.Classify(x, row) != CompanionRouteGrid.Platform) return false;
+            return true;
         }
 
         // 走出边缘与空中自救的致命判定都在 CompanionFallSafety；这里只负责把自救手段接出去。
@@ -320,7 +450,7 @@ namespace JueMingR.TerrariaHost.Companions
                     "{0} {1} {2:F1} {3:F1} {4:F2} {5:F2} {6} {7:F1} {8:F1} {9:F1} {10:F1} {11} {12} {13} {14:F1} {15} {16} {17} {18} {19} {20} {21} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32}",
                     now, traceBranch, feet.X, feet.Y, body.velocity.X, body.velocity.Y, supported ? 1 : 0,
                     feetGoal.X, feetGoal.Y, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y,
-                    route != null ? 1 : 0, routeIndex, route == null ? 0 : route.Count,
+                    route != null ? 1 : 0, routeIndex, route == null ? 0 : route.Nodes.Length,
                     frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, frame.Vertical,
                     (int)frame.Activation, frame.Sequence,
                     body.controlLeft ? 1 : 0, body.controlRight ? 1 : 0, body.controlDown ? 1 : 0,

@@ -69,7 +69,9 @@ namespace JueMingR.TerrariaHost.Companions
                 case Kind.Walk:
                     return new CompanionMotionInput(left, right, false, false, false);
                 case Kind.Drop:
-                    return new CompanionMotionInput(left, right, false, true, false);
+                    // 穿平台：只按"下"，不按方向。落地就停，落地之后朝哪走由下一个目标决定；
+                    // 带着方向落下去再一路跑开，会把"下去"这个动作的落点算到几百像素外去。
+                    return new CompanionMotionInput(false, false, false, true, false);
                 default:
                     bool jump = frame >= release && frame < release + jumpHold;
                     return new CompanionMotionInput(left, right, jump, false, false);
@@ -128,8 +130,10 @@ namespace JueMingR.TerrariaHost.Companions
                     Consider(Kind.JumpShort, toward, 1, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any);
                 if (CompanionFallSafety.CanJump(body, mobility, -toward))
                     Consider(Kind.JumpFull, -toward, fullHold, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any);
-                if (CompanionTerrain.TryDropThrough(body, out _) && CompanionFallSafety.CanDropThrough(body, mobility))
-                    Consider(Kind.Drop, toward, 0, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any);
+                bool canDropShape = CompanionTerrain.TryDropThrough(body, out _);
+                bool canDropSafe = canDropShape && CompanionFallSafety.CanDropThrough(body, mobility);
+                if (canDropSafe)
+                    Consider(Kind.Drop, 0, 0, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any);
             }
 
             if (!any)
@@ -189,6 +193,8 @@ namespace JueMingR.TerrariaHost.Companions
                     arrived = true;
                     break;
                 }
+                // 穿平台：落地就算这个动作做完，按落点评分。
+                if (kind == Kind.Drop && leftSupport && grounded) break;
             }
             if (rejected) return;
             bool rescue = CompanionFallSafety.HasAerialRescue(body, mobility);

@@ -67,6 +67,20 @@ namespace JueMingR.TerrariaHost.Companions
             return SmartFallCapabilities.ProspectiveRisk(body, contact, body.position.Y, impact);
         }
 
+        // 粗路线层用的落差上限（格）：只做粗筛，真正走不走仍由现选层的扫掠判定。
+        // 原版结算坠落伤害的阈值是 25 格加额外抗摔（SmartFallDecision.Risk），
+        // 这里再留三格余量给起跳、斜坡和半格误差带来的额外落差。
+        private const int DropMargin = 3;
+        internal const int UnboundedDrop = 48;
+        internal static int MaxSafeDropRows(Player body)
+        {
+            if (SmartFallCapabilities.FallImmune(body)) return UnboundedDrop;
+            if (body.stoned) return 2;
+            if (body.mount.Active && body.mount.FallDamage <= .001f) return UnboundedDrop;
+            int extra = body.extraFall + (body.mount.Active ? body.mount.ExtraFall : 0);
+            return Math.Max(2, 25 + extra - DropMargin);
+        }
+
         // 钩爪必须真的能用：被诅咒、禁用物品或被控制时手里有钩爪也放不出去。
         internal static bool HasAerialRescue(Player body, CompanionMobilitySnapshot state)
         {

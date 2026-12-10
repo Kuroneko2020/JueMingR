@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.Reflection;
+using System.Threading;
 using HarmonyLib;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
@@ -173,6 +175,7 @@ namespace NativeWorldTextProbe
                 {
                     int before = ReadPredictions(predictions);
                     run.StepOwner(Vector2.Zero);
+                    SettleRoutes(host);
                     int after = ReadPredictions(predictions);
                     if (before >= 0 && after >= 0 && after - before > worst) worst = after - before;
                     reached = Math.Abs(run.Body.Bottom.Y - lower * 16) < 4f &&
@@ -321,10 +324,12 @@ namespace NativeWorldTextProbe
                 human.Bottom = new Vector2(80 * 16 + 8, (floor - 9) * 16);
                 bool reached = false, leftRoof = false, returnedToRoof = false;
                 int tick = 0;
+                int requestsBefore = PlannerValue(host, "Requests");
                 var trace = new System.Text.StringBuilder();
                 for (; tick < 900 && !reached; tick++)
                 {
                     run.StepOwner(Vector2.Zero);
+                    SettleRoutes(host);
                     if (run.Body.Bottom.Y > roof * 16 + 32f) leftRoof = true;
                     else if (leftRoof && Math.Abs(run.Body.Bottom.Y - roof * 16) < 2f && Math.Abs(run.Body.velocity.Y) < .25f)
                         returnedToRoof = true;
@@ -332,11 +337,16 @@ namespace NativeWorldTextProbe
                     reached = Math.Abs(run.Body.Center.X - human.Center.X) <= 48f &&
                         Math.Abs(run.Body.Bottom.Y - human.Bottom.Y) <= 24f;
                 }
+                int requests = PlannerValue(host, "Requests") - requestsBefore;
                 Console.WriteLine(FormattableString.Invariant(
-                    $"INSTINCT roofDrop reached={reached} tick={tick} returnedToRoof={returnedToRoof} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
+                    $"INSTINCT roofDrop reached={reached} tick={tick} returnedToRoof={returnedToRoof} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom} routeRequests={requests} worstCells={PlannerValue(host, "WorstCells")}"));
                 Console.WriteLine("INSTINCT roofDrop trace " + trace);
                 Require(reached, "roofDrop: the companion drops through the platform stack and reaches an owner behind the wall");
                 Require(!returnedToRoof, "roofDrop: once below the roof the companion never climbs back onto it");
+                // 这个场景必须真的用到长期路线层：现选层自己走不通，只能靠路线给方向。
+                Require(requests >= 1, "roofDrop: the long-range route layer is consulted when the short-range layer cannot progress");
+                // 重算次数有上限（单次任务 100 次）；这条远路不应该靠反复重搜走出来。
+                Require(requests <= 100, "roofDrop: recomputes stay within the per-task limit of 100");
             }
         }
 
@@ -372,6 +382,10 @@ namespace NativeWorldTextProbe
                 // 现选层每帧最多把"候选数 × 窗口帧数"推演完：候选最多 6 条，窗口按身体重力与起跳速度算、
                 // 上限 120 帧，所以结构上界是 720。这个断言证明它不会随时间无界增长。
                 Require(forecast >= 0 && forecast <= 720, "workload: one follow tick stays within the bounded forecast budget");
+                // 长期路线层每次重算在主线程抄的地形有界：区域上限 96 格宽 × 64 格高。
+                int cells = PlannerValue(host, "WorstCells");
+                Console.WriteLine(FormattableString.Invariant($"INSTINCT workload worstRouteCellsPerRequest={cells}"));
+                if (cells >= 0) Require(cells <= 96 * 64, "workload: one route request captures at most the bounded 96x64 region");
             }
         }
 
@@ -381,6 +395,26 @@ namespace NativeWorldTextProbe
 
         private static int ReadPredictions(PropertyInfo property) =>
             property == null ? -1 : (int)property.GetValue(null);
+
+        private static PropertyInfo PlannerProperty(object host, string name) =>
+            host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionRoutePlanner")
+                ?.GetProperty(name, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+
+        private static int PlannerValue(object host, string name)
+        {
+            var property = PlannerProperty(host, name);
+            return property == null ? -1 : (int)property.GetValue(null);
+        }
+
+        // 路线层在后台线程里算。测试跑的是真实的后台路径，但每帧先等它算完再继续，
+        // 免得整段循环跑得比线程调度还快、把结果随机延后；等待有上限，超时按原样继续。
+        private static void SettleRoutes(object host)
+        {
+            var busy = PlannerProperty(host, "Busy");
+            if (busy == null) return;
+            var watch = Stopwatch.StartNew();
+            while ((bool)busy.GetValue(null) && watch.ElapsedMilliseconds < 2000) Thread.Sleep(1);
+        }
 
         private static void Fill(int start, int end, int y, ushort type)
         {
