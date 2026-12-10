@@ -10,7 +10,7 @@ namespace JueMingR.Platform.Companions
     {
         Follow, Attack, Life, Mana, Buff, Growth, Respawn, Nurse, Furniture,
         FishingEquipment, FishingStorage, FishingCut, FishingTeleport, FishingLoadout, FishingMode,
-        AutoTeleportEnabled, AutoTeleportBlockedEnabled, AutoTeleportBlockedSeconds,
+        AutoTeleportEnabled, PathLine, AutoTeleportBlockedEnabled, AutoTeleportBlockedSeconds,
         AutoTeleportDistanceEnabled, AutoTeleportDistanceTiles
     }
 
@@ -44,6 +44,8 @@ namespace JueMingR.Platform.Companions
         public FishingOptions Fishing { get; set; } = DefaultFishing;
         public bool TeleportStopsFishing { get; set; } = true;
         public bool AutoTeleportEnabled { get; set; }
+        // 路径线：开启时在世界里画出队友接下来要走的这一小段路（只画线，不加色罩）。
+        public bool PathLineEnabled { get; set; } = true;
         public bool AutoTeleportBlockedEnabled { get; set; } = true;
         public int AutoTeleportBlockedSeconds { get; set; } = 5;
         public bool AutoTeleportDistanceEnabled { get; set; } = true;
@@ -94,6 +96,7 @@ namespace JueMingR.Platform.Companions
                 // An activity exists only on a live actor for this world.
                 case CompanionSetting.FishingMode: return 0;
                 case CompanionSetting.AutoTeleportEnabled: return AutoTeleportEnabled ? 1 : 0;
+                case CompanionSetting.PathLine: return PathLineEnabled ? 1 : 0;
                 case CompanionSetting.AutoTeleportBlockedEnabled: return AutoTeleportBlockedEnabled ? 1 : 0;
                 case CompanionSetting.AutoTeleportBlockedSeconds: return AutoTeleportBlockedSeconds;
                 case CompanionSetting.AutoTeleportDistanceEnabled: return AutoTeleportDistanceEnabled ? 1 : 0;

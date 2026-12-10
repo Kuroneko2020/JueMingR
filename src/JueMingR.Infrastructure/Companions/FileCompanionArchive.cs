@@ -15,7 +15,7 @@ namespace JueMingR.Infrastructure.Companions
         // Full native character data has its own bound; the preference-only
         // 64 KiB limit does not apply to banks, loadouts and Journey research.
         private const int MaximumBytes = 16 * 1024 * 1024;
-        private const int OrdinaryVersion = 8, CraftEvidenceVersion = 9;
+        private const int OrdinaryVersion = 8, CraftEvidenceVersion = 9, PathLineVersion = 10;
         private static readonly byte[] DefaultFishingBytes = new FishingCodec().Encode(CompanionBehavior.DefaultFishing);
         private readonly string root;
         private readonly Dictionary<string, Document> documents = new Dictionary<string, Document>(StringComparer.OrdinalIgnoreCase);
@@ -203,9 +203,13 @@ namespace JueMingR.Infrastructure.Companions
             using (var writer = new BinaryWriter(stream, new UTF8Encoding(false, true)))
             {
                 // Keep ordinary saves readable by the previous version.
-                // A reader must understand the extra evidence to open a v9 body.
+                // A reader must understand the extra evidence to open a v9 body,
+                // and the path-line choice to open a v10 body.
                 writer.Write("JueMingR.Companion");
-                writer.Write(profile.CraftResultUnconfirmed ? CraftEvidenceVersion : OrdinaryVersion);
+                int version = OrdinaryVersion;
+                if (profile.CraftResultUnconfirmed) version = CraftEvidenceVersion;
+                if (!profile.Behavior.PathLineEnabled) version = PathLineVersion;
+                writer.Write(version);
                 writer.Write(profile.Id.ToByteArray()); writer.Write(profile.OwnerId.ToByteArray());
                 writer.Write(profile.Name); writer.Write(profile.Revision); writer.Write(profile.DataEpoch);
                 var behavior = profile.Behavior;
@@ -234,7 +238,8 @@ namespace JueMingR.Infrastructure.Companions
                 writer.Write(behavior.AutoTeleportBlockedSeconds);
                 writer.Write(behavior.AutoTeleportDistanceEnabled);
                 writer.Write(behavior.AutoTeleportDistanceTiles);
-                if (profile.CraftResultUnconfirmed) writer.Write(true);
+                if (version >= PathLineVersion) writer.Write(behavior.PathLineEnabled);
+                if (version >= CraftEvidenceVersion) writer.Write(profile.CraftResultUnconfirmed);
                 byte[] data = profile.NativeData; writer.Write(data.Length); writer.Write(data); writer.Flush();
                 using (var sha = SHA256.Create()) writer.Write(sha.ComputeHash(stream.ToArray()));
                 writer.Flush();
@@ -256,7 +261,7 @@ namespace JueMingR.Infrastructure.Companions
             {
                 if (reader.ReadString() != "JueMingR.Companion") throw new InvalidDataException("不支持的队友档案格式。");
                 int version = reader.ReadInt32();
-                if (version < 1 || version > CraftEvidenceVersion) throw new InvalidDataException("不支持的队友档案格式。");
+                if (version < 1 || version > PathLineVersion) throw new InvalidDataException("不支持的队友档案格式。");
                 Guid id = new Guid(reader.ReadBytes(16)), owner = new Guid(reader.ReadBytes(16));
                 string name = reader.ReadString(); long revision = reader.ReadInt64(), epoch = reader.ReadInt64();
                 var behavior = new CompanionBehavior { Follow = ReadBoolean(reader), AttackEnabled = ReadBoolean(reader) };
@@ -286,6 +291,9 @@ namespace JueMingR.Infrastructure.Companions
                     behavior.AutoTeleportDistanceEnabled = ReadBoolean(reader);
                     behavior.AutoTeleportDistanceTiles = reader.ReadInt32();
                 }
+                // Older layouts go straight from the existing preferences to
+                // native data and keep the behavior's path-line default.
+                if (version >= PathLineVersion) behavior.PathLineEnabled = ReadBoolean(reader);
                 bool craftResultUnconfirmed = version >= CraftEvidenceVersion && ReadBoolean(reader);
                 int length = reader.ReadInt32();
                 if (length <= 0 || length > MaximumBytes || length != stream.Length - stream.Position)

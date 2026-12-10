@@ -35,11 +35,16 @@ namespace JueMingR.TerrariaHost.Companions
             internal Kind Kind;
             internal int Direction, JumpHold, ReleasePrefix, Length;
             internal Vector2 Goal;
+            // 偏差判断用的共用缓冲：所有候选都往里写，最后写入的不一定是选中的那条。
             internal Vector2[] Predicted;
+            // 这条程序自己的推演轨迹（每个候选一份缓冲），路径线只读这一份。
+            internal Vector2[] Trail;
             internal bool Landed;
         }
 
         private readonly Vector2[] bestTrail = new Vector2[MaxHorizon + 1];
+        private readonly Vector2[] ownTrail = new Vector2[MaxHorizon + 1];
+        private readonly Vector2[] awayTrail = new Vector2[MaxHorizon + 1];
         private readonly Vector2[] trialTrail = new Vector2[MaxHorizon + 1];
         private int noProgressDecisions;
         private int horizon = MinHorizon;
@@ -110,12 +115,12 @@ namespace JueMingR.TerrariaHost.Companions
 
             // 走：朝目标与反方向各一条；目标在正上/正下方时两个方向都试，避免原地不动。
             int toward = direction != 0 ? direction : 1;
-            Consider(Kind.Walk, toward, 0, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any);
+            Consider(Kind.Walk, toward, 0, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any, ownTrail);
             // 反方向这条单独留着：连续没进展时要"认准就走"，不能每轮回头再比一次。
             Program away = default;
             float awayCost = float.MaxValue;
             bool awayAny = false;
-            Consider(Kind.Walk, -toward, 0, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref away, ref awayCost, ref awayAny);
+            Consider(Kind.Walk, -toward, 0, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref away, ref awayCost, ref awayAny, awayTrail);
             if (awayAny && awayCost < bestCost) { best = away; bestCost = awayCost; any = true; }
 
             // 跳与穿平台只在需要时推演：走没进展、目标在上方，或目标在下方（可能需要穿平台）。
@@ -125,15 +130,15 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 int fullHold = start.Jump > 0 ? 0 : Player.jumpHeight;
                 if (CompanionFallSafety.CanJump(body, mobility, toward))
-                    Consider(Kind.JumpFull, toward, fullHold, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any);
+                    Consider(Kind.JumpFull, toward, fullHold, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any, ownTrail);
                 if (CompanionFallSafety.CanJump(body, mobility, toward))
-                    Consider(Kind.JumpShort, toward, 1, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any);
+                    Consider(Kind.JumpShort, toward, 1, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any, ownTrail);
                 if (CompanionFallSafety.CanJump(body, mobility, -toward))
-                    Consider(Kind.JumpFull, -toward, fullHold, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any);
+                    Consider(Kind.JumpFull, -toward, fullHold, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any, ownTrail);
                 bool canDropShape = CompanionTerrain.TryDropThrough(body, out _);
                 bool canDropSafe = canDropShape && CompanionFallSafety.CanDropThrough(body, mobility);
                 if (canDropSafe)
-                    Consider(Kind.Drop, 0, 0, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any);
+                    Consider(Kind.Drop, 0, 0, release, body, mobility, parameters, start, feet, goal, desired, startCost, ref best, ref bestCost, ref any, ownTrail);
             }
 
             if (!any)
@@ -169,7 +174,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void Consider(Kind kind, int direction, int jumpHold, int release,
             Player body, CompanionMobilitySnapshot mobility, in CompanionMotionBody parameters, in CompanionMotionState start,
-            Vector2 feet, Vector2 goal, NavigationAcceptance desired, float startCost, ref Program best, ref float bestCost, ref bool any)
+            Vector2 feet, Vector2 goal, NavigationAcceptance desired, float startCost, ref Program best, ref float bestCost, ref bool any,
+            Vector2[] trail)
         {
             var state = start;
             int frames = 0;
@@ -220,7 +226,10 @@ namespace JueMingR.TerrariaHost.Companions
 
             bestCost = cost;
             any = true;
+            // 偏差判断沿用原来的共用缓冲（已验证的行为本步不动）；路径线要的是"这条程序自己的推演"，
+            // 所以另外抄一份到本候选专属的缓冲。
             Array.Copy(trialTrail, bestTrail, frames + 1);
+            Array.Copy(trialTrail, trail, frames + 1);
             best = new Program
             {
                 Kind = kind,
@@ -230,6 +239,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Length = frames,
                 Goal = goal,
                 Predicted = bestTrail,
+                Trail = trail,
                 Landed = grounded,
             };
         }

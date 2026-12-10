@@ -19,6 +19,8 @@ namespace JueMingR.TerrariaHost.F5
         private const string ManualRecallControl = "manual-wormhole";
         private static readonly F5RowDescription autoTeleportDescription = new F5RowDescription("auto-warp",
             "到达条件后AI尝试自动传送到玩家");
+        private static readonly F5RowDescription pathLineDescription = new F5RowDescription("path-line",
+            "画出队友接下来要走的这一小段路");
         private F5Rect configurationViewport, configurationNameRect;
         private string configurationName;
         private CompanionProfile deletionTarget;
@@ -67,6 +69,7 @@ namespace JueMingR.TerrariaHost.F5
             ConfigurationPair(profile, behavior, CompanionSetting.Nurse, CompanionSetting.Furniture);
             ConfigurationPair(profile, behavior, CompanionSetting.Respawn, null, recall: true);
             ConfigurationPair(profile, behavior, CompanionSetting.AutoTeleportEnabled, null);
+            ConfigurationPair(profile, behavior, CompanionSetting.PathLine, null);
 
             if (host.SaveFailed(selected))
                 ConfigurationAction("retry-save", "保存失败 · 重试保存", () => Command(() => host.RetrySave(selected)), row);
@@ -282,7 +285,8 @@ namespace JueMingR.TerrariaHost.F5
             if (HotkeyClicked == null) actions = actions.Take(actions.Length - 1).ToArray();
             rowElements.Clear();
             new F5RowLayout(rowElements, measure).Row(ref y, x, width, CompanionHotkeys.Name(setting), actions,
-                description: automaticTeleport ? autoTeleportDescription : null);
+                description: automaticTeleport ? autoTeleportDescription :
+                    setting == CompanionSetting.PathLine ? pathLineDescription : null);
             int actionIndex = 0;
             foreach (var element in rowElements)
             {
@@ -376,6 +380,7 @@ namespace JueMingR.TerrariaHost.F5
                 case CompanionSetting.Nurse: b.AllowNurse = value != 0; break;
                 case CompanionSetting.Furniture: b.FurnitureEnabled = value != 0; break;
                 case CompanionSetting.Respawn: b.AutoRespawn = value != 0; break;
+                case CompanionSetting.PathLine: b.PathLineEnabled = value != 0; break;
             }
         }
 

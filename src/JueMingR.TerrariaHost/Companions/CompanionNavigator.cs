@@ -360,6 +360,17 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static Vector2 RouteFeet(Point node) => new Vector2(node.X * 16 + 8, node.Y * 16);
 
+        // 路径线第一版：只读当前这一步推演出来的近处轨迹（世界坐标，身体左上角），供绘制层画短线。
+        // 只读不改：绘制与决定在同一个游戏线程上，这里不复制整条路线、也不分配。
+        internal int CopyPredictedTrail(Vector2[] destination)
+        {
+            var trail = program.Trail;
+            if (trail == null || program.Length <= 0 || programFrame >= program.Length) return 0;
+            int count = Math.Min(destination.Length, program.Length - programFrame + 1);
+            Array.Copy(trail, programFrame, destination, 0, count);
+            return count;
+        }
+
         // 路线只当方向用：到了或走过当前节点就往后换，后面几个节点里有一个够近也算接上（容忍偏差）；
         // 主人走远了旧路线作废；长时间没进展就放弃这条路，并记住这一段走不通。
         private void AdvanceRoute(Player body, Vector2 feet, Vector2 feetGoal, uint now)

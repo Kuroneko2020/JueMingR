@@ -52,6 +52,7 @@ namespace NativeWorldTextProbe
                 BlockStairs(host, profiles, human);
                 WorkloadBound(host, profiles, human);
                 RoofDropBesideLedge(host, profiles, human);
+                PathLineTrail(host, profiles, human);
             }
             finally
             {
@@ -386,6 +387,45 @@ namespace NativeWorldTextProbe
                 int cells = PlannerValue(host, "WorstCells");
                 Console.WriteLine(FormattableString.Invariant($"INSTINCT workload worstRouteCellsPerRequest={cells}"));
                 if (cells >= 0) Require(cells <= 96 * 64, "workload: one route request captures at most the bounded 96x64 region");
+            }
+        }
+
+        // 路径线第一版的数据：队友在走时能取到"接下来这一小段"的轨迹，并且这段轨迹是朝主人去的。
+        // 画出来的线本身要靠实机看；这里只证明画线要用的数据确实存在、方向正确、不会越界。
+        private static void PathLineTrail(object host, object profiles, Player human)
+        {
+            const float x = 60 * 16 + 8;
+            const BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            var assembly = host.GetType().Assembly;
+            var navigatorProperty = assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionBehaviorHost")?.GetProperty("Navigator", Any);
+            var copy = navigatorProperty?.PropertyType.GetMethod("CopyPredictedTrail", Any);
+            var behaviorField = assembly.GetType("JueMingR.TerrariaHost.Companions.HostCompanions+Actor")?.GetField("Behavior", Any);
+            Require(copy != null && behaviorField != null, "pathLine: the navigator exposes its current short predicted trail");
+            // 默认开启：配置页的开关默认打开。
+            Require(new CompanionBehavior().PathLineEnabled &&
+                new CompanionBehavior().SettingValue(CompanionSetting.PathLine) == 1, "pathLine: the switch defaults to on");
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-pathline", x, Floor, () => Fill(2, 118, Floor, TileID.Stone)))
+            {
+                var navigator = navigatorProperty.GetValue(behaviorField.GetValue(run.Actor));
+                var trail = new Vector2[160];
+                var half = new Vector2(run.Body.width * .5f, run.Body.height * .5f);
+                int framesWithTrail = 0, framesTowardOwner = 0, worst = 0;
+                for (int tick = 0; tick < 140; tick++)
+                {
+                    run.StepToward(new Vector2(x + 240, Floor * 16), new Vector2(3.2f, 0));
+                    int count = (int)copy.Invoke(navigator, new object[] { trail });
+                    if (count <= 0) continue;
+                    framesWithTrail++;
+                    if (count > worst) worst = count;
+                    // 轨迹存的是身体左上角；换算成身体中心再和主人比，线的末端不能比身体离主人更远。
+                    Vector2 end = trail[count - 1] + half;
+                    if (Math.Abs(end.X - human.Center.X) <= Math.Abs(run.Body.Center.X - human.Center.X) + .5f) framesTowardOwner++;
+                }
+                Console.WriteLine(FormattableString.Invariant(
+                    $"INSTINCT pathLine framesWithTrail={framesWithTrail} towardOwner={framesTowardOwner} worstPoints={worst}"));
+                Require(framesWithTrail > 0, "pathLine: a moving companion exposes the short predicted trail");
+                Require(framesTowardOwner == framesWithTrail, "pathLine: the exposed trail leads toward the owner, never away");
+                Require(worst <= 160, "pathLine: the exposed trail stays within the bounded buffer");
             }
         }
 

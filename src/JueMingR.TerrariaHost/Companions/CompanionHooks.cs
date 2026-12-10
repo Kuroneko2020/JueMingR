@@ -339,7 +339,7 @@ namespace JueMingR.TerrariaHost.Companions
             host.AfterBody(a);}}
         private static void NpcWorldAfter(){host?.AdvanceNpcObservation();}
         private static void PersonalItemsAfter(){host?.AdvancePersonalItems();host?.AdvanceTaskShimmerDrops();}
-        private static void CompanionNamesAfter(){host?.DrawCompanionNames();}
+        private static void CompanionNamesAfter(){host?.DrawCompanionNames();host?.DrawCompanionPathLines();}
         private static Exception PlayerFinal(Exception __exception,Player __instance,PlayerStep __state)
         {
             if(__state!=null)

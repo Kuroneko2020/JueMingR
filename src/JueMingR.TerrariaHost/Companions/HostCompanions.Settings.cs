@@ -67,6 +67,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case CompanionSetting.Furniture: behavior.FurnitureEnabled = !behavior.FurnitureEnabled; break;
                 case CompanionSetting.Respawn: behavior.AutoRespawn = !behavior.AutoRespawn; break;
                 case CompanionSetting.AutoTeleportEnabled: behavior.AutoTeleportEnabled = !behavior.AutoTeleportEnabled; break;
+                case CompanionSetting.PathLine: behavior.PathLineEnabled = !behavior.PathLineEnabled; break;
                 case CompanionSetting.FishingTeleport: behavior.TeleportStopsFishing = !behavior.TeleportStopsFishing; break;
                 case CompanionSetting.FishingEquipment:
                 case CompanionSetting.FishingStorage:
