@@ -52,6 +52,7 @@ namespace NativeWorldTextProbe
                 BlockStairs(host, profiles, human);
                 WorkloadBound(host, profiles, human);
                 RoofDropBesideLedge(host, profiles, human);
+                ClimbPlatformLadder(host, profiles, human);
                 PathLineTrail(host, profiles, human);
             }
             finally
@@ -332,7 +333,10 @@ namespace NativeWorldTextProbe
                     run.StepOwner(Vector2.Zero);
                     SettleRoutes(host);
                     if (run.Body.Bottom.Y > roof * 16 + 32f) leftRoof = true;
-                    else if (leftRoof && Math.Abs(run.Body.Bottom.Y - roof * 16) < 2f && Math.Abs(run.Body.velocity.Y) < .25f)
+                    // 回到屋顶 = 真的站上去了（下落后速度被原版清零）。
+                    // 只看"高度差不多、速度很小"会把起跳最高点正好路过屋顶高度算进去——测试世界只有 160 行，
+                    // 60 行以上是低重力区，从地面满跳的最高点就在屋顶高度附近。
+                    else if (leftRoof && Math.Abs(run.Body.Bottom.Y - roof * 16) < 2f && Math.Abs(run.Body.velocity.Y) < .0001f)
                         returnedToRoof = true;
                     if (tick % 30 == 0) trace.Append(FormattableString.Invariant($"[{tick}:{run.Body.Center.X:F0},{run.Body.Bottom.Y:F0}]"));
                     reached = Math.Abs(run.Body.Center.X - human.Center.X) <= 48f &&
@@ -380,9 +384,10 @@ namespace NativeWorldTextProbe
                 {
                     Require(worst <= 64, "workload: one follow tick stays within the bounded native prediction budget");
                 }
-                // 现选层每帧最多把"候选数 × 窗口帧数"推演完：候选最多 6 条，窗口按身体重力与起跳速度算、
-                // 上限 120 帧，所以结构上界是 720。这个断言证明它不会随时间无界增长。
-                Require(forecast >= 0 && forecast <= 720, "workload: one follow tick stays within the bounded forecast budget");
+                // 现选层每帧最多把"候选数 × 窗口帧数"推演完：候选按规则枚举——走 2 条（左、右）、
+                // 跳 6 条（左/右/原地 × 满跳/短跳）、先停稳再原地跳 1 条、穿平台 1 条，共 10 条；
+                // 窗口按身体重力与起跳速度算、上限 120 帧，所以结构上界是 1200。这个断言证明它不会随时间无界增长。
+                Require(forecast >= 0 && forecast <= 1200, "workload: one follow tick stays within the bounded forecast budget");
                 // 长期路线层每次重算在主线程抄的地形有界：区域上限 96 格宽 × 64 格高。
                 int cells = PlannerValue(host, "WorstCells");
                 Console.WriteLine(FormattableString.Invariant($"INSTINCT workload worstRouteCellsPerRequest={cells}"));
@@ -426,6 +431,40 @@ namespace NativeWorldTextProbe
                 Require(framesWithTrail > 0, "pathLine: a moving companion exposes the short predicted trail");
                 Require(framesTowardOwner == framesWithTrail, "pathLine: the exposed trail leads toward the owner, never away");
                 Require(worst <= 160, "pathLine: the exposed trail stays within the bounded buffer");
+            }
+        }
+
+        // 基地爬高：队友在基地外的地面，主人在基地里高处的平台上，只能踩着平台一级级跳上去。
+        // 所有者 2026-12-11 实机截图：这种最简单的"我在上他在下"在上一版能跳上去，本轮改动后不行。
+        private static void ClimbPlatformLadder(object host, object profiles, Player human)
+        {
+            const int ground = 70, lowerFloor = 57, topFloor = 50, ladder = 62;
+            const float x = 50 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-ladder", x, ground, () =>
+            {
+                Fill(30, 110, ground, TileID.Stone);
+                for (int row = ground - 3; row > topFloor; row -= 3) Fill(ladder, ladder, row, TileID.Platforms);
+                Fill(ladder + 1, 90, lowerFloor, TileID.Platforms);
+                Fill(ladder + 1, 90, topFloor, TileID.Platforms);
+            }))
+            {
+                human.Bottom = new Vector2(75 * 16 + 8, topFloor * 16);
+                human.velocity = Vector2.Zero;
+                bool reached = false;
+                int tick = 0;
+                var trace = new System.Text.StringBuilder();
+                for (; tick < 900 && !reached; tick++)
+                {
+                    run.StepOwner(Vector2.Zero);
+                    SettleRoutes(host);
+                    if (tick % 30 == 0) trace.Append(FormattableString.Invariant($"[{tick}:{run.Body.Center.X:F0},{run.Body.Bottom.Y:F0}]"));
+                    reached = Math.Abs(run.Body.Center.X - human.Center.X) <= 48f &&
+                        Math.Abs(run.Body.Bottom.Y - human.Bottom.Y) <= 24f;
+                }
+                Console.WriteLine(FormattableString.Invariant(
+                    $"INSTINCT ladder reached={reached} tick={tick} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
+                Console.WriteLine("INSTINCT ladder trace " + trace);
+                Require(reached, "ladder: the companion climbs a platform ladder to an owner high inside the base");
             }
         }
 
