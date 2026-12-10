@@ -8,6 +8,7 @@ using Terraria;
 namespace JueMingR.TerrariaHost.Companions
 {
     // 跟随用本能层：能走就走、遇坎本地试跳、卡住先退两步再换向。
+    // 本能层走不通时才唤醒一次有界搜索；路线接管移动（含空中），按计划落点走。
     // 不做路线证明；判不出来时退两步换向再试，不允许永久站着。
     // 离开地面前是否致命由智能防摔判定，有可用的空中自救手段时直接放行。
     // 长距离绕行、开门、晶塔等由后续实现接入。
@@ -37,6 +38,8 @@ namespace JueMingR.TerrariaHost.Companions
         private string traceBranch = "none";
         private bool traceBlocked, traceEdge, traceSafety, traceSearched, traceFound;
         private Vector2 lastProgressFeet;
+        // 这条路线的起点：搜索开始时身体所在的位置，第一步的前提以它为准。
+        private Vector2 routeOrigin;
         private uint lastDumpTick;
         private uint lastRouteRequest, routeProgressAt;
         private bool supported, hasGoal, jumpHolding, hasLastGoalY, chasingHeight, jumpHeldLastFrame;
@@ -218,15 +221,27 @@ namespace JueMingR.TerrariaHost.Companions
             else if (!supported)
             {
                 traceBranch = "air";
-                frame.Move = direction;
-                bool rising = body.velocity.Y * body.gravDir < 0f;
-                if (!rising) jumpHolding = false;
-                // 上升期间按住跳才跳得高；钩爪挂着时不按，避免拔钩。
-                // 需要新的起跳（二段跳）时必须先松一帧，连续按住不会触发。
-                bool holdHeight = jumpHolding && rising && !CompanionFallSafety.CanFly(state);
-                bool wantRise = dy > 8f && CompanionFallSafety.CanRise(state) && !state.GrappleAttached;
-                if (holdHeight) frame.Jump = true;
-                else if (wantRise) frame.Jump = CompanionFallSafety.CanFly(state) || !jumpHeldLastFrame;
+                // 路线接管空中：水平方向按这一步的落点修正，不再朝主人漂移；
+                // 也不再按住跳或为追高度再起跳——搜索的弧线是按单次起跳冲量扫出来的，
+                // 多按跳会让实际落点远高于计划落点，整条路线随即作废。
+                if (route != null && routeIndex < route.Count)
+                {
+                    float toLanding = route[routeIndex].Feet.X - feet.X;
+                    frame.Move = Math.Abs(toLanding) > 2f ? Math.Sign(toLanding) : 0;
+                    jumpHolding = false;
+                }
+                else
+                {
+                    frame.Move = direction;
+                    bool rising = body.velocity.Y * body.gravDir < 0f;
+                    if (!rising) jumpHolding = false;
+                    // 上升期间按住跳才跳得高；钩爪挂着时不按，避免拔钩。
+                    // 需要新的起跳（二段跳）时必须先松一帧，连续按住不会触发。
+                    bool holdHeight = jumpHolding && rising && !CompanionFallSafety.CanFly(state);
+                    bool wantRise = dy > 8f && CompanionFallSafety.CanRise(state) && !state.GrappleAttached;
+                    if (holdHeight) frame.Jump = true;
+                    else if (wantRise) frame.Jump = CompanionFallSafety.CanFly(state) || !jumpHeldLastFrame;
+                }
                 if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown && CompanionFallSafety.FallingIsFatal(body))
                     TryRescue(body, state, ref frame);
             }
@@ -303,6 +318,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     route = found;
                     routeIndex = 0;
+                    routeOrigin = feet;
                     routeProgressAt = now;
                     noRouteTicks = 0;
                     traceFound = true;
@@ -366,7 +382,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool FollowRoute(Player body, CompanionMobilitySnapshot state, Vector2 feet, uint now, ref CompanionMobilityFrame frame)
         {
             var step = route[routeIndex];
-            var previous = routeIndex > 0 ? route[routeIndex - 1].Feet : feet;
+            var origin = routeIndex > 0 ? route[routeIndex - 1].Feet : routeOrigin;
             float rdx = step.Feet.X - feet.X;
             float rdy = (feet.Y - step.Feet.Y) * body.gravDir;
             if (Math.Abs(rdx) <= 10f && Math.Abs(rdy) <= 14f)
@@ -376,20 +392,46 @@ namespace JueMingR.TerrariaHost.Companions
                 if (routeIndex >= route.Count) route = null;
                 return true;
             }
-            if (!StepStillValid(body, state, step, out int move) || now - routeProgressAt > RouteAbandonFrames)
+            if (now - routeProgressAt > RouteAbandonFrames)
             {
-                routeSearch.Block(previous, step.Feet, now);
+                routeSearch.Block(origin, step.Feet, now);
                 return false;
             }
-            if (step.Move == CompanionRouteMove.Jump || step.Move == CompanionRouteMove.Flight)
+            if (!StepStillValid(body, state, step, out int move))
             {
-                // 起跳需要按下沿，飞行持续按住。
+                // 前提依赖身体所在的位置：身体被带离这一步的起点时先走回起点再复核，
+                // 站在起点上仍然不成立，才是这条边真的走不通。
+                if (!TryReturnToOrigin(body, state, origin, feet, out move))
+                {
+                    routeSearch.Block(origin, step.Feet, now);
+                    return false;
+                }
                 frame.Move = move;
-                frame.Jump = step.Move == CompanionRouteMove.Flight || !jumpHeldLastFrame;
+                return true;
+            }
+            if (step.Move == CompanionRouteMove.Jump)
+            {
+                // 起跳只需要按下沿；升空后由路线接管空中，不再按住跳。
+                frame.Move = move;
+                frame.Jump = !jumpHeldLastFrame;
                 return true;
             }
             frame.Move = move;
             if (step.Move == CompanionRouteMove.PlatformDrop && rdy < -8f) frame.Drop = true;
+            return true;
+        }
+
+        // 走回这一步的起点：已经站在起点上（水平误差内）时返回 false，由调用方记失败边。
+        private static bool TryReturnToOrigin(Player body, CompanionMobilitySnapshot state, Vector2 origin, Vector2 feet, out int move)
+        {
+            move = 0;
+            float back = origin.X - feet.X;
+            if (Math.Abs(back) <= 2f) return false;
+            int direction = Math.Sign(back);
+            if (!CompanionTerrain.TryStride(body, direction, out var stride)) return false;
+            if (stride.Wall) return false;
+            if (!stride.Ground && !CompanionFallSafety.CanWalkOff(body, state, stride.Position)) return false;
+            move = direction;
             return true;
         }
 
@@ -398,9 +440,9 @@ namespace JueMingR.TerrariaHost.Companions
             move = 0;
             float rdx = step.Feet.X - CompanionNativeContact.Feet(body).X;
             int direction = Math.Abs(rdx) > 2f ? Math.Sign(rdx) : 0;
-            if (step.Move == CompanionRouteMove.Jump || step.Move == CompanionRouteMove.Flight)
+            if (step.Move == CompanionRouteMove.Jump)
             {
-                // 起跳与飞行只需要头顶有空间；落点是否还能出来由逃脱确认负责。
+                // 起跳只需要头顶有空间；落点摔不摔得死由搜索时的弧线扫掠判定。
                 if (direction != 0 && !CompanionTerrain.HasHeadRoom(body, 16f)) return false;
                 move = direction;
                 return true;

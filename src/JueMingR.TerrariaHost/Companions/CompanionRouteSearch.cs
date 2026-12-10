@@ -7,7 +7,7 @@ using Terraria;
 
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal enum CompanionRouteMove { Walk, EdgeDrop, PlatformDrop, Jump, Flight }
+    internal enum CompanionRouteMove { Walk, EdgeDrop, PlatformDrop, Jump }
 
     internal struct CompanionRouteStep
     {
@@ -152,33 +152,27 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        // 起跳与飞行：按起跳速度与水平速度扫整条弧线，落点必须能站；能飞时再加一条更远的弧线。
+        // 起跳：只生成执行端能复现的那一条弧线——原版单次起跳冲量之后的弹道。
+        // 原版按住跳会把上升速度逐帧钉回起跳速度，飞行道具又是另一套动力学，
+        // 这两种弧线执行端都复现不出来；生成出来只会让整条路线在落地时作废。
         private void ExpandJump(Player body, CompanionMobilitySnapshot state, int from, int direction, Vector2 goal,
             uint now, ref int best, ref float bestScore)
         {
             var origin = nodes[from].Feet;
             var position = CompanionNativeContact.TopLeft(body, origin);
             float speed = Math.Max(Math.Abs(body.velocity.X), 3f);
-            bool flight = CompanionFallSafety.CanFly(state);
-            int variants = flight ? 3 : 2;
-            for (int variant = 0; variant < variants; variant++)
-            {
-                float up = variant == 0 ? state.JumpSpeed : variant == 1 ? state.JumpSpeed * .5f : Math.Max(state.JumpSpeed, 8f);
-                float horizontal = variant == 2 ? Math.Max(speed, 4f) : speed;
-                predictions++;
-                var landing = CompanionFallSafety.Sweep(body, position,
-                    new Vector2(direction * horizontal, -up * body.gravDir), false);
-                if (!landing.Found) continue;
-                // 能飞时空中可以自救，不要求落点本身安全。
-                if (!flight && !CompanionFallSafety.LandingIsSafe(body, landing, position.Y)) continue;
-                var feet = FeetOf(body, new Vector2(landing.X, landing.Y));
-                // 跳回原地或没有更接近目标的跳法不生成，否则会变成在墙边原地起跳。
-                if (Vector2.DistanceSquared(feet, origin) < 12f * 12f) continue;
-                if (Score(feet, goal) >= Score(origin, goal)) continue;
-                if (IsBlocked(origin, feet, now)) continue;
-                Add(body, from, feet, variant == 2 ? CompanionRouteMove.Flight : CompanionRouteMove.Jump,
-                    nodes[from].Cost + landing.Ticks * 1.2f + 3f, goal, ref best, ref bestScore);
-            }
+            predictions++;
+            var landing = CompanionFallSafety.Sweep(body, position,
+                new Vector2(direction * speed, -state.JumpSpeed * body.gravDir), false);
+            if (!landing.Found) return;
+            if (!CompanionFallSafety.LandingIsSafe(body, landing, position.Y)) return;
+            var feet = FeetOf(body, new Vector2(landing.X, landing.Y));
+            // 跳回原地或没有更接近目标的跳法不生成，否则会变成在墙边原地起跳。
+            if (Vector2.DistanceSquared(feet, origin) < 12f * 12f) return;
+            if (Score(feet, goal) >= Score(origin, goal)) return;
+            if (IsBlocked(origin, feet, now)) return;
+            Add(body, from, feet, CompanionRouteMove.Jump,
+                nodes[from].Cost + landing.Ticks * 1.2f + 3f, goal, ref best, ref bestScore);
         }
 
         private void ExpandDrop(Player body, int from, Vector2 goal, uint now, ref int best, ref float bestScore)
