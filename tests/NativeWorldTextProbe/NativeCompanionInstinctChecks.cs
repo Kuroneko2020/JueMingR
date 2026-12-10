@@ -48,6 +48,7 @@ namespace NativeWorldTextProbe
                 PlatformToGround(host, profiles, human);
                 JumpOutPit(host, profiles, human);
                 BlockStairs(host, profiles, human);
+                RoofDropBesideLedge(host, profiles, human);
                 WorkloadBound(host, profiles, human);
             }
             finally
@@ -295,6 +296,47 @@ namespace NativeWorldTextProbe
                 Console.WriteLine(FormattableString.Invariant(
                     $"INSTINCT blockStairs reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
                 Require(reached, "blockStairs: the companion climbs a staircase of full blocks to its owner");
+            }
+        }
+
+        // 基地式多层：主人在右上方墙后，只能穿平台下到地面，再从右侧一层层跳上去。
+        // 路线里的穿平台下落若在空着的时候朝主人漂移，身体会落在右边的实心台上穿不下去，
+        // 整条路线被丢弃后重搜，于是它在屋顶与中间层之间来回徘徊，永远到不了主人身边。
+        private static void RoofDropBesideLedge(object host, object profiles, Player human)
+        {
+            const int roof = 50, middle = 56, floor = 62;
+            const float x = 60 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-roofdrop", x, roof, () =>
+            {
+                Fill(30, 110, floor, TileID.Stone);
+                Fill(45, 62, roof, TileID.Platforms);
+                Fill(45, 58, middle, TileID.Platforms);
+                Fill(59, 62, middle, TileID.Stone);
+                for (int row = roof - 20; row <= middle + 2; row++) Fill(63, 63, row, TileID.Stone);
+                Fill(66, 92, floor - 3, TileID.Platforms);
+                Fill(70, 92, floor - 6, TileID.Platforms);
+                Fill(74, 92, floor - 9, TileID.Platforms);
+            }))
+            {
+                human.Bottom = new Vector2(80 * 16 + 8, (floor - 9) * 16);
+                bool reached = false, leftRoof = false, returnedToRoof = false;
+                int tick = 0;
+                var trace = new System.Text.StringBuilder();
+                for (; tick < 900 && !reached; tick++)
+                {
+                    run.StepOwner(Vector2.Zero);
+                    if (run.Body.Bottom.Y > roof * 16 + 32f) leftRoof = true;
+                    else if (leftRoof && Math.Abs(run.Body.Bottom.Y - roof * 16) < 2f && Math.Abs(run.Body.velocity.Y) < .25f)
+                        returnedToRoof = true;
+                    if (tick % 30 == 0) trace.Append(FormattableString.Invariant($"[{tick}:{run.Body.Center.X:F0},{run.Body.Bottom.Y:F0}]"));
+                    reached = Math.Abs(run.Body.Center.X - human.Center.X) <= 48f &&
+                        Math.Abs(run.Body.Bottom.Y - human.Bottom.Y) <= 24f;
+                }
+                Console.WriteLine(FormattableString.Invariant(
+                    $"INSTINCT roofDrop reached={reached} tick={tick} returnedToRoof={returnedToRoof} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
+                Console.WriteLine("INSTINCT roofDrop trace " + trace);
+                Require(reached, "roofDrop: the companion drops through the platform stack and reaches an owner behind the wall");
+                Require(!returnedToRoof, "roofDrop: once below the roof the companion never climbs back onto it");
             }
         }
 
