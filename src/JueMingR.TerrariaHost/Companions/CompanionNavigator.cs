@@ -48,6 +48,8 @@ namespace JueMingR.TerrariaHost.Companions
         private int routeJobId = -1;
         // 路线层刚给了一条新路线：这一帧就按新方向重新决定，不把旧方向的那段程序走完。
         private bool routeChanged;
+        // 主人已经走开、手上这条路线不再指向主人：新路线回来之前先照它走。
+        private bool routeStale;
         private float routeBestRemaining = float.MaxValue;
         private uint lastRouteRequest, routeProgressAt, nextRouteAllowedAt;
         private int replans, windowRequests;
@@ -57,6 +59,9 @@ namespace JueMingR.TerrariaHost.Companions
         private Vector2 routeFailedGoal;
         private bool supported, hasGoal;
         private Vector2 lastGoal;
+        // 上一次站在地上时的脚点高度：不追主人高度时，目标就放在这一层。
+        private float lastSupportedFeetY;
+        private bool hasSupportedFeetY;
         private bool hasLastGoalY, chasingHeight;
         private float lastGoalY;
         private int sequence, ownerAirFrames;
@@ -93,6 +98,7 @@ namespace JueMingR.TerrariaHost.Companions
             programFrame = 0;
             lastRescue = 0;
             hasLastGoalY = false;
+            hasSupportedFeetY = false;
             ownerAirFrames = 0;
             awaitingCell = null;
             ResetRouteTask();
@@ -112,6 +118,7 @@ namespace JueMingR.TerrariaHost.Companions
             route = null;
             routeJobId = -1;
             routeChanged = false;
+            routeStale = false;
             routeBestRemaining = float.MaxValue;
             nextRouteAllowedAt = 0;
             replans = 0;
@@ -127,6 +134,15 @@ namespace JueMingR.TerrariaHost.Companions
                 Math.Abs((goal.Y - feet.Y) * body.gravDir) <= TaskArrivedVertical;
         }
 
+        // 起跳的按住阶段属于身体：原版只要 jump 计数还在走、身体还在上升，就要求每一帧都按着跳；
+        // 中途松一帧，计数清零，最高点就被削掉。紧急避险、到达、液体、未加载地形这些分支自己不推演，
+        // 所以它们交出的这一帧必须替身体把按住阶段走完——否则避险时永远只是"点一下"的高度。
+        // 现选层交出的程序不在此列：继续按住还是松开，它已经按落点推演过。
+        private static void KeepJumpHold(Player body, ref CompanionMobilityFrame frame)
+        {
+            if (body.jump > 0 && body.velocity.Y * body.gravDir < 0f) frame.Jump = true;
+        }
+
         internal bool WithinOwnerFollowBand(Player body)
         {
             var feet = CompanionNativeContact.Feet(body);
@@ -135,7 +151,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal CompanionMobilityFrame Decide(Player body, CompanionMobilityState native, Vector2 feetGoal, Vector2 targetVelocity,
-            NavigationAcceptance desired, bool emergency, int threatDirection, bool ownerInAir, bool contactKnown,
+            NavigationAcceptance desired, bool emergency, int threatDirection, bool jumpClear, bool ownerInAir, bool contactKnown,
             CompanionTravelMethod method, Point? source, Point? destination, Guid job, bool hasTravel, Point? missingSupportCell)
         {
             var frame = Idle();
@@ -195,7 +211,10 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 frame.Move = threatDirection != 0 ? threatDirection : direction;
                 frame.Vertical = state.Wet ? -1 : 0;
-                if (supported && CompanionFallSafety.CanJump(body, state, frame.Move)) frame.Jump = true;
+                // 只有上方比现在更安全时才起跳：威胁就在头顶时跳上去是迎上去。
+                // 起跳之后由 KeepJumpHold 把按住阶段走完，跳出去的是完整的一跳。
+                if (supported && jumpClear && CompanionFallSafety.CanJump(body, state, frame.Move)) frame.Jump = true;
+                KeepJumpHold(body, ref frame);
                 traceBranch = "emergency";
                 return frame;
             }
@@ -208,6 +227,7 @@ namespace JueMingR.TerrariaHost.Companions
                 programFrame = 0;
                 // 到了主人身边就算完成一次跟随：路线层的重算次数与失败判定从头算。
                 ResetRouteTask();
+                KeepJumpHold(body, ref frame);
                 traceBranch = "arrive";
                 return frame;
             }
@@ -217,6 +237,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 frame.Move = direction;
                 frame.Vertical = dy > 8f ? -1 : dy < -8f ? 1 : 0;
+                KeepJumpHold(body, ref frame);
                 traceBranch = "wet";
                 return frame;
             }
@@ -229,6 +250,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 awaitingCell = unknown;
                 frame.Status = "停留";
+                KeepJumpHold(body, ref frame);
                 traceBranch = "unknown";
                 return frame;
             }
@@ -238,11 +260,14 @@ namespace JueMingR.TerrariaHost.Companions
 
             // 路线只给方向：现选层按"沿路线还剩多远"自己决定怎么走，这里不指定任何落脚点。
             Vector2 goal = feetGoal;
+            if (supported || !hasSupportedFeetY) { lastSupportedFeetY = feet.Y; hasSupportedFeetY = true; }
             if (!chasingHeight)
             {
-                // 主人刚起跳或还在上升时不追高度：把目标高度压到当前脚点，只跟水平。
+                // 主人刚起跳或还在上升时不追高度：把目标高度压到身体站着的这一层，只跟水平。
                 // 否则主人随便跳一下，队友就会跟着起跳。
-                goal.Y = feet.Y;
+                // 必须用"上一次站在地上"的高度：身体自己起跳时脚点会跟着升，
+                // 目标跟着脚点跑会让每一跳都被判成"目标挪开了"，跳到一半就被重新决定。
+                goal.Y = lastSupportedFeetY;
             }
             if (route != null) TrackRoute(feet, feetGoal, now);
 
@@ -279,7 +304,7 @@ namespace JueMingR.TerrariaHost.Companions
                 replans = 0;
                 windowRequests = 0;
             }
-            if (route == null && !routeFailed && supported && routeJobId < 0 &&
+            if ((route == null || routeStale) && !routeFailed && supported && routeJobId < 0 &&
                 now - lastRouteRequest >= RouteCooldown &&
                 now >= nextRouteAllowedAt)
                 RequestRoute(body, state, feet, feetGoal, now);
@@ -334,6 +359,7 @@ namespace JueMingR.TerrariaHost.Companions
                 routeBestRemaining = float.MaxValue;
                 routeProgressAt = Main.GameUpdateCount;
                 routeChanged = true;
+                routeStale = false;
                 return;
             }
             if (result.Status == CompanionRouteStatus.Exhausted || result.Status == CompanionRouteStatus.RegionLimited)
@@ -361,11 +387,9 @@ namespace JueMingR.TerrariaHost.Companions
         // 主人走远了旧路线作废；长时间没进展就放弃这条路，并记住卡住的那一段走不通。
         private void TrackRoute(Vector2 feet, Vector2 feetGoal, uint now)
         {
-            if (Vector2.DistanceSquared(feetGoal, route.RequestGoal) > RouteGoalShift * RouteGoalShift)
-            {
-                route = null;
-                return;
-            }
+            // 主人走开了：旧路线不再指向主人，但先留着照走，等新路线回来再换。
+            // 直接丢掉会让身体在等新路线的几十帧里退回本能——正在半空时就会为了追主人乱拐，踩不上窄平台。
+            if (Vector2.DistanceSquared(feetGoal, route.RequestGoal) > RouteGoalShift * RouteGoalShift) routeStale = true;
             float remaining = route.Remaining(feet, out _);
             if (remaining < routeBestRemaining - RouteProgressEpsilon)
             {
@@ -376,6 +400,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 route.BlockNearestSegment(feet, now);
                 route = null;
+                routeStale = false;
             }
         }
 

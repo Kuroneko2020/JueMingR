@@ -53,6 +53,8 @@ namespace NativeWorldTextProbe
                 WorkloadBound(host, profiles, human);
                 RoofDropBesideLedge(host, profiles, human);
                 ClimbPlatformLadder(host, profiles, human);
+                ClimbPlatformLadderMovingOwner(host, profiles, human);
+                ThreatDodgeJumpsFully(host, profiles, human);
                 PathLineTrail(host, profiles, human);
             }
             finally
@@ -465,6 +467,98 @@ namespace NativeWorldTextProbe
                     $"INSTINCT ladder reached={reached} tick={tick} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
                 Console.WriteLine("INSTINCT ladder trace " + trace);
                 Require(reached, "ladder: the companion climbs a platform ladder to an owner high inside the base");
+            }
+        }
+
+        // 主人在顶层来回走、时不时跳一下，队友照样得爬上来。
+        // 主人一挪动，队友跳到一半就会被重新决定：按住跳的阶段不能被掐断（否则永远是"点一下"的高度），
+        // 半空也不能为了追主人左右乱拐（否则踩不上一格宽的平台）。
+        private static void ClimbPlatformLadderMovingOwner(object host, object profiles, Player human)
+        {
+            const int ground = 70, lowerFloor = 57, topFloor = 50, ladder = 62;
+            const float x = 50 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-ladder-move", x, ground, () =>
+            {
+                Fill(30, 110, ground, TileID.Stone);
+                for (int row = ground - 3; row > topFloor; row -= 3) Fill(ladder, ladder, row, TileID.Platforms);
+                Fill(ladder + 1, 90, lowerFloor, TileID.Platforms);
+                Fill(ladder + 1, 90, topFloor, TileID.Platforms);
+            }))
+            {
+                const float left = 72 * 16 + 8, right = 80 * 16 + 8;
+                float ownerX = 75 * 16 + 8, ownerY = topFloor * 16;
+                int direction = 1;
+                bool reached = false;
+                int tick = 0;
+                var trace = new System.Text.StringBuilder();
+                for (; tick < 1500 && !reached; tick++)
+                {
+                    if (tick % 64 == 0) direction = -direction;
+                    float vx = direction * 2f;
+                    if (ownerX + vx > right || ownerX + vx < left) vx = 0f;
+                    ownerX += vx;
+                    // 每 120 帧跳一下：10 帧升 40 像素、10 帧落回。
+                    int phase = tick % 120;
+                    float hop = phase < 10 ? phase * 4f : phase < 20 ? (20 - phase) * 4f : 0f;
+                    float nextY = topFloor * 16 - hop;
+                    float vy = nextY - ownerY;
+                    ownerY = nextY;
+                    human.Bottom = new Vector2(ownerX, ownerY);
+                    run.StepOwner(new Vector2(vx, vy));
+                    SettleRoutes(host);
+                    if (tick % 30 == 0) trace.Append(FormattableString.Invariant($"[{tick}:{run.Body.Center.X:F0},{run.Body.Bottom.Y:F0}]"));
+                    // 站上顶层、离主人 48 像素以内算到；主人跳起来的那几帧不算。
+                    reached = Math.Abs(run.Body.Bottom.Y - topFloor * 16) < 2f && Math.Abs(run.Body.velocity.Y) < .25f &&
+                        Math.Abs(run.Body.Center.X - human.Center.X) <= 48f;
+                }
+                Console.WriteLine(FormattableString.Invariant(
+                    $"INSTINCT ladderMoving reached={reached} tick={tick} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
+                Console.WriteLine("INSTINCT ladderMoving trace " + trace);
+                Require(reached, "ladderMoving: the companion climbs the platform ladder while its owner walks and hops on the top floor");
+            }
+        }
+
+        // 紧急避险时起跳必须是完整的一跳：原版要求按住阶段每一帧都按着跳，
+        // 避险分支只在"站在地上"的那一帧按一下，身体一离地就不按了，于是每次避险都只是"点一下"的高度。
+        private static void ThreatDodgeJumpsFully(object host, object profiles, Player human)
+        {
+            const int ground = 70;
+            const float x = 60 * 16 + 8;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-threat", x, ground, () =>
+                Fill(30, 110, ground, TileID.Stone)))
+            {
+                // 主人离得远：没有威胁时身体只会朝主人走。
+                human.Bottom = new Vector2(50 * 16 + 8, ground * 16);
+                human.velocity = Vector2.Zero;
+                // 一只不动的敌对飞行怪贴在身体右侧：威胁就在身边，往上跳比原地更安全。
+                int slot = Array.FindIndex(Main.npc, npc => npc == null || !npc.active);
+                NPC original = slot >= 0 ? Main.npc[slot] : null;
+                var owl = new NPC();
+                owl.SetDefaults(NPCID.Harpy);
+                owl.active = true;
+                owl.position = new Vector2(x + 12f, ground * 16 - 40f);
+                owl.velocity = Vector2.Zero;
+                if (slot >= 0) Main.npc[slot] = owl;
+                float highest = float.MaxValue;
+                bool jumped = false;
+                try
+                {
+                    for (int tick = 0; tick < 120; tick++)
+                    {
+                        run.StepOwner(Vector2.Zero);
+                        if (run.Body.controlJump) jumped = true;
+                        if (run.Body.Bottom.Y < highest) highest = run.Body.Bottom.Y;
+                    }
+                }
+                finally
+                {
+                    if (slot >= 0) { owl.active = false; Main.npc[slot] = original; }
+                }
+                Console.WriteLine(FormattableString.Invariant(
+                    $"INSTINCT threat jumped={jumped} highest={highest:F1} floor={ground * 16} x={run.Body.Center.X:F1}"));
+                Require(jumped, "threat: an imminent threat beside the companion makes it jump away");
+                // 正常重力下满跳约 96 像素；只按一帧只有 31 像素左右。
+                Require(highest < ground * 16 - 80f, "threat: the dodge is a full jump, not a one-frame tap");
             }
         }
 
