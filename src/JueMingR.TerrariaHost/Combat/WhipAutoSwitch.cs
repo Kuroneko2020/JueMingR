@@ -37,10 +37,20 @@ namespace JueMingR.TerrariaHost.Combat
             internal uint Applied;
         }
 
-        private struct TargetReceipt
+        // Damage may be forwarded to realLife. Native whip marks, however,
+        // belong to each recipient slot. Keep complete identities for a small
+        // recent set, never a shared boss clock or a per-frame NPC scan.
+        private sealed class TargetLedger
         {
             internal NpcIdentity Target;
-            internal Mark Mark;
+            internal readonly Mark[] Marks = new Mark[MaxTagSlots];
+            internal readonly Retry[] Retries = new Retry[MaxTagSlots - 1];
+            internal void Reset(NpcIdentity identity)
+            {
+                Target = identity;
+                Array.Clear(Marks, 0, Marks.Length);
+                Array.Clear(Retries, 0, Retries.Length);
+            }
         }
 
         private struct Retry
@@ -51,12 +61,12 @@ namespace JueMingR.TerrariaHost.Combat
 
         private readonly HostCombat host;
         private readonly WhipCombatHooks hooks;
-        private readonly Mark[] marks = new Mark[MaxTagSlots];
-        private readonly TargetReceipt[] receipts = new TargetReceipt[MaxTagSlots];
-        private int receiptCount;
-        private readonly Retry[] retries = new Retry[MaxTagSlots - 1];
+        private readonly TargetLedger[] recent = new TargetLedger[16];
+        private int recentCount;
+        private TargetLedger current, outstanding;
+        private TagEffectStack owner;
         private readonly Whip[] candidates = new Whip[MaxTagSlots - 1];
-        private NpcIdentity lastHit, ledgerTarget, sideTarget;
+        private NpcIdentity lastHit, sideTarget;
         private Whip main, side;
         private long session, intent, selectionToken;
         private int pending = -1;
@@ -65,7 +75,6 @@ namespace JueMingR.TerrariaHost.Combat
         private uint sideOfferedTick;
         private Projectile sidePrimary;
         private int sideKey;
-        private bool hasLedger;
         internal bool Selecting { get; private set; }
         internal bool HasReturn { get { return side.Item != null; } }
         internal Exception Error { get; private set; }
@@ -141,7 +150,7 @@ namespace JueMingR.TerrariaHost.Combat
         {
             if (!Enabled)
             {
-                if (hasLedger || lastHit.Session != 0 || candidateCount != 0) ClearHistory();
+                if (recentCount != 0 || lastHit.Session != 0 || candidateCount != 0) ClearHistory();
                 if (!swinging && !HasReturn) return;
                 Stop();
             }
@@ -201,7 +210,6 @@ namespace JueMingR.TerrariaHost.Combat
 
                 swinging = false;
                 if (player.selectedItem == main.Slot) Examine(player);
-                ClearReceipts();
             }
             catch (Exception error) { Fail(error); }
         }
@@ -219,6 +227,8 @@ namespace JueMingR.TerrariaHost.Combat
                     if (slot == side.Slot && side.Matches(player)) sideStarted = true;
                     return;
                 }
+                if (session != host.Runtime.Generation || !ReferenceEquals(owner, player.TagEffectStack)) ClearHistory();
+                owner = player.TagEffectStack;
                 session = host.Runtime.Generation;
                 intent = host.Tools.SelectionIntent;
                 main = new Whip(item, slot);
@@ -274,11 +284,8 @@ namespace JueMingR.TerrariaHost.Combat
                 var identity = CombatSelection.Identity(npc, session);
                 if (sideStarted && type == side.Type && identity.Equals(sideTarget) &&
                     ReferenceEquals(shot, sidePrimary) && (int)shot.key == sideKey) sideApplied = true;
-                NpcIdentity aim;
-                if (host.Attack != null && host.Attack.TryWhipReceiver(out aim) && !aim.Equals(identity)) return;
                 var mark = new Mark { Type = type, Applied = now, Duration = (int)(effect.TagDuration * player.tagEffectDuration) };
-                if (hasLedger && identity.Equals(ledgerTarget)) Remember(mark);
-                else RecordReceipt(identity, mark);
+                Remember(Ledger(identity).Marks, mark);
 #if DEBUG
                 HitReceipts++;
 #endif
@@ -308,7 +315,7 @@ namespace JueMingR.TerrariaHost.Combat
             if (!CombatSelection.Valid(identity, session)) return;
             NPC npc = Main.npc[identity.Slot];
             if (!CombatSelection.Receives(npc, true)) return;
-            BindLedger(identity);
+            current = Ledger(identity);
             var mainEffect = Effect(main.Type);
             if (mainEffect == null || !mainEffect.CanApplyTagToNPC(npc.type)) return;
 
@@ -340,7 +347,8 @@ namespace JueMingR.TerrariaHost.Combat
                 // A failure after vanilla wrote its buffer still has a return.
                 side = candidates[next];
                 sideTarget = identity;
-                if (!Queue(player, side.Slot)) side = default(Whip);
+                outstanding = current;
+                if (!Queue(player, side.Slot)) { side = default(Whip); outstanding = null; }
             }
         }
 
@@ -379,15 +387,24 @@ namespace JueMingR.TerrariaHost.Combat
 #if DEBUG
             TagQueries++;
 #endif
-            if (!player.TagEffectStack.IsNPCTagged(type, npc.whoAmI)) return 0;
+            bool present = player.TagEffectStack.IsNPCTagged(type, npc.whoAmI);
             int remaining = 0;
-            foreach (var mark in marks)
-                if (mark.Type == type)
+            for (int i = 0; i < current.Marks.Length; i++)
+            {
+                var mark = current.Marks[i];
+                if (mark.Type != type) continue;
+                uint elapsed = unchecked(now - mark.Applied);
+                if (present && mark.Duration > 0 && elapsed < (uint)mark.Duration) remaining = mark.Duration - (int)elapsed;
+                else
                 {
-                    uint elapsed = unchecked(now - mark.Applied);
-                    if (mark.Duration > 0 && elapsed < (uint)mark.Duration) remaining = mark.Duration - (int)elapsed;
-                    break;
+                    // Remember stops at the first empty slot. Keep this row
+                    // dense so a later refresh cannot duplicate a deeper type
+                    // and push another still-live mark out of the four slots.
+                    for (int j = i + 1; j < current.Marks.Length; j++) current.Marks[j - 1] = current.Marks[j];
+                    current.Marks[current.Marks.Length - 1] = default(Mark);
                 }
+                break;
+            }
 
             // The public API exposes presence, never time remaining. Unknown
             // or expired ledger entries are urgent even if the game says yes.
@@ -397,21 +414,29 @@ namespace JueMingR.TerrariaHost.Combat
             return index < 0 ? 0 : Math.Min(remaining, player.buffTime[index]);
         }
 
-        private void BindLedger(NpcIdentity target)
+        private TargetLedger Ledger(NpcIdentity target)
         {
-            if (hasLedger && target.Equals(ledgerTarget)) return;
-            Array.Clear(marks, 0, marks.Length);
-            Array.Clear(retries, 0, retries.Length);
-            ledgerTarget = target;
-            hasLedger = true;
-            // Commit only the receiver selected at this legal boundary.
-            // Collateral hits never retire the previous target's marks or
-            // the target-specific retry count of an outstanding spare swing.
-            for (int i = receiptCount - 1; i >= 0; i--)
-                if (receipts[i].Target.Equals(target)) Remember(receipts[i].Mark);
+            int index = 0;
+            while (index < recentCount && recent[index].Target.Slot != target.Slot) index++;
+            if (index == recent.Length)
+            {
+                // Preserve the active lock and the original side recipient
+                // even when one whip sweeps more bodies than fit here.
+                NpcIdentity aim = default(NpcIdentity);
+                host.Attack?.TryWhipReceiver(out aim);
+                do { index--; }
+                while (recent[index] == current || recent[index] == outstanding || recent[index].Target.Equals(aim));
+            }
+            else if (index == recentCount) recentCount++;
+            var row = recent[index] ?? new TargetLedger();
+            // Reuse, transformation and a new generation in the same slot
+            // invalidate both clocks. No stale retry can reach the successor.
+            if (!row.Target.Equals(target)) row.Reset(target);
+            for (int i = index; i > 0; i--) recent[i] = recent[i - 1];
+            return recent[0] = row;
         }
 
-        private void Remember(Mark mark)
+        private static void Remember(Mark[] marks, Mark mark)
         {
             int index = 0;
             while (index < marks.Length - 1 && marks[index].Type != mark.Type && marks[index].Type != 0) index++;
@@ -419,27 +444,9 @@ namespace JueMingR.TerrariaHost.Combat
             marks[0] = mark;
         }
 
-        private void RecordReceipt(NpcIdentity target, Mark mark)
-        {
-            // Between decisions keep only the latest off-target contact per
-            // participating type. This carries real first-swing/Snake Band
-            // applications into a new lock without keeping NPC histories.
-            int index = 0;
-            while (index < receiptCount && receipts[index].Mark.Type != mark.Type) index++;
-            if (index == receiptCount && receiptCount < receipts.Length) receiptCount++;
-            for (int i = Math.Min(index, receipts.Length - 1); i > 0; i--) receipts[i] = receipts[i - 1];
-            receipts[0] = new TargetReceipt { Target = target, Mark = mark };
-        }
-
-        private void ClearReceipts()
-        {
-            if (receiptCount == 0) return;
-            Array.Clear(receipts, 0, receiptCount);
-            receiptCount = 0;
-        }
-
         private bool Cooling(int type, uint now)
         {
+            var retries = current.Retries;
             for (int i = 0; i < retries.Length; i++)
                 if (retries[i].Type == type)
                 {
@@ -453,7 +460,8 @@ namespace JueMingR.TerrariaHost.Combat
 
         private void FinishSide(uint now)
         {
-            if (!hasLedger || !sideTarget.Equals(ledgerTarget)) return;
+            if (outstanding == null || !sideTarget.Equals(outstanding.Target)) return;
+            var retries = outstanding.Retries;
             int vacancy = -1;
             int oldest = 0;
             for (int i = 0; i < retries.Length; i++)
@@ -554,14 +562,12 @@ namespace JueMingR.TerrariaHost.Combat
             swinging = sideStarted = mainShot = false;
             sidePrimary = null;
             lastHit = default(NpcIdentity);
-            ClearReceipts();
             if (HasReturn) returning = true;
         }
 
         internal void ManualSelection()
         {
             lastHit = default(NpcIdentity);
-            ClearReceipts();
             if (swinging || HasReturn) Abandon();
         }
 
@@ -595,17 +601,18 @@ namespace JueMingR.TerrariaHost.Combat
             main = side = default(Whip);
             sidePrimary = null;
             sideTarget = default(NpcIdentity);
+            outstanding = null;
         }
 
         private void ClearHistory()
         {
-            Array.Clear(marks, 0, marks.Length);
-            Array.Clear(retries, 0, retries.Length);
+            Array.Clear(recent, 0, recentCount);
+            recentCount = 0;
+            current = outstanding = null;
+            owner = null;
             Array.Clear(candidates, 0, candidates.Length);
-            ClearReceipts();
-            ledgerTarget = lastHit = default(NpcIdentity);
+            lastHit = default(NpcIdentity);
             candidateCount = 0;
-            hasLedger = false;
         }
 
         internal void Reset() { Abandon(); ClearHistory(); }
