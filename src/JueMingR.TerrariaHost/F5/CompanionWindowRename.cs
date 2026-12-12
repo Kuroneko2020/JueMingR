@@ -58,6 +58,7 @@ namespace JueMingR.TerrariaHost.F5
             private TextEditBuffer draft;
             public TextEditBuffer Editor => pending == null ? draft : null;
             internal bool HasDraft => draft != null;
+            internal bool AwaitingReceipt => pending != null;
             internal readonly TextEditInput Input;
 
             internal RenameInput(CompanionWindow window)
@@ -84,6 +85,10 @@ namespace JueMingR.TerrariaHost.F5
                 draft.SelectAll();
                 Input.ActivateEditor(window.input);
                 if (!Input.HasCurrentEditorLease) { CancelEdit(); return; }
+                // Popups consume clicks before the window can blur this name.
+                // Retire them only on a successful double-click handoff, or a
+                // click on a visible numeric field could still edit the name.
+                window.CloseConfigurationPopups();
                 window.Invalidate();
             }
 

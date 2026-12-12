@@ -348,6 +348,7 @@ namespace JueMingR.TerrariaHost.F5
             // handled sample now and retain only the physical pointer source.
             if (left && !previousLeft)
             {
+                rename.ResetClick();
                 leftTail = true;
                 autoTeleportLeftTail = input.Hotkeys.IsNew(256);
                 input.ClaimUiMousePress(256);

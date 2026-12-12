@@ -249,6 +249,7 @@ namespace NativeWorldTextProbe
                 try
                 {
                     imeField.SetValue(renameInput, new PreviewIme(imeField.FieldType).GetTransparentProxy());
+                    CheckRenamePopupHandoff(context, window, host, other, click, rest);
                     click("rename/");
                     Require(GetOptional(window, "Editor") == null, "one click never captures keyboard input");
                     click("rename/");
@@ -290,6 +291,8 @@ namespace NativeWorldTextProbe
                         var lockedKeys = Controls(window).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).ToArray();
                         Require(lockedKeys.Length != 0 && lockedKeys.All(c => !(bool)Get(c, "Enabled")),
                             "the selected profile's binding controls are disabled during rename");
+                        Require(!(bool)Get(Control(window, "config-AutoTeleportEnabled/配置/"), "Enabled"),
+                            "a pending rename cannot reopen the numeric popup before a possible draft retry");
                         string key = (string)Get(lockedKeys[0], "Key");
                         click(key); click(key);
                         Require(!(bool)Get(Get(shell, "HotkeyPopup"), "Visible"), "no binding popup steals a pending edit");
@@ -312,7 +315,9 @@ namespace NativeWorldTextProbe
                     Require(GetOptional(window,"deletionTarget") == oldTarget, "an old same-ID deletion confirmation cannot target a new name");
                     Set(window,"deletionTarget",null);
                     Require(Profile(host, other).Name == "手输队友" && GetOptional(window, "Editor") == null &&
-                        (Guid)Get(window, "selected") == other, "same-window manual fallback writes and retains the renamed selection");
+                        Profile(host, other).Behavior.AutoTeleportBlockedSeconds == 30 &&
+                        (Guid)Get(window, "selected") == other, "manual rename preserves the selection and saved teleport threshold");
+                    CheckRenameFishingHandoff(context, window, host, other, click, rest);
                 }
                 finally { imeField.SetValue(renameInput, priorIme); clipboard.SetValue(renameInput, priorClipboard); }
                 click("profile:" + id + "/");
@@ -527,6 +532,122 @@ namespace NativeWorldTextProbe
                 body.inventory[potionSlot] = prior;
                 rest();
             }
+        }
+
+        private static void CheckRenameFishingHandoff(object context, object window, object host, Guid id,
+            Action<string> click, Action rest)
+        {
+            click("configuration-fishing/");
+            var archive = Get(host, "profiles");
+            var pane = Get(window, "fishingPane");
+            var text = Get(pane, "TextInput");
+            var ime = text.GetType().GetField("ime", BindingFlags.Instance | BindingFlags.NonPublic);
+            var originalIme = ime.GetValue(text);
+            Vector2 Point(string command) => NativeToolsUiChecks.Point(Get(Get(((IEnumerable)Get(pane, "Parts"))
+                .Cast<object>().First(part => Get(part, "Command").ToString() == command), "Element"), "Rect"));
+            void Press(string command) => NativeToolsUiChecks.Click(context, Point(command));
+            void Saved() => NativeQuickItemChecks.Until(() =>
+            {
+                rest();
+                return !(bool)Call(host, "Renaming", id) && (bool)Call(archive, "IsSaved", id);
+            });
+            try
+            {
+                ime.SetValue(text, new PreviewIme(ime.FieldType).GetTransparentProxy());
+                Press("Filter"); Press("Match"); Saved();
+                var initial = Profile(host, id);
+                Require(!(bool)Call(host, "IsJoined", id) && initial.Fishing.FilterMode == 1 && initial.Fishing.Match == 1,
+                    "saved offline companion uses the real keyword filter");
+                click("rename/"); click("rename/");
+                Require((string)Get(Get(window, "Editor"), "SelectedText") == initial.Name, "fishing page selects the name");
+                Press("Plus"); rest();
+                bool ownsKeyword = (bool)Get(pane, "OwnsTextToken") && GetOptional(Get(window, "rename"), "Editor") == null;
+                Queue("鲈鱼"); rest();
+                Queue("\r"); NativeToolsUiChecks.UiFrame(context, Vector2.Zero, false, Keys.Enter);
+                Saved(); rest();
+                var after = Profile(host, id);
+                Console.WriteLine($"Fishing handoff: keywordToken={ownsKeyword}, name={initial.Name}->{after.Name}, keywords={String.Join(",", after.Fishing.List(1, 1).Keywords)}");
+                Require(ownsKeyword && after.Name == initial.Name && after.Fishing.List(1, 1).Keywords.SequenceEqual(new[] { "鲈鱼" }),
+                    "the keyword editor receives typed text and Enter without renaming the offline companion");
+                click("rename/"); Press("Plus"); rest();
+                click("rename/"); click("rename/");
+                Require(GetOptional(window, "Editor") == null, "the fishing popup and its dismissal interrupt a name double-click");
+                click("rename/");
+                Require((string)Get(Get(window, "Editor"), "SelectedText") == initial.Name, "a fresh double-click still selects the name");
+                Press("Clear"); Saved();
+                Require(GetOptional(window, "Editor") == null && Profile(host, id).Fishing.List(1, 1).Keywords.Count == 1,
+                    "dismissing a rename cannot also clear the fishing list");
+                click("rename/"); click("rename/");
+                Queue("钓鱼队友"); rest();
+                lock (Get(Get(archive, "manager"), "gate"))
+                {
+                    click("rename-confirm/"); rest();
+                    Press("Plus"); rest();
+                    Require((bool)Call(host, "Renaming", id) && !(bool)Get(pane, "Visible") && GetOptional(window, "Editor") == null,
+                        "the fishing popup cannot take over during a pending rename");
+                }
+                Saved();
+                Require(Profile(host, id).Name == "钓鱼队友" && Profile(host, id).Fishing.List(1, 1).Keywords.Single() == "鲈鱼",
+                    "a valid rename on the fishing page preserves the keyword list");
+            }
+            finally { ime.SetValue(text, originalIme); }
+            click("configuration-general/");
+        }
+
+        private static void CheckRenamePopupHandoff(object context, object window, object host, Guid id,
+            Action<string> click, Action rest)
+        {
+            const string entry = "config-AutoTeleportEnabled/配置/";
+            var archive = Get(host, "profiles");
+            var popup = Get(window, "autoTeleportPopup");
+            var text = Get(popup, "textInput");
+            var ime = text.GetType().GetField("ime", BindingFlags.Instance | BindingFlags.NonPublic);
+            var originalIme = ime.GetValue(text);
+            Vector2 Field() => NativeToolsUiChecks.Point(Get(Get(popup, "blocked"), "Field"));
+            try
+            {
+                ime.SetValue(text, new PreviewIme(ime.FieldType).GetTransparentProxy());
+                var initial = Profile(host, id);
+                Require(!(bool)Call(host, "IsJoined", id) && (bool)Call(archive, "IsSaved", id) &&
+                    initial.Behavior.AutoTeleportBlockedSeconds == 5, "offline saved profile has the default threshold");
+                click(entry);
+                click("rename/");
+                NativeToolsUiChecks.Click(context, NativeToolsUiChecks.Point(Get(popup, "title")));
+                click("rename/");
+                Require((bool)Get(popup, "Visible") && GetOptional(window, "Editor") == null,
+                    "a popup press breaks the name double-click and a single name click leaves the popup alone");
+                var oldField = Field();
+                click("rename/");
+                Require(!(bool)Get(popup, "Visible") && (string)Get(Get(window, "Editor"), "SelectedText") == initial.Name,
+                    "entering rename retires the popup that would intercept a click outside the name");
+
+                // Replay the old field position. The dismissal must not submit
+                // the following numeric text as a new name on Enter.
+                NativeToolsUiChecks.Click(context, oldField);
+                Queue("30"); rest();
+                Queue("\r"); NativeToolsUiChecks.UiFrame(context, oldField, false, Keys.Enter);
+                rest();
+                Require(GetOptional(window, "Editor") == null && !(bool)Get(window, "OwnsTextToken") &&
+                    !(bool)Call(host, "Renaming", id) && Profile(host, id).Revision == initial.Revision &&
+                    Profile(host, id).Name == initial.Name, "clicking away retires the name draft without a write");
+
+                click(entry);
+                NativeToolsUiChecks.Click(context, Field()); rest();
+                Require((bool)Get(popup, "OwnsTextToken"), "the reopened seconds field owns the native text token");
+                Queue("30"); rest();
+                Queue("\r"); NativeToolsUiChecks.UiFrame(context, Field(), false, Keys.Enter);
+                NativeQuickItemChecks.Until(() => { rest(); return (bool)Call(archive, "IsSaved", id); });
+                Require(Profile(host, id).Name == initial.Name && Profile(host, id).Behavior.AutoTeleportBlockedSeconds == 30 &&
+                    !(bool)Get(window, "OwnsTextToken"), "the saved number updates only blocked seconds");
+                NativeToolsUiChecks.Click(context, Field()); rest();
+                Queue("99"); rest();
+                Require((string)Get(Get(popup, "Editor"), "Text") == "99", "the seconds field starts a fresh draft");
+                click("rename/");
+                Require((bool)Get(popup, "Visible") && GetOptional(window, "Editor") == null &&
+                    Profile(host, id).Behavior.AutoTeleportBlockedSeconds == 30,
+                    "leaving a numeric draft consumes the whole click before a fresh name double-click");
+            }
+            finally { ime.SetValue(text, originalIme); }
         }
 
         private static void CheckAutoTeleportPopup(object window, object host, object input, Guid id, Guid other,

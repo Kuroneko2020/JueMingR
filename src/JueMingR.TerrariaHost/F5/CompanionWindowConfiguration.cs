@@ -31,7 +31,15 @@ namespace JueMingR.TerrariaHost.F5
         {
             rename.CancelEdit();
             RetireFishingPane();
-            CloseSupplyPopup(); autoTeleportPopup.Close(); nursePaymentPopup.Close(); confirmingReset = false; deletionTarget = null; CancelEdit();
+            CloseConfigurationPopups();
+            confirmingReset = false; deletionTarget = null; CancelEdit();
+        }
+
+        private void CloseConfigurationPopups()
+        {
+            CloseSupplyPopup();
+            autoTeleportPopup.Close();
+            nursePaymentPopup.Close();
         }
 
         // Editor disappears while a rename is in flight. Preserve its draft until
@@ -280,7 +288,8 @@ namespace JueMingR.TerrariaHost.F5
             {
                 hotkeyAnchorSession = host.DeletionViewSession;
                 if (hotkeyAnchorSession == 0 || !control.Enabled || host.Renaming(selected)) return;
-                CloseSupplyPopup(); autoTeleportPopup.Close(); nursePaymentPopup.Close(); HotkeyClicked(id, control.Rect);
+                CloseConfigurationPopups();
+                HotkeyClicked(id, control.Rect);
             };
             control.Hint = control.Enabled ? hint : host.Status(selected);
         }
@@ -331,7 +340,9 @@ namespace JueMingR.TerrariaHost.F5
                     configure ? null : (Action)(() => SetConfigurationSetting(setting, value)),
                     current, current && mode == 0);
                 button.Element = element;
-                button.Enabled = available;
+                // A failed rename can resume its draft before the next input
+                // sample. Do not open another popup in the receipt gap.
+                button.Enabled = available && !(configure && rename.AwaitingReceipt);
                 if (occupied) button.Hint = "正在钓鱼";
                 else if (activity && !available) button.Hint = "人物加入世界并可以行动后，才能开启钓鱼模式。";
                 if (configure)
