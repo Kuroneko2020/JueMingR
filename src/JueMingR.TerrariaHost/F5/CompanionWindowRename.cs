@@ -1,0 +1,149 @@
+using System;
+using System.Diagnostics;
+using JueMingR.Features.Companions;
+using JueMingR.Features.Text;
+using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.Input;
+using JueMingR.TerrariaHost.Notes;
+using Microsoft.Xna.Framework;
+using Terraria;
+
+namespace JueMingR.TerrariaHost.F5
+{
+    internal sealed partial class CompanionWindow
+    {
+        private readonly RenameInput rename;
+        private Control renameField, renameConfirm;
+        private string shownRenameBlock;
+
+        private float BuildRenameField(CompanionProfile profile, float x, float y, float width, float row)
+        {
+            shownRenameBlock = host.RenameBlock(profile);
+            float fieldWidth = Math.Min(width * .45f, 256);
+            configurationNameRect = new F5Rect(x, y, fieldWidth, row);
+            bool editingName = rename.Editor != null;
+            renameField = Button("rename", editingName ? "" : profile.Name, configurationNameRect, () => rename.Click(profile),
+                shownRenameBlock == null && !confirmingReset && deletionTarget == null);
+            renameField.Hint = configurationName + (shownRenameBlock != null ? "\n" + shownRenameBlock :
+                renameField.Enabled ? "\n双击改名，可能影响当天的渔夫任务资格。" : "");
+            renameConfirm = null;
+            if (!editingName) return fieldWidth;
+            float confirmWidth = ConfigurationWidth("确定");
+            renameConfirm = Button("rename-confirm", "确定", new F5Rect(x + fieldWidth + 6, y, confirmWidth, row),
+                () => rename.RequestFinish());
+            return fieldWidth + 6 + confirmWidth;
+        }
+
+        // The password field's masked buffer and clipboard restrictions cannot
+        // own a real name. Keep this lease scoped to one exact offline revision.
+        private sealed class RenameInput : ITextEditSession
+        {
+            private readonly CompanionWindow window;
+            private readonly Stopwatch click = new Stopwatch();
+            private readonly SingleLineEditView view = new SingleLineEditView();
+            private int clickGeneration, preparedSkin;
+            private long session, revision = -1, caretRevision;
+            private string composition;
+            private float width;
+            private CompanionProfile firstClick, target;
+            private CompanionRename pending;
+            private TextEditBuffer draft;
+            public TextEditBuffer Editor => pending == null ? draft : null;
+            internal readonly TextEditInput Input;
+
+            internal RenameInput(CompanionWindow window)
+            {
+                this.window = window;
+                Input = new TextEditInput(this, new NotesClipboard(() => Main.instance.Window.Handle));
+            }
+
+            internal void ResetClick() { click.Reset(); firstClick = null; }
+            internal void Click(CompanionProfile profile)
+            {
+                if (draft != null || window.CurrentProfile() != profile || window.host.RenameBlock(profile) != null ||
+                    window.confirmingReset || window.deletionTarget != null || Input.OtherTextOwner) return;
+                if (!click.IsRunning || firstClick != profile || clickGeneration != window.generation || click.ElapsedMilliseconds > 500)
+                {
+                    firstClick = profile; clickGeneration = window.generation; click.Restart();
+                    return;
+                }
+                ResetClick();
+                session = window.host.CreationSessionToken;
+                if (session == 0) return;
+                target = profile;
+                draft = new TextEditBuffer(profile.Name, true, 128, 128, "名字过长。");
+                draft.SelectAll();
+                Input.ActivateEditor(window.input);
+                if (!Input.HasCurrentEditorLease) { CancelEdit(); return; }
+                window.Invalidate();
+            }
+
+            internal void BeforeSample(bool active)
+            {
+                if (!active || Input.OtherTextOwner || window.page != 1) CancelEdit();
+                if (draft != null)
+                {
+                    if (session != window.host.CreationSessionToken || target.Id != window.selected) CancelEdit();
+                    else if (pending?.Completed == true)
+                    {
+                        string error = pending.Error;
+                        pending = null;
+                        window.ShowNotice(error ?? "已改名。");
+                        if (error == null || window.host.RenameBlock(target) != null) CancelEdit();
+                        else { Input.ActivateEditor(window.input); window.Invalidate(); }
+                    }
+                    else if (pending == null && window.host.RenameBlock(target) != null) CancelEdit();
+                }
+                Input.BeforeSample(active);
+            }
+
+            public void PreserveUncommittedInput(TextEditBuffer editor) { }
+            public bool RequestFinish() => Editor != null && Input.HasCurrentEditorLease && Input.Submit(Submit);
+            private bool Submit()
+            {
+                if (Editor.Error != null || Input.Error != null) return false;
+                try
+                {
+                    pending = window.host.Rename(target, session, draft.Text);
+                    if (pending == null) CancelEdit();
+                    else { Input.Release(false); window.Invalidate(); }
+                    return true;
+                }
+                catch (Exception e) { window.ShowNotice(e.Message); return false; }
+            }
+
+            public void CancelEdit()
+            {
+                ResetClick();
+                if (draft == null) return;
+                Input.Release(true);
+                pending = null; target = null; draft = null; revision = -1;
+                window.Invalidate();
+            }
+
+            internal void Prepare()
+            {
+                if (Editor == null || !Input.CanPresentEditor(window.input, draft)) return;
+                float available = window.configurationNameRect.Width - 13;
+                if (revision == draft.Revision && caretRevision == draft.CaretRevision && composition == Input.Composition &&
+                    width == available && preparedSkin == window.skin) return;
+                view.Prepare(draft, Input.Composition, available, window.measureSource);
+                revision = draft.Revision; caretRevision = draft.CaretRevision; composition = Input.Composition;
+                width = available; preparedSkin = window.skin;
+            }
+
+            internal void Draw()
+            {
+                if (Editor == null || window.preparedGeneration != window.generation || !Input.CanPresentEditor(window.input, draft)) return;
+                var field = window.configurationNameRect;
+                float x = field.X + 6;
+                if (view.SelectionRight > view.SelectionLeft)
+                    Fill(new F5Rect(x + view.SelectionLeft, field.Y + 4, view.SelectionRight - view.SelectionLeft, field.Height - 8), Color.CornflowerBlue);
+                window.renderer.Label(new F5Element(F5ElementKind.Text, new F5Rect(x, field.Y + (field.Height - view.Size.Height) / 2,
+                    view.Size.Width, view.Size.Height), view.Text, view.Size, .7f, F5Command.None));
+                Fill(new F5Rect(x + view.Caret, field.Y + 5, 1, field.Height - 10), Color.White);
+                Main.instance.SetIMEPanelAnchor(new Vector2(x + view.Caret, field.Bottom + 32), 0);
+            }
+        }
+    }
+}

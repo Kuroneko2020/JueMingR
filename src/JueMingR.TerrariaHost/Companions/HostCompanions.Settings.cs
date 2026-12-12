@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using JueMingR.Features.Companions;
 using JueMingR.Features.Fishing;
 using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.Hotkeys;
@@ -12,6 +13,25 @@ namespace JueMingR.TerrariaHost.Companions
         internal const string FishingDepositUnconfirmedMessage = "这名队友有尚未确认的储存结果，暂不能加入或转移物品。";
         internal long CreationSessionToken => ArchiveIdentityCurrent() ? session : 0;
         internal Guid LastCreatedId { get; private set; }
+        internal bool Renaming(Guid id) => profiles.RenameLock(id) != null;
+        internal string RenameBlock(CompanionProfile profile)
+        {
+            if (failed || !ArchiveIdentityCurrent() || profile == null) return "当前人物不可用。";
+            if (actors.ContainsKey(profile.Id)) return "需要AI退出世界";
+            return profiles.RenameBlock(profile);
+        }
+
+        internal CompanionRename Rename(CompanionProfile profile, long expectedSession, string name)
+        {
+            void CheckSession()
+            {
+                if (expectedSession == 0 || expectedSession != CreationSessionToken) throw new InvalidOperationException("人物或世界已变化。");
+                var block = RenameBlock(profile);
+                if (block != null) throw new InvalidOperationException(block);
+            }
+            CheckSession();
+            return profiles.Rename(profile, name, CheckSession);
+        }
         internal CompanionProfile SettingProfile(Guid ownerId, Guid id)
         {
             var profile = Find(id);
@@ -27,6 +47,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var profile = Find(id);
             reason = failed || profile == null ? "当前人物不可用。" : null;
+            if (reason == null) reason = profiles.RenameLock(id);
             if (reason != null) return false;
             if (actors.TryGetValue(id, out var actor))
             {

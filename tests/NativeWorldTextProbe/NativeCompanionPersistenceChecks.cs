@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using JueMingR.Features.Companions;
 using JueMingR.Infrastructure.Companions;
 using JueMingR.Platform.Companions;
 using Terraria;
@@ -151,6 +152,46 @@ namespace NativeWorldTextProbe
             }, processing: true, shortFeedback: true);
             return 0;
         }
+        internal static void CheckRename(object profiles, CompanionProfile source)
+        {
+            // A dedicated disposable root avoids altering the cross-process
+            // persistence writer or relying on unrelated behavior fixtures.
+            string game = Path.Combine(Program.OutputDirectory, "rename-" + Guid.NewGuid().ToString("N"));
+            CompanionProfile renamed;
+            using (var manager = new CompanionProfileManager(new FileCompanionArchive(game)))
+            {
+                manager.SetPublicationAllowed(true);
+                NativeQuickItemChecks.Until(() => { manager.Pump(); return manager.CanCreate; });
+                var profile = new CompanionProfile(source.Id, manager.OwnerId, source.Name, 1, 1, source.Behavior, source.NativeData);
+                manager.Add(profile);
+                NativeQuickItemChecks.Until(() => { manager.Pump(); return manager.IsSaved(profile.Id); });
+                var command = manager.RequestRename(profile, "  改名保留物资  ", p => Call(profiles, "LoadBody", p));
+                NativeQuickItemChecks.Until(() => { manager.Pump(); return command.Completed; });
+                renamed = manager.Find(profile.Id);
+                var body = (Player)Call(profiles, "LoadBody", renamed);
+                Require(command.Error == null && renamed.OwnerId == profile.OwnerId &&
+                    renamed.DataEpoch == profile.DataEpoch && renamed.Revision == profile.Revision + 1 &&
+                    body.name == "改名保留物资" && body.inventory[12].stack == 27 &&
+                    Tail(profile).SequenceEqual(Tail(renamed)), "real rename changes only the name and revision, keeping the entire native tail");
+            }
+            using (var archive = new FileCompanionArchive(game))
+            {
+                var reloaded = archive.LoadShared().Profiles.Single(p => p.Id == renamed.Id);
+                Require(reloaded.Name == renamed.Name && reloaded.NativeData.SequenceEqual(renamed.NativeData), "fresh archive recognizes new name");
+                archive.SaveExisting(reloaded.Revise(reloaded.NativeData));
+            }
+            Console.WriteLine("PASS renamed native body, exact tail, fresh archive reopen and subsequent save.");
+        }
+
+        private static byte[] Tail(CompanionProfile profile)
+        {
+            using (var reader = new BinaryReader(new MemoryStream(profile.NativeData)))
+            {
+                Require(reader.ReadInt32() == 326 && reader.ReadString() == profile.Name, "native name matches archive");
+                return reader.ReadBytes((int)(reader.BaseStream.Length - reader.BaseStream.Position));
+            }
+        }
+
         private static string ProfilePath(string game, Guid owner, Guid profile)
         { return Path.Combine(game, "JueMingRData", "companions", "characters", owner.ToString("N"), profile.ToString("N") + ".bin"); }
         private static bool Within(string path, string root)

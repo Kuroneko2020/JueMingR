@@ -87,6 +87,7 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Features.View.ViewPreferenceCodec",
                 "JueMingR.Features.AfkMode.AfkPreferences", "JueMingR.Features.AfkMode.AfkPreferenceCodec",
                 "JueMingR.Features.Companions.CompanionProfileManager",
+                "JueMingR.Features.Companions.CompanionRename",
                 "JueMingR.Features.Blueprint.BlueprintSelection", "JueMingR.Features.Blueprint.BlueprintSpan",
                 "JueMingR.Features.Blueprint.BlueprintRectangle", "JueMingR.Features.Blueprint.BlueprintCaptureState",
                 "JueMingR.Features.Blueprint.BlueprintPreferenceCodec",

@@ -224,6 +224,26 @@ namespace NativeWorldTextProbe
                     "every general toggle and the distinct recall binding share the original fixed envelope: " + String.Join(", ", bindingIds));
                 Require(!Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("actor-state/",StringComparison.Ordinal)||((string)Get(c,"Key")).StartsWith("team:",StringComparison.Ordinal)),"team and membership actions stay on the backpack page");
                 image("companion-config-behavior");
+                click("profile:" + other + "/");
+                var renameInput = Get(Get(window, "rename"), "Input");
+                object priorIme = imeField.GetValue(renameInput);
+                try
+                {
+                    imeField.SetValue(renameInput, new PreviewIme(imeField.FieldType).GetTransparentProxy());
+                    click("rename/");
+                    Require(GetOptional(window, "Editor") == null, "one click never captures keyboard input");
+                    click("rename/");
+                    var edit = Get(window, "Editor");
+                    Require((string)Get(edit, "SelectedText") == "另一位队友", "double click selects the exact original name");
+                    Call(edit, "Insert", profileName);
+                    click("rename-confirm/");
+                    Require(GetOptional(window, "Editor") == edit && (string)Get(edit,"Text") == profileName, "duplicate name retains the same draft");
+                    Call(edit, "SelectAll"); Call(edit, "Insert", "另一位队友");
+                    click("rename-confirm/");
+                    Require(GetOptional(window, "Editor") == null && !(bool)Call(host, "Renaming", other), "unchanged name releases input without a save");
+                }
+                finally { imeField.SetValue(renameInput, priorIme); }
+                click("profile:" + id + "/");
                 click("configuration-fishing/");
                 Require(Get(window,"panel").Equals(panel) &&
                     Controls(window).Cast<object>().Count(c=>GetOptional(c,"HotkeyId")!=null)==6,
@@ -284,8 +304,11 @@ namespace NativeWorldTextProbe
                 // input; this is not an accepted native scale/OS-input claim.
                 screen=new Vector2(840,560);matrix=Matrix.CreateScale(1.5f);projected=true;Main.screenWidth=840;Main.screenHeight=560;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1;prepare();
                 var nameRect=Get(window,"configurationNameRect");
-                Require(Terraria.GameContent.FontAssets.MouseText.Value.MeasureString(profileName).X*.85f>(float)Get(nameRect,"Width"),"the existing measured text renderer must ellipsize this actual twenty-character narrow name");
-                frame(NativeToolsUiChecks.Point(nameRect),false,neutral,0);var nameHint=Get(window,"hint");Require((bool)Get(nameHint,"Visible")&&String.Concat(((IEnumerable)Get(nameHint,"Lines")).Cast<object>().Select(line=>(string)Get(line,"Text")))==profileName,"narrow name keeps its complete original through the existing hint path");
+                Require(Terraria.GameContent.FontAssets.MouseText.Value.MeasureString(profileName).X*.7f>(float)Get(nameRect,"Width"),"the measured field must ellipsize this actual twenty-character narrow name");
+                frame(NativeToolsUiChecks.Point(nameRect),false,neutral,0);var nameHint=Get(window,"hint");
+                var hintText = String.Concat(((IEnumerable)Get(nameHint,"Lines")).Cast<object>().Select(line=>(string)Get(line,"Text")));
+                Require(!(bool)Get(Control(window,"rename/"),"Enabled") && (bool)Get(nameHint,"Visible") && hintText.Contains(profileName) &&
+                    hintText.Contains("需要AI退出世界"), "narrow disabled field preserves full name and explains presence requirement");
                 graphics.Image(Path.Combine(output,"companion-config-narrow-name.png"),()=>Call(window,"Draw"),matrix,(int)screen.X,(int)screen.Y);
                 scrollTo("config-Buff/配置/");click("config-Buff/配置/");prepare();
                 var narrowPanel=Get(window,"panel");
@@ -578,7 +601,7 @@ namespace NativeWorldTextProbe
             scroll("request-delete/"); click("request-delete/"); scroll("confirm-delete/");
             body.inventory[0].SetDefaults(3541); body.selectedItemState.Select(0); body.channel=true;
             Projectile controller;
-            using ((IDisposable)enter.Invoke(null,new[]{actor,(object)body.Center,false}))
+            using ((IDisposable)enter.Invoke(null,new[]{actor,(object)body.Center,false,false}))
                 controller=Main.projectile[Projectile.NewProjectile(new EntitySource_ItemUse(body,body.HeldItem),body.Center,Vector2.UnitX,633,10,0f,slot)];
             Require(controller.active && Call(host,"ProjectileActor",controller)!=null,"real native attached controller owns the selected activation");
             int items = Main.item.Count(item => item.active);

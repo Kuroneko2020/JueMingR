@@ -81,6 +81,57 @@ namespace JueMingR.Infrastructure.Companions
             Write(document, candidate, ValidateBackup(document, previous));
         }
 
+        // The old name can survive a restart in .bak. Reproduce the *only*
+        // permitted transition from those exact native bytes, including both
+        // names, consecutive revisions, epoch, preferences and pending evidence.
+        private static bool IsRename(CompanionProfile previous, CompanionProfile candidate)
+        {
+            return previous.Name != candidate.Name && previous.Revision == candidate.Revision - 1 &&
+                EqualBytes(Encode(previous.Rename(candidate.Name)), Encode(candidate));
+        }
+
+        public CompanionRenameResult Rename(CompanionProfile expected, CompanionProfile candidate)
+        {
+            RequireUnambiguous(expected.Id);
+            if (!creationRosterComplete || !documents.TryGetValue(CharacterPath(expected.OwnerId, expected.Id), out var document) ||
+                document.Contents == null) throw new IOException("队友名单尚未完整读取。");
+            ConfirmDefaultOwner();
+            CheckCharacterPaths(document.Path);
+            if (HasOrdinaryFile(document.Path + ".delete")) throw new IOException("这名队友正在删除。");
+            var previous = Decode(document.Contents);
+            if (!EqualBytes(Encode(expected), Encode(previous)) || !IsRename(previous, candidate))
+                throw new InvalidDataException("队友档案已变化，未改名。");
+
+            var bytes = Encode(candidate);
+            var result = document.Storage.WriteWithVerifiedBackup(document.Identity, bytes, ValidateBackup(document, previous));
+            if (result.Status == PreferenceWriteStatus.Saved)
+            {
+                document.BackupIdentity = document.Identity;
+                document.Identity = result.Identity;
+                document.Contents = bytes;
+                return CompanionRenameResult.Saved;
+            }
+            if (result.CommitUnconfirmed)
+            {
+                // Read() caches the initial snapshot. Check both live files under
+                // the original lease without clearing the storage protection.
+                try
+                {
+                    CheckCharacterPaths(document.Path);
+                    using (var source = new FileStream(document.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        var backup = document.Storage.ReadBackup();
+                        if (backup.Status == PreferenceReadStatus.Loaded && EqualBytes(backup.Contents, document.Contents) &&
+                            EqualBytes(ReadExact(source, MaximumBytes), bytes)) return CompanionRenameResult.SavedProtected;
+                    }
+                }
+                catch (Exception) { return CompanionRenameResult.Unconfirmed; }
+                return CompanionRenameResult.Unconfirmed;
+            }
+            if (result.IsProtected) return CompanionRenameResult.Protected;
+            throw new IOException("改名保存失败，请重试。");
+        }
+
         private static string ValidateBackup(Document document, CompanionProfile previous)
         {
             if (document.BackupIdentity != null) return document.BackupIdentity;
@@ -88,7 +139,8 @@ namespace JueMingR.Infrastructure.Companions
             if (backup.Status == PreferenceReadStatus.Loaded)
             {
                 var body = Decode(backup.Contents);
-                if (previous == null || body.Id != previous.Id || body.OwnerId != previous.OwnerId || body.Name != previous.Name ||
+                if (previous == null || body.Id != previous.Id || body.OwnerId != previous.OwnerId ||
+                    (body.Name != previous.Name && !IsRename(body, previous)) ||
                     body.Revision > previous.Revision || body.DataEpoch > previous.DataEpoch ||
                     (body.Revision == previous.Revision && !EqualBytes(backup.Contents, document.Contents)))
                     throw new InvalidDataException("无法确认队友档案的备份，已保留原件和备份。");

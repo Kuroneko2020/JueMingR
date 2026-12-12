@@ -41,6 +41,7 @@ namespace NativeWorldTextProbe
             Saved(id);
             var profile = Roster().Single(value => value.Id == id);
             Require((bool)Call(host, "Join", id), "first human joins the saved profile");
+            Require((string)Call(host, "RenameBlock", profile) == "需要AI退出世界", "an edit opened before Join no longer has write permission");
             var body = (Player)Call(host, "GetBody", id);
             body.inventory[12].SetDefaults(ItemID.Wood); body.inventory[12].stack = 27;
             long session = (long)Get(host, "CreationSessionToken"), activation = (long)Call(host, "ActivationGeneration", id);
@@ -64,6 +65,7 @@ namespace NativeWorldTextProbe
                     Update();
                     Require(saveEntered.Wait(5000) && !body.active, "the original body detached and its exact save is in flight");
                     var shared = Roster().Single();
+                    Require((string)Call(host, "RenameBlock", shared) == "需要AI退出世界", "recall with a save in flight still owns the activation");
                     Require(shared.OwnerId == profile.OwnerId && shared.Id == id && !ReferenceEquals(humanA.Player, humanB.Player) &&
                         (long)Get(host, "CreationSessionToken") != session &&
                         !(bool)Call(host, "WeaponSelectionCurrent", id, session, activation, profile.DataEpoch, body) &&
@@ -71,9 +73,12 @@ namespace NativeWorldTextProbe
                         "the second eligible human sees the same physical profile, without old permission or a second live body");
                     allowSave.Set();
                     NativeQuickItemChecks.Until(() => { Update(); return !((IDictionary)Get(host, "actors")).Contains(id); });
-                    Require((bool)Call(host, "Join", id), "the second human can join after the original save is confirmed");
+                    var command = Call(host, "Rename", Roster().Single(), Get(host, "CreationSessionToken"), "交割改名");
+                    Require(!(bool)Call(host, "Join", id), "a pending name cannot race a new activation");
+                    NativeQuickItemChecks.Until(() => { Update(); return (bool)Get(command, "Completed"); });
+                    Require(GetOptional(command, "Error") == null && (bool)Call(host, "Join", id), "the second human can join after the original save and rename are confirmed");
                     var received = (Player)Call(host, "GetBody", id);
-                    Require(!ReferenceEquals(received, body) && received.inventory[12].type == ItemID.Wood && received.inventory[12].stack == 27,
+                    Require(!ReferenceEquals(received, body) && received.name == "交割改名" && received.inventory[12].type == ItemID.Wood && received.inventory[12].stack == 27,
                         "one latest native inventory survives the change of human and the abandoned transfer draft");
                     Require((bool)Call(host, "Recall", id), "second human can recall the shared companion");
                     NativeQuickItemChecks.Until(() => { Update(); return !((IDictionary)Get(host, "actors")).Contains(id); });
@@ -86,6 +91,7 @@ namespace NativeWorldTextProbe
                     var restored = Roster().Single();
                     Require(restored.Id == id && restored.OwnerId == profile.OwnerId && ((Player)Call(host, "GetBody", id)).inventory[12].stack == 27,
                         "returning to a legal human reads the same updated roster entry");
+                    NativeCompanionPersistenceChecks.CheckRename(profiles, restored);
                 }
                 finally
                 {

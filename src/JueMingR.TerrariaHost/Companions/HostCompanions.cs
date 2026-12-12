@@ -250,6 +250,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal string Status(Guid id)
         {
             var profile=Find(id);if(profile==null)return "";
+            if(profiles.RenameLock(id) is string renameStatus)return renameStatus;
             actors.TryGetValue(id,out var actor);
             if(profiles.SaveFailed(id))return (actor?.TerminalFailure==null?"":actor.TerminalFailure+"；")+"保存失败，请重试";
             if(actor?.RecallAfterItemReceipt==true && !actor.Closing)return RecallSettlementMessage;
@@ -290,6 +291,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool Join(Guid id)
         {
             if(failed || !ArchiveIdentityCurrent())return Result(false,"当前不能加入队友。");
+            if(profiles.RenameLock(id) is string renameStatus)return Result(false,renameStatus);
             if(actors.ContainsKey(id))return Result(false,"该人物已加入或正在加入。");var profile=Find(id);if(profile==null)return Result(false,"人物不存在。");
             if(profile.FishingDepositUnconfirmedSlots!=0)return Result(false,FishingDepositUnconfirmedMessage);
             if(profile.PermanentlyDead)return Result(false,"该人物已永久死亡。清空配置后可重新创建身体。");

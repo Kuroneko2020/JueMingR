@@ -73,7 +73,8 @@ namespace JueMingR.TerrariaHost.F5
                 if(c.TeamIcon>=0)c.Selected=body!=null&&body.team==c.TeamIcon;
             }
             UpdateLabel(selectedStatusLabel,host.Status(selected));
-            UpdateLabel(respawnLabel,CompanionHeaderStatus());
+            UpdateLabel(respawnLabel,rename.Editor == null ? CompanionHeaderStatus() :
+                rename.Input.Error ?? rename.Editor.Error ?? "改名可能影响当天的渔夫任务资格。");
         }
         private void DrawActorControl(Control c)
         {

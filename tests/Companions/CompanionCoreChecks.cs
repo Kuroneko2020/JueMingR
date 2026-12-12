@@ -28,6 +28,7 @@ namespace JueMingR.ArchitectureTests
                 DeletionOrdering(root); DeletionRecovery(root); DeletionAfterArchiveConflict(root);
                 SharedRoster(root); CreationLease(root); DefaultOwnerRecovery(root); CollisionIsolation(root); ReparseIsolation(root);
                 BackupIdentityProtection(root);
+                RenameRoundTrip(root);
 #if DEBUG
                 RetryBeforeCommit(root);
 #endif
@@ -40,6 +41,79 @@ namespace JueMingR.ArchitectureTests
                 Directory.Delete(root, true);
             }
         }
+        private static void RenameRoundTrip(string root)
+        {
+            string game = Path.Combine(root, "rename");
+            Guid id = Guid.NewGuid(), owner;
+            CompanionProfile Original(byte suffix)
+            {
+                using (var stream = new MemoryStream())
+                using (var writer = new BinaryWriter(stream))
+                {
+                    writer.Write(326); writer.Write("旧名字"); writer.Write(suffix);
+                    return new CompanionProfile(id, owner, "旧名字", 1, 1, new CompanionBehavior
+                    { FishingDepositUnconfirmedSlots = 4, AttackEnabled = false }, stream.ToArray(), true, true);
+                }
+            }
+            using (var files = new FileCompanionArchive(game))
+            {
+                owner = files.LoadShared().OwnerId;
+                files.Create(Original(23));
+                files.Create(Fixture(Guid.NewGuid(), owner, "TAKEN", 3));
+            }
+            var gate = new GatedArchive(new FileCompanionArchive(game));
+            using (var manager = new CompanionProfileManager(gate))
+            {
+                manager.SetPublicationAllowed(true); Wait(manager, () => manager.CanCreate);
+                var old = manager.Find(id);
+                int reads = 0;
+                Require(manager.RequestRename(old, " 旧名字 ", _ => reads++) == null, "trimmed identical name is a no-op");
+                RequireThrows<InvalidOperationException>(() => manager.RequestRename(old, "taken", _ => reads++), "case-insensitive collision");
+                RequireThrows<ArgumentException>(() => manager.RequestRename(old, "\ud800", _ => reads++), "incomplete UTF-16");
+                var command = manager.RequestRename(old, "  新名字  ", _ => reads++);
+                try
+                {
+                    Require(gate.Entered.Wait(5000) && manager.NameInUse("旧名字") && manager.NameInUse("新名字") &&
+                        manager.Find(id) == old && !manager.RequestDeletion(owner, id), "pending rename reserves both names and excludes delete");
+                    RequireThrows<InvalidOperationException>(() => manager.Update(old.Revise(old.NativeData)), "pending rename excludes ordinary save");
+                    RequireThrows<InvalidOperationException>(() => manager.Add(Fixture(Guid.NewGuid(), owner, "新名字", 1)), "pending rename excludes creation");
+                    manager.SetPublicationAllowed(false);
+                }
+                finally { gate.Allow.Set(); }
+                Wait(manager, () => command.Completed);
+                Require(command.Error == null && manager.Profiles.Count == 0 && gate.Writes == 1 && reads == 2,
+                    "one rename, one write, no stale session publication or redundant validation");
+            }
+            string path = ProfileFile(game, owner, id);
+            var backup = File.ReadAllBytes(path + ".bak");
+            using (var foreign = new FileCompanionArchive(Path.Combine(root, "rename-foreign")))
+                foreign.Save(Original(24));
+            File.Copy(ProfileFile(Path.Combine(root, "rename-foreign"), owner, id), path + ".bak", true);
+            using (var files = new FileCompanionArchive(game))
+            {
+                var current = files.LoadShared().Profiles.Single(p => p.Id == id);
+                Require(current.Name == "新名字" && current.Revision == 2 && current.DataEpoch == 1 && current.PermanentlyDead &&
+                    current.CraftResultUnconfirmed && current.FishingDepositUnconfirmedSlots == 4 && !current.Behavior.AttackEnabled &&
+                    current.NativeData.Last() == 23, "rename preserves terminal, inventory, behavior and v9 pending evidence");
+                RequireThrows<InvalidDataException>(() => files.SaveExisting(current.Revise(current.NativeData)), "reject matching identity but foreign old-name backup");
+                File.WriteAllBytes(path + ".bak", backup);
+                files.SaveExisting(current.Revise(current.NativeData));
+            }
+            using (var manager = new CompanionProfileManager(new FileCompanionArchive(game)))
+            {
+                manager.SetPublicationAllowed(true); Wait(manager, () => manager.CanCreate);
+                foreach (string name in new[] { "第三名", "第四名" })
+                {
+                    var command = manager.RequestRename(manager.Find(id), name, _ => { });
+                    Wait(manager, () => command.Completed);
+                    Require(command.Error == null && manager.Find(id).Name == name, "consecutive rename");
+                }
+                Require(manager.RequestDeletion(owner, id), "delete after consecutive renames");
+                Wait(manager, () => manager.Deletions.Single().FilesRemoved);
+                Require(!File.Exists(path) && !File.Exists(path + ".bak"), "retire the recognized older-name backup too");
+            }
+        }
+
         private static void DeletionOrdering(string root)
         {
             string game = Path.Combine(root, "deletion-order"), ownerKey = "deletion-order-owner";
@@ -996,6 +1070,7 @@ namespace JueMingR.ArchitectureTests
             public void FinishDeletion(CompanionDeletion deletion) => inner.FinishDeletion(deletion);
             public void Create(CompanionProfile profile) { if (!failed) { failed = true; throw new IOException("isolated first save failure"); } inner.Create(profile); }
             public void SaveExisting(CompanionProfile profile) => inner.SaveExisting(profile);
+            public CompanionRenameResult Rename(CompanionProfile expected, CompanionProfile candidate) => inner.Rename(expected, candidate);
             public void Dispose() => inner.Dispose();
         }
         private sealed class GatedArchive : ICompanionArchive
@@ -1010,6 +1085,8 @@ namespace JueMingR.ArchitectureTests
             public void FinishDeletion(CompanionDeletion deletion) => inner.FinishDeletion(deletion);
             public void Create(CompanionProfile profile) { BeforeWrite(); inner.Create(profile); }
             public void SaveExisting(CompanionProfile profile) { BeforeWrite(); inner.SaveExisting(profile); }
+            public CompanionRenameResult Rename(CompanionProfile expected, CompanionProfile candidate)
+            { BeforeWrite(); return inner.Rename(expected, candidate); }
             private void BeforeWrite()
             { if (Interlocked.Increment(ref Writes) == 1) { Entered.Set(); if (!Allow.Wait(5000)) throw new IOException("isolated write gate timed out"); } }
             public void Dispose() { Allow.Set(); inner.Dispose(); Entered.Dispose(); Allow.Dispose(); }

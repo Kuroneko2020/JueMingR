@@ -29,6 +29,7 @@ namespace JueMingR.TerrariaHost.F5
 
         private void RetireConfigurationInput()
         {
+            rename.CancelEdit();
             RetireFishingPane();
             CloseSupplyPopup(); autoTeleportPopup.Close(); nursePaymentPopup.Close(); confirmingReset = false; deletionTarget = null; CancelEdit();
         }
@@ -37,9 +38,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             float x = bodyView.X + 8, width = bodyView.Width - 16, y = bodyView.Y;
             configurationName = host.ProfileLabel(profile);
-            float nameWidth = Math.Min(width * .45f, Math.Max(48, measure(configurationName, .85f).Width + 8));
-            configurationNameRect = new F5Rect(x, y, nameWidth, row);
-            Text(configurationName, configurationNameRect, .85f);
+            float nameWidth = BuildRenameField(profile, x, y, width, row);
             selectedStatusLabel = labels.Count;
             labels.Add(new F5Element(F5ElementKind.Text, new F5Rect(x + nameWidth + 8, y, width - nameWidth - 8, row),
                 host.Status(selected), default(F5Size), .65f, F5Command.None));
@@ -70,10 +69,23 @@ namespace JueMingR.TerrariaHost.F5
 
             if (host.SaveFailed(selected))
                 ConfigurationAction("retry-save", "保存失败 · 重试保存", () => Command(() => host.RetrySave(selected)), row);
-            ConfigurationAction("restore-behavior", "恢复行为设置", () => Command(() => host.RestoreBehavior(selected)), row);
-            if (!confirmingReset)
-                ConfigurationAction("request-reset", "清空配置", () => { RetireConfigurationInput(); confirmingReset = true; Invalidate(); }, row);
-            else
+            if (!confirmingReset && deletionTarget == null)
+            {
+                contentY = BuildAiActions(configurationViewport.X, contentY, configurationViewport.Width, configurationViewport,
+                    new (string, string, Action, bool)[] {
+                        ("restore-behavior", "恢复行为设置", () => Command(() => host.RestoreBehavior(selected)), true),
+                        ("request-reset", "清空配置", () => { RetireConfigurationInput(); confirmingReset = true; Invalidate(); }, true),
+                        ("request-delete", "删除人物", () =>
+                        {
+                            long session = host.DeletionViewSession;
+                            if (session == 0) return;
+                            RetireConfigurationInput();
+                            deletionTarget = profile; deletionSession = session;
+                            Invalidate();
+                        }, true)
+                    }, alignLastRight: true);
+            }
+            else if (confirmingReset)
             {
                 ConfigurationText("将清空「" + configurationName + "」的物品、装备、成长和 AI 设置。", row);
                 ConfigurationText("保留名字、外观、难度和归属。", row);
@@ -86,15 +98,6 @@ namespace JueMingR.TerrariaHost.F5
                 }, row);
                 ConfigurationAction("cancel-reset", "取消", () => { confirmingReset = false; Invalidate(); }, row);
             }
-            if (deletionTarget == null)
-                ConfigurationAction("request-delete", "删除人物", () =>
-                {
-                    long session = host.DeletionViewSession;
-                    if (session == 0) return;
-                    RetireConfigurationInput();
-                    deletionTarget = profile; deletionSession = session;
-                    Invalidate();
-                }, row);
             else
             {
                 var target = deletionTarget;

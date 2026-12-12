@@ -118,7 +118,7 @@ namespace JueMingR.TerrariaHost.F5
         private bool archiveRetry, archiveCreate;
         private int page, listOffset, bodyOffset, listMaximum, bodyMaximum, generation, armedGeneration, skin;
         private bool previousLeft, leftTail, rightTail, ready, confirmingReset;
-        public TextEditBuffer Editor => editor ?? aiInput.Editor ?? autoTeleportPopup.Editor ?? fishingPane?.Editor;
+        public TextEditBuffer Editor => editor ?? rename.Editor ?? aiInput.Editor ?? autoTeleportPopup.Editor ?? fishingPane?.Editor;
         // The shell sees any child editor. The password input adapter can
         // acquire only its own masked buffer.
         TextEditBuffer ITextEditSession.Editor => editor;
@@ -135,7 +135,7 @@ namespace JueMingR.TerrariaHost.F5
         internal bool ConsumeLeft { get; private set; }
         internal bool ConsumeRight { get; private set; }
         internal bool ConsumeWheel { get; private set; }
-        internal bool OwnsTextToken => textInput.OwnsTextToken || aiInput.OwnsTextToken || autoTeleportPopup.OwnsTextToken || fishingPane?.OwnsTextToken == true;
+        internal bool OwnsTextToken => textInput.OwnsTextToken || rename.Input.OwnsTextToken || aiInput.OwnsTextToken || autoTeleportPopup.OwnsTextToken || fishingPane?.OwnsTextToken == true;
         internal int LayoutBuilds { get; private set; }
         internal int ItemPresentationUpdates { get; private set; }
         internal Action<string, F5Rect> HotkeyClicked;
@@ -149,6 +149,7 @@ namespace JueMingR.TerrariaHost.F5
             controls.Exists(c => c.HotkeyId == id && c.Rect.Equals(bounds));
         internal void BlockForHotkeyPopup(Vector2 point, int wheel)
         {
+            rename.CancelEdit();
             pointer = point; OwnsPointer = true; ConsumeWheel = wheel != 0;
             armedKey = null; armedExecute = null; armedActionVersion = 0; rightSlot = null; rightRepeat = 0;
             previousLeft = PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed;
@@ -163,6 +164,7 @@ namespace JueMingR.TerrariaHost.F5
             this.host = host; this.input = input; measureSource = measure; this.measure = MeasureCached;
             this.showCompanionAiPages = showCompanionAiPages;
             textInput = new TextEditInput(this, new PasswordClipboard());
+            rename = new RenameInput(this);
             aiInput = new CompanionAiInput(this);
             autoTeleportPopup = new AutoTeleportPopup(this);
             nursePaymentPopup = new NursePaymentPopup(this);
@@ -195,7 +197,8 @@ namespace JueMingR.TerrariaHost.F5
             SyncViewSession();
             if (!active && editor != null) Close();
             RetireInvalidPasswordOwner();
-            if (active && (!textInput.OtherTextOwner || aiInput.OwnsTextToken || autoTeleportPopup.OwnsTextToken)) SyncPasswordPrompt();
+            if (active && (!textInput.OtherTextOwner || rename.Input.OwnsTextToken || aiInput.OwnsTextToken || autoTeleportPopup.OwnsTextToken)) SyncPasswordPrompt();
+            rename.BeforeSample(active && Visible && !PasswordPromptVisible);
             textInput.BeforeSample(active && Visible);
             aiInput.BeforeSample(active && Visible && !PasswordPromptVisible);
             autoTeleportPopup.BeforeInput(active && Visible && !PasswordPromptVisible);
@@ -246,6 +249,7 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal void Close()
         {
+            rename.CancelEdit();
             if (!Visible && !ready && editor == null) return;
             CancelDrag();
             CloseAiPresentation();
@@ -265,6 +269,7 @@ namespace JueMingR.TerrariaHost.F5
         private void PrepareCore(Matrix transform, Vector2 physical, bool resources)
         {
             PrepareWindow(transform, physical, resources);
+            if (Visible && ready && page == 1) rename.Prepare();
             if (Visible && ready && !PasswordPromptVisible && page >= ChatPage) PrepareAiInput();
             if (SupplyPopupVisible) PrepareSupplyPopup(resources);
             autoTeleportPopup.Prepare();
@@ -469,7 +474,7 @@ namespace JueMingR.TerrariaHost.F5
             var profile = CurrentProfile(); var body = host.GetBody(selected);
             if (checkLabels && (profile == null ? null : host.ProfileLabel(profile)) != selectedLabel) return true;
             if (page == 1 && profile != null &&
-                (shownFishing != host.IsFishing(profile.OwnerId, profile.Id) ||
+                (shownRenameBlock != host.RenameBlock(profile) || shownFishing != host.IsFishing(profile.OwnerId, profile.Id) ||
                     fishingPage && shownFishingReady != host.CanStartFishing(profile.OwnerId, profile.Id))) return true;
             bool retiring=host.RecallPending(selected);
             if ((profile?.DataEpoch??0)!=viewDataEpoch || page!=0 && (profile?.Revision ?? 0) != profileRevision ||
@@ -537,10 +542,11 @@ namespace JueMingR.TerrariaHost.F5
             pointer = point; OwnsPointer = ConsumeWheel = false;
             bool left = PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed, right = PlayerInput.MouseInfo.RightButton == ButtonState.Pressed;
             ConsumeLeft = leftTail; ConsumeRight = rightTail;
-            bool wasEditing = editor != null || aiInput.Editor != null;
+            bool wasEditing = editor != null || rename.Editor != null || aiInput.Editor != null;
             if (page == ChatPage) chatInputShift = keys.IsKeyDown(Keys.LeftShift) || keys.IsKeyDown(Keys.RightShift);
             if ((!active || !focused) && editor != null) CancelEdit();
             textInput.AfterSample(active && Visible && focused, null, keys, focused);
+            rename.Input.AfterSampleForImportName(active && Visible && focused && !PasswordPromptVisible, keys, focused, input);
             aiInput.AfterSample(active && Visible && focused && !PasswordPromptVisible, keys, focused);
             if (!active || !focused)
             {
@@ -608,6 +614,16 @@ namespace JueMingR.TerrariaHost.F5
             ProcessItemInput(hit, keys, left, right, wasDragging,resources);
             if (left && !previousLeft && !wasDragging && !(hit?.IsSlot ?? false))
             {
+                if (hit != renameField) rename.ResetClick();
+                if (hit != null && (hit == renameField || hit == renameConfirm)) input.ClaimUiMousePress(256);
+                if (rename.Editor != null && hit != renameField && (hit == null || hit != renameConfirm) && !(hit == null && titleBar.Contains(point.X, point.Y)))
+                {
+                    // Dismissal cannot also arm a destructive control underneath.
+                    rename.CancelEdit();
+                    if (hit != null && !hit.Key.StartsWith("profile:", StringComparison.Ordinal) &&
+                        !hit.Key.StartsWith("inventory/", StringComparison.Ordinal) && !hit.Key.StartsWith("close/", StringComparison.Ordinal) &&
+                        !hit.Key.StartsWith("configuration-", StringComparison.Ordinal)) hit = null;
+                }
                 if (hit != null && (ReferenceEquals(hit, autoTeleportAnchor) || hit.ManualRecall))
                     ClaimAutoTeleportClick(left, right);
                 if (hit?.ModelSelector == true) input.ClaimUiMousePress(256);
@@ -682,7 +698,6 @@ namespace JueMingR.TerrariaHost.F5
                 autoTeleportPopup.Contains(pointer.X, pointer.Y)) { hint.Hide(); return; }
             string hintText = null; F5Rect target = default(F5Rect);
             if (fishingPane?.Visible == true) hintText = fishingPane.Hint(pointer.X, pointer.Y, out target);
-            else if(Visible&&ready&&page==1&&editor==null&&!Captured&&configurationNameRect.Contains(pointer.X,pointer.Y)) {hintText=configurationName;target=configurationNameRect;}
             if (Visible && ready && Editor == null && !Captured && fishingPane?.Visible != true) foreach (var c in controls)
                 if (c.Hint != null && c.Rect.Contains(pointer.X, pointer.Y)) { hintText = c.Hint; target = c.Rect; break; }
             if (Visible && ready && page == 1 && !fishingPage && hintText == null && Editor == null && !Captured)
@@ -746,6 +761,7 @@ namespace JueMingR.TerrariaHost.F5
                     else renderer.Text(e.Text, e.Rect, Color.White, e.TextScale);
                 }
                 if (editor != null && field.Width > 0) DrawEditor();
+                if (page == 1 && !PasswordPromptVisible) rename.Draw();
                 ScrollIndicator(listView, listOffset, listMaximum);
                 if (page == 0) { ScrollIndicator(ownerView, ownerOffset, ownerMaximum); ScrollIndicator(companionView, bodyOffset, bodyMaximum); }
                 else if (page == 1) ScrollIndicator(ConfigurationScrollView, bodyOffset, bodyMaximum);

@@ -128,7 +128,7 @@ namespace JueMingR.TerrariaHost.Hotkeys
                     string recallName = (label ?? host.ProfileLabel(profile)) + " · " + RecallName;
                     if (!sameSession || !actions.TryGetValue(recallId, out var recall) || recall.Name != recallName)
                         recall = new HotkeyAction(recallId, recallName, HotkeyContext.Gameplay,
-                            () => host.CreationSessionToken == session && host.SettingProfile(ownerId, profileId) != null,
+                            () => host.CreationSessionToken == session && !host.Renaming(profileId) && host.SettingProfile(ownerId, profileId) != null,
                             () => host.TryManualRecall(profileId));
                     next.Add(recallId, recall);
                     ordered.Add(recall);
@@ -146,7 +146,7 @@ namespace JueMingR.TerrariaHost.Hotkeys
         {
             CompanionProfile Current()
             {
-                if (host.CreationSessionToken != session) return null;
+                if (host.CreationSessionToken != session || host.Renaming(profileId)) return null;
                 var profile = host.SettingProfile(ownerId, profileId);
                 return profile?.Name == profileName ? profile : null;
             }
