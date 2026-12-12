@@ -38,7 +38,9 @@ function Invoke-SetupCli {
     finally { $process.Dispose() }
 }
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-if ([string]::IsNullOrWhiteSpace($OutputRoot)) { $OutputRoot = Join-Path $repositoryRoot ('.local/two-file-distribution-20261102/setup/checks-' + [Guid]::NewGuid().ToString('N')) }
+# Leave room under Framework MAX_PATH for the real 64-character payload IDs
+# and worker filenames in nested recovery fixtures. Keep each run isolated.
+if ([string]::IsNullOrWhiteSpace($OutputRoot)) { $OutputRoot = Join-Path $repositoryRoot ('.local/setup-' + [Guid]::NewGuid().ToString('N')) }
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 $allowedRoot = [IO.Path]::GetFullPath((Join-Path $repositoryRoot '.local')) + [IO.Path]::DirectorySeparatorChar
 if (-not $OutputRoot.StartsWith($allowedRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Setup checks must use an isolated repository .local output root.' }
