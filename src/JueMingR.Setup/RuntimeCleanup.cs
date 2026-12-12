@@ -62,17 +62,17 @@ namespace JueMingR.Setup
             }
         }
 
-        internal static void Run(string root, OwnedSet old, SetupPayload next, SetupResult result, Action<string> beforeStep)
+        // Absence, an untrusted expansion or contention only disables deletion.
+        // Keep acquired handles on the caller's stack until the final pair check.
+        private static SafeFileHandle PrepareRemoval(string root, OwnedSet old, SetupPayload next, SetupResult result,
+            Stack<IDisposable> leases, List<FileStream> pending)
         {
             string runtime = Path.Combine(root, "JueMingR.Runtime");
             string id = old == null ? null : Path.GetFileName(old.Directory);
-            int count = 0;
-            long bytes = 0;
-            var leases = new Stack<IDisposable>();
             try
             {
                 TargetSafety.CheckPath(runtime, true, true);
-                if (!Directory.Exists(runtime)) return;
+                if (!Directory.Exists(runtime)) return null;
                 // Pin ancestors from the volume down, then open each leaf without
                 // following a reparse point. No rename gap before disposition.
                 var chain = new Stack<string>();
@@ -82,11 +82,10 @@ namespace JueMingR.Setup
                     !string.Equals(name, id, StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(name, next.PayloadId, StringComparison.OrdinalIgnoreCase));
                 if (unknown != 0) result.retained.Add("另有 " + unknown + " 个历史或未知目录缺少独立清单，已保留。");
-                if (old == null || !Directory.Exists(old.Directory)) return;
+                if (old == null || !Directory.Exists(old.Directory)) return null;
                 TargetSafety.CheckPath(old.Directory, true, false);
                 var folder = Open(old.Directory, true, true);
                 leases.Push(folder);
-                var pending = new List<FileStream>();
                 foreach (var member in old.Files)
                 {
                     TargetSafety.CheckPath(member.Path, false, true);
@@ -104,10 +103,28 @@ namespace JueMingR.Setup
                     }
                     pending.Add(file);
                 }
+                return folder;
+            }
+            catch (Exception ex) when (!(ex is OutOfMemoryException || ex is StackOverflowException))
+            {
+                result.retained.Add((id ?? "旧组件") + " 清理停止，未处理的内容已保留。" + ex.Message);
+                return null;
+            }
+        }
 
-                // A failed second read supersedes the first receipt. Loss of
-                // either installed file is an install failure, unlike contention
-                // on an optional old member. Hold both handles through cleanup.
+        internal static void Run(string root, OwnedSet old, SetupPayload next, SetupResult result, Action<string> beforeStep)
+        {
+            string id = old == null ? null : Path.GetFileName(old.Directory);
+            int count = 0;
+            long bytes = 0;
+            var leases = new Stack<IDisposable>();
+            try
+            {
+                var pending = new List<FileStream>();
+                var folder = PrepareRemoval(root, old, next, result, leases, pending);
+                // Receipt writing and optional preflight occur after the first
+                // readback. Even a fresh install or a skipped cleanup must pass
+                // this gate. Hold both handles until the last deletion.
                 try
                 {
                     beforeStep?.Invoke("verify-runtime-binding");
@@ -127,9 +144,10 @@ namespace JueMingR.Setup
                 {
                     result.dllSha256 = result.configSha256 = null;
                     result.failedStep = "verify-installed-pair";
-                    result.retained.Add(id + " 的原展开文件已保留。");
+                    if (folder != null) result.retained.Add(id + " 的原展开文件已保留。");
                     throw new PairChangedException(ex);
                 }
+                if (folder == null) return;
                 foreach (var file in pending)
                 {
                     beforeStep?.Invoke("remove-runtime-member");

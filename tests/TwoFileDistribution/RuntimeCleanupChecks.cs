@@ -70,6 +70,30 @@ internal static class RuntimeCleanupChecks
         var again = service.Execute("install",target);
         check(again.exitCode == 0 && !again.completed.Any(s => s.Contains("旧组件")) && File.ReadAllText(sentinel) == "current", "same-id-no-recount");
 
+        // Mutate at the receipt boundary, before preflight can decide that
+        // there is no batch to delete. An old lock must not hide a lost pair.
+        foreach (string scenario in new[] { "fresh", "unexpanded", "same-id", "locked" })
+        {
+            string root = fresh("pair-" + scenario);
+            string dll = Path.Combine(root, "JueMingR.dll"), config = Path.Combine(root, "Terraria.exe.config");
+            string dir = null;
+            if (scenario == "unexpanded") { File.WriteAllBytes(dll, a.Dll); File.WriteAllBytes(config, a.Config); }
+            if (scenario == "same-id") dir = Place(root, actual, 3);
+            if (scenario == "locked") dir = Place(root, a, 1);
+            using (scenario == "locked" ? File.Open(Path.Combine(dir, Names.Last()), FileMode.Open, FileAccess.Read, FileShare.None) : null)
+            {
+                var changed = new InstallService(() => actual, step =>
+                {
+                    if (step != "write-receipt") return;
+                    if (scenario == "same-id") File.WriteAllText(config, "replacement");
+                    else File.Move(dll, dll + ".moved");
+                }).Execute("install", root);
+                check(changed.status == "partial" && changed.exitCode == 3 && changed.failedStep == "verify-installed-pair" &&
+                    changed.completed.Contains("write-receipt") && changed.dllSha256 == null && changed.configSha256 == null &&
+                    (dir == null || Directory.GetFiles(dir).Length == 10), "receipt-race-" + scenario);
+            }
+        }
+
         foreach (string step in new[] { "replace-config", "write-receipt", "verify-runtime-binding", "remove-runtime-member" })
         {
             string root = fresh("interrupt-" + step);
