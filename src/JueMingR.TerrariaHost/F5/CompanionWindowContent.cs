@@ -17,12 +17,7 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly string[] GearTabs = { "饰品", "时装", "装备" };
         private static readonly string[] LoadoutTabs = { "I", "II", "III" };
         private const float LoadoutButtonWidth = 27;
-        private CompanionProfile CurrentProfile()
-        {
-            var profiles = host.Profiles;
-            for (int i = 0; i < profiles.Count; i++) if (profiles[i].Id == selected) return profiles[i];
-            return null;
-        }
+        private CompanionProfile CurrentProfile() => host.Find(selected);
         private void BuildSelected(float row)
         {
             if (page >= ChatPage) { BuildAiPage(row); return; }

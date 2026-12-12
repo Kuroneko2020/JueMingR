@@ -271,7 +271,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool IsJoined(Guid id){return Find(id)!=null && actors.ContainsKey(id);}
         internal long ActivationGeneration(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a)?a.Generation:0;}
         internal bool CanTransfer(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a) && a.Ready && !a.Closing && !a.DrainingActions && a.Body.active && !a.Body.dead && !a.Profile.PermanentlyDead && !HasUnconfirmedStorageProfile(a.Profile);}
-        private CompanionProfile Find(Guid id){return ArchiveIdentityCurrent()?profiles.Find(id):null;}
+        internal CompanionProfile Find(Guid id){return ArchiveIdentityCurrent()?profiles.Find(id):null;}
         private bool Result(bool value,string text){joiningFeedback=null;Feedback=text;return value;}
         private void RetireJoinFeedback(Actor actor)
         {

@@ -223,6 +223,13 @@ namespace NativeWorldTextProbe
                     !Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("config-tab:",StringComparison.Ordinal)),
                     "every general toggle and the distinct recall binding share the original fixed envelope: " + String.Join(", ", bindingIds));
                 Require(!Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("actor-state/",StringComparison.Ordinal)||((string)Get(c,"Key")).StartsWith("team:",StringComparison.Ordinal)),"team and membership actions stay on the backpack page");
+                void CheckNameFit()
+                {
+                    object name = Control(window, "rename/");
+                    Require((float)Get(Get(Get(name, "Element"), "TextSize"), "Width") <= (float)Get(Get(name, "Rect"), "Width") - 12 &&
+                        ((string)Get(name, "Hint")).Contains(profileName), "full name stays in hint, measured caption fits within its own field");
+                }
+                CheckNameFit();
                 image("companion-config-behavior");
                 click("profile:" + other + "/");
                 var renameInput = Get(Get(window, "rename"), "Input");
@@ -236,6 +243,12 @@ namespace NativeWorldTextProbe
                     var edit = Get(window, "Editor");
                     Require((string)Get(edit, "SelectedText") == "另一位队友", "double click selects the exact original name");
                     Call(edit, "Insert", profileName);
+                    prepare();
+                    var view = Get(Get(window, "rename"), "view");
+                    object field = Get(window,"configurationNameRect");
+                    Require((float)Get(view,"Caret") <= (float)Get(field,"Width") - 13 &&
+                        (float)Get(field,"Right") < (float)Get(Get(Control(window,"rename-confirm/"),"Rect"),"X"), "long draft keeps the caret inside the field before confirmation");
+                    image("companion-config-rename-edit");
                     click("rename-confirm/");
                     Require(GetOptional(window, "Editor") == edit && (string)Get(edit,"Text") == profileName, "duplicate name retains the same draft");
                     Call(edit, "SelectAll"); Call(edit, "Insert", "另一位队友");
@@ -304,6 +317,7 @@ namespace NativeWorldTextProbe
                 // input; this is not an accepted native scale/OS-input claim.
                 screen=new Vector2(840,560);matrix=Matrix.CreateScale(1.5f);projected=true;Main.screenWidth=840;Main.screenHeight=560;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1;prepare();
                 var nameRect=Get(window,"configurationNameRect");
+                CheckNameFit();
                 Require(Terraria.GameContent.FontAssets.MouseText.Value.MeasureString(profileName).X*.7f>(float)Get(nameRect,"Width"),"the measured field must ellipsize this actual twenty-character narrow name");
                 frame(NativeToolsUiChecks.Point(nameRect),false,neutral,0);var nameHint=Get(window,"hint");
                 var hintText = String.Concat(((IEnumerable)Get(nameHint,"Lines")).Cast<object>().Select(line=>(string)Get(line,"Text")));

@@ -22,7 +22,15 @@ namespace JueMingR.TerrariaHost.F5
             float fieldWidth = Math.Min(width * .45f, 256);
             configurationNameRect = new F5Rect(x, y, fieldWidth, row);
             bool editingName = rename.Editor != null;
-            renameField = Button("rename", editingName ? "" : profile.Name, configurationNameRect, () => rename.Click(profile),
+            string caption = editingName ? "" : profile.Name;
+            if (measure(caption, .7f).Width > fieldWidth - 12)
+            {
+                var boundaries = TextElements.Boundaries(caption);
+                int end = boundaries.Length - 1;
+                do { caption = profile.Name.Substring(0, boundaries[--end]) + "…"; }
+                while (end > 0 && measure(caption, .7f).Width > fieldWidth - 12);
+            }
+            renameField = Button("rename", caption, configurationNameRect, () => rename.Click(profile),
                 shownRenameBlock == null && !confirmingReset && deletionTarget == null);
             renameField.Hint = configurationName + (shownRenameBlock != null ? "\n" + shownRenameBlock :
                 renameField.Enabled ? "\n双击改名，可能影响当天的渔夫任务资格。" : "");
