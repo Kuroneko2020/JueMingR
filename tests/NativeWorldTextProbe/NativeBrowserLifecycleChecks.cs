@@ -49,7 +49,12 @@ namespace NativeWorldTextProbe
                 var wait = System.Diagnostics.Stopwatch.StartNew();
                 while (!(bool)Get(Get(shell, "preferences"), "UiLoaded"))
                 { Call(context, "UpdateRuntime"); if (wait.ElapsedMilliseconds > 10000) throw new TimeoutException("lifecycle settings"); Thread.Sleep(5); }
-                for (int i = 0; i < 1800; i++) Call(knowledge, "Step", true);
+                // The shared catalog only gets one batch per new input mapping.
+                for (int i = 0; i < 1800; i++)
+                {
+                    Call(input, "BeginUpdate"); Call(input, "AfterMapping"); Call(input, "AfterKeyboardRefresh");
+                    Call(knowledge, "Step", true);
+                }
                 var workspace = (BrowserWorkspace)Get(knowledge, "Workspace"); var catalog = (BrowserCatalog)Get(Get(knowledge, "Native"), "Catalog");
                 graphics.LoadItemTextures(catalog.Search("", 0, false).Take(64)); graphics.LoadItemTextures(new[] { 9 });
                 graphics.LoadItemTextures(catalog.Search("wood", 16, true).Take(64));
@@ -104,7 +109,13 @@ namespace NativeWorldTextProbe
                     wait.Restart(); while (bindings.Busy) { bindings.Poll(); if (wait.ElapsedMilliseconds > 10000) throw new TimeoutException("visual chord save"); Thread.Sleep(5); }
                     Require(bindings.CompletionSucceeded, "visual chord saved in isolated directory"); frame(0, 0, false, false);
                     var renderer = Get(shell, "renderer"); var size = Get(renderer, "sendValueSize");
-                    Require((float)Get(size, "Width") <= 108 && (string)Get(Get(renderer, "AnnouncementControls"), "SendBindingText") == chord.DisplayText, "actual native binding label fits its box while retaining full chord");
+                    // The shared map row grows for custom chords. Check the actual
+                    // clickable field and both text margins, including long chords.
+                    var send = ((IEnumerable)Get(Get(state, "Layout"), "Elements")).Cast<object>()
+                        .Single(e => (string)GetOptional(e, "HotkeyTarget") == "announcement.send");
+                    float width = (float)Get(Get(send, "Rect"), "Width");
+                    Require(width >= 120 && width <= 254 && (float)Get(size, "Width") <= width - 12 &&
+                        (string)Get(Get(renderer, "AnnouncementControls"), "SendBindingText") == chord.DisplayText, "actual native binding label fits its box while retaining full chord");
                     graphics.Image(Path.Combine(output, "announcement-bindings-" + chordCase.Item2 + ".png"), () => Call(shell, "DrawLayer"), Matrix.Identity, 960, 640);
                 }
                 Console.WriteLine("PASS: production composition and physical locate click -> automatic close -> F5 reopen -> clear click; world pixels disappear and F5 stays available.");

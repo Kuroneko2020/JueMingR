@@ -3,9 +3,12 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using JueMingR.Features.ItemBrowser;
+using JueMingR.Features.Notes;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.GameContent;
+using Terraria.GameInput;
 using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
@@ -53,10 +56,8 @@ namespace NativeWorldTextProbe
                 draw(960, 760, 1, "browser-loading.png");
                 for (int i = 0; i < 1800; i++) { catalogMapping++;Call(host, "Step", true); }
                 Require((bool)Get(Get(host, "Native"), "Ready"), "visual native catalog ready");
-                Set(page, "PinRecipe", (Action<string, string, Action<string>>)((title, body, reply) => reply(null)));
                 Call(state, "Navigate", 4956, false);
-                draw(960, 860, 1, "browser-zenith-pin.png");
-                draw(1280, 720, 1.5f, "browser-zenith-pin-150.png");
+                CheckRecipePin(graphics, output, assembly, host, shell, input, renderer, page, draw);
                 Call(state, "Navigate", 172, false);
                 draw(960, 760, 1, "browser-two-panes.png"); draw(960, 580, 1, "browser-compact-detail.png");
                 draw(1280, 720, 1.5f, "browser-720p-150-detail.png");
@@ -80,6 +81,92 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS: original XNB browser drawings produced; inspect each PNG before delivery.");
             }
             finally { ((IDisposable)page).Dispose(); ((IDisposable)host).Dispose(); }
+        }
+
+        private static void CheckRecipePin(ProbeGraphics graphics, string output, Assembly assembly, object host,
+            object shell, object input, object renderer, object page, Action<int, int, float, string> draw)
+        {
+            string root = Path.Combine(output, "recipe-reopen-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            var catalog = (BrowserCatalog)Get(Get(host, "Native"), "Catalog");
+            var originalMouse = PlayerInput.MouseInfo;
+            var previousLeave = GetOptional(shell, "BeforeLeave");
+            var screen = new Vector2(960, 860);
+            string id = null;
+            try
+            {
+                foreach (bool reopening in new[] { false, true })
+                {
+                    var owner = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.Notes.HostNotes"),
+                        Flags, null, new object[] { root }, null);
+                    var workspace = (NotesWorkspace)Get(owner, "Workspace");
+                    var notes = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.Notes.NotesPresentation"),
+                        Flags, null, new object[] { workspace }, null);
+                    try
+                    {
+                        var feature = workspace.Feature;
+                        NativeQuickItemChecks.Until(() => { Call(owner, "Update"); return feature.Loaded; });
+                        Require(feature.Readable, "isolated notes file loads: " + feature.Error);
+                        Call(notes, "Attach", shell);
+                        Call(notes, "Prepare", true, Matrix.Identity, screen);
+                        object pins = Get(notes, "pins");
+                        if (!reopening)
+                        {
+                            object[] leftSide = { new Vector2(365, 30), new Vector2(969, 30), screen, null };
+                            object[] edge = { new Vector2(5, 830), new Vector2(950, 830), screen, null };
+                            Require((bool)Call(pins, "TryPlaceNew", leftSide) && (float)Get(leftSide[3], "Right") <= 365 &&
+                                (bool)Call(pins, "TryPlaceNew", edge) && (float)Get(edge[3], "Bottom") <= screen.Y &&
+                                (float)Get(edge[3], "Right") <= screen.X, "measured note tries the left side before clamping to the viewport");
+                            Set(page, "PinRecipe", (Action<string, string, Action<string>>)((title, body, reply) =>
+                                Call(notes, "PinRecipe", title, body, reply)));
+                            draw(960, 860, 1, "browser-zenith-pin.png");
+                            object button = ((IEnumerable)Get(page, "Parts")).Cast<object>().Single(p => (int)Get(p, "Command") == 29);
+                            Vector2 point = NativeToolsUiChecks.Point(Get(Get(button, "Element"), "Rect"));
+                            foreach (string key in new[] { "mapped", "nativePermission", "IsFocused", "finalized" }) Set(input, key, true);
+                            void Sample(Vector2 at, bool left)
+                            {
+                                NativeToolsUiChecks.Mouse(at, left);
+                                Call(page, "Process", true, at, false, true);
+                            }
+                            Sample(point, false); Sample(point, true); Sample(Vector2.Zero, true); Sample(point, false);
+                            Require(!feature.Busy && feature.Saved.Notes.Count == 0, "a drag out and back cancels recipe creation");
+                            Sample(point, true); Sample(point, false);
+                            Require(feature.Busy && feature.Saved.Notes.Count == 0 && (bool)Get(page, "ConsumeLeft"),
+                                "one physical release starts a real save with no premature pin: " + GetOptional(page,"recipeNotice"));
+                            NativeQuickItemChecks.Until(() => { Call(owner, "Update"); return !feature.Busy; });
+                            Require((string)Get(page, "recipeNotice") == "已悬挂配方笔记。" &&
+                                File.Exists(Path.Combine(root, "JueMingRData", "notes", "notes.json")), "successful receipt follows file commit");
+                            Call(notes, "Prepare", true, Matrix.Identity, screen);
+                            Call(page, "Prepare", true, Matrix.Identity);
+                            graphics.Image(Path.Combine(output, "browser-zenith-pin-saved.png"), () =>
+                            {
+                                Call(notes, "DrawPins"); Call(renderer, "Draw", shell, Matrix.Identity, false, false); Call(page, "Draw");
+                            }, Matrix.Identity, (int)screen.X, (int)screen.Y);
+                            draw(1280, 720, 1.5f, "browser-zenith-pin-150.png");
+                        }
+                        var note = feature.Saved.Notes.Single();
+                        int[] ids = { 757, 3063, 3065, 2880, 1826, 3018, 65, 1123, 989, 3507 };
+                        Require((!reopening || note.Id == id) && note.Pinned && note.Title == catalog.Find(4956).Name + "的配方" &&
+                            note.Body.Split('\n').SequenceEqual(ids.Select(i => catalog.Find(i).Name + " ×1")), "saved Zenith pin retains all ten localized slots");
+                        id = note.Id;
+                        var pin = ((IEnumerable)Get(pins, "Pins")).Cast<object>().Single();
+                        var rect = Get(pin, "Rect");
+                        Require(ReferenceEquals(Get(pin, "Note"), note) && (float)Get(rect, "X") >= 0 && (float)Get(rect, "Y") >= 0 &&
+                            (float)Get(rect, "Right") <= screen.X && (float)Get(rect, "Bottom") <= screen.Y, "receipt and reload both show the saved pin within the viewport");
+                        if (reopening)
+                        {
+                            Call(pins, "Pointer", (float)Get(rect, "X") + 9, (float)Get(rect, "Y") + 60, false, false,
+                                -1200, true, true, false, screen.X, screen.Y, false, false, false);
+                            Require((float)Get(pin, "Scroll") > 0, "the remaining material slots can be read after reopening");
+                            graphics.Image(Path.Combine(output, "browser-zenith-pin-reopened.png"),
+                                () => Call(notes, "DrawPins"), Matrix.Identity, (int)screen.X, (int)screen.Y);
+                        }
+                    }
+                    finally { Call(notes, "FailClosed"); Call(owner, "OnExit", null, EventArgs.Empty); }
+                }
+                Console.WriteLine("PASS physical recipe click, saved ten-slot Zenith pin and fresh Notes owner reload.");
+            }
+            finally { PlayerInput.MouseInfo = originalMouse; Set(page, "PinRecipe", null); Set(shell, "BeforeLeave", previousLeave); }
         }
     }
 }
