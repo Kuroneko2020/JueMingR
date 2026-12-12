@@ -268,7 +268,7 @@ namespace NativeWorldTextProbe
         {
             // Both marks must come from one real side projectile. Alternate
             // the last hit of the next three main swings B -> A -> B -> A.
-            // A one-target ledger loses the spare clock at every boundary.
+            // A queued selection can precede actual use by a frame. Observe both.
             Begin(context,combat,true,false);
             var p=Main.LocalPlayer;
             var a=Spawn(0,p.Center.X+58,134);
@@ -276,19 +276,24 @@ namespace NativeWorldTextProbe
             a.realLife=b.realLife=0;
             bool Tagged(NPC n)=>p.TagEffectStack.IsNPCTagged(ItemID.ThornWhip,n.whoAmI);
             UntilFrame(context,105,()=>Tagged(a) && Tagged(b),"each actual segment receives its own spare mark even with root slot 0");
-            int oldNeeded=0;
+            int initialStarts=StartedItems.Count(x=>x==ItemID.ThornWhip);
+            Require(initialStarts==1 && p.selectedItem==SideSlot && ((NpcIdentity)Get(whip,"sideTarget")).Slot==b.whoAmI,
+                "one real spare aimed at B supplied both marks");
             foreach(var focus in new[]{a,b,a})
             {
                 b.position.X=p.Center.X+(focus==a?400:58);
                 int decisions=(int)Get(whip,"Decisions");
                 UntilFrame(context,85,()=>(int)Get(whip,"Decisions")>decisions,"next real main swing reaches a switch decision");
                 var current=(NpcIdentity)Get(Get(whip,"current"),"Target");
-                Require(current.Slot==focus.whoAmI && Tagged(focus) && !(bool)Get(whip,"HasReturn"),
-                    "A/B/A returns retain the healthy spare instead of switching at every new segment");
-                oldNeeded++;
+                bool hasReturn=(bool)Get(whip,"HasReturn");
+                bool buffered=p.selectedItemState.HasBufferedChange;
+                int extraStarts=StartedItems.Count(x=>x==ItemID.ThornWhip)-initialStarts;
+                Console.WriteLine("WHIP segments root=0 tick="+Main.GameUpdateCount+" target="+current.Slot+
+                    " selected="+p.selectedItem+" buffered="+buffered+" hasReturn="+hasReturn+" extraSpareStarts="+extraStarts);
+                Require(current.Slot==focus.whoAmI && Tagged(focus) && p.selectedItem==MainSlot &&
+                    !buffered && !hasReturn && extraStarts==0,
+                    "each A/B/A decision keeps the marked target and main slot without queuing or starting another spare");
             }
-            Require(StartedItems.Count(x=>x==ItemID.ThornWhip)==1,"only the original spare was required for both receivers");
-            Console.WriteLine("WHIP segments root=0 B/A/B/A healthy spare reselect: old single-target model="+oldNeeded+" native new=0");
 
             // Force native eviction of the older spare by applying a third
             // real whip type. Current main is still healthy and must re-open
