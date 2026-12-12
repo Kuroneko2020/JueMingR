@@ -24,6 +24,18 @@ namespace JueMingR.Features.Guidance
             if (!RareCreatureDirection.Finite(d) || d < .01) return default(DirectionPose);
             return new DirectionPose { Visible = true, X = width / 2 + x / d, Y = height / 2 + y / d };
         }
+        // The detector indicates direction even inside the ring. A rotated
+        // 20px square is bounded by 10*sqrt(2) times the scale anisotropy
+        // after inverse sizing followed by the final game transform.
+        public static DirectionPose Treasure(double playerX, double playerY, double targetX, double targetY, double aspect)
+        {
+            double x = targetX - playerX, y = targetY - playerY, length = Math.Sqrt(x * x + y * y);
+            if (!RareCreatureDirection.Finite(length) || length == 0 || !RareCreatureDirection.Finite(aspect) || aspect < 1)
+                return default(DirectionPose);
+            double radius = Math.Max(78, 46 + 29 * aspect + 3);
+            return new DirectionPose { Visible = true, X = playerX + x / length * radius, Y = playerY + y / length * radius,
+                Angle = Math.Atan2(y, x), Radius = radius, Scale = 1 };
+        }
         public static bool OnScreen(double x, double y, double width, double height)
         { return x >= -16 && y >= -16 && x <= width + 16 && y <= height + 16; }
         public static int Tiles(double x, double y, double targetX, double targetY)

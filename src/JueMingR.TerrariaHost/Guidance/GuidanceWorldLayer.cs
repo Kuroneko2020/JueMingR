@@ -17,6 +17,10 @@ namespace JueMingR.TerrariaHost.Guidance
         private Texture2D arrow;
         private Matrix inverse;
         private Vector2 rarePoint, rareLabel, merchantLabel, equipmentLabel;
+        private Vector2 treasurePoint;
+        private float treasureRotation;
+        private Color treasureColor;
+        private bool treasureVisible;
         private float rotation, alpha, arrowScale;
         private Color rareColor, merchantColor;
         private bool rareVisible, rareOutside, merchantVisible, equipmentVisible;
@@ -28,12 +32,12 @@ namespace JueMingR.TerrariaHost.Guidance
         internal void Stop() { Terraria.Localization.LanguageManager.Instance.OnLanguageChanged -= ResourcesChanged; }
         internal int Failures { get { return failed; } }
         internal void Recover(GuidanceKind kind)
-        { failed &= ~(1 << (int)kind); if (kind == GuidanceKind.Rare) RareText.Invalidate(); else if (kind == GuidanceKind.Merchant) MerchantText.Invalidate(); else EquipmentText.Invalidate(); }
-        internal void DisplayFailed(){Clear();failed=7;}
+        { failed &= ~(1 << (int)kind); if (kind == GuidanceKind.Rare) RareText.Invalidate(); else if (kind == GuidanceKind.Merchant) MerchantText.Invalidate(); else if (kind == GuidanceKind.Equipment) EquipmentText.Invalidate(); }
+        internal void DisplayFailed(){Clear();failed=15;}
         internal void Reset(){Clear();failed=0;}
         internal void Clear()
         {
-            rareVisible = rareOutside = merchantVisible = equipmentVisible = false; Occupancy.Clear();
+            rareVisible = rareOutside = merchantVisible = equipmentVisible = treasureVisible = false; Occupancy.Clear();
             if (arrow != null) { try { arrow.Dispose(); } catch { } arrow = null; }
         }
         internal static Vector2 Project(Vector2 world, Matrix zoom)
@@ -57,7 +61,7 @@ namespace JueMingR.TerrariaHost.Guidance
             // no failed display currently has observation demand.
             if(System.Threading.Interlocked.Exchange(ref resourcesChanged,0)!=0)
             {failed=0;RareText.Invalidate();MerchantText.Invalidate();EquipmentText.Invalidate();}
-            if(failed==7){Clear();return;}
+            if(failed==15){Clear();return;}
             if(host.CanDraw && host.Equipment.Alpha>0)Occupancy.Capture();else Occupancy.Clear();
             ProjectPresentation();
         }
@@ -67,9 +71,9 @@ namespace JueMingR.TerrariaHost.Guidance
         {
             if (System.Threading.Interlocked.Exchange(ref resourcesChanged, 0) != 0)
             { failed=0;RareText.Invalidate(); MerchantText.Invalidate(); EquipmentText.Invalidate(); }
-            rareVisible = rareOutside = merchantVisible = equipmentVisible = false;
+            rareVisible = rareOutside = merchantVisible = equipmentVisible = treasureVisible = false;
             if (!host.CanDraw || !WorldPresentation.CanDraw || Main.GameViewMatrix == null) return;
-            if (!host.Rare.Visible && !host.Merchant.Visible && host.Equipment.Alpha <= 0) { Occupancy.Clear(); return; }
+            if (!host.Rare.Visible && !host.Merchant.Visible && host.Equipment.Alpha <= 0 && !host.Treasure.HasValue) { Occupancy.Clear(); return; }
             Matrix zoom = Main.GameViewMatrix.ZoomMatrix;
             if (zoom.M11 <= 0 || zoom.M22 <= 0 || float.IsNaN(zoom.M11) || float.IsNaN(zoom.M22)) return;
             // Text shares the information HUD's UI scale, while anchors and
@@ -80,6 +84,24 @@ namespace JueMingR.TerrariaHost.Guidance
             Vector2 player = Project(Main.LocalPlayer.Center, zoom);
             float width = Main.screenWidth, height = Main.screenHeight;
             var font = FontAssets.MouseText?.Value;
+            float aspect = Math.Max(zoom.M11 / zoom.M22, zoom.M22 / zoom.M11);
+            var outer = default(DirectionPose);
+            try
+            {
+                if ((failed & 8) == 0 && host.Treasure.HasValue)
+                {
+                    Vector2 point = Project(host.Treasure.Value, zoom);
+                    outer = DirectionProjection.Treasure(player.X, player.Y, point.X, point.Y, aspect);
+                    if (outer.Visible)
+                    {
+                        treasurePoint = Vector2.Transform(new Vector2((float)outer.X, (float)outer.Y), inverse);
+                        treasureRotation = (float)Math.Atan2(Math.Sin(outer.Angle) * inverse.M22, Math.Cos(outer.Angle) * inverse.M11);
+                        treasureColor = ColorFrom(host.Preferences.Value.Style(GuidanceKind.Treasure).Rgb);
+                        treasureVisible = true;
+                    }
+                }
+            }
+            catch { failed |= 8; treasureVisible = false; }
             try
             {
                 if ((failed & 1) == 0 && host.Rare.Visible && Current(host.Rare.Target))
@@ -105,6 +127,16 @@ namespace JueMingR.TerrariaHost.Guidance
                             float labelY = pose.Y + 24 + RareText.Height <= height - 8
                                 ? (float)pose.Y + 24 + RareText.Height / 2 : (float)pose.Y - 24 - RareText.Height / 2;
                             rareLabel = RareText.Clamp(new Vector2((float)pose.X, labelY), width, height);
+                            // Move only the off-screen label. Both directional
+                            // cues keep their true angles and physical radii.
+                            float guard = 15 * aspect + 2;
+                            if (treasureVisible && outer.X + guard > rareLabel.X && outer.X - guard < rareLabel.X + RareText.Width &&
+                                outer.Y + guard > rareLabel.Y && outer.Y - guard < rareLabel.Y + RareText.Height)
+                            {
+                                float below = Math.Max((float)pose.Y, (float)outer.Y) + guard;
+                                float above = Math.Min((float)pose.Y, (float)outer.Y) - guard - RareText.Height;
+                                rareLabel.Y = below + RareText.Height <= height - 8 ? below : Math.Max(8, above);
+                            }
                             rareOutside = RareText.Height <= height - 16;
                         }
                     }
@@ -147,9 +179,15 @@ namespace JueMingR.TerrariaHost.Guidance
             }
             catch { failed |= 4; equipmentVisible = false; }
         }
+        private Texture2D Arrow(SpriteBatch batch)
+        {
+            if (arrow == null || arrow.IsDisposed || !ReferenceEquals(arrow.GraphicsDevice, batch.GraphicsDevice))
+            { if (arrow != null) arrow.Dispose(); arrow = WorldTargets.WorldTargetWorldLayer.CreateArrow(batch.GraphicsDevice); }
+            return arrow;
+        }
         internal bool Draw()
         {
-            if(failed==7)return true;
+            if(failed==15)return true;
             if (!host.CanDraw || !WorldPresentation.CanDraw || Main.spriteBatch == null) return true;
             ProjectPresentation();
             SpriteBatch batch = Main.spriteBatch; var gold = new Color(255, 224, 96);
@@ -157,13 +195,17 @@ namespace JueMingR.TerrariaHost.Guidance
             {
                 if (rareVisible)
                 {
-                    if (arrow == null || arrow.IsDisposed || !ReferenceEquals(arrow.GraphicsDevice, batch.GraphicsDevice))
-                    { if (arrow != null) arrow.Dispose(); arrow = WorldTargets.WorldTargetWorldLayer.CreateArrow(batch.GraphicsDevice); }
-                    batch.Draw(arrow, rarePoint, null, rareColor, rotation, new Vector2(10), new Vector2(inverse.M11, inverse.M22) * arrowScale, SpriteEffects.None, 0);
+                    batch.Draw(Arrow(batch), rarePoint, null, rareColor, rotation, new Vector2(10), new Vector2(inverse.M11, inverse.M22) * arrowScale, SpriteEffects.None, 0);
                     if (rareOutside) RareText.Draw(batch, rareLabel, inverse, rareColor);
                 }
             }
             catch { failed |= 1; rareVisible = rareOutside = false; }
+            try
+            {
+                if (treasureVisible) batch.Draw(Arrow(batch), treasurePoint, null, treasureColor, treasureRotation,
+                    new Vector2(10), new Vector2(inverse.M11, inverse.M22), SpriteEffects.None, 0);
+            }
+            catch { failed |= 8; treasureVisible = false; }
             try { if (merchantVisible) MerchantText.Draw(batch, merchantLabel, inverse, merchantColor); } catch { failed |= 2; merchantVisible = false; }
             try { if (equipmentVisible) EquipmentText.Draw(batch, equipmentLabel, inverse, gold * alpha); } catch { failed |= 4; equipmentVisible = false; }
             return true;

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using JueMingR.Features.Guidance;
 using Microsoft.Xna.Framework;
@@ -24,6 +25,7 @@ namespace NativeWorldTextProbe
             typeof(Terraria.GameInput.PlayerInput).GetField("_originalScreenHeight",Flags).SetValue(null,640);
             Main.GameViewMatrix=new Terraria.Graphics.SpriteViewMatrix(graphics.GraphicsDevice); Main.GameViewMatrix.SetViewportOverride(new Viewport(0,0,960,640));
             Main.player[0]=new Player {active=true,accCritterGuide=true,position=new Vector2(470,320),gravDir=1}; Main.ActiveWorldFileData=new Terraria.IO.WorldFileData(Path.Combine(root,"isolated.wld"),false);
+            Main.ActivePlayerFileData=new Terraria.IO.PlayerFileData(Path.Combine(root,"isolated.plr"),false){Player=Main.LocalPlayer};
             Main.npc=new NPC[Main.maxNPCs]; Main.npc[1]=NativeGuidanceChecks.Npc(1,45,4,1300); Main.npc[1].GivenName="稀有目标长名字：金色生物与待救角色";
             Main.npc[2]=NativeGuidanceChecks.Npc(2,368,0,2500); Main.npc[3]=NativeGuidanceChecks.Npc(3,4,0,150); Main.npc[3].boss=true;
             Main.player[0].armor[3]=NativeGuidanceEquipmentChecks.Accessory(Terraria.ID.ItemID.Toolbelt);
@@ -62,6 +64,31 @@ namespace NativeWorldTextProbe
                 Main.GameViewMatrix.Zoom=new Vector2(1.5f);Main.LocalPlayer.gravDir=-1;Main.screenPosition=new Vector2(170,20);scene("rare-inverted-zoom-camera");
                 Main.GameViewMatrix.Zoom=Vector2.One;Main.LocalPlayer.gravDir=1;Main.screenPosition=Vector2.Zero;
                 Main.npc[1].position=Main.LocalPlayer.Center+new Vector2(8,0)-new Vector2(10,20);scene("rare-close-target");
+                var oldTiles=Main.tile;var oldPosition=Main.LocalPlayer.position;
+                var metricsField=typeof(Main).GetField("_playerSceneMetrics",Flags);var oldMetrics=metricsField.GetValue(null);
+                try
+                {
+                    var metrics=new SceneMetrics{BestOreType=7};Set(metrics,"LastScanTime",Main.GameUpdateCount);
+                    Set(metrics,"BestOrePosition",new Point(30,21));metricsField.SetValue(null,metrics);
+                    Main.tile=new Tile[64,64];Main.tile[30,21]=new Tile{type=7};Main.tile[30,21].active(true);
+                    Main.LocalPlayer.accOreFinder=true;Main.LocalPlayer.Center=new Vector2(480,344);
+                    Main.npc[1].position=Main.LocalPlayer.Center+new Vector2(8,0)-new Vector2(10,20);
+                    scene("treasure-close-same-bearing");
+                    var texture=Get(world,"arrow");
+                    var pixels=graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);
+                    Require(pixels.Any(c=>c.R>180 && c.G<50 && c.B<50) &&
+                        pixels.Any(c=>c.R>180 && c.G>150 && c.B<130) && (bool)Get(world,"rareVisible") && (bool)Get(world,"treasureVisible"),
+                        "both coloured arrows survive the same close bearing");
+                    Require(Vector2.Distance((Vector2)Get(world,"rarePoint"),(Vector2)Get(world,"treasurePoint"))>=32 &&
+                        ReferenceEquals(texture,Get(world,"arrow")),"disjoint sprites reuse the same live resource");
+                    ((Texture2D)texture).Dispose();scene("treasure-recovered-resource");
+                    Require(!ReferenceEquals(texture,Get(world,"arrow")),"a disposed shared arrow is recreated");
+                }
+                finally
+                {
+                    Main.tile=oldTiles;metricsField.SetValue(null,oldMetrics);Main.LocalPlayer.position=oldPosition;
+                    Main.LocalPlayer.accOreFinder=false;
+                }
                 Main.screenWidth=640;Main.screenHeight=360;Main.GameViewMatrix.SetViewportOverride(new Viewport(0,0,640,360));
                 Main.LocalPlayer.position=new Vector2(5000,4950);Main.screenPosition=new Vector2(4930,4650);
                 Main.npc[1].GivenName=new string('稀',100)+"长名字";Main.npc[1].position=Main.LocalPlayer.Center-new Vector2(900,200);
