@@ -34,7 +34,7 @@ namespace JueMingR.ArchitectureTests
                 {
                     var w = new NotesWorkspace(new NotesFeature(worker));
                     NotesDomainChecks.Require(SpinWait.SpinUntil(() => { w.Poll(); return w.Feature.Loaded; }, 5000), "load pin fixture");
-                    NotesDomainChecks.Require(w.CreatePinned("样本的配方", "木材 ×3\n石块 ×2", 801, 40, null), "submit one complete pin");
+                    NotesDomainChecks.Require(w.CreatePinned("样本的配方", "木材 ×3\n石块 ×2", 801, 40, null, out string refusal) && refusal == null, "submit one complete pin");
                     NotesDomainChecks.Require(SpinWait.SpinUntil(() => { w.Poll(); return !w.Feature.Busy; }, 5000) &&
                         w.Feature.Saved.Notes.Count == 1 && !File.Exists(path + ".bak"), "no intermediate empty note");
                     id = w.Feature.Saved.Notes[0].Id;

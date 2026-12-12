@@ -136,6 +136,10 @@ namespace NativeWorldTextProbe
                             NativeQuickItemChecks.Until(() => { Call(owner, "Update"); return !feature.Busy; });
                             Require((string)Get(page, "recipeNotice") == "已悬挂配方笔记。" &&
                                 File.Exists(Path.Combine(root, "JueMingRData", "notes", "notes.json")), "successful receipt follows file commit");
+                            int refusals = 0; string reason = null;
+                            Call(notes, "PinRecipe", new string('名', 81), "木材 ×3", (Action<string>)(e => { reason = e; refusals++; }));
+                            Require(refusals == 1 && reason == "配方标题或材料内容超出笔记限制。" && workspace.Error == null && !feature.Busy,
+                                "recipe refusal must reach the browser once without flagging the saved pin");
                             Call(notes, "Prepare", true, Matrix.Identity, screen);
                             Call(page, "Prepare", true, Matrix.Identity);
                             graphics.Image(Path.Combine(output, "browser-zenith-pin-saved.png"), () =>

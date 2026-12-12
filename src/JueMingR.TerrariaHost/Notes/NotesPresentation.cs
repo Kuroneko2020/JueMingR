@@ -162,9 +162,7 @@ namespace JueMingR.TerrariaHost.Notes
             {
                 if (workspace.Editor?.Error != null)
                 { failure = "请先检查笔记输入，草稿已保留。"; return false; }
-                if (workspace.CreatePinned(title, body, (int)position.X, (int)position.Y, completed)) return true;
-                failure = workspace.Error;
-                return false;
+                return workspace.CreatePinned(title, body, (int)position.X, (int)position.Y, completed, out failure);
             })) completed(failure ?? "请先完成笔记输入。");
         }
 
