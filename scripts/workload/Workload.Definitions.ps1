@@ -376,7 +376,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCombatBallisticCandidateChecks.cs'=@('native-CombatEffectsCpu','native-CombatSkyActionCpu','native-CombatShotFacingCpu','native-CombatShotBirthOrderCpu','native-CombatNailDetachCpu')
         'tests/NativeWorldTextProbe/NativeCombatBallisticPreparationChecks.cs'=@('native-CombatEffectsCpu')
         'tests/NativeWorldTextProbe/NativeCombatBallisticSceneChecks.cs'=@('native-CombatEffectsCpu')
-        'tests/NativeWorldTextProbe/NativeCombatBallisticMotionChecks.cs'=@('native-CombatEffectsCpu')
+        'tests/NativeWorldTextProbe/NativeCombatBallisticMotionChecks.cs'=@('native-CombatEffectsCpu','native-CombatInputGeometryCpu')
         'tests/NativeWorldTextProbe/NativeCombatBallisticSeedChecks.cs'=@('native-CombatEffectsCpu')
         'tests/NativeWorldTextProbe/NativeCombatBallisticFreeFlightChecks.cs'=@('native-CombatEffectsCpu')
         'tests/NativeWorldTextProbe/NativeCombatBallisticCloudChecks.cs'=@('native-CombatEffectsCpu')

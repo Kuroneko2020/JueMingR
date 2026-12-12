@@ -86,28 +86,65 @@ namespace JueMingR.TerrariaHost.Combat
             if(inputs.Count==0)inputs.Add(direct);
             var targets=probe!=null && HostAmmoSteeringAttack.Handles(probe.type)?HostProjectileTargets.Capture(probe,path.Identity.Session):null;
             Vector2 best=inputs[0];float bestError=float.MaxValue;bool blocked=false,unknown=false;
-            for(int i=0;i<inputs.Count;i++)
+            HostAttackSolution contact=default(HostAttackSolution);
+            float margin=-1;int comparisons=0;
+            try
             {
-                CombatPredictionWork.Check();var aim=inputs[i];var p=birth(aim);if(p==null){unknown=true;continue;}
-                // Displaced muzzles are still controlled by the same input.
-                // One bounded correction inverses from the REAL birth point,
-                // rather than paying for an entire angular/world replay.
-                if(i<proposals.Length && Vector2.DistanceSquared(p.Center,origin)>1)
+                for(int i=0;i<inputs.Count;i++)
                 {
-                    var adjusted=HostMotionAttackInputs.Generate(p.Center,ProposalMotion(p,terrain,motion.WithSpeed(p.velocity.Length())),path,first-1);
-                    if(adjusted.Length>0)
+                    // Only a graze needs more work. Two further candidates share
+                    // the existing budget, terrain and horizon. A stopped replay
+                    // cannot revoke an already verified firing solution.
+                    if(contact.HasPoint && (++comparisons>2 || !CombatPredictionWork.TryContinue()))break;
+                    CombatPredictionWork.Check();var aim=inputs[i];var p=birth(aim);if(p==null){unknown=true;continue;}
+                    // Displaced muzzles are still controlled by the same input.
+                    // One bounded correction inverses from the REAL birth point,
+                    // rather than paying for an entire angular/world replay.
+                    if(i<proposals.Length && Vector2.DistanceSquared(p.Center,origin)>1)
                     {
-                        var actual=p.velocity.SafeNormalize(Vector2.UnitX);int closest=0;float dot=-2;
-                        for(int n=0;n<adjusted.Length;n++){float value=Vector2.Dot(actual,adjusted[n]);if(value>dot){dot=value;closest=n;}}
-                        aim=origin+adjusted[closest]*10000;p=birth(aim);if(p==null){unknown=true;continue;}
+                        var adjusted=HostMotionAttackInputs.Generate(p.Center,ProposalMotion(p,terrain,motion.WithSpeed(p.velocity.Length())),path,first-1);
+                        if(adjusted.Length>0)
+                        {
+                            var actual=p.velocity.SafeNormalize(Vector2.UnitX);int closest=0;float dot=-2;
+                            for(int n=0;n<adjusted.Length;n++){float value=Vector2.Dot(actual,adjusted[n]);if(value>dot){dot=value;closest=n;}}
+                            aim=origin+adjusted[closest]*10000;p=birth(aim);if(p==null){unknown=true;continue;}
+                        }
                     }
+                    float error;int receive;var result=Replay(player,p,path,first,terrain,motion,out receive,out error,targets);
+                    if(error<bestError){bestError=error;best=aim;}
+                    if(result==HostAttackReachability.Reachable)
+                    {
+                        var candidate=new HostAttackSolution(path,aim,true,result,receive);
+                        // Use the first actual integer overlap, never the inverse
+                        // proposal's centre flag. Reflections, bursts, homing and
+                        // curved motors retain their own first-contact semantics.
+                        if(!p.active || p.aiStyle!=1 || motion.Gravity!=0 || motion.Acceleration!=1 ||
+                            p.type==207 || p.type==661 || p.type==932 || p.type==706 ||
+                            HostSpecialArrowAttack.Handles(p.type) ||
+                            HostAmmoSteeringAttack.Handles(p.type) && (p.ai[1]!=0 || p.type==36 && p.penetrate<p.maxPenetrate))
+                            return contact.HasPoint?contact:candidate;
+                        float clearance=LateralClearance(p,path[receive].ProjectileReceiveBounds);
+                        if(clearance>margin){margin=clearance;contact=candidate;}
+                        if(margin>=4)break;
+                    }
+                    blocked|=result==HostAttackReachability.Blocked;unknown|=result==HostAttackReachability.Unknown;
                 }
-                float error;int receive;var result=Replay(player,p,path,first,terrain,motion,out receive,out error,targets);
-                if(error<bestError){bestError=error;best=aim;}
-                if(result==HostAttackReachability.Reachable)return new HostAttackSolution(path,aim,true,result,receive);
-                blocked|=result==HostAttackReachability.Blocked;unknown|=result==HostAttackReachability.Unknown;
             }
-            return new HostAttackSolution(path,best,proposals.Length>0,blocked && !unknown?HostAttackReachability.Blocked:HostAttackReachability.Unknown);
+            catch(CombatPredictionBudgetExceededException) when(contact.HasPoint){return contact;}
+            return contact.HasPoint?contact:new HostAttackSolution(path,best,proposals.Length>0,blocked && !unknown?HostAttackReachability.Blocked:HostAttackReachability.Unknown);
+        }
+        // Distance in pixels to losing strict overlap along either normal.
+        // Terrain has already been replayed for this ray. This is a receiver
+        // margin, not a claim that neighbouring rays also clear the terrain.
+        private static float LateralClearance(Projectile shot,MotionRect box)
+        {
+            var hit=shot.Hitbox;
+            var body=new Rectangle((int)box.X,(int)box.Y,(int)box.Width,(int)box.Height);
+            var axis=shot.velocity.SafeNormalize(Vector2.UnitX);
+            float x=Math.Abs(axis.Y),y=Math.Abs(axis.X);
+            float acrossX=x==0?float.MaxValue:Math.Min(hit.Right-body.Left,body.Right-hit.Left)/x;
+            float acrossY=y==0?float.MaxValue:Math.Min(hit.Bottom-body.Top,body.Bottom-hit.Top)/y;
+            return Math.Min(acrossX,acrossY);
         }
         private static AttackMotion ProposalMotion(Projectile birth,PredictionTerrain terrain,AttackMotion motion)
         {

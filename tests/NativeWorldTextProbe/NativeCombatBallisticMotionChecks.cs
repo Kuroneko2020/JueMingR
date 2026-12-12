@@ -36,6 +36,7 @@ namespace NativeWorldTextProbe
         }
         internal static void Run(object context)
         {
+            VerifyLaunchClasses();
             var host=Get(context,"Combat").GetType().Assembly;int cases=0,contacts=0;
             // Different items share AI002's delayed gravity/horizontal drag;
             // snowball and grenade use distinct starts/damping and receive
@@ -97,6 +98,38 @@ namespace NativeWorldTextProbe
                 }
             }
             Console.WriteLine("BALLISTIC-MOTION native-members=8 native-cases="+cases+" native-contacts="+contacts+" scalar-cap-actions=2160");
+        }
+        internal static void VerifyLaunchClasses()
+        {
+            var raw=new AttackMotion(16.6f,0,0,1,5,5,600,componentBirthLimit:true);
+            foreach(var axis in new[]{Vector2.UnitX,-Vector2.UnitX,Vector2.UnitY,-Vector2.UnitY})
+            {
+                var velocity=axis*16;raw.Launch(ref velocity.X,ref velocity.Y);
+                Require(velocity==axis*(axis==-Vector2.UnitY?16:16*.97f),"only negative Y retains the exact 16 boundary");
+            }
+            var speed=16.6f*.97f;var branch=raw.WithSpeed(speed);
+            var identity=new NpcIdentity(1,new object(),2,1,689,689);
+            float boundary=(float)Math.Acos(16/speed);
+            Vector2 Ray(float angle){return new Vector2((float)Math.Sin(angle),-(float)Math.Cos(angle));}
+            var invalid=Ray(boundary-.00058f);var valid=Ray(boundary+.00058f);
+            Require(Vector2.Dot(invalid,valid)>.99999f && -invalid.Y*speed>16 && -valid.Y*speed<16,
+                "frozen pair is inside both old merges but straddles the second clamp");
+            foreach(bool reverse in new[]{false,true})
+            {
+                var points=Enumerable.Range(0,15).Select(t=>
+                {
+                    var centre=new Vector2(736,587)+(t==13 ^ reverse?invalid:valid)*(speed*t);
+                    return new NpcTrajectoryPoint(t,new NpcMotionState{Identity=identity,X=centre.X-9,Y=centre.Y-17,
+                        Width=18,Height=34,Active=true,CanReceive=t>=13});
+                }).ToArray();
+                var path=new NpcTrajectory(identity,0,1,PredictionAssumption.None,PredictionStop.None,points,points.Length);
+                var old=AttackMotionCandidates.Generate(path,0,736,587,branch);
+                var current=AttackMotionCandidates.GenerateForLaunch(path,0,736,587,branch,raw);
+                bool Retained(AttackBallisticCandidates.Direction d){return d.IsCenter && Vector2.DistanceSquared(new Vector2(d.X,d.Y),valid)<1e-10f;}
+                Require(old.Any(Retained)==reverse && current.Any(Retained) && current.Length<=8,
+                    "pre-merge validation keeps the legal centre regardless of insertion order");
+                Console.WriteLine("SHOT17 near-angle reversed="+reverse+" oldValid="+old.Any(Retained)+" newValid="+current.Any(Retained)+" proposals="+current.Length);
+            }
         }
     }
 }
