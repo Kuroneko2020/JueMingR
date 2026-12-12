@@ -135,8 +135,13 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         {
             if (part.Command == PinCommand)
             {
-                if (!right && !pinPending && PinRecipe != null && CurrentRecipe(part) && RequestFinish() && CurrentRecipe(part))
-                    CreateRecipePin(part.Recipe);
+                if (right || pinPending || PinRecipe == null || !CurrentRecipe(part)) return;
+                // Finishing IME can synchronously change the editor or page.
+                // Keep both a refusal and a save scoped to this same recipe.
+                bool finished = RequestFinish();
+                if (!CurrentRecipe(part)) return;
+                if (finished) CreateRecipePin(part.Recipe);
+                else ShowRecipeNotice(part.Recipe, "请先完成输入，再悬挂配方。");
                 return;
             }
             if (!RequestFinish()) return;
@@ -217,12 +222,9 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 else body.Append(catalog.Find(slot.Types[0]).Name);
                 body.Append(" ×").Append(slot.Count);
             }
-            long request = ++recipeRequest;
-            noticeRecipe = recipe;
-            noticeCatalog = catalog;
-            noticeKind = host.Workspace.Kind;
-            recipeNotice = "正在保存配方笔记。";
-            pinPending = dirty = true;
+            ShowRecipeNotice(recipe, "正在保存配方笔记。");
+            pinPending = true;
+            long request = recipeRequest;
             PinRecipe(catalog.Find(recipe.Output).Name + "的配方", body.ToString(), error =>
             {
                 if (request != recipeRequest) return;
@@ -230,6 +232,16 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 recipeNotice = error ?? "已悬挂配方笔记。";
                 dirty = true;
             });
+        }
+
+        private void ShowRecipeNotice(ItemRelation recipe, string message)
+        {
+            recipeRequest++;
+            noticeRecipe = recipe;
+            noticeCatalog = host.Native.Catalog;
+            noticeKind = host.Workspace.Kind;
+            recipeNotice = message;
+            dirty = true;
         }
 
         private void RetireRecipeNotice()

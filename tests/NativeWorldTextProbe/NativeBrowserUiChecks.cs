@@ -3,6 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.Remoting.Messaging;
+using System.Runtime.Remoting.Proxies;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
@@ -71,6 +73,21 @@ namespace NativeWorldTextProbe
             var directory = (BrowserCatalog)Get(catalog, "Catalog");
             return ((IEnumerable<ItemRelation>)Get(catalog, "RecipeValues")).Where(r => r.Ingredients.Count > 0).OrderByDescending(r => r.Ingredients.Max(i => (i.Types.Count > 1 ? i.Label : directory.Find(i.Types[0])?.Name ?? "").Length)).First();
         }
+        // The OS candidate list can remain visible after Toggle(false). Only
+        // the OS service is substituted; Submit and the editor lease are real.
+        private sealed class RecipeIme : RealProxy
+        {
+            internal bool Candidates = true;
+            internal RecipeIme(Type type) : base(type) { }
+            public override IMessage Invoke(IMessage message)
+            {
+                var call = (IMethodCallMessage)message;
+                object value = call.MethodName == "get_Composition" ? (object)"" :
+                    call.MethodName == "get_Candidates" ? (object)Candidates : null;
+                return new ReturnMessage(value, null, 0, call.LogicalCallContext, call);
+            }
+        }
+
         private static void CheckRecipePin(object catalog, object host, object page)
         {
             var directory = (BrowserCatalog)Get(catalog, "Catalog");
@@ -96,7 +113,30 @@ namespace NativeWorldTextProbe
             state.Kind = 0; Call(page, "Execute", button, false);
             Require(requests == 0, "right button and a stale source filter cannot commit");
             button = Pin();
-            Call(page, "Execute", button, false); Call(page, "Execute", button, false);
+            var text = Get(page, "TextInput");
+            var previousIme = Get(text, "ime");
+            var ime = new RecipeIme(previousIme.GetType().GetInterfaces().Single(t => t.Name == "INotesIme"));
+            Set(text, "ime", ime.GetTransparentProxy());
+            try
+            {
+                Set(page, "editing", 1);
+                var editor = Get(page, "Editor");
+                Call(editor, "SelectAll");
+                Call(editor, "Insert", "天顶");
+                Call(page, "BeforeInput", true);
+                Call(page, "Execute", button, false);
+                button = Pin();
+                Require(requests == 0 && ReferenceEquals(Get(page, "Editor"), editor) && (string)Get(editor, "Text") == "天顶" &&
+                    (bool)Get(text, "HasComposition") && ((IEnumerable)Get(page, "Parts")).Cast<object>().Any(p =>
+                        (string)GetOptional(Get(p, "Element"), "Text") == "请先完成输入，再悬挂配方。"), "pending IME keeps search draft and shows a refusal on the page");
+                state.Kind = -1; Pin();
+                Require(GetOptional(page, "recipeNotice") == null, "a different filter retires the refusal");
+                state.Kind = 0; button = Pin(); Call(page, "Execute", button, false);
+                ime.Candidates = false;
+                Call(page, "Execute", button, false); Call(page, "Execute", button, false);
+                Require((string)Get(page, "recipeNotice") == "正在保存配方笔记。" && state.Query == "天顶", "a valid retry replaces the refusal and commits the search");
+            }
+            finally { Call(page, "CancelEdit"); Set(text, "ime", previousIme); }
             int[] ingredientIds = { 757, 3063, 3065, 2880, 1826, 3018, 65, 1123, 989, 3507 };
             Require(requests == 1 && other == 0 && title == directory.Find(4956).Name + "的配方" &&
                 body.Split('\n').SequenceEqual(ingredientIds.Select(id => directory.Find(id).Name + " ×1")) &&
