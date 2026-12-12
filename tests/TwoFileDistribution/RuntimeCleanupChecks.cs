@@ -88,6 +88,22 @@ internal static class RuntimeCleanupChecks
             check(service.Execute("install", root).exitCode == 0 && Directory.GetFiles(dir).Length == (optional ? 8 : 10), "safe-retry-" + step);
         }
 
+        foreach (string name in new[] { "Terraria.exe.config", "JueMingR.dll" })
+        {
+            string root = fresh("lost-" + name);
+            string dir = Place(root, a, 1);
+            var changed = new InstallService(() => actual, step =>
+            {
+                if (step != "verify-runtime-binding") return;
+                string path = Path.Combine(root, name);
+                File.Move(path, path + ".moved");
+                if (name == "JueMingR.dll") Directory.CreateDirectory(path);
+            }).Execute("install", root);
+            check(changed.status == "partial" && changed.exitCode == 3 && changed.failedStep == "verify-installed-pair" &&
+                changed.dllSha256 == null && changed.configSha256 == null && Directory.GetFiles(dir).Length == 10,
+                "lost-installed-pair-disallows-stale-success-" + name);
+        }
+
         string locked = fresh("locked-expansion");
         string folder = Place(locked, a, 1);
         using (File.Open(Path.Combine(folder, Names.Last()), FileMode.Open, FileAccess.Read, FileShare.None))
@@ -109,6 +125,37 @@ internal static class RuntimeCleanupChecks
             catch (UnauthorizedAccessException) { held = true; }
         }).Execute("install",race);
         check(result.exitCode == 0 && held && !Directory.Exists(leased), "prechecked-directory-identity-pinned");
+
+        string late = fresh("late-worker");
+        string lateFolder = Place(late, a, 1);
+        string helper = Path.Combine(late, "JueMingR.PredictionWorker.exe");
+        File.Copy(Assembly.GetExecutingAssembly().Location, helper);
+        System.Diagnostics.Process worker = null;
+        try
+        {
+            var busy = new InstallService(() => actual, name =>
+            {
+                if (name != "verify-runtime-binding") return;
+                worker = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(helper, "--wait")
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+                });
+                if (worker.StandardOutput.ReadLine() != "ready") throw new IOException("fixture failed to start");
+            }).Execute("install", late);
+            check(busy.status == "success" && busy.retained.Any(s => s.Contains("预测进程")) &&
+                Directory.GetFiles(lateFolder).Length == 10, "worker-after-install-vetoes-only-cleanup");
+        }
+        finally
+        {
+            if (worker != null)
+            {
+                using (worker)
+                {
+                    worker.StandardInput.WriteLine("exit");
+                    if (!worker.WaitForExit(5000)) throw new IOException("fixture did not exit");
+                }
+            }
+        }
 
         // Hand off two metadata fixtures to the isolated, standalone Setup CLI.
         Place(fresh("cli-update"), b, 2);

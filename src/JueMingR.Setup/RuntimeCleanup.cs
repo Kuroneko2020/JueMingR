@@ -15,7 +15,7 @@ namespace JueMingR.Setup
     {
         private sealed class PairChangedException : IOException
         {
-            internal PairChangedException() : base("当前安装文件已变化，请检查后重新安装。") { }
+            internal PairChangedException(Exception cause) : base("无法确认当前安装文件，请检查后重新安装。" + cause.Message, cause) { }
         }
 
         private static bool Bound(byte[] config, string id)
@@ -105,22 +105,30 @@ namespace JueMingR.Setup
                     pending.Add(file);
                 }
 
-                beforeStep?.Invoke("verify-runtime-binding");
-                // Hold the installed pair read-only for the entire deletion window.
-                foreach (string name in new[] { "JueMingR.dll", "Terraria.exe.config" })
+                // A failed second read supersedes the first receipt. Loss of
+                // either installed file is an install failure, unlike contention
+                // on an optional old member. Hold both handles through cleanup.
+                try
                 {
-                    string path = Path.Combine(root, name);
-                    TargetSafety.CheckPath(path, false, false);
-                    var handle = Open(path, false, false);
-                    leases.Push(handle);
-                    var file = new FileStream(handle, FileAccess.Read);
-                    leases.Push(file);
-                    if (Hash(file) != (name == "JueMingR.dll" ? next.DllHash : next.ConfigHash))
+                    beforeStep?.Invoke("verify-runtime-binding");
+                    foreach (string name in new[] { "JueMingR.dll", "Terraria.exe.config" })
                     {
-                        result.dllSha256 = result.configSha256 = null;
-                        result.failedStep = "verify-installed-pair";
-                        throw new PairChangedException();
+                        string path = Path.Combine(root, name);
+                        TargetSafety.CheckPath(path, false, false);
+                        var handle = Open(path, false, false);
+                        leases.Push(handle);
+                        var file = new FileStream(handle, FileAccess.Read);
+                        leases.Push(file);
+                        if (Hash(file) != (name == "JueMingR.dll" ? next.DllHash : next.ConfigHash))
+                            throw new IOException(name + " 内容已变化。");
                     }
+                }
+                catch (Exception ex) when (!(ex is OutOfMemoryException || ex is StackOverflowException))
+                {
+                    result.dllSha256 = result.configSha256 = null;
+                    result.failedStep = "verify-installed-pair";
+                    result.retained.Add(id + " 的原展开文件已保留。");
+                    throw new PairChangedException(ex);
                 }
                 foreach (var file in pending)
                 {
