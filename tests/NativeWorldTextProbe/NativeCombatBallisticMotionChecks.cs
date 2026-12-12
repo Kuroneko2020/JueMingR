@@ -109,18 +109,19 @@ namespace NativeWorldTextProbe
             }
             var speed=16.6f*.97f;var branch=raw.WithSpeed(speed);
             var identity=new NpcIdentity(1,new object(),2,1,689,689);
-            float boundary=(float)Math.Acos(16/speed);
-            Vector2 Ray(float angle){return new Vector2((float)Math.Sin(angle),-(float)Math.Cos(angle));}
-            var invalid=Ray(boundary-.00058f);var valid=Ray(boundary+.00058f);
+            // NpcTrajectoryPoint stores an INTEGER receive rectangle. Use
+            // exact lattice centres so truncation cannot change the class.
+            var off=new Vector2(25,-222);var on=new Vector2(25,-220);
+            var invalid=Vector2.Normalize(off);var valid=Vector2.Normalize(on);
             Require(Vector2.Dot(invalid,valid)>.99999f && -invalid.Y*speed>16 && -valid.Y*speed<16,
                 "frozen pair is inside both old merges but straddles the second clamp");
             foreach(bool reverse in new[]{false,true})
             {
-                var points=Enumerable.Range(0,15).Select(t=>
+                var points=Enumerable.Range(0,16).Select(t=>
                 {
-                    var centre=new Vector2(736,587)+(t==13 ^ reverse?invalid:valid)*(speed*t);
-                    return new NpcTrajectoryPoint(t,new NpcMotionState{Identity=identity,X=centre.X-9,Y=centre.Y-17,
-                        Width=18,Height=34,Active=true,CanReceive=t>=13});
+                    var centre=new Vector2(736,587)+((t==14)^reverse?off:on);
+                    return new NpcTrajectoryPoint(t,new NpcMotionState{Identity=identity,X=centre.X-9,Y=centre.Y-25,
+                        Width=18,Height=50,Active=true,CanReceive=t>=14});
                 }).ToArray();
                 var path=new NpcTrajectory(identity,0,1,PredictionAssumption.None,PredictionStop.None,points,points.Length);
                 var old=AttackMotionCandidates.Generate(path,0,736,587,branch);
