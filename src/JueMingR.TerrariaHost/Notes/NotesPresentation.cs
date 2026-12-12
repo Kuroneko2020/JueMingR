@@ -146,6 +146,26 @@ namespace JueMingR.TerrariaHost.Notes
             if (workspace.DeleteConfirmation != null) return "点击确认删除，或取消删除。";
             return "双击标题或正文编辑。悬挂后可单独阅读，移到便签上查看操作提示。";
         }
+        internal void PinRecipe(string title, string body, Action<string> completed)
+        {
+            if (leaveCompleted != null || !shell.Visible || shell.Page != 3 || input.OtherTextOwner || (!ready && !renderer.Refresh()) ||
+                screen.X <= 0 || screen.Y <= 0 || matrix.M11 <= 0 || matrix.M22 <= 0)
+            { completed("请先完成当前输入或保存。"); return; }
+            // F5 is logical UI space, whereas pins and their reading sizes are
+            // physical pixels. The original window can move after this click.
+            var left = Vector2.Transform(new Vector2(shell.X - 12, shell.Y + 32), matrix);
+            var right = Vector2.Transform(new Vector2(shell.X + shell.Layout.Window.Width + 12, shell.Y + 32), matrix);
+            if (!pins.TryPlaceNew(left, right, screen, out var position))
+            { completed("屏幕空间不足，无法悬挂笔记。"); return; }
+            string failure = null;
+            if (!input.Submit(() =>
+            {
+                if (workspace.CreatePinned(title, body, (int)position.X, (int)position.Y, completed)) return true;
+                failure = workspace.Error;
+                return false;
+            })) completed(failure ?? "请先完成笔记输入。");
+        }
+
         private bool Request(NotesAction action)
         {
             if (leaveCompleted != null && !ReferenceEquals(externalLeave, action)) CompleteLeave(false);

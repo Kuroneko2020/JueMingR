@@ -25,6 +25,7 @@ namespace JueMingR.TerrariaHost.F5
         private readonly NotesPresentation notes;
         private readonly ItemsPresentation items;
         internal IBrowserPage Browser { get; private set; }
+        internal void PinRecipe(string title, string body, Action<string> completed) => notes.PinRecipe(title, body, completed);
         internal Func<bool> TargetGestureBusy { get; set; }
         internal Func<bool> NativeTargetControlOwnsPointer { get; set; }
         private readonly HostItems hostItems;

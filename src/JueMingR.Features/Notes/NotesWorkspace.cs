@@ -26,6 +26,7 @@ namespace JueMingR.Features.Notes
         private NotesAction afterSave;
         private NotesAction navigation;
         private bool pendingUncommittedInput;
+        private Action<string> pinnedCompletion;
         public NotesWorkspace(NotesFeature feature) { Feature = feature; }
         public NotesFeature Feature { get; }
         public NoteEditor Editor { get; private set; }
@@ -37,11 +38,13 @@ namespace JueMingR.Features.Notes
             var result = Feature.Poll();
             if (result == null || result.CommandId == 0) { Feature.FlushReading(); return; }
             if (result.CommandId != pendingId) throw new InvalidOperationException("Unexpected notes completion identity.");
+            var notifyPin = pinnedCompletion;
+            pinnedCompletion = null;
             if (!result.Success)
             {
                 Error = result.CommitUnconfirmed ? "无法确认是否保存成功，已暂停保存。"
                     : Editor == null ? "保存失败，本次操作未完成。" : "保存失败，草稿已保留，本次操作未完成。";
-                ClearPending(); return;
+                ClearPending(); notifyPin?.Invoke(Error); return;
             }
             Error = null;
             // The completion belongs to this command and target, not to whichever
@@ -66,7 +69,35 @@ namespace JueMingR.Features.Notes
                 Execute(action);
             }
             // Dependent user actions retain first refusal on the single worker.
+            notifyPin?.Invoke(null);
             Feature.FlushReading();
+        }
+        // A query-page pin is a single document mutation. If an earlier note
+        // still owns a dirty draft, commit both together or publish neither.
+        public bool CreatePinned(string title, string body, int x, int y, Action<string> completed)
+        {
+            if (!Feature.Readable) { Error = "笔记暂时无法读取。"; return false; }
+            if (Feature.NeedsRecovery) { Error = "上次保存结果未确认，已暂停保存。"; return false; }
+            if (Feature.Busy) { Error = "上一项还在保存，请稍候。"; return false; }
+            var book = Feature.Saved;
+            if (book.Notes.Count >= Notebook.MaximumNotes) { Error = "最多保存 1,024 篇笔记。"; return false; }
+            Note created;
+            try { created = new Note(Guid.NewGuid().ToString("N"), title, body, true, x, y, 0); }
+            catch (ArgumentException) { Error = "配方标题或材料内容超出笔记限制。"; return false; }
+            if (Editor != null && Editor.Dirty)
+            {
+                var current = book.Find(EditingId);
+                if (current == null) { Error = "原笔记已不存在，草稿已保留。"; return false; }
+                book = book.Replace(current.WithEditor(Editor));
+            }
+            if (!Submit(book.Add(created))) return false;
+            if (Editor != null)
+            {
+                submittedEditor = Editor; submittedText = Editor.Text; pendingRevision = Editor.Revision;
+                afterSave = new NotesAction(NotesActionKind.FinishEdit);
+            }
+            Error = null; DeleteConfirmation = null; pinnedCompletion = completed;
+            return true;
         }
         public bool Request(NotesAction action)
         {

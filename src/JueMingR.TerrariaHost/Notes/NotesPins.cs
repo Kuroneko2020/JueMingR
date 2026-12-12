@@ -51,6 +51,32 @@ namespace JueMingR.TerrariaHost.Notes
         internal IReadOnlyList<NotesPin> Pins { get { return pins; } }
         internal NotesPins(NotesWorkspace workspace, NotesRenderer renderer, Func<NotesAction, bool> request)
         { this.workspace = workspace; this.renderer = renderer; this.request = request; }
+        internal bool TryPlaceNew(Vector2 left, Vector2 right, Vector2 screen, out F5Rect position)
+        {
+            position = default(F5Rect);
+            if (!TrySize(new NotesPin(), NoteReading.Default, screen.X, screen.Y, out float w, out float h)) return false;
+            int offset = pins.Count % 8 * 20;
+            float x = right.X + w <= screen.X ? right.X + offset :
+                left.X >= w ? left.X - w - offset : screen.X - right.X >= left.X ? screen.X - w : 0;
+            position = Place((int)x, (int)right.Y + offset, w, h, screen.X, screen.Y);
+            return true;
+        }
+
+        private bool TrySize(NotesPin pin, NoteReading reading, float width, float height, out float w, out float h)
+        {
+            pin.ToolbarHeight = renderer.ControlHeight;
+            pin.ToolWidth = Math.Max(pin.ToolbarHeight, Math.Max(renderer.ButtonWidth("×"), Math.Max(renderer.ButtonWidth("<"), renderer.ButtonWidth(">"))));
+            pin.DragWidth = renderer.ButtonWidth("按住拖动");
+            float minimum = Math.Max(pin.DragWidth + 3 * pin.ToolWidth + 20, renderer.ButtonWidth(ErrorHint) + 16);
+            w = Math.Min(width, Math.Max(minimum, reading.Width));
+            h = 0;
+            if (w < minimum) return false;
+            PrepareFooter(pin, w - 16);
+            float minimumHeight = pin.ToolbarHeight + 24 + pin.FooterHeight + renderer.LineHeight(reading.FontPercent / 100f);
+            h = Math.Min(height, Math.Max(minimumHeight, reading.Height));
+            return h >= minimumHeight;
+        }
+
         internal void Prepare(float width, float height)
         {
             if (pendingDrop != null && !workspace.Feature.Busy) pendingDrop = null;
@@ -61,24 +87,17 @@ namespace JueMingR.TerrariaHost.Notes
                 retained.Add(note.Id); NotesPin pin;
                 if (!states.TryGetValue(note.Id, out pin)) { pin = new NotesPin(); states.Add(note.Id, pin); }
                 NoteReading reading = workspace.Feature.ReadingFor(note);
-                float toolbar = renderer.ControlHeight, tool = Math.Max(toolbar, Math.Max(renderer.ButtonWidth("×"), Math.Max(renderer.ButtonWidth("<"), renderer.ButtonWidth(">"))));
-                float minimum = Math.Max(renderer.ButtonWidth("按住拖动") + 3 * tool + 20, renderer.ButtonWidth(ErrorHint) + 16);
                 // Stored preference is independent of viewport and current font.
                 // Temporary projection never rewrites it, including a tiny screen.
-                float w = Math.Min(width, Math.Max(minimum, reading.Width));
-                if (w < minimum) continue;
+                if (!TrySize(pin, reading, width, height, out float w, out float h)) continue;
                 float scale = reading.FontPercent / 100f;
-                PrepareFooter(pin, w - 16);
-                float minimumHeight = toolbar + 24 + pin.FooterHeight + renderer.LineHeight(scale);
-                float h = Math.Min(height, Math.Max(minimumHeight, reading.Height));
-                if (h < minimumHeight) continue;
                 bool reflow = pin.Layout == null || !ReferenceEquals(pin.Layout.Text, note.Body) || pin.Font != renderer.FontIdentity || pin.Body.Width != w - 16 || pin.Scale != scale;
                 if (reflow && pin.Layout != null && pin.Anchor < 0 && ReferenceEquals(pin.Layout.Text, note.Body))
                 {
                     int line = Math.Min(pin.Layout.Lines.Count - 1, (int)(pin.Scroll / pin.LineHeight));
                     pin.Anchor = pin.Layout.Lines[line].Start; pin.AnchorFraction = pin.Scroll / pin.LineHeight - line;
                 }
-                pin.Note = note; pin.ToolbarHeight = toolbar; pin.ToolWidth = tool; pin.DragWidth = renderer.ButtonWidth("按住拖动");
+                pin.Note = note;
                 if (!ReferenceEquals(drag, pin) && !ReferenceEquals(pendingDrop, pin)) SetRect(pin, Place(note.X, note.Y, w, h, width, height));
                 else SetRect(pin, pin.Rect);
                 if (reflow)

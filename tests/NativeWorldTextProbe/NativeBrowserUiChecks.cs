@@ -20,7 +20,7 @@ namespace NativeWorldTextProbe
         private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
         internal static void Run(Assembly assembly, object catalog)
         {
-            object host = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge"), true);
+            object host = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge"), Flags, null, new object[] { null }, null);
             ((IDisposable)Get(host, "Native")).Dispose(); Set(host, "Native", catalog);
             object shell = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.F5.F5Interaction"), true);
             object input = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.Input.HostInputState"), true);
@@ -50,6 +50,7 @@ namespace NativeWorldTextProbe
                         Require(!Overlap(Get(Get(buttons[i], "Element"), "Rect"), Get(Get(buttons[j], "Element"), "Rect")), "browser controls cannot overlap at height=" + height + " commands=" + Get(buttons[i], "Command") + "," + Get(buttons[j], "Command"));
                 }
                 CheckCompleteRelations(assembly, catalog, host, page);
+                CheckRecipePin(catalog, host, page);
                 CheckDynamicTextLifetime(host, shell, page);
                 CheckExplicitClear(assembly, host, page);
                 var draft = Get(page, "query"); Call(draft, "SelectAll"); Call(draft, "Insert", "最后一个字"); Set(page, "editing", 1);
@@ -70,6 +71,59 @@ namespace NativeWorldTextProbe
             var directory = (BrowserCatalog)Get(catalog, "Catalog");
             return ((IEnumerable<ItemRelation>)Get(catalog, "RecipeValues")).Where(r => r.Ingredients.Count > 0).OrderByDescending(r => r.Ingredients.Max(i => (i.Types.Count > 1 ? i.Label : directory.Find(i.Types[0])?.Name ?? "").Length)).First();
         }
+        private static void CheckRecipePin(object catalog, object host, object page)
+        {
+            var directory = (BrowserCatalog)Get(catalog, "Catalog");
+            var state = (BrowserWorkspace)Get(host, "Workspace");
+            int requests = 0, other = 0;
+            string title = null, body = null;
+            Action<string> complete = null;
+            Set(page, "matchedCatalog", directory); Set(page, "revision", Get(host, "Revision"));
+            Set(page, "PinRecipe", (Action<string, string, Action<string>>)((t, b, reply) =>
+            { requests++; title = t; body = b; complete = reply; }));
+            Set(page, "PickRequested", (Action)(() => other++));
+            Set(page, "LocateSelectedRequested", (Action<int>)(_ => other++));
+            object Pin()
+            {
+                Call(page, "Build");
+                return ((IEnumerable)Get(page, "Parts")).Cast<object>().SingleOrDefault(p => (int)Get(p, "Command") == 29);
+            }
+            state.Navigate(4956, false); state.DetailScroll = 3;
+            object button = Pin();
+            Require(button != null && (bool)Get(button, "Enabled"), "ordinary Zenith recipe available in all sources");
+            int scroll = state.DetailScroll;
+            Call(page, "Execute", button, true);
+            state.Kind = 0; Call(page, "Execute", button, false);
+            Require(requests == 0, "right button and a stale source filter cannot commit");
+            button = Pin();
+            Call(page, "Execute", button, false); Call(page, "Execute", button, false);
+            int[] ingredientIds = { 757, 3063, 3065, 2880, 1826, 3018, 65, 1123, 989, 3507 };
+            Require(requests == 1 && other == 0 && title == directory.Find(4956).Name + "的配方" &&
+                body.Split('\n').SequenceEqual(ingredientIds.Select(id => directory.Find(id).Name + " ×1")) &&
+                state.DetailScroll == scroll && state.Selected == 4956 && state.Kind == 0, "one static ten-slot Zenith pin, no pick or locate, same page");
+            state.Kind = -1; Pin(); complete(null);
+            Require(GetOptional(page, "recipeNotice") == null, "late recipe completion cannot follow filter change with the same item and offset");
+            button = Pin(); Call(page, "Execute", button, false);
+            Set(catalog, "dirty", true);
+            try { Require(Pin() == null, "language invalidation retires the stale recipe"); complete(null); }
+            finally { Set(catalog, "dirty", false); }
+            Require(GetOptional(page, "recipeNotice") == null, "language change retires the command feedback");
+            state.Navigate(4956, true);
+            Require(Pin() == null, "uses never offers an acquisition recipe");
+            var recipe = ((IEnumerable<ItemRelation>)Get(catalog, "RecipeValues")).First(r => r.Ingredients.Any(i => i.Types.Count > 1 && i.Count > 1));
+            state.Navigate(recipe.Output, false); state.Kind = 0;
+            var choices = ((IEnumerable<ItemRelation>)Call(Get(host, "Sources"), "Find", recipe.Output, false, 0, catalog, Get(host, "Shops"))).ToArray();
+            state.RelationOffset = Array.IndexOf(choices, recipe);
+            button = Pin(); Call(page, "Execute", button, false);
+            var group = recipe.Ingredients.First(i => i.Types.Count > 1 && i.Count > 1);
+            Require(body.Split('\n').Contains("任选〈" + group.Label + "〉 ×" + group.Count), "one substitute group occupies one line with its count");
+            state.Group = recipe.Ingredients.ToList().IndexOf(group);
+            Require(Pin() == null, "expanded alternatives never offer a recipe pin");
+            complete(null);
+            state.Group = -1;
+            Set(page, "PinRecipe", null); Set(page, "PickRequested", null); Set(page, "LocateSelectedRequested", null);
+        }
+
         private static void CheckExplicitClear(Assembly assembly, object host, object page)
         {
             var state = (BrowserWorkspace)Get(host, "Workspace");

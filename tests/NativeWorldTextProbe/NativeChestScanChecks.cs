@@ -14,7 +14,7 @@ namespace NativeWorldTextProbe
         private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
         internal static void Run(Assembly assembly, object native)
         {
-            object host = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge"), true);
+            object host = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge"), Flags, null, new object[] { null }, null);
             ((IDisposable)Get(host, "Native")).Dispose(); Set(host, "Native", native);
             object world = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.World.WorldTileObservation"), Flags, null, new object[] { (Func<bool>)(() => true) }, null);
             object locator = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ChestLocator.HostChestLocator"), Flags, null, new[] { world, host }, null);

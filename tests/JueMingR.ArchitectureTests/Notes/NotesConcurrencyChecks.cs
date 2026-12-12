@@ -11,6 +11,41 @@ namespace JueMingR.ArchitectureTests
     {
         internal static void Check(IList<string> failures)
         {
+            foreach (string outcome in new[] { "success", "failure", "unconfirmed", "full" })
+                NotesDomainChecks.Run(failures, "recipe pin and prior draft share a single commit: " + outcome, () =>
+                {
+                    var original = Note.Create().WithText(true, "天顶的配方");
+                    var notes = new List<Note> { original };
+                    if (outcome == "full") while (notes.Count < Notebook.MaximumNotes) notes.Add(Note.Create());
+                    var storage = new GateStorage(new Notebook(notes)) { Fail = outcome == "failure", Unconfirmed = outcome == "unconfirmed" };
+                    var codec = new NotebookCodec();
+                    using (var worker = new DocumentWorker<Notebook>(storage, codec.Decode, codec.Encode, Notebook.Empty))
+                    {
+                        var w = new NotesWorkspace(new NotesFeature(worker));
+                        Until(() => { w.Poll(); return w.Feature.Loaded; });
+                        w.Request(new NotesAction(NotesActionKind.BeginEdit, original.Id));
+                        w.Editor.Insert("旧稿");
+                        int receipts = 0; string error = null;
+                        NotesDomainChecks.Require(!w.CreatePinned(new string('名', 81), "材料", 1, 2, null), "overlong title rejected before write");
+                        bool accepted = w.CreatePinned(original.Title, "木材 ×2", 10, 20, e => { receipts++; error = e; });
+                        if (outcome == "full")
+                            NotesDomainChecks.Require(!accepted && storage.Writes == 0 && w.Editor.Dirty, "full book leaves draft intact");
+                        else
+                        {
+                            NotesDomainChecks.Require(accepted && !w.CreatePinned(original.Title, "重复", 10, 20, null) &&
+                                w.Feature.Saved.Notes.Count == 1 && receipts == 0, "busy and unconfirmed pins cannot publish");
+                            storage.Release.Set();
+                            Until(() => { w.Poll(); return !w.Feature.Busy; });
+                            bool ok = outcome == "success";
+                            NotesDomainChecks.Require(receipts == 1 && (error == null) == ok && storage.Writes == 1 &&
+                                w.Feature.NeedsRecovery == (outcome == "unconfirmed"), "exactly one pin completion with its own outcome");
+                            NotesDomainChecks.Require(ok ? w.Feature.Saved.Notes.Count == 2 && w.Feature.Saved.Find(original.Id).Body == "旧稿" &&
+                                w.Feature.Saved.Notes[1].Id != original.Id && w.Feature.Saved.Notes[1].Pinned && w.Editor == null :
+                                w.Feature.Saved.Notes.Count == 1 && w.Editor.Text == "旧稿" && w.Editor.Dirty, "same-title note and earlier draft survive");
+                        }
+                    }
+                    storage.Entered.Dispose(); storage.Release.Dispose();
+                });
             foreach (string outcome in new[] { "success", "failure", "unconfirmed", "newer-draft", "cancel", "suspend" })
                 NotesDomainChecks.Run(failures, "finish editing waits for the current reliable save: " + outcome, () =>
                 {

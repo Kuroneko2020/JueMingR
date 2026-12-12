@@ -18,7 +18,7 @@ namespace NativeWorldTextProbe
             Directory.CreateDirectory(output);
             NativeAnnouncementIconChecks.Draw(graphics, output);
             var assembly = Assembly.LoadFrom(Path.Combine(Program.Repository, "artifacts/build/Debug/work/bin/JueMingR.TerrariaHost/x86/Debug/net472/JueMingR.TerrariaHost.dll"));
-            object host = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge"), true);
+            object host = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge"), Flags, null, new object[] { null }, null);
             long catalogMapping=0;Call(Get(host,"Native"),"BindPlacementClock",(Func<long>)(()=>catalogMapping));
             object shell = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.F5.F5Interaction"), true);
             object input = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.Input.HostInputState"), true);
@@ -53,6 +53,11 @@ namespace NativeWorldTextProbe
                 draw(960, 760, 1, "browser-loading.png");
                 for (int i = 0; i < 1800; i++) { catalogMapping++;Call(host, "Step", true); }
                 Require((bool)Get(Get(host, "Native"), "Ready"), "visual native catalog ready");
+                Set(page, "PinRecipe", (Action<string, string, Action<string>>)((title, body, reply) => reply(null)));
+                Call(state, "Navigate", 4956, false);
+                draw(960, 860, 1, "browser-zenith-pin.png");
+                draw(1280, 720, 1.5f, "browser-zenith-pin-150.png");
+                Call(state, "Navigate", 172, false);
                 draw(960, 760, 1, "browser-two-panes.png"); draw(960, 580, 1, "browser-compact-detail.png");
                 draw(1280, 720, 1.5f, "browser-720p-150-detail.png");
                 Set(state, "Group", 0); draw(1280, 720, 1.5f, "browser-720p-150-alternatives.png"); Set(state, "Group", -1);
