@@ -51,13 +51,17 @@ namespace NativeWorldTextProbe
             facts.Add("birth type="+p.type+" kind="+kind+" direction="+watched.direction+" origin="+p.Center+" velocity="+p.velocity);
         }
         static Vector2[] fixedRays;
-        static int interruptReplay,steps;
+        static int interruptReplay,interruptStep,steps;
         static void Replay()
         {
             replays++;
             if(replays==interruptReplay)throw new CombatPredictionBudgetExceededException();
         }
-        static void AmmoStep(){if(fixedRays!=null)steps++;}
+        static void AmmoStep()
+        {
+            if((fixedRays!=null || trackSteps) && ++steps==interruptStep)throw new CombatPredictionBudgetExceededException();
+        }
+        static bool trackSteps;
         sealed class Row {internal Vector2 Direction;internal bool Center;internal float Speed;}
         // Exact pre-fix merge: finite original speed classes, real Launch gate,
         // dot threshold and stable first occurrence. New provenance is observed
@@ -223,12 +227,12 @@ namespace NativeWorldTextProbe
                 Main.screenPosition=new Vector2(1280,2059);Main.windPhysics=false;Call(terrain,"Reset");
                 var path=Path(new NpcIdentity(1,new object(),2,1,689,689),centre,18,34);
                 var clock=NativeCombatAimChecks.PhaseClock(attack,path,"BeforeNpc");
-                var birth=host.GetType("JueMingR.TerrariaHost.Combat.HostThornAttack",true).GetMethod("BirthVelocity",F,null,new[]{typeof(Player),typeof(Vector2),typeof(Vector2),typeof(float)},null);
+                var birth=host.GetType("JueMingR.TerrariaHost.Combat.HostAttackModels",true).GetMethod("NativeLaunchVelocity",F);
                 var prepare=host.GetType("JueMingR.TerrariaHost.Combat.HostRepresentativeAttack",true).GetMethod("PrepareMotion",F);
                 Func<Vector2,Projectile> launch=aim=>
                 {
                     var p=new Projectile();p.SetDefaults(285);p.active=true;p.owner=player.whoAmI;p.Center=origin;p.damage=40;
-                    p.velocity=(Vector2)birth.Invoke(null,new object[]{player,origin,aim,16.6f});
+                    p.velocity=(Vector2)birth.Invoke(null,new object[]{player,origin,aim,16.6f,player.direction});
                     motion.Launch(ref p.velocity.X,ref p.velocity.Y);return p;
                 };
                 fixedRays=new[]{(oldPoint-origin)/10000,(centre-origin).SafeNormalize(Vector2.UnitX)};
@@ -244,7 +248,14 @@ namespace NativeWorldTextProbe
                 var prior=Select(true,false);var chosen=Select(false,false);
                 Require(Select(false,true)==prior && Vector2.Distance(prior,oldPoint)<.02f &&
                     Vector2.Distance((chosen-origin).SafeNormalize(Vector2.UnitX),fixedRays[1])<.00001f,"graze improves unless comparison was interrupted");
-                interruptReplay=0;fixedRays=null;
+                // The only open direction still counts if the budget expires
+                // inside the very first optional subupdate, before comparison.
+                fixedRays=new[]{fixedRays[0]};interruptReplay=0;interruptStep=14;replays=steps=0;
+                var stopped=prepare.Invoke(null,new object[]{player,path,origin,clock,terrain,motion,launch,0});
+                Require(steps==14 && replays==1 && Get(stopped,"Reachability").ToString()=="Reachable" &&
+                    (Vector2)Get(stopped,"Point")==prior && (int)Get(stopped,"ReceiveTick")==5,
+                    "optional terrain interruption preserves the only proven graze and its first tick");
+                interruptStep=0;fixedRays=null;
                 // The recording supplies only the initial velocity. The fixed
                 // receive frame and spread variants are constructed controls.
                 int First(Vector2 velocity,out int overlap)
@@ -275,11 +286,44 @@ namespace NativeWorldTextProbe
                     Console.WriteLine("SHOT17 constructed spread="+drift+" point="+point+" velocity="+initial+" overlapX13="+overlap+" first="+first+" nativeDamage="+damaged);
                     Require(damaged==(first>0) && (point==prior?(drift==0?overlap==1:drift!=-.025f || first<0):damaged && overlap>4),"independent integer trajectory agrees with native Damage");
                 }
+                // Real Generate + quantized launch, without a supplied ray list.
+                // The controls are integer cursor deltas chosen by first-box
+                // scoring in the same scenes. Only the target position changes.
+                foreach(var n in Main.npc)n.active=false;foreach(var q in Main.projectile)q.active=false;
+                void Diagonal(Vector2 target,Vector2 middle,Vector2 edgeInput,int entry,float spread)
+                {
+                    var timeline=Path(new NpcIdentity(1,new object(),2,1,689,689),target,18,34);
+                    var phase=NativeCombatAimChecks.PhaseClock(attack,timeline,"BeforeNpc");
+                    replays=steps=0;trackSteps=true;
+                    var value=prepare.Invoke(null,new object[]{player,timeline,origin,phase,terrain,motion,launch,0});
+                    trackSteps=false;
+                    var screen=(Vector2)Get(value,"Point")-Main.screenPosition;
+                    var selected=Main.screenPosition+new Vector2((int)screen.X,(int)screen.Y)-origin;
+                    Console.WriteLine("SHOT17 diagonal target="+target+" selected="+selected+" receive="+Get(value,"ReceiveTick")+" replays="+replays+" steps="+steps);
+                    Require(Get(value,"Reachability").ToString()=="Reachable" && (int)Get(value,"ReceiveTick")==1+(entry-1)/3 &&
+                        selected==middle && replays==1 && steps==entry+1,
+                        "diagonal entry followed by a deep overlap retains the quantized centre and stops immediately");
+                    foreach(float drift in new[]{0f,spread})
+                    foreach(var delta in new[]{selected,edgeInput})
+                    {
+                        var velocity=delta*(16.6f/delta.Length())+new Vector2(drift);
+                        var npc=Main.npc[2];npc.SetDefaults(689);npc.whoAmI=2;npc.active=true;npc.Center=target;npc.life=npc.lifeMax=100000;
+                        Require(npc.width==18 && npc.height==34,"native daylight receiver matches the predicted dimensions");
+                        int slot=Projectile.NewProjectile(player.GetProjectileSource_Item(player.HeldItem),origin,velocity,285,40,0,player.whoAmI);
+                        var actual=Main.projectile[slot];
+                        for(int i=0;i<5 && actual.active;i++){NativeQuickItemChecks.BeginWorldStep();actual.Update(slot);}
+                        bool damaged=npc.life<100000;actual.active=false;npc.active=false;
+                        Console.WriteLine("SHOT17 diagonal target="+target+" delta="+delta+" drift="+drift+" nativeDamage="+damaged);
+                        Require(damaged==(drift==0 || delta==selected),"both inputs hit without spread, only the through shot survives this perturbation");
+                    }
+                }
+                Diagonal(new Vector2(1647,2547),new Vector2(-5581,8297),new Vector2(-6197,7848),11,-.025f);
+                Diagonal(new Vector2(1811,2315),new Vector2(6232,-7820),new Vector2(7415,-6709),4,.2f);
             }
             finally
             {
                 Main.tile=originalTiles;Main.maxTilesX=width;Main.maxTilesY=height;
-                interruptReplay=0;fixedRays=null;legacyOrder=false;Call(terrain,"Reset");
+                interruptReplay=interruptStep=0;fixedRays=null;trackSteps=legacyOrder=false;Call(terrain,"Reset");
             }
         }
         static void BirthBoundaries(object context)
