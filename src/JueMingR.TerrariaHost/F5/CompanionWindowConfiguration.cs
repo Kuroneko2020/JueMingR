@@ -34,8 +34,21 @@ namespace JueMingR.TerrariaHost.F5
             CloseSupplyPopup(); autoTeleportPopup.Close(); nursePaymentPopup.Close(); confirmingReset = false; deletionTarget = null; CancelEdit();
         }
 
+        // Editor disappears while a rename is in flight. Preserve its draft until
+        // the receipt arrives, including the frame before a failed edit resumes.
+        // Allow live profiles to be deleted, but never with a previous name.
+        private bool CanMaintain(CompanionProfile displayed)
+        {
+            var current = CurrentProfile();
+            return current != null && current.Id == displayed.Id && current.OwnerId == displayed.OwnerId &&
+                current.Name == displayed.Name && !rename.HasDraft && !host.Renaming(displayed.Id);
+        }
+
         private void BuildConfiguration(CompanionProfile profile, float row)
         {
+            bool canMaintain = CanMaintain(profile);
+            if (!canMaintain) confirmingReset = false;
+            if (deletionTarget != null && !CanMaintain(deletionTarget)) deletionTarget = null;
             float x = bodyView.X + 8, width = bodyView.Width - 16, y = bodyView.Y;
             configurationName = host.ProfileLabel(profile);
             float nameWidth = BuildRenameField(profile, x, y, width, row);
@@ -73,16 +86,20 @@ namespace JueMingR.TerrariaHost.F5
             {
                 contentY = BuildAiActions(configurationViewport.X, contentY, configurationViewport.Width, configurationViewport,
                     new (string, string, Action, bool)[] {
-                        ("restore-behavior", "恢复行为设置", () => Command(() => host.RestoreBehavior(selected)), true),
-                        ("request-reset", "清空配置", () => { RetireConfigurationInput(); confirmingReset = true; Invalidate(); }, true),
+                        ("restore-behavior", "恢复行为设置", () => { if (CanMaintain(profile)) Command(() => host.RestoreBehavior(selected)); }, canMaintain),
+                        ("request-reset", "清空配置", () =>
+                        {
+                            if (!CanMaintain(profile)) return;
+                            RetireConfigurationInput(); confirmingReset = true; Invalidate();
+                        }, canMaintain),
                         ("request-delete", "删除人物", () =>
                         {
                             long session = host.DeletionViewSession;
-                            if (session == 0) return;
+                            if (session == 0 || !CanMaintain(profile)) return;
                             RetireConfigurationInput();
                             deletionTarget = profile; deletionSession = session;
                             Invalidate();
-                        }, true)
+                        }, canMaintain)
                     }, alignLastRight: true);
             }
             else if (confirmingReset)
@@ -92,7 +109,7 @@ namespace JueMingR.TerrariaHost.F5
                 long session = host.DeletionViewSession;
                 ConfigurationAction("confirm-reset", "确认清空配置", () =>
                 {
-                    if (!confirmingReset || selected != profile.Id || session == 0 || host.DeletionViewSession != session) return;
+                    if (!confirmingReset || !CanMaintain(profile) || session == 0 || host.DeletionViewSession != session) return;
                     if (host.Reset(profile.Id)) confirmingReset = false;
                     ShowNotice(host.Feedback); Invalidate();
                 }, row);
@@ -106,7 +123,7 @@ namespace JueMingR.TerrariaHost.F5
                 ConfigurationText("删除后无法通过重新加入恢复。", row);
                 ConfigurationAction("confirm-delete", "确认删除人物", () =>
                 {
-                    if (!ReferenceEquals(deletionTarget, target) || selected != target.Id || host.DeletionViewSession != session) return;
+                    if (!ReferenceEquals(deletionTarget, target) || !CanMaintain(target) || host.DeletionViewSession != session) return;
                     RetireConfigurationInput();
                     if (host.DeleteCompanion(target.OwnerId, target.Id, session))
                     {

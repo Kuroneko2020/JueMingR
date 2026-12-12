@@ -57,6 +57,7 @@ namespace JueMingR.TerrariaHost.F5
             private CompanionRename pending;
             private TextEditBuffer draft;
             public TextEditBuffer Editor => pending == null ? draft : null;
+            internal bool HasDraft => draft != null;
             internal readonly TextEditInput Input;
 
             internal RenameInput(CompanionWindow window)
@@ -109,7 +110,9 @@ namespace JueMingR.TerrariaHost.F5
             public bool RequestFinish() => Editor != null && Input.HasCurrentEditorLease && Input.Submit(Submit);
             private bool Submit()
             {
-                if (Editor.Error != null || Input.Error != null) return false;
+                // Clipboard failures leave the draft unchanged. Only invalid
+                // draft text vetoes submission after the IME lease finalizes.
+                if (Editor.Error != null) return false;
                 try
                 {
                     pending = window.host.Rename(target, session, draft.Text);
@@ -132,6 +135,7 @@ namespace JueMingR.TerrariaHost.F5
             internal void Prepare()
             {
                 if (Editor == null || !Input.CanPresentEditor(window.input, draft)) return;
+                if (revision >= 0 && revision != draft.Revision) Input.ClearError();
                 float available = window.configurationNameRect.Width - 13;
                 if (revision == draft.Revision && caretRevision == draft.CaretRevision && composition == Input.Composition &&
                     width == available && preparedSkin == window.skin) return;

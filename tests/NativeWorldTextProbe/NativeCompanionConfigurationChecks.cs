@@ -32,6 +32,16 @@ namespace NativeWorldTextProbe
                 return new ReturnMessage(value,null,0,call.LogicalCallContext,call);
             }
         }
+        private sealed class UnavailableClipboard : RealProxy
+        {
+            internal UnavailableClipboard(Type type) : base(type) { }
+            public override IMessage Invoke(IMessage message)
+            {
+                var call = (IMethodCallMessage)message;
+                bool paste = call.MethodName == "TryPaste";
+                return new ReturnMessage(false, paste ? new object[] { null } : null, paste ? 1 : 0, call.LogicalCallContext, call);
+            }
+        }
         private static IEnumerable Controls(object window) {return (IEnumerable)Get(window,"controls");}
         private static object Control(object window,string prefix)
         {return Controls(window).Cast<object>().Single(c=>((string)Get(c,"Key")).StartsWith(prefix,StringComparison.Ordinal));}
@@ -234,6 +244,8 @@ namespace NativeWorldTextProbe
                 click("profile:" + other + "/");
                 var renameInput = Get(Get(window, "rename"), "Input");
                 object priorIme = imeField.GetValue(renameInput);
+                var clipboard = renameInput.GetType().GetField("clipboard", BindingFlags.Instance | BindingFlags.NonPublic);
+                object priorClipboard = clipboard.GetValue(renameInput);
                 try
                 {
                     imeField.SetValue(renameInput, new PreviewIme(imeField.FieldType).GetTransparentProxy());
@@ -254,8 +266,46 @@ namespace NativeWorldTextProbe
                     Call(edit, "SelectAll"); Call(edit, "Insert", "另一位队友");
                     click("rename-confirm/");
                     Require(GetOptional(window, "Editor") == null && !(bool)Call(host, "Renaming", other), "unchanged name releases input without a save");
+                    scrollTo("request-delete/");
+                    var requestDelete = (Action)Get(Control(window,"request-delete/"),"Execute");
+                    var requestReset = (Action)Get(Control(window,"request-reset/"),"Execute");
+                    click("request-delete/"); scrollTo("confirm-delete/");
+                    var staleConfirm = (Action)Get(Control(window,"confirm-delete/"),"Execute");
+                    object oldTarget = Get(window,"deletionTarget");
+                    scrollTo("cancel-delete/"); click("cancel-delete/");
+                    clipboard.SetValue(renameInput, new UnavailableClipboard(clipboard.FieldType).GetTransparentProxy());
+                    click("rename/"); click("rename/");
+                    edit = Get(window, "Editor");
+                    frame(Vector2.Zero, false, new[] { Keys.LeftControl, Keys.V }, 0);
+                    Require(GetOptional(renameInput, "Error") != null && (string)Get(edit, "SelectedText") == "另一位队友",
+                        "unavailable clipboard retains the full original draft and its selection");
+                    Queue("手输队友"); rest();
+                    Require(Get(window, "Editor") == edit && (string)Get(edit, "Text") == "手输队友" &&
+                        GetOptional(renameInput, "Error") == null, "typed characters retire the paste warning in that same editor");
+                    // Keep the real worker from dequeuing this request while
+                    // replaying controls captured before the editor opened.
+                    lock (Get(Get(archive,"manager"),"gate"))
+                    {
+                        click("rename-confirm/"); rest(); scrollTo("request-delete/");
+                        Require(!(bool)Get(Control(window,"request-delete/"),"Enabled") &&
+                            !(bool)Get(Control(window,"request-reset/"),"Enabled") && (bool)Call(host,"Renaming",other),
+                            "both destructive actions are disabled until the rename receipt");
+                        requestDelete(); requestReset();
+                        Require(GetOptional(window,"deletionTarget") == null && !(bool)Get(window,"confirmingReset") &&
+                            GetOptional(Get(window,"rename"),"pending") != null, "stale actions cannot retire the pending rename");
+                    }
+                    NativeQuickItemChecks.Until(() => { rest(); return !(bool)Call(host, "Renaming", other); });
+                    rest();
+                    requestDelete(); requestReset();
+                    Require(GetOptional(window,"deletionTarget") == null && !(bool)Get(window,"confirmingReset"),
+                        "controls showing a previous name cannot start destructive commands");
+                    Set(window,"deletionTarget",oldTarget); staleConfirm();
+                    Require(GetOptional(window,"deletionTarget") == oldTarget, "an old same-ID deletion confirmation cannot target a new name");
+                    Set(window,"deletionTarget",null);
+                    Require(Profile(host, other).Name == "手输队友" && GetOptional(window, "Editor") == null &&
+                        (Guid)Get(window, "selected") == other, "same-window manual fallback writes and retains the renamed selection");
                 }
-                finally { imeField.SetValue(renameInput, priorIme); }
+                finally { imeField.SetValue(renameInput, priorIme); clipboard.SetValue(renameInput, priorClipboard); }
                 click("profile:" + id + "/");
                 click("configuration-fishing/");
                 Require(Get(window,"panel").Equals(panel) &&
@@ -631,7 +681,9 @@ namespace NativeWorldTextProbe
                     !controller.active && !oldAction.Invoke(HotkeyContext.SinglePlayer) && !oldAutoTeleport.Invoke(HotkeyContext.SinglePlayer) &&
                     !(bool)Call(host,"Join",id),
                     "confirmed deletion retires the active body, controller, slot and keys with no native death or item drop");
-                Require((Guid)Get(window,"selected")==other && Profile(host,other).Id==other,"selected deletion falls through to the remaining real profile");
+                var firstRemaining = ((IEnumerable)Get(host,"Profiles")).Cast<CompanionProfile>().First();
+                Require(firstRemaining.Id != id && (Guid)Get(window,"selected")==firstRemaining.Id && Profile(host,other).Id==other,
+                    "selected deletion falls through to the first real profile in the current name order");
                 Call(window,"Close");
                 NativeQuickItemChecks.Until(() => { rest(); return ((IEnumerable)Get(host,"Deletions")).Cast<CompanionDeletion>().Any(d=>d.FilesRemoved&&d.Error!=null); });
                 Require(!File.Exists(deletedPath) && !File.Exists(deletedPath+".bak") && File.Exists(deletedPath+".delete") &&
