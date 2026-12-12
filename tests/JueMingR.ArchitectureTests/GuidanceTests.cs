@@ -68,6 +68,9 @@ namespace JueMingR.ArchitectureTests
             var near = DirectionProjection.Circle(0, 0, 8, 0, 46);
             Require(near.X + 10 * near.Scale <= 8, "entire 20px arrow tip, not only its center, stays before near target");
             Require(DirectionProjection.Tiles(0, 0, 8, 0) == 1, "half tile rounds away from zero");
+            Require(!DirectionProjection.ShowArrow(0, 0, 79.99, 0) && DirectionProjection.Tiles(0, 0, 79.99, 0) == 5 &&
+                DirectionProjection.ShowArrow(0, 0, 48, 64) && DirectionProjection.ShowArrow(0, 0, 0, -80.01),
+                "five world tiles inclusively enable arrows, independent of rounded text");
         }
         private static void Equipment()
         {

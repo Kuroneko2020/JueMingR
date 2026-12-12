@@ -102,6 +102,7 @@ namespace NativeWorldTextProbe
             {
                 Set(host,"LayerStatus",Enum.Parse(oldStatus.GetType(),"Ready"));
                 Set(input,"IsFocused",true);
+                Terraria.Map.MapHelper.Initialize();
                 typeof(Main).GetField("_uiScaleMatrix",Flags).SetValue(null,Matrix.Identity);
                 Main.maxTilesX=Main.maxTilesY=128;Main.tile=new Tile[128,128];
                 Main.tileOreFinderPriority=(short[])priority.Clone();Main.tileOreFinderPriority[7]=200;Main.tileOreFinderPriority[6]=220;
@@ -116,10 +117,13 @@ namespace NativeWorldTextProbe
                 void Update(){Call(host,"Update",(ulong)Main.GameUpdateCount);Call(world,"Prepare");}
                 int Reads()=>(int)Get(source,"TreasureReads");
                 bool Visible()=>(bool)Get(world,"treasureVisible");
+                bool Label()=>(bool)Get(world,"treasureTextVisible");
+                var text=Get(world,"TreasureText");
+                int layouts=(int)Get(text,"Layouts");
                 Offer(38,37,7);Offer(52,42,6);Offer(45,41,6);
-                int start=Reads();Update();Require(Reads()==start && !Visible(),"closed detector does not read the ranked tile");
+                int start=Reads();Update();Require(Reads()==start && !Visible() && !Label(),"closed detector does not read the ranked tile");
                 Call(host,"SetEnabled",GuidanceKind.Treasure,true);p.accOreFinder=false;Update();
-                Require(Reads()==start && !Visible(),"no shared or equipped ability leaves settings active but skips the tile");
+                Require(Reads()==start && !Visible() && !Label() && (int)Get(text,"Layouts")==layouts,"no shared or equipped ability skips tile and label layout");
                 p.accOreFinder=true;var selected=new Vector2(728,664);long revision=(long)Get(Get(host,"Preferences"),"Revision");
                 foreach(float g in new[]{1f,-1f})foreach(var scale in new[]{Vector2.One,new Vector2(1.5f),new Vector2(.8f,1.4f)})
                 {
@@ -137,17 +141,24 @@ namespace NativeWorldTextProbe
                     }
                 }
                 Require(Reads()-start==120 && revision==(long)Get(Get(host,"Preferences"),"Revision"),"120 updates read 120 ranked cells and save nothing");
-                Main.netMode=1;Main.sectionManager=new WorldSections(1,1);Update();Require(!Visible(),"unreceived section hidden");
+                Require(Label() && (int)Get(text,"Layouts")==layouts+1 &&
+                    (string)Get(text,"content")==Terraria.Localization.Language.GetTextValue("MapObject.Iron")+"\n约9格",
+                    "120 projections reuse one measured native iron name and rounded distance");
+                Main.netMode=1;Main.sectionManager=new WorldSections(1,1);Update();Require(!Visible() && !Label(),"unreceived section hidden");
                 Main.sectionManager.SetAllSectionsLoaded();Update();Require(Visible(),"client with received section can display the shared detector");
-                Main.netMode=0;Main.tile[45,41].active(false);Update();Require(!Visible(),"mined tile disappears before native reranking");
-                Main.tile[45,41].active(true);Main.tile[45,41].type=7;Update();Require(!Visible(),"replacement type cannot inherit detector target");
+                Main.netMode=0;Main.tile[45,41].active(false);Update();Require(!Visible() && !Label() && GetOptional(host,"TreasureName")==null,"mined tile retires both arrow and name before native reranking");
+                Main.tile[45,41].active(true);Main.tile[45,41].type=7;Update();Require(!Visible() && !Label(),"replacement type cannot inherit detector target");
                 Main.tile[45,41].type=6;NativeQuickItemChecks.BeginWorldStep();p.Center=selected-Vector2.UnitX;Update();
-                Require(!Visible(),"teleport retires the earlier ranked sample");
-                Set(metrics,"LastScanTime",Main.GameUpdateCount);Update();Require(Visible(),"one-pixel target still has an outer bearing");
-                p.Center=selected;Update();Require(!Visible(),"coincident target has no bearing");
-                p.Center+=Vector2.UnitX;Update();Require(Visible(),"leaving exact centre restores arrow");
-                p.accOreFinder=false;Update();Require(!Visible(),"loss of ability clears arrow");
-                Console.WriteLine("PASS treasure native rank, single cell reads=120, disabled/no ability=0, camera, gravity, client reception, mining and teleport.");
+                Require(!Visible() && !Label(),"teleport retires the earlier ranked sample");
+                Set(metrics,"LastScanTime",Main.GameUpdateCount);Update();Require(!Visible() && Label(),"one-pixel target keeps its label only");
+                p.Center=selected;Update();Require(!Visible() && Label() && (int)Get(world,"treasureDistance")==0,"coincident target keeps its name and zero distance");
+                foreach(float distance in new[]{79.99f,80f,80.01f})
+                {
+                    p.Center=selected-Vector2.UnitY*distance;Update();
+                    Require(Visible()==(distance>=80) && Label() && (int)Get(world,"treasureDistance")==5,"only the arrow respects the unrounded five-tile boundary");
+                }
+                p.accOreFinder=false;Update();Require(!Visible() && !Label(),"loss of ability clears arrow and label");
+                Console.WriteLine("PASS treasure native rank and localized name, 120 single-cell reads/one layout, disabled/no ability=0, camera, gravity, client reception, mining, teleport and exact arrow threshold.");
             }
             finally
             {

@@ -66,6 +66,6 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal void Execute(F5Command command)
         { if (!Available(command) || IsStyle(command)) return; if (command == F5Command.SummonMerchant) host.RequestMerchant(); else host.SetEnabled(Kind(command), Enable(command)); }
-        internal string Hint(F5Command command) { return !Owns(command) ? null : command == F5Command.SummonMerchant ? host.SummonReason : !host.ControlsEnabled ? "当前暂不可用。" : command == F5Command.ConfigureTreasure ? "设置箭头颜色" : IsStyle(command) ? "设置文字颜色和字号" : null; }
+        internal string Hint(F5Command command) { return !Owns(command) ? null : command == F5Command.SummonMerchant ? host.SummonReason : !host.ControlsEnabled ? "当前暂不可用。" : command == F5Command.ConfigureTreasure ? "设置箭头和文字颜色" : IsStyle(command) ? "设置文字颜色和字号" : null; }
     }
 }

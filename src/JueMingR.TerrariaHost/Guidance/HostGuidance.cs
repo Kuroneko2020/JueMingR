@@ -38,6 +38,7 @@ namespace JueMingR.TerrariaHost.Guidance
         private Vector2 lastCenter;
         private float teleportTime;
         internal Vector2? Treasure { get; private set; }
+        internal string TreasureName { get; private set; }
         internal Rendering.WorldLayerStatus LayerStatus { get; set; }
         internal HostGuidance(string gameDirectory, SingleFeatureRuntime runtime, NativeNpcObservation npcs, Func<bool> inputAllowed, Func<bool> merchantInputAllowed, Func<bool> presentationAllowed, HiddenFeatureAccess hiddenAccess = null)
         {
@@ -106,6 +107,7 @@ namespace JueMingR.TerrariaHost.Guidance
         private void ClearTreasure()
         {
             Treasure = null;
+            TreasureName = null;
             observer = null;
             treasureSince = Main.GameUpdateCount;
         }
@@ -125,7 +127,8 @@ namespace JueMingR.TerrariaHost.Guidance
             observer = player;
             lastCenter = player.Center;
             teleportTime = player.teleportTime;
-            Treasure = source.ReadTreasure(treasureSince);
+            Treasure = source.ReadTreasure(treasureSince, out string name);
+            TreasureName = name;
         }
         public void Update(ulong tick)
         {

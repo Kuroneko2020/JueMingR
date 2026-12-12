@@ -5,6 +5,13 @@ namespace JueMingR.Features.Guidance
     public struct DirectionPose { public double X, Y, Angle, Radius, Scale; public bool Visible; }
     public static class DirectionProjection
     {
+        // Five tiles is an inclusive world-space boundary. Neither rounded
+        // label text nor a zoomed or smoothed draw position can decide it.
+        public static bool ShowArrow(double x, double y, double targetX, double targetY)
+        {
+            double distanceSquared = RareCreatureDirection.Distance(x, y, targetX, targetY);
+            return RareCreatureDirection.Finite(distanceSquared) && distanceSquared >= 80 * 80;
+        }
         // Inputs are final physical pixels, after the current Game transform.
         // The single scalar radius preserves a circle even with camera offsets.
         public static DirectionPose Circle(double playerX, double playerY, double targetX, double targetY, double radius)
