@@ -161,6 +161,7 @@ namespace JueMingR.Setup
 
         private static string Step(string step)
         {
+            if (step.StartsWith("旧组件 ", StringComparison.Ordinal)) return step;
             string name;
             switch (step)
             {

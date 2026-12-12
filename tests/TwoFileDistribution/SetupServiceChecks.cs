@@ -41,6 +41,9 @@ internal static class SetupServiceChecks
             if (args.Length == 5 && args[4] == "--presentation") { PresentationChecks(); Console.WriteLine(new JavaScriptSerializer().Serialize(new { status = "PASS", checks = count, scope = "isolated production pair reader and result projection; no game started" })); return 0; }
             if (args.Length == 5 && args[4] == "--ui-increment") { IncrementChecks(); Console.WriteLine(new JavaScriptSerializer().Serialize(new { status = "PASS", checks = count, scope = "Steam discovery and exact preference reset only" })); return 0; }
             if (args.Length == 7 && args[4] == "--compatibility-admission") CompatibilityAdmissionChecks.Run(root, terraria, Path.GetFullPath(args[5]), Path.GetFullPath(args[6]), payload);
+            var product = Assembly.ReflectionOnlyLoad(dll);
+            payload.PayloadId = SetupPayload.Hash(SetupPayload.Resource(product, "JueMingR.Bundle.index")).ToLowerInvariant();
+            RuntimeCleanupChecks.Run(Fresh, Check, payload);
             string target = Fresh("中文 新装");
             byte[] data = Encoding.UTF8.GetBytes("笔记、蓝图和未来格式原样保留"), outsider = Encoding.UTF8.GetBytes("third-party-harmony");
             Directory.CreateDirectory(Path.Combine(target, "JueMingRData", "blueprints"));
@@ -83,7 +86,6 @@ internal static class SetupServiceChecks
             var manualRemoved = Service().Execute("uninstall", manual);
             Check(manualRemoved.exitCode == 0 && !File.Exists(Path.Combine(manual, "JueMingR.dll")) && !File.Exists(Path.Combine(manual, "Terraria.exe.config")), "manual-no-receipt-managed");
             string expanded = Fresh("expanded"); File.WriteAllBytes(Path.Combine(expanded, "JueMingR.dll"), dll); File.WriteAllBytes(Path.Combine(expanded, "Terraria.exe.config"), config);
-            var product = Assembly.ReflectionOnlyLoad(dll);
             byte[] index = SetupPayload.Resource(product, "JueMingR.Bundle.index"); string runtime = Path.Combine(expanded, "JueMingR.Runtime", SetupPayload.Hash(index).ToLowerInvariant()); Directory.CreateDirectory(runtime);
             using (var archive = new System.IO.Compression.ZipArchive(new MemoryStream(SetupPayload.Resource(product, "JueMingR.Bundle.payload.zip")), System.IO.Compression.ZipArchiveMode.Read))
                 foreach (var entry in archive.Entries) using (var input = entry.Open()) using (var output = File.Create(Path.Combine(runtime, entry.FullName))) input.CopyTo(output);

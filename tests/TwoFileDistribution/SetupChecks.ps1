@@ -60,6 +60,29 @@ $info = $infoCall.stdout | ConvertFrom-Json
 if ($info.schema -ne 'JueMingR.Setup.Payload.1' -or $info.dll.sha256 -cne (Get-FileHash -LiteralPath (Join-Path $OutputRoot 'JueMingR.dll')).Hash -or $info.config.sha256 -cne (Get-FileHash -LiteralPath (Join-Path $OutputRoot 'Terraria.exe.config')).Hash) { throw 'CLI embedded identity mismatch.' }
 & $checks (Join-Path $OutputRoot 'targets') (Join-Path $repositoryRoot 'external/TerrariaRefs/Terraria.exe') (Join-Path $OutputRoot 'JueMingR.dll') (Join-Path $OutputRoot 'Terraria.exe.config') | Tee-Object -FilePath (Join-Path $OutputRoot 'service-checks.log')
 if ($LASTEXITCODE -ne 0) { throw 'Setup service checks failed.' }
+# The service fixtures leave two outgoing pairs for this actual standalone EXE.
+# Link the second target to a sibling fixture to catch out-of-tree cleanup.
+foreach ($name in @('cli-update','cli-link')) {
+    $target = Join-Path $OutputRoot ('targets/' + $name)
+    $runtime = Join-Path $target 'JueMingR.Runtime'
+    $old = @(Get-ChildItem -LiteralPath $runtime -Directory)
+    if ($old.Count -ne 1 -or @($old[0].GetFiles()).Count -ne 10) { throw 'Missing isolated prior expansion.' }
+    if ($name -eq 'cli-link') {
+        $linked = Join-Path $OutputRoot 'linked-runtime-target'
+        [void][IO.Directory]::CreateDirectory($linked)
+        foreach ($file in @('JueMingR.dll','Terraria.exe.config','Terraria.exe')) {
+            [IO.File]::Copy((Join-Path $target $file),(Join-Path $linked $file))
+        }
+        [void](New-Item -ItemType Junction -Path (Join-Path $linked 'JueMingR.Runtime') -Target $runtime)
+        $target = $linked
+    }
+    $call = Invoke-SetupCli -Executable $testExe -Arguments @('--install', '--game-dir', $target, '--json')
+    $result = $call.stdout | ConvertFrom-Json
+    if ($call.exitCode -ne 0 -or $result.status -ne 'success') { throw ('CLI upgrade failed: ' + $call.stdout) }
+    if ($name -eq 'cli-update') {
+        if ((Test-Path -LiteralPath $old[0].FullName) -or -not ($result.completed -match $old[0].Name)) { throw 'CLI did not retire the prior expansion.' }
+    } elseif (@(Get-ChildItem -LiteralPath $old[0].FullName -File).Count -ne 10 -or !$result.retained.Count) { throw 'CLI crossed the runtime junction.' }
+}
 $cliTarget = Join-Path $OutputRoot 'cli target 中文'
 [void][IO.Directory]::CreateDirectory($cliTarget)
 [IO.File]::Copy((Join-Path $repositoryRoot 'external/TerrariaRefs/Terraria.exe'), (Join-Path $cliTarget 'Terraria.exe'))
