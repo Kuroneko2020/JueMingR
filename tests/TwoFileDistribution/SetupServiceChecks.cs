@@ -244,11 +244,12 @@ internal static class SetupServiceChecks
         foreach (string doc in ConfigurationReset.Documents)
         foreach (string suffix in new[] { "", ".bak", ".tmp", ".lock" }) Write(Path.Combine(configRoot, doc) + suffix, "preference");
         foreach (string doc in new[] { "guidance", "information-display", "item-automation", "recovery-potions" }) Write(Path.Combine(configRoot, "features", doc + ".json.schema1-original"), "source");
+        Write(Path.Combine(configRoot, "features", "guidance.json.schema2-original"), "source");
         string[] retained = { "notes/notes.json", "notes/notes.json.bak", "blueprints/exchange-state.json", "blueprints/instances/a/scene.bin.schema1-original", "behavior/onboarding/a.json", "config/future.json", "config/features/future.json", "config/features/combat.json.unknown", "records/a.bin" };
         foreach (string path in retained) Write(Path.Combine(target, "JueMingRData", path), "keep-" + path);
         Write(Path.Combine(target, "Terraria.exe.config"), "keep-game-config");
         var reset = Service().Execute("clear-config", target);
-        Check(reset.exitCode == 0 && reset.status == "success" && reset.completed.Count == ConfigurationReset.Documents.Length * 4 + 4, "all-real-preferences-and-recovery-material-cleared");
+        Check(reset.exitCode == 0 && reset.status == "success" && reset.completed.Count == ConfigurationReset.Documents.Length * 4 + 5, "all-real-preferences-and-recovery-material-cleared");
         Check(retained.All(path => File.ReadAllText(Path.Combine(target, "JueMingRData", path)) == "keep-" + path) && File.ReadAllText(Path.Combine(target, "Terraria.exe.config")) == "keep-game-config", "notes-blueprints-onboarding-unknown-and-game-config-preserved");
         Check(Service().Execute("clear-config", target).status == "noop", "repeated-clear-is-noop");
         string blocked = Fresh("locked-preferences");
