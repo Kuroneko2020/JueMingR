@@ -183,6 +183,53 @@ namespace NativeWorldTextProbe
             Console.WriteLine("PASS renamed native body, exact tail, fresh archive reopen and subsequent save.");
         }
 
+        // v3 allowed a manual selection that today's game excludes. Keep
+        // that field in the fixture and use a real native inventory stream.
+        internal static string WriteLegacySelection(CompanionProfile seed, Guid id)
+        {
+            string game = Path.Combine(Terraria.Program.SavePath, "composition");
+            string path = ProfilePath(game, seed.OwnerId, id);
+            Require(Within(path, Program.OutputDirectory) && !File.Exists(path), "new isolated legacy character");
+            var body = seed.Rename("小白").NativeData;
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream, new UTF8Encoding(false, true)))
+            {
+                writer.Write("JueMingR.Companion"); writer.Write(3);
+                writer.Write(id.ToByteArray()); writer.Write(seed.OwnerId.ToByteArray());
+                writer.Write("小白"); writer.Write(7L); writer.Write(3L);
+                writer.Write(false); writer.Write(true); writer.Write(true); writer.Write(false);
+                writer.Write(false); writer.Write(false);
+                writer.Write(12); writer.Write((int)ItemID.Wood); writer.Write((byte)0);
+                writer.Write(body.Length); writer.Write(body); writer.Flush();
+                using (var sha = SHA256.Create()) writer.Write(sha.ComputeHash(stream.ToArray()));
+                writer.Flush();
+                using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write)) stream.WriteTo(output);
+            }
+            return path;
+        }
+
+        internal static void VerifyLegacyRename(string path, byte[] original, CompanionProfile live)
+        {
+            // Reopen a byte-for-byte pair under a different root so the live
+            // Host keeps its own writer lease and cannot supply a cached backup.
+            string game = Path.Combine(Program.OutputDirectory, "legacy-" + Guid.NewGuid().ToString("N"));
+            string copy = ProfilePath(game, live.OwnerId, live.Id);
+            Directory.CreateDirectory(Path.GetDirectoryName(copy));
+            File.Copy(path, copy); File.Copy(path + ".bak", copy + ".bak");
+            using (var archive = new FileCompanionArchive(game))
+            {
+                var stored = archive.LoadShared().Profiles.Single();
+                Require(original.SequenceEqual(File.ReadAllBytes(copy + ".bak")) &&
+                    stored.Behavior.MainWeapons.Single().Type == ItemID.Wood && live.Behavior.MainWeapons.Length == 0 &&
+                    stored.Name == live.Name && stored.Revision == 8 && stored.DataEpoch == 3 &&
+                    stored.NativeData.SequenceEqual(live.NativeData), "only the live projection filters the v3 choice");
+                archive.SaveExisting(live.Revise(live.NativeData));
+            }
+            using (var archive = new FileCompanionArchive(game))
+                Require(archive.LoadShared().Profiles.Single().Behavior.MainWeapons.Length == 0,
+                    "first ordinary save after reopening accepts the exact old-name backup and persists the filtered preference");
+        }
+
         private static byte[] Tail(CompanionProfile profile)
         {
             using (var reader = new BinaryReader(new MemoryStream(profile.NativeData)))

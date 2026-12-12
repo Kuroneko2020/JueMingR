@@ -286,7 +286,14 @@ namespace NativeWorldTextProbe
                     // replaying controls captured before the editor opened.
                     lock (Get(Get(archive,"manager"),"gate"))
                     {
-                        click("rename-confirm/"); rest(); scrollTo("request-delete/");
+                        click("rename-confirm/"); rest();
+                        var lockedKeys = Controls(window).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).ToArray();
+                        Require(lockedKeys.Length != 0 && lockedKeys.All(c => !(bool)Get(c, "Enabled")),
+                            "the selected profile's binding controls are disabled during rename");
+                        string key = (string)Get(lockedKeys[0], "Key");
+                        click(key); click(key);
+                        Require(!(bool)Get(Get(shell, "HotkeyPopup"), "Visible"), "no binding popup steals a pending edit");
+                        scrollTo("request-delete/");
                         Require(!(bool)Get(Control(window,"request-delete/"),"Enabled") &&
                             !(bool)Get(Control(window,"request-reset/"),"Enabled") && (bool)Call(host,"Renaming",other),
                             "both destructive actions are disabled until the rename receipt");
@@ -296,6 +303,8 @@ namespace NativeWorldTextProbe
                     }
                     NativeQuickItemChecks.Until(() => { rest(); return !(bool)Call(host, "Renaming", other); });
                     rest();
+                    Require(Controls(window).Cast<object>().Any(c => GetOptional(c, "HotkeyId") != null && (bool)Get(c, "Enabled")),
+                        "binding controls unlock after the confirmed rename");
                     requestDelete(); requestReset();
                     Require(GetOptional(window,"deletionTarget") == null && !(bool)Get(window,"confirmingReset"),
                         "controls showing a previous name cannot start destructive commands");

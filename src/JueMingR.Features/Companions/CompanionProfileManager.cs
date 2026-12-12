@@ -12,6 +12,9 @@ namespace JueMingR.Features.Companions
         private sealed class Entry
         {
             internal CompanionProfile Profile;
+            // A legacy weapon choice can be filtered for gameplay without a
+            // write. Only those entries need a separate on-disk rename source.
+            internal CompanionProfile UnnormalizedSource;
             internal bool Published;
             internal long SavedRevision;
             internal long Activation;
@@ -67,6 +70,9 @@ namespace JueMingR.Features.Companions
                         profile.SettingValue((CompanionSetting)i) != entry.Profile.SettingValue((CompanionSetting)i)))
                         receipt.Revision = profile.Revision;
                 }
+            // An ordinary revision persists the live preferences. Renaming
+            // stays blocked until that exact revision has been acknowledged.
+            entry.UnnormalizedSource = null;
             entry.Profile = profile; Refresh(); QueueSave(entry);
         }
         public bool TryReserve(Guid id, out long generation)

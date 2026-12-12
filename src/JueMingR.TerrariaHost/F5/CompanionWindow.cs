@@ -146,7 +146,7 @@ namespace JueMingR.TerrariaHost.F5
             !autoTeleportPopup.Visible && !nursePaymentPopup.Visible && fishingPane?.Visible != true &&
             hotkeyAnchorSession != 0 && hotkeyAnchorSession == host.DeletionViewSession &&
             (CurrentProfile()?.DataEpoch ?? 0) == viewDataEpoch &&
-            controls.Exists(c => c.HotkeyId == id && c.Rect.Equals(bounds));
+            controls.Exists(c => c.Enabled && c.HotkeyId == id && c.Rect.Equals(bounds));
         internal void BlockForHotkeyPopup(Vector2 point, int wheel)
         {
             rename.CancelEdit();
@@ -725,7 +725,11 @@ namespace JueMingR.TerrariaHost.F5
                 {
                     if(c.ActorOverlay)continue;
                     bool hover = c.Rect.Contains(pointer.X, pointer.Y);
-                    if (c.HotkeyId != null) DrawKeyboard?.Invoke(c.Rect);
+                    if (c.HotkeyId != null)
+                    {
+                        DrawKeyboard?.Invoke(c.Rect);
+                        if (!c.Enabled) Fill(c.Rect, Color.Black * .45f);
+                    }
                     else if (c.TextOnly)
                     {
                         if (hover) Fill(c.Rect, Color.White * .10f);

@@ -272,17 +272,17 @@ namespace JueMingR.TerrariaHost.F5
 
         private void ConfigurationBinding(string id, F5Rect rect, string hint)
         {
-            var control = Button("binding-" + id, "", rect, null);
+            var control = Button("binding-" + id, "", rect, null, !host.Renaming(selected));
             control.HotkeyId = id;
             // Freeze the human context from the first click, not just the
             // shared profile ID and the popup's final visible anchor.
             control.Execute = () =>
             {
                 hotkeyAnchorSession = host.DeletionViewSession;
-                if (hotkeyAnchorSession == 0) return;
+                if (hotkeyAnchorSession == 0 || !control.Enabled || host.Renaming(selected)) return;
                 CloseSupplyPopup(); autoTeleportPopup.Close(); nursePaymentPopup.Close(); HotkeyClicked(id, control.Rect);
             };
-            control.Hint = hint;
+            control.Hint = control.Enabled ? hint : host.Status(selected);
         }
 
         private void ConfigurationRow(CompanionProfile profile, CompanionBehavior behavior, CompanionSetting setting,

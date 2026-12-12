@@ -47,12 +47,17 @@ namespace JueMingR.Features.Companions
             if (NameInUse(name, expected.Id)) throw new InvalidOperationException("已有同名队友，请换个名字。");
             var command = new CompanionRename(name);
             var entry = entries[expected.Id];
+            // A name-only edit must keep the original preference bytes even
+            // when the game filtered a legacy selection on load. The archive
+            // still verifies the complete previous snapshot and its backup.
+            var source = entry.UnnormalizedSource;
+            var stored = source == null ? candidate : source.Rename(name);
             entry.Rename = command;
             Enqueue(() =>
             {
                 CompanionRenameResult? result = null;
                 string error = null;
-                try { result = archive.Rename(expected, candidate); }
+                try { result = archive.Rename(source ?? expected, stored); }
                 catch (Exception e) { error = e.Message; }
                 Complete(() =>
                 {
@@ -61,6 +66,7 @@ namespace JueMingR.Features.Companions
                     if (result == CompanionRenameResult.Saved || result == CompanionRenameResult.SavedProtected)
                     {
                         entry.Profile = candidate;
+                        if (source != null) entry.UnnormalizedSource = stored;
                         entry.SavedRevision = candidate.Revision;
                         Refresh();
                     }

@@ -154,7 +154,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionBehaviorChecks.cs'=@('native-CompanionCpu','native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionContinuousChecks.cs'=@('native-CompanionCpu')
         'tests/NativeWorldTextProbe/NativeCompanionLifecycleChecks.cs'=@('native-CompanionCpu')
-        'tests/NativeWorldTextProbe/NativeCompanionPersistenceChecks.cs'=@('native-CompanionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionPersistenceChecks.cs'=@('native-CompanionCpu','native-CompanionSharedRosterCpu')
         'tests/NativeWorldTextProbe/NativeCompanionPredictionChecks.cs'=@('native-CompanionCpu')
         'tests/NativeWorldTextProbe/NativeCompanionTransportChecks.cs'=@('native-CompanionCpu','native-CompanionNetworkCpu')
         'tests/NativeWorldTextProbe/NativeCompanionUiChecks.cs'=@('native-CompanionCpu','native-CompanionSessionCpu','native-CompanionVisual','native-CompanionCreationInputVisual','native-CompanionPasswordCpu')

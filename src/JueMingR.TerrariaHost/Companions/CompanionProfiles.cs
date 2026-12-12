@@ -48,7 +48,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (eligible.Count == preferences.MainWeapons.Length) return profile;
             // Classify v3's former unrestricted selection using native item
             // definitions on the game thread. Keep the original character bytes
-            // and revision, and write v4 only at its next accepted save.
+            // and revision. A rename preserves the saved selection. The next
+            // ordinary save persists the filtered gameplay preferences.
             preferences.MainWeapons = eligible.ToArray();
             return new CompanionProfile(profile.Id, profile.OwnerId, profile.Name, profile.Revision,
                 profile.DataEpoch, preferences, profile.NativeData, profile.PermanentlyDead, profile.CraftResultUnconfirmed);
