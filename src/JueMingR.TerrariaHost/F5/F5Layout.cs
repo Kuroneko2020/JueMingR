@@ -219,7 +219,6 @@ namespace JueMingR.TerrariaHost.F5
             else if (currentPage == 8)
             {
                 CombatObservationControls.AddRows(elements,TextSize,observation,ref y);
-                CombatObservationControls.AddHiddenPathRow(elements,TextSize,ref y,hiddenVisible);
                 CombatExperimentControls.AddRows(elements,TextSize,ref y,hiddenVisible);
                 CombatControls.AddRows(elements,TextSize,ref y,0,7);GuidanceControls.AddRows(elements,TextSize,ref y,8);CombatControls.AddRows(elements,TextSize,ref y,7,CombatControls.Names.Length-7);
             }

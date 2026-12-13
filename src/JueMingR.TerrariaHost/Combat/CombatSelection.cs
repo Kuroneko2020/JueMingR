@@ -13,6 +13,7 @@ namespace JueMingR.TerrariaHost.Combat
     internal sealed class CombatSelection
     {
         private readonly NativeNpcObservation npcs;
+        internal readonly WormChains Worms=new WormChains();
         private readonly NPC[] ordered=new NPC[NpcPredictionCache.Capacity];
         private readonly float[] distances=new float[NpcPredictionCache.Capacity];
         internal int CandidateCount {get;private set;}
@@ -58,13 +59,13 @@ namespace JueMingR.TerrariaHost.Combat
         internal static NpcIdentity Identity(NPC n,long session){return new NpcIdentity(session,n,n.whoAmI,n.generation,n.type,n.netID);}
         internal static bool Valid(NpcIdentity key,long session)
         {return key.Session==session && Main.npc!=null && key.Slot>=0 && key.Slot<Main.npc.Length && Main.npc[key.Slot]!=null && Main.npc[key.Slot].active && Identity(Main.npc[key.Slot],session).Equals(key);}
-        internal void Clear(){HasTarget=HasMouse=ClearLine=false;Target=default(NpcIdentity);CandidateCount=0;Array.Clear(ordered,0,ordered.Length);}
+        internal void Clear(){Worms.Clear();HasTarget=HasMouse=ClearLine=false;Target=default(NpcIdentity);CandidateCount=0;Array.Clear(ordered,0,ordered.Length);}
         internal void Choose(NPC npc,long session,bool reachable)
         {if(npc==null){RetireTarget();return;}HasTarget=true;Target=Identity(npc,session);ClearLine=reachable;}
         internal void RetireTarget(){HasTarget=ClearLine=false;Target=default(NpcIdentity);}
         internal void Update(ObservationOptions options,long session,bool select,CombatGeometry geometry)
         {
-            var player=Main.LocalPlayer;RetireTarget();CandidateCount=0;
+            var player=Main.LocalPlayer;RetireTarget();CandidateCount=0;Worms.Begin(session);
             if(player==null || !player.active || player.dead)return;
             Vector2 center=options.MouseCenter?RealMouse:player.Center;
             bool canSelect=select && (!options.MouseCenter || HasMouse);
@@ -73,6 +74,7 @@ namespace JueMingR.TerrariaHost.Combat
             {
                 var n=npcs.Active(i);if(n==null)continue;
                 geometry?.Npc(n);
+                if(select && WormChains.IsHead(n.type))Worms.ObserveHead(n);
                 if(!canSelect || !Receives(n,options.Dummy))continue;
 #if DEBUG
                 Candidates++;

@@ -9,14 +9,13 @@ namespace JueMingR.TerrariaHost.F5
     {
         ObservationOptions Options {get;}
         bool CanConfigure {get;}
-        bool PathAccess {get;}
         string Unavailable(int field);
         void Set(int field,bool value);
         void Radius(int value);
     }
     internal sealed class CombatObservationControls
     {
-        internal static readonly string[] Names={"碰撞箱显示","寻路预测"};
+        internal static readonly string[] Names={"碰撞箱显示","敌怪路径预测"};
         internal static readonly string[] Actions={"combat.collision-display","combat.npc-path"};
         private readonly ICombatObservationControls host;
         internal ObservationOptions Options {get{return host.Options;}}
@@ -54,19 +53,18 @@ namespace JueMingR.TerrariaHost.F5
             elements[panel]=new F5Element(F5ElementKind.Panel,new F5Rect(0,top,522,y-top),null,default(F5Size),0,F5Command.None);y+=6;
             }
             AddDisplayRow(elements,measure,ref y,0);
+            AddDisplayRow(elements,measure,ref y,1);
         }
-        internal static void AddHiddenPathRow(List<F5Element> elements,Func<string,float,F5Size> measure,ref float y,bool visible)
-        {if(visible)AddDisplayRow(elements,measure,ref y,1);}
         private static void AddDisplayRow(List<F5Element> elements,Func<string,float,F5Size> measure,ref float y,int field)
         {
             // Stable command/field identity is independent of its page position.
             new F5RowLayout(elements,measure).Row(ref y,0,522,Names[field],new[]{"开启","关闭","键"},label=>label=="开启"?(F5Command)((int)F5Command.ObservationCollisionOn+field*2):label=="关闭"?(F5Command)((int)F5Command.ObservationCollisionOn+field*2+1):F5Command.None,
-                new F5RowDescription(Actions[field],field==0?"↓":"显示NPC可能的未来路径",field==1?F5NameStyle.Hidden:F5NameStyle.Standard));
+                new F5RowDescription(Actions[field],field==0?"↓":"显示敌怪接下来的移动路线",F5NameStyle.Standard));
             var key=elements[elements.Count-1];elements[elements.Count-1]=new F5Element(key.Kind,key.Rect,key.Text,key.TextSize,key.TextScale,key.Command,Actions[field]);
         }
         internal static bool Owns(F5Command c){return c>=F5Command.ObservationPolicy && c<=F5Command.ObservationAimOff;}
         private static bool Detail(F5Command c){return c>=F5Command.ObservationPolicy && c<=F5Command.ObservationRadius || c==F5Command.ObservationMarker;}
-        internal bool Available(F5Command c){return Owns(c) && host.CanConfigure && ((c!=F5Command.ObservationPathOn && c!=F5Command.ObservationPathOff) || host.PathAccess) && (!Detail(c) || host.Options.Aim);}
+        internal bool Available(F5Command c){return Owns(c) && host.CanConfigure && (!Detail(c) || host.Options.Aim);}
         internal Color? Selected(F5Command c)
         {
             var o=host.Options;if(c==F5Command.ObservationDummy)return o.Dummy?Color.LightGreen:Color.IndianRed;
@@ -95,7 +93,7 @@ namespace JueMingR.TerrariaHost.F5
             // return before the generic status fallback so an old box is hidden.
             if(c==F5Command.ObservationDummy || c==F5Command.ObservationMarker || c==F5Command.ObservationRadius)return null;
             if(c>=F5Command.ObservationCollisionOn){var reason=host.Unavailable(((int)c-(int)F5Command.ObservationCollisionOn)/2);if(reason!=null)return reason;}
-            if(c==F5Command.ObservationPolicy)return host.Options.ClearLine?"考虑攻击可达性，适合复杂地形":"忽略遮挡，瞄准最新的";
+            if(c==F5Command.ObservationPolicy)return host.Options.ClearLine?"考虑攻击可达性，适合复杂地形":"优先瞄准最近的敌怪，打不到时可改瞄同一条虫的其他部位";
             if(c==F5Command.ObservationCenter)return host.Options.MouseCenter?"瞄准距离光标最近的敌怪，下面滑条改半径":"瞄准距离玩家最近的敌怪";
             return host.CanConfigure?null:"设置正在保存或当前暂不可用。";
         }

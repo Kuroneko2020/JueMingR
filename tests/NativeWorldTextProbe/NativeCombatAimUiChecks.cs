@@ -55,17 +55,17 @@ namespace NativeWorldTextProbe
                     UiFrame(context,Vector2.Zero,false);
                     if(!(bool)Get(state,"Visible")){UiFrame(context,Vector2.Zero,false,Keys.F5);UiFrame(context,Vector2.Zero,false);}
                     Nav(context,8);
-                    Require(Elements().Any(e=>(string)GetOptional(e,"Text")=="寻路预测") && !Elements().Any(e=>(string)GetOptional(e,"Text")=="NPC寻路预测"),"actual path row uses the accepted short name");
+                    Require(Elements().Any(e=>(string)GetOptional(e,"Text")=="敌怪路径预测") && !Elements().Any(e=>(string)GetOptional(e,"Text")=="NPC寻路预测"),"actual path row uses the accepted short name");
                     foreach(string id in new[]{"combat.aim","combat.collision-display","combat.npc-path"})
                         Require(Elements().Count(e=>(string)GetOptional(e,"HotkeyTarget")==id)==1,"display copy keeps the stable action ID: "+id);
                     foreach(string command in new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationMarker","ObservationRadius"})
                         Require(Elements().Count(e=>Get(e,"Command").ToString()==command)==1,"conditional card command remains unique: "+command);
                     Require((string)Get(Find("ObservationCenter"),"Text")== (mode?"鼠标中心":"玩家中心"),"center button name remains unchanged");
-                    string policy=mode?"考虑攻击可达性，适合复杂地形":"忽略遮挡，瞄准最新的";
+                    string policy=mode?"考虑攻击可达性，适合复杂地形":"优先瞄准最近的敌怪，打不到时可改瞄同一条虫的其他部位";
                     string center=mode?"瞄准距离光标最近的敌怪，下面滑条改半径":"瞄准距离玩家最近的敌怪";
                     Show(Find("ObservationPolicy"),policy);
                     Show(Find("ObservationCenter"),center);
-                    Show(Name("寻路预测"),"显示NPC可能的未来路径");
+                    Show(Name("敌怪路径预测"),"显示敌怪接下来的移动路线");
                     Show(Name("碰撞箱显示"),"↓");Require(Text().Length==1 && Text()[0]=='\u2193',"collision hint is only U+2193");
                     if(mode)graphics.Image(Path.Combine(output,"collision-arrow-hint.png"),()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix,960,640);
                     foreach(var empty in new[]{Name("辅助瞄准"),Name("辅助瞄准设置"),Find("ObservationDummy"),Find("ObservationMarker")})
@@ -180,7 +180,17 @@ namespace NativeWorldTextProbe
             foreach(var other in Main.npc)other.active=false;Main.LocalPlayer.position=new Vector2(640,640);Main.LocalPlayer.itemTime=Main.LocalPlayer.itemAnimation=0;Main.LocalPlayer.inventory[0].SetDefaults(1);
             var n=Main.npc[2];n.SetDefaults(3);n.whoAmI=2;n.active=true;n.target=0;n.position=new Vector2(720,650);n.velocity=Vector2.Zero;n.aiStyle=-1;n.noGravity=true;n.life=n.lifeMax=10000;
             Main.screenWidth=960;Main.screenHeight=640;PlayerInput.CacheOriginalScreenDimensions();Main.screenPosition=new Vector2(300,300);Main.GameViewMatrix.Zoom=Vector2.One;Set(host,"LayerStatus",Enum.Parse(Get(host,"LayerStatus").GetType(),"Ready"));graphics.LoadTexture("LockOnCursor","Images/UI/LockOn_Cursor");
-            NativeToolExecutionChecks.Sample(context,Get(context,"Input"),n.Center,false);Call(host,"SampleMouse");NativeCombatObservationChecks.Fresh(context,host);var world=Get(host,"World");Call(world,"Prepare");var pixels=graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);var options=((ObservationSettings)Get(host,"Settings")).Value;
+            NativeToolExecutionChecks.Sample(context,Get(context,"Input"),n.Center,false);Call(host,"SampleMouse");
+            // Leave the first cold update in the record. A single optional
+            // miss cannot decide whether the independent reader survives.
+            int first=-1;
+            for(int i=0;i<12;i++)
+            {
+                NativeCombatObservationChecks.Fresh(context,host);
+                if(GetOptional(host,"DisplayPath")!=null){first=i;break;}
+            }
+            Console.WriteLine("OFF WORLD first retained sample="+first);
+            var world=Get(host,"World");Call(world,"Prepare");var pixels=graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);var options=((ObservationSettings)Get(host,"Settings")).Value;
             Console.WriteLine("OFF WORLD selected="+Get(Get(host,"Selection"),"HasTarget")+" path="+Get(world,"StrokeCount")+" marker="+Get(Get(world,"Marker"),"Visible")+" pixels="+pixels.Count(c=>c.A>0));
             Require(!options.Aim && options.Path && options.Marker && (bool)Get(Get(world,"Marker"),"Visible") && (int)Get(world,"StrokeCount")>0 && pixels.Any(c=>c.A>0),"actual OFF button retains healthy independent world path and atlas marker draw");
         }

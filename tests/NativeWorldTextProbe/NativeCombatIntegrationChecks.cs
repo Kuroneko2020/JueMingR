@@ -21,6 +21,7 @@ namespace NativeWorldTextProbe
             try
             {
                 string leaf=Environment.GetEnvironmentVariable("JMR_COMBAT_INTEGRATION_ONLY");
+                if(leaf=="worm-selection"){NativeCombatWormSelectionChecks.Run(context);return;}
                 if(leaf=="prism-follow"){NativeCombatPrismFollowChecks.Run(context);NativeCombatBeamChecks.RunPrism(context);return;}
                 if(leaf=="prism-viewport"){NativeCombatPrismFollowChecks.RunViewport(context);return;}
                 if(leaf=="prism-birth-outlet"){NativeCombatBirthJitChecks.RunOutlet(context);return;}
@@ -49,6 +50,7 @@ namespace NativeWorldTextProbe
                 if(leaf=="candidate-reuse"){NativeCombatCandidateReuseChecks.Run(context);return;}
                 if(leaf=="candidate-stress"){NativeCombatCandidateDemandChecks.RunStress(context);return;}
                 if(!string.IsNullOrEmpty(leaf))throw new ArgumentException("Unknown combat integration leaf: "+leaf);
+                NativeCombatWormSelectionChecks.Run(context);
                 NativeCombatAimQualificationChecks.Run(context);
                 NativeCombatObservationChecks.Save(host,new ObservationOptions());NativeCombatCadenceChecks.Save(combat,new CombatOptions());var p=NativeToolExecutionChecks.Reset(context,Get(context,"Tools"),input,95,0,0);p.position=new Vector2(700,646);p.inventory[54].SetDefaults(97);p.inventory[54].stack=999;p.releaseUseItem=true;Main.screenPosition=new Vector2(600,400);
                 var n=Main.npc[2];n.SetDefaults(3);n.whoAmI=2;n.active=true;n.position=new Vector2(1020,646);n.velocity=Vector2.Zero;n.aiStyle=-1;n.noGravity=true;n.life=n.lifeMax=10000;n.shimmerTransparency=0;Array.Clear(n.buffType,0,n.buffType.Length);Array.Clear(n.buffTime,0,n.buffTime.Length);Array.Clear(n.immune,0,n.immune.Length);

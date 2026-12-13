@@ -816,6 +816,18 @@ namespace NativeWorldTextProbe
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetTempPath(),"JueMingR-events-cpu-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 NativeQuickItemChecks.Run(NativeCombatEventRetirementChecks.Cpu,processing:true,shortFeedback:true,candidateAssembly:Environment.GetEnvironmentVariable("JUEMINGR_COMBAT_GEOMETRY_CANDIDATE"));return 0;
             }
+            if(scope=="NpcPredictionVisual" || scope=="NpcHeadForecast")
+            {
+                Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                NativeQuickItemChecks.Run(context=>
+                {
+                    if(scope=="NpcHeadForecast")NativeCombatHeadForecastChecks.Run(context.GetType().Assembly,output);
+                    else using(var graphics=new ProbeGraphics(content))NativeCombatPredictionVisualChecks.Run(context,graphics,output);
+                },processing:true,shortFeedback:true);
+                return 0;
+            }
             if(scope=="NpcTargetMarker")
             {
                 Directory.CreateDirectory(output);

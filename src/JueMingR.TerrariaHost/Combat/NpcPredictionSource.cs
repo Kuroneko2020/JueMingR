@@ -17,6 +17,12 @@ namespace JueMingR.TerrariaHost.Combat
         private readonly Prediction.SegmentedNpcPrediction segmented=new Prediction.SegmentedNpcPrediction();
         private bool usingSegmented;
         private readonly RollingNpcPrediction rolling=new RollingNpcPrediction();
+        // Display can include a protected phase without changing CanReceive
+        // in any sample. Attack preparation never obtains this private owner.
+        internal static NpcPredictionSource ForDisplay()
+        {
+            var source=new NpcPredictionSource();source.rolling.DisplayOnly=true;return source;
+        }
         private NpcPredictionSource candidateSource;
         private bool candidateOnly;
         private int sampleHorizon;
@@ -145,6 +151,7 @@ namespace JueMingR.TerrariaHost.Combat
             var types=new[]{typeof(NpcPredictionSource),typeof(NpcTrackingObservation),typeof(NpcPositionObservation),typeof(NpcCollisionRules),typeof(RollingNpcPrediction),typeof(NpcMotion),typeof(NpcHealth),typeof(PredictionTerrain),typeof(NpcTrajectory),
                 typeof(HostAttackAim),typeof(HostProjectileEnvironment),typeof(AttackIntercept),
                 typeof(MotionRect),typeof(NpcMotionState),typeof(NpcTrajectoryPoint),typeof(NpcBuffLayout),typeof(PredictionPlayers),typeof(PredictionMageCorpses),typeof(PredictionTowerShieldConsumer),typeof(PredictionTowerShieldConsumers),typeof(PredictionGravitySource),typeof(PredictionGravitySources),typeof(PredictionWallPlayer),typeof(PredictionWallPlayers),typeof(PredictionWallSource),typeof(PredictionWallSources),typeof(NpcTrajectory).GetNestedType("PackedPoint",System.Reflection.BindingFlags.NonPublic),
+                typeof(NpcDisplayPredictor),typeof(NpcDisplayForecast),typeof(HeadDependencies),
                 typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcRollingMotion",true),
                 typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcFiniteFlightMotion",true),
                 typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcPhasedFlightMotion",true),

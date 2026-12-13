@@ -12,6 +12,29 @@ namespace JueMingR.Features.Combat
     // phase and relationships; style alone never grants a modeled route.
     public static class NpcMotion
     {
+        public static bool StepDisplayTwin(ref NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,out PredictionStop stop)
+        {return NpcEyeBossMotion.StepDisplayTwin(ref n,e,terrain,out stop);}
+
+        // For the display reader only. The host supplies the captured target
+        // and any flight peers / Wall owner. Never run body health, births,
+        // attacks or chain retirement merely to predict the head's centre.
+        public static bool StepDisplayHead(ref NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,NpcMotionState[] context,int count,out PredictionStop stop)
+        {
+            stop=PredictionStop.UnsupportedMechanism;
+            if(n.A1>0 || !n.NoTileCollide || !n.NoGravity || n.Target!=e.PlayerIndex || e.PlayerDead)return false;
+            if(n.Style==37 && n.Identity.Type==134 && !e.MechQueenUp || n.Style==6 && NpcWormMotion.KnownHead(n.Identity.Type))
+            {
+                if(!NpcWormMotion.Head(ref n,e,terrain,n.Target,false,out stop,true))return false;
+            }
+            else if(NpcSegmentedWormMotion.Known(n) && NpcSegmentedWormMotion.Head(n.Identity.Type))
+            {
+                if(!NpcSegmentedWormMotion.DisplayHead(ref n,e,terrain,context,count,out stop))return false;
+            }
+            else return false;
+            n.X+=n.Vx;n.Y+=n.Vy;
+            return true;
+        }
+
         public static PredictionAssumption Assumptions(NpcMotionState n)
         {
             var result=PredictionAssumption.TargetPlayerStationary|PredictionAssumption.FixedTarget|PredictionAssumption.NoNewHits|PredictionAssumption.LocalTerrain;

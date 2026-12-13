@@ -30,6 +30,9 @@ namespace JueMingR.Features.Combat
         private bool resultPlayerAdvanced,previousPlayerAdvanced;
         private PredictionFailureLayer resultFailure;
         public PredictionFailureLayer FailureLayer {get;private set;}
+        // Only the separate presentation owner accepts protected actors.
+        // Preserve their actual eligibility in the trajectory itself.
+        public bool DisplayOnly {get;set;}
         // The host may avoid repeating a candidate miss only after resampling
         // ALL inputs and checking its independent terrain lease. This marker
         // excludes trend/history, observation fallback and timed source payloads;
@@ -63,7 +66,7 @@ namespace JueMingR.Features.Combat
             bool conditionalVisibility=resume && progress.ConditionalVisibility;
             if(!resume)for(int i=0;i<count;i++)if((motionRoles==null || i<motionRoles.Length && motionRoles[i]) && source[i].Style==3 && (source[i].EffectiveType==461 || source[i].EffectiveType==586) && source[i].Wet)
             {if(!environment.PlayerDead && Valid(player)){needsPlayer=true;canObservePlayer=false;}else conditionalVisibility=true;}
-            if(!current.Active || !current.CanReceive || current.Life<=0 || !Valid(current) || needsPlayer && !Valid(player) || double.IsNaN(environment.GravityWorldSurface) || double.IsInfinity(environment.GravityWorldSurface) || !Finite(environment.Wind) || !Finite(environment.WindTarget) || !Finite(environment.WorldSurface) || !Finite(environment.RockLayer) || motionRoles!=null && motionRoles.Length<count){Clear();return null;}
+            if(!current.Active || !DisplayOnly && !current.CanReceive || current.Life<=0 || !Valid(current) || needsPlayer && !Valid(player) || double.IsNaN(environment.GravityWorldSurface) || double.IsInfinity(environment.GravityWorldSurface) || !Finite(environment.Wind) || !Finite(environment.WindTarget) || !Finite(environment.WorldSurface) || !Finite(environment.RockLayer) || motionRoles!=null && motionRoles.Length<count){Clear();return null;}
             bool sameObservation=priorTick==tick && previous.SameSample(current);
             Continuation=null;
             bool retain=resume?progress.Retain:CaptureContinuation && count==1 && IndependentContinuation(source[0],environment,player);

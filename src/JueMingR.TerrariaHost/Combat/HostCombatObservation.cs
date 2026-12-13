@@ -21,7 +21,9 @@ namespace JueMingR.TerrariaHost.Combat
         internal const int DisplayRefreshUpdates=5;
         internal const int DisplayMaximumAge=DisplayRefreshUpdates-1;
         private const int DisplayShortPrefix=32;
-        private const int DisplayShortRefreshUpdates=2;
+        // A real correction can invalidate every previous point. Allow a fresh
+        // short prefix next tick, still only once per native update.
+        private const int DisplayShortRefreshUpdates=1;
         internal readonly ObservationSettings Settings;
         internal readonly CombatSelection Selection;
         internal readonly NpcPredictionSource Prediction;
@@ -35,8 +37,7 @@ namespace JueMingR.TerrariaHost.Combat
         private readonly SingleFeatureRuntime runtime;
         private readonly HostInputState input;
         private readonly NativeNpcObservation npcs;
-        private readonly Features.HiddenFeatures.HiddenFeatureAccess hiddenAccess;
-        public bool PathAccess {get{return hiddenAccess!=null && hiddenAccess.IsUnlocked;}}
+        internal readonly CombatDisplayRoutes Routes=new CombatDisplayRoutes();
         private bool collisionFailed,pathFailed,reportedCollision,reportedPath,reportedMarker,wasCollision,wasPath,hadTargetDemand;
         private bool selectionFailed;
         // Presentation may keep a short-lived conditional result. It never
@@ -60,9 +61,8 @@ namespace JueMingR.TerrariaHost.Combat
             :this(directory,runtime,input,npcs,launch,null){}
         internal HostCombatObservation(string directory,SingleFeatureRuntime runtime,HostInputState input,NativeNpcObservation npcs,Prediction.PredictionLaunchIdentity launch,string package)
             :this(directory,runtime,input,npcs,launch,package,false){}
-        internal HostCombatObservation(string directory,SingleFeatureRuntime runtime,HostInputState input,NativeNpcObservation npcs,Prediction.PredictionLaunchIdentity launch,string package,bool exactComparison,Features.HiddenFeatures.HiddenFeatureAccess hiddenAccess=null)
+        internal HostCombatObservation(string directory,SingleFeatureRuntime runtime,HostInputState input,NativeNpcObservation npcs,Prediction.PredictionLaunchIdentity launch,string package,bool exactComparison)
         {
-            this.hiddenAccess=hiddenAccess;
             this.runtime=runtime;this.input=input;this.npcs=npcs;
             AimTrace.Start(directory,launch,package);
             Prediction=new NpcPredictionSource(launch,exactComparison);
@@ -78,9 +78,7 @@ namespace JueMingR.TerrariaHost.Combat
         {return !pathFailed && !failedTargets[identity.Slot].Equals(identity);}
         internal long Session {get{return runtime.IsSessionActive?runtime.Generation:-1;}}
         internal bool Collision {get{return !World.Failed && Settings.CanRun && Options.Collision && Unavailable(0)==null;}}
-        // Hidden qualification gates only this display reader. Aim and independently
-        // registered prediction readers keep their original public demand.
-        internal bool Path {get{return !World.Failed && Settings.CanRun && PathAccess && Options.Path && Unavailable(1)==null;}}
+        internal bool Path {get{return !World.Failed && Settings.CanRun && Options.Path && Unavailable(1)==null;}}
         internal bool Marker {get{return !World.Failed && !World.Marker.Failed && !selectionFailed && Settings.CanRun && Options.Marker && (Path || SharedSelectionDemand) && LayerStatus!=Rendering.WorldLayerStatus.Unavailable;}}
         public string Unavailable(int field)
         {
@@ -89,7 +87,7 @@ namespace JueMingR.TerrariaHost.Combat
             if(LayerStatus==Rendering.WorldLayerStatus.Unavailable)return "世界显示入口不可用，设置已保留；需要重新进入游戏。";
             if(World.Failed && (field==0 || field==1 || field==5))return "战斗显示暂不可用，设置已保留；可点击开启重试。";
             if(field==0 && (!Hooks.Ready || collisionFailed))return "碰撞箱显示暂不可用，设置已保留；可点击开启重试。";
-            if(field==1 && (!Hooks.Ready || pathFailed))return "寻路预测暂不可用，设置已保留；可点击开启重试。";
+            if(field==1 && (!Hooks.Ready || pathFailed))return "敌怪路径预测暂不可用，设置已保留；可点击开启重试。";
             if(field==5 && World.Marker.Failed)return "目标标记暂不可用，设置已保留；可点击开启重试。";
             return null;
         }
@@ -104,7 +102,7 @@ namespace JueMingR.TerrariaHost.Combat
         public bool Enabled {get{return !selectionFailed && (Collision || Path || Marker || SharedSelectionDemand || !pathFailed && Prediction.Cache.Required>0);}}
         public void Set(int field,bool value)
         {
-            if(!CanConfigure || field==1 && !PathAccess)return;
+            if(!CanConfigure)return;
             if(field==6 && value)
             {
                 selectionFailed=pathFailed=reportedPath=false;Array.Clear(failedTargets,0,failedTargets.Length);Attack?.ResetPreparation();
@@ -126,7 +124,7 @@ namespace JueMingR.TerrariaHost.Combat
 #endif
             Settings.Poll();Experiments?.AcceptModeEdge();Attack?.Control.PollSources();Attack?.Demand();World.PollResources();bool collision=Collision,path=Path;
             if(wasCollision && !collision)Geometry.Clear();
-            if(wasPath && !path)Prediction.Cache.Release(0);
+            if(wasPath && !path){Prediction.Cache.Release(0);Routes.Clear();RetireDisplay();}
             // Other registered consumers can outlive the path toggle. Retire
             // the final target on actual demand removal, once, even when the
             // display was already OFF before that consumer released it.
@@ -148,7 +146,7 @@ namespace JueMingR.TerrariaHost.Combat
             // Reliable preference intent is available in the safe Main.Update
             // callback even in menus. This does not activate any Gameplay
             // feature, sample a world, or grant input/operation ownership.
-            Prediction.Native?.PollEnvironment(Hooks.Ready && !selectionFailed && !pathFailed && (Settings.CanRun && PathAccess && Options.Path || Prediction.Cache.Required>0),runtime.IsSessionActive);
+            Prediction.Native?.PollEnvironment(Hooks.Ready && !selectionFailed && !pathFailed && (Settings.CanRun && Options.Path || Prediction.Cache.Required>0),runtime.IsSessionActive);
             wasCollision=collision;wasPath=path;
             AimTrace.Host(this,pathFailed,"poll",false);
         }
@@ -156,7 +154,7 @@ namespace JueMingR.TerrariaHost.Combat
         internal void CollisionFailed(){collisionFailed=true;Geometry.Clear();}
         public void OnSessionStarted(){Clear();Geometry.Session=runtime.Generation;}
         public void OnSessionEnded(){Clear();}
-        private void Clear(){actionFrame=optionalTick=displayLeaseTick=previewOptionalTick=displayShortTick=-1;displayPath=null;displayTerrain=null;displayLeasePlayer=default(PredictionPlayerMotion);OptionalPreparation=false;Attack?.Reset();Geometry.Clear();Prediction.Cache.EndSession();Prediction.EndWorld();Selection.Clear();World.Recover();World.Marker.Reset();Array.Clear(failedTargets,0,failedTargets.Length);selectionFailed=collisionFailed=pathFailed=reportedCollision=reportedPath=reportedMarker=false;}
+        private void Clear(){Routes.Clear();actionFrame=optionalTick=displayLeaseTick=previewOptionalTick=displayShortTick=-1;displayPath=null;displayTerrain=null;displayLeasePlayer=default(PredictionPlayerMotion);OptionalPreparation=false;Attack?.Reset();Geometry.Clear();Prediction.Cache.EndSession();Prediction.EndWorld();Selection.Clear();World.Recover();World.Marker.Reset();Array.Clear(failedTargets,0,failedTargets.Length);selectionFailed=collisionFailed=pathFailed=reportedCollision=reportedPath=reportedMarker=false;}
         public void FailClosed(){Clear();Prediction.Stop();selectionFailed=collisionFailed=pathFailed=true;}
         public void Update(ulong tick)
         {
@@ -195,6 +193,7 @@ namespace JueMingR.TerrariaHost.Combat
         }
         private void UpdateSampleCore(long sampleTick,bool beforeNpc,ulong tick)
         {
+            bool collected=false;
             try
             {
             Attack?.Demand(beforeNpc);
@@ -210,12 +209,17 @@ namespace JueMingR.TerrariaHost.Combat
             // observation can remain active without clearing inactive Source
             // arrays on every empty update. Independent readers still retire
             // their unavailable selected publication normally.
+            if(!beforeNpc && Path)
+            {
+                Routes.Collect(npcs,Selection,Session);
+                collected=true;
+            }
             if(!Selection.HasTarget){if(Prediction.Cache.Required>0)Prediction.Clear();return;}
             if(!beforeNpc)Attack?.RestorePresentationSelection(sampleTick);
             // Validate the existing publication before optional producers can
             // spend this update's remainder. A repeat checks live premises;
             // an unavailable replacement is not evidence against this lease.
-            if(!beforeNpc)using(CombatPredictionWork.Optional(3))
+            if(!beforeNpc && Routes.CanShareSelected(Selection))using(CombatPredictionWork.Optional(3))
                 try{ValidateDisplay(sampleTick);}catch(CombatPredictionBudgetExceededException){ }
             bool displayValidated=false;
             NpcTrajectory coreDisplayPrefix=null;
@@ -234,6 +238,11 @@ namespace JueMingR.TerrariaHost.Combat
                 if(beforeNpc || Attack!=null && Attack.UrgentPreparation || actionSelection)Attack?.ResolveSelection(sampleTick,beforeNpc);
                 else using(CombatPredictionWork.Optional(2))Attack?.ResolveSelection(sampleTick,false);
             }
+            // The selected Source also serves actual input and independent readers.
+            // A multi-route display never borrows its body forecast or sets its
+            // preferred horizon. Always let action preparation run first.
+            bool separate=collected && !Routes.CanShareSelected(Selection);
+            if(separate)Prediction.Cache.Release(0);
             Attack?.Demand(beforeNpc); // Keep a candidate's explicitly proven action prefix.
             // Ordinary prediction is synchronous and owned by Source. Native
             // failure belongs only to the explicit comparison route; a shared
@@ -254,6 +263,12 @@ namespace JueMingR.TerrariaHost.Combat
                 // produced by this core pass. An earlier phase or a budget-
                 // retained object cannot be relabelled with current life/input.
                 if(publication!=null && !ReferenceEquals(publication,priorPublication) && publication.SampleTick==sampleTick)coreDisplayPrefix=publication;
+            }
+            if(separate)
+            {
+                if(OptionalPreparation){optionalTick=sampleTick;optionalTarget=Selection.Target;}
+                RetireDisplay();
+                return;
             }
             if(!beforeNpc && OptionalPreparation)
             {
@@ -391,11 +406,22 @@ namespace JueMingR.TerrariaHost.Combat
             }
             finally
             {
-                // ResolveSelection may replace the target before a budgeted
-                // producer exits. Even that exit must retire a changed lease.
-                if(!beforeNpc && displayLeaseTick==sampleTick)
-                    try{ValidatePreparedDisplay(sampleTick);}catch(CombatPredictionBudgetExceededException){ }
-                Attack?.EndPreparation();AimTrace.Host(this,pathFailed,"update-exit",true);
+                try
+                {
+                    if(!beforeNpc)
+                    {
+                        // ResolveSelection may replace the target before a budgeted
+                        // producer exits. Retire a changed lease before publishing.
+                        if(displayLeaseTick==sampleTick)
+                            try{ValidatePreparedDisplay(sampleTick);}catch(CombatPredictionBudgetExceededException){ }
+                        if(collected && Path)Routes.Publish(this,sampleTick,OriginalAttackPredictionAllowed?Attack:null);
+                        else Routes.Clear();
+                    }
+                }
+                finally
+                {
+                    Attack?.EndPreparation();AimTrace.Host(this,pathFailed,"update-exit",true);
+                }
             }
         }
         private void PrepareSelectedPrediction(long sampleTick,bool beforeNpc,ulong tick,int advanceTo)
@@ -416,6 +442,25 @@ namespace JueMingR.TerrariaHost.Combat
             Attack.SetActionDemand(required);
             PrepareSelectedPrediction((long)Main.GameUpdateCount-(beforeNpc?1:0),beforeNpc,Main.GameUpdateCount,required);
             var result=Prediction.Cache.Read(1);return result!=null && result.Count>prior.Count;
+        }
+        internal void ObserveNpcChange(int slot,bool discontinuity,NPC reset)
+        {
+            if(reset!=null)Prediction.ObserveNpcReset(reset);
+            else Prediction.ObserveNpcQueryUpdate(slot,discontinuity);
+            if(displayPath!=null && displayPath.Identity.Slot==slot)RetireDisplay();
+            Routes.InvalidateNpc(slot,discontinuity);
+        }
+        internal void ObservePlayerRelocation(Player player)
+        {
+            Prediction.ObservePlayerRelocation(player);
+            if(displayPath!=null && displayPath.PlayerCondition.Kind!=PredictionPlayerConditionKind.None &&
+                ReferenceEquals(displayPath.PlayerCondition.Sample.PlayerToken,player))RetireDisplay();
+            Routes.InvalidatePlayer(player);
+        }
+        private void RetireDisplay()
+        {
+            displayPath=null;displayTerrain=null;displayLeaseTick=-1;
+            displayLeasePlayer=default(PredictionPlayerMotion);
         }
         private void CaptureDisplay(long tick)
         {
@@ -486,7 +531,7 @@ namespace JueMingR.TerrariaHost.Combat
         // Read the declared slot directly, then check reference identity. Neither
         // the latest Source/candidate sample nor today's npc.target may renew
         // a retained publication; KeepLonger validates the old path here too.
-        private static bool TryDisplayPlayer(NpcTrajectory path,out PredictionPlayerMotion sample)
+        internal static bool TryDisplayPlayer(NpcTrajectory path,out PredictionPlayerMotion sample)
         {
             sample=default(PredictionPlayerMotion);var condition=path.PlayerCondition;
             if(condition.Kind==PredictionPlayerConditionKind.None)return true;
@@ -497,7 +542,7 @@ namespace JueMingR.TerrariaHost.Combat
             if(player==null || !ReferenceEquals(player,prior.PlayerToken) || !player.active || player.dead || player.ghost)return false;
             sample=NpcPredictionSource.ReadPlayer(player);return true;
         }
-        private static bool DisplayInputCurrent(PredictionPlayerMotion a,PredictionPlayerMotion b)
+        internal static bool DisplayInputCurrent(PredictionPlayerMotion a,PredictionPlayerMotion b)
         {
             // This is a bounded-age presentation condition, not a proof of
             // current attack motion. Normal XY/V and countdown advancement
@@ -506,9 +551,8 @@ namespace JueMingR.TerrariaHost.Combat
                 a.GravityDirection==b.GravityDirection && a.GravityControl==b.GravityControl && a.GravityControl2==b.GravityControl2 && a.Complex==b.Complex && a.Mounted==b.Mounted && a.Rope==b.Rope && a.Grappled==b.Grappled && a.OnTrack==b.OnTrack && a.Wet==b.Wet && a.Honey==b.Honey && a.Lava==b.Lava && a.Shimmer==b.Shimmer &&
                 a.Width==b.Width && a.Height==b.Height && a.Acceleration==b.Acceleration && a.Slowdown==b.Slowdown && a.MaxSpeed==b.MaxSpeed && a.JumpSpeed==b.JumpSpeed && a.DefaultGravity==b.DefaultGravity && a.WaterWalk==b.WaterWalk && a.LavaWalk==b.LavaWalk && a.IgnorePlatforms==b.IgnorePlatforms && a.Vortex==b.Vortex && a.SlowFall==b.SlowFall && a.FloatInWater==b.FloatInWater;
         }
-        internal Hotkeys.CombatPathHotkeys Register(HotkeyRegistry registry,Hotkeys.HotkeyStateFeedback feedback)
+        internal void Register(HotkeyRegistry registry,Hotkeys.HotkeyStateFeedback feedback)
         {
-            Hotkeys.CombatPathHotkeys pathHotkeys=null;
             Action aimCommand=()=>Set(6,!Options.Aim);
             if(feedback!=null)aimCommand=feedback.Committed("combat.aim","辅助瞄准",aimCommand,()=>Settings.CanRun && Options.Aim?1:0,()=>CanConfigure && !selectionFailed,
                 ()=>Settings.AcceptedCommandId,()=>Settings.CompletedCommandId,()=>Settings.CompletionSucceeded);
@@ -517,21 +561,18 @@ namespace JueMingR.TerrariaHost.Combat
             {
                 int field=i;string id=F5.CombatObservationControls.Actions[i],name=F5.CombatObservationControls.Names[i];
                 Action command=()=>Set(field,!(field==0?Options.Collision:Options.Path));
-                if(feedback!=null)command=feedback.Committed(id,name,command,()=>field==0?(Collision?1:0):(Path?1:0),()=>CanConfigure && (field!=1 || PathAccess) && Unavailable(field)==null,
+                if(feedback!=null)command=feedback.Committed(id,name,command,()=>field==0?(Collision?1:0):(Path?1:0),()=>CanConfigure && Unavailable(field)==null,
                     ()=>Settings.AcceptedCommandId,()=>Settings.CompletedCommandId,()=>Settings.CompletionSucceeded);
-                var action=new HotkeyAction(id,name,HotkeyContext.Gameplay,()=>CanConfigure && (field!=1 || PathAccess),command,()=>field!=1 || PathAccess);
-                if(field==1)pathHotkeys=new Hotkeys.CombatPathHotkeys(registry,hiddenAccess,action);
-                else registry.Register(action);
+                registry.Register(new HotkeyAction(id,name,HotkeyContext.Gameplay,()=>CanConfigure,command));
             }
-            return pathHotkeys;
         }
         internal void TakeFeedback(Action<string> show)
         {
             Settings.TakeFeedback(show);
             if(Unavailable(5)!=null && Options.Marker && !reportedMarker){reportedMarker=true;show(Unavailable(5));}
             if(Unavailable(0)!=null && Options.Collision && !reportedCollision){reportedCollision=true;show(Unavailable(0));}
-            if(PathAccess && Unavailable(1)!=null && Options.Path && !reportedPath){reportedPath=true;show(Unavailable(1));}
-            else if(Prediction.Native!=null && Prediction.Native.Failed && PathAccess && Options.Path && !reportedPath)
+            if(Unavailable(1)!=null && Options.Path && !reportedPath){reportedPath=true;show(Unavailable(1));}
+            else if(Prediction.Native!=null && Prediction.Native.Failed && Options.Path && !reportedPath)
             {reportedPath=true;show("普通敌怪预测暂不可用，分节预测仍可用；可点击开启重试。");}
         }
         private void Exit(object sender,EventArgs e){AppDomain.CurrentDomain.ProcessExit-=Exit;Clear();Prediction.Stop();Hooks.Dispose();Settings.Stop(750);AimTrace.End("process-exit");}
