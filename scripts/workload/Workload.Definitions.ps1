@@ -350,6 +350,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCombatImpactRetirementChecks.cs'=@('native-CombatImpactVisual','native-CombatVisual')
         'tests/NativeWorldTextProbe/NativeCombatImpactVisualChecks.Geometry.cs'=@('native-CombatImpactVisual','native-CombatVisual')
         'tests/NativeWorldTextProbe/NativeCombatIntegrationChecks.cs'=@('native-CombatIntegrationCpu')
+        'tests/NativeWorldTextProbe/NativeCombatAimLockChecks.cs'=@('native-CombatIntegrationCpu')
         'tests/NativeWorldTextProbe/NativeCombatExperimentChecks.cs'=@('native-CombatExperimentsCpu')
         'tests/NativeWorldTextProbe/NativeCombatExperimentHotkeyChecks.cs'=@('native-CombatExperimentsCpu')
         'tests/NativeWorldTextProbe/NativeDeathInputChecks.cs'=@('native-DeathCpu')
