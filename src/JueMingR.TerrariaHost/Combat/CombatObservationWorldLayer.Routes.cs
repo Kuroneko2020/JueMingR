@@ -23,11 +23,12 @@ namespace JueMingR.TerrariaHost.Combat
 #if DEBUG
         internal int ProjectedRoutes {get;private set;}
         internal readonly bool[] ProjectedSlots=new bool[Main.maxNPCs];
+        internal readonly int[] ProjectedEnd=new int[Main.maxNPCs];
 #endif
         private void ProjectRoutes()
         {
 #if DEBUG
-            ProjectedRoutes=0;Array.Clear(ProjectedSlots,0,ProjectedSlots.Length);
+            ProjectedRoutes=0;Array.Clear(ProjectedSlots,0,ProjectedSlots.Length);Array.Clear(ProjectedEnd,0,ProjectedEnd.Length);
 #endif
             var routes=host.Routes;
             if(preparedPath==null || !host.Path || routes.Revision!=preparedRevision)return;
@@ -37,8 +38,8 @@ namespace JueMingR.TerrariaHost.Combat
             {
                 if(ReferenceEquals(preparedPath,host.DisplayPath))
                 {
-                    var single=routes.Count==0?new CombatDisplayRoute{Confidence=1}:routes.Read(0);
-                    single.Path=preparedPath;single.Last=preparedPath.Count-1;
+                    var single=routes.Count==0?default(CombatDisplayRoute):routes.Read(0);
+                    if(!ReferenceEquals(single.Path,preparedPath))single=CombatDisplayRoute.Single(preparedPath,single.Boss);
                     ProjectRoute(single,1);
                 }
                 return;
@@ -76,6 +77,9 @@ namespace JueMingR.TerrariaHost.Combat
             for(int i=first+1;i<=route.Last && count<strokeLimit;i++)
             {
                 var point=path[i];
+#if DEBUG
+                ProjectedEnd[path.Identity.Slot]=i;
+#endif
                 if(point.NewSegment){from=Center(path,i);spacing=0;continue;}
                 bool feather=(path.SampleTick+point.TickOffset)%period==0;
                 if(!feather && i<route.Last && (i-first)%stride!=0)continue;
@@ -92,7 +96,7 @@ namespace JueMingR.TerrariaHost.Combat
                 var a=from;var b=to;
                 from=to;
                 if(!Clip(ref a,ref b))continue;
-                if(route.Confidence<.65f && t>.62f && (path.SampleTick+i)%5<2 && !arrow)continue;
+                if(i<route.Last && route.Confidence<.65f && t>.62f && (path.SampleTick+i)%5<2 && !arrow)continue;
                 var side=new Vector2(-axis.Y,axis.X);
                 // MagicPixel strokes use a top-left origin. Offset each width
                 // separately so the colored fringe stays centered at all zooms.

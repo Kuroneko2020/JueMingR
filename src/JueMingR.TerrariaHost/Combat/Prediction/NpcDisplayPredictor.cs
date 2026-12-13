@@ -53,15 +53,18 @@ namespace JueMingR.TerrariaHost.Combat
                 var twin=Curve(identity,tick,horizon);
                 if(twin!=null)return twin;
             }
-            if(near)return Trend(n,identity,tick,horizon);
+            // A blind velocity extrapolation would draw through the very
+            // random choice or terrain boundary that stopped the model.
+            // Use the modeled prefix and leave unknown steps unpainted.
+            bool flight=FlightCondition.Modeled(n);
+            if(near && !flight)return Trend(n,identity,tick,horizon);
             if(ordinary==null)ordinary=NpcPredictionSource.ForDisplay();
             ordinary.Cache.Demand(0,1,horizon);
             try{ordinary.PreparePrefix(identity,tick,horizon,NpcPredictionCache.Horizon);}
             catch{ordinary.Clear();throw;}
             var path=ordinary.Cache.Read(0);
-            if(path==null || !path.Identity.Equals(identity) || path.SampleTick!=tick)return Trend(n,identity,tick,horizon);
-            bool limited=path.Quality==PredictionQuality.LimitedObservation || path.Quality==PredictionQuality.ObservedTrend;
-            return new NpcDisplayForecast(n,path,ordinary.Terrain.FreezeCells(),limited?30:horizon,limited?.45f:.9f);
+            if(path==null || !path.Identity.Equals(identity) || path.SampleTick!=tick)return flight?null:Trend(n,identity,tick,horizon);
+            return new NpcDisplayForecast(n,path,ordinary.Terrain.FreezeCells(),horizon,CombatDisplayRoute.Strength(path),census:ordinary.FlightCensus);
         }
 
         private static bool Finite(Vector2 v)

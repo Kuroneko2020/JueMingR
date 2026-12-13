@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using JueMingR.Features.Combat;
 using JueMingR.Platform.Combat;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -15,6 +17,7 @@ namespace JueMingR.TerrariaHost.Combat
         internal readonly int VisibleSteps;
         internal readonly float Confidence;
         private readonly int life,target,style;
+        private readonly FlightCondition flight;
         internal const int MaximumAge=12;
         private readonly Vector3[] twinClock;
         private Vector3 lastState;
@@ -23,14 +26,18 @@ namespace JueMingR.TerrariaHost.Combat
         private long checkedTick=-1;
         private Vector2 playerPosition,playerVelocity;
 
-        internal NpcDisplayForecast(NPC n,NpcTrajectory path,PredictionTerrain.CellLease terrain,int visible,float confidence,HeadDependencies dependencies=null,Vector3[] clocks=null)
+        internal NpcDisplayForecast(NPC n,NpcTrajectory path,PredictionTerrain.CellLease terrain,int visible,float confidence,HeadDependencies dependencies=null,Vector3[] clocks=null,
+            IReadOnlyList<(NpcIdentity Id,MotionRect Area,float Vx,float Vy)> census=null)
         {
-            Path=path;Terrain=terrain;VisibleSteps=Math.Min(path.Count-1,visible);Confidence=confidence;
-            life=n.life;target=n.target;style=n.aiStyle;head=dependencies;
+            Path=path;Terrain=terrain;VisibleSteps=Math.Min(CombatDisplayRoute.LastStep(path),visible);
+            Confidence=Math.Min(CombatDisplayRoute.Strength(path),confidence);
+            life=n.life;target=n.target;style=n.aiStyle;head=dependencies;flight=FlightCondition.Capture(n,path,census);
             lastState=new Vector3(n.ai[1],n.ai[2],n.ai[3]);twinClock=clocks;
             day=Main.dayTime;queen=HeadDependencies.QueenActive();
         }
 
+        internal bool DependsOn(int slot){return flight.DependsOn(slot);}
+        internal bool WindCurrent=>flight.WindCurrent;
         internal bool Current(long tick)
         {
             long age=tick-Path.SampleTick;
@@ -43,7 +50,7 @@ namespace JueMingR.TerrariaHost.Combat
             var state=new Vector3(n.ai[1],n.ai[2],n.ai[3]);
             if(twinClock!=null ? state!=twinClock[(int)age] :
                 (age==0 || checkedTick==tick || twin || n.boss || style==6 || style==37) && state!=lastState)return false;
-            if(n.life<=0 || n.life!=life || n.target!=target || n.aiStyle!=style || n.ai[0]!=point.Phase ||
+            if(n.life<=0 || n.life!=life || n.target!=target || n.aiStyle!=style || n.ai[0]!=point.Phase || !flight.Current(n,age) ||
                 twin && (day!=Main.dayTime || queen!=HeadDependencies.QueenActive()) ||
                 n.wet!=point.Wet || n.noTileCollide!=point.NoTileCollide || n.width!=point.Bounds.Width || n.height!=point.Bounds.Height ||
                 !(Vector2.DistanceSquared(n.position,new Vector2(point.Bounds.X,point.Bounds.Y))<=4f) ||
@@ -67,6 +74,68 @@ namespace JueMingR.TerrariaHost.Combat
             }
             if(!Terrain.DisplayCurrent(repeated))return false;
             lastState=state;checkedTick=tick;return true;
+        }
+    }
+
+    // These values select a flight mode or an anchor. Do not pin ai[1]
+    // for dragonflies, or local animation clocks for any of these actors.
+    internal struct FlightCondition
+    {
+        private int style;
+        private float a,b,deadline,avoidAfter,wind;
+        private IReadOnlyList<(NpcIdentity Id,MotionRect Area,float Vx,float Vy)> neighbors;
+        internal static bool Modeled(NPC npc)
+        {
+            int style=npc.aiStyle;
+            return style==64 || style==65 || style==112 || style==114 || style==115 ||
+                style==116 && (npc.type==612 || npc.type==613);
+        }
+        internal static FlightCondition Capture(NPC npc,NpcTrajectory path,
+            IReadOnlyList<(NpcIdentity Id,MotionRect Area,float Vx,float Vy)> census)
+        {
+            if(!Modeled(npc))return default(FlightCondition);
+            if(npc.aiStyle==116)return new FlightCondition{style=116,a=npc.ai[1]};
+            bool pulse=npc.aiStyle==65 || npc.aiStyle==114 || npc.type==677;
+            bool peers=pulse || npc.aiStyle==112;
+            return new FlightCondition{style=npc.aiStyle,day=Main.dayTime,hallow=Hallow(npc),
+                a=Mode(npc),b=ScaleOrAnchor(npc),wind=Main.windSpeedTarget,
+                deadline=Deadline(npc),avoidAfter=pulse?Math.Max(0,npc.localAI[1]):float.MaxValue,
+                neighbors=peers?census??NpcPredictionSource.ReadFlightCensus(npc,path.Identity.Session):null};
+        }
+        private bool day,hallow;
+        private static bool Hallow(NPC npc)
+        {return npc.type==661 && npc.target>=0 && npc.target<Main.maxPlayers && Main.player[npc.target]?.ZoneHallow==true;}
+        private static float Mode(NPC npc)
+        {return npc.ai[npc.aiStyle==64 || npc.aiStyle==65?1:2];}
+        private static float ScaleOrAnchor(NPC npc)
+        {return npc.aiStyle==115?npc.ai[1]:npc.aiStyle==112?0:npc.ai[3];}
+        private static float Deadline(NPC npc)
+        {return Main.netMode!=1 && (npc.aiStyle==64 || npc.aiStyle==65 || npc.aiStyle==115)?npc.localAI[0]:0;}
+
+        // Consult both the frozen cohort and the post-packet qualification.
+        // A departing, replaced or newly hostile peer may have changed the
+        // next avoidance impulse. Unrelated route owners keep their leases.
+        internal bool DependsOn(int slot)
+        {
+            if(neighbors==null || slot<0 || slot>=Main.maxNPCs)return false;
+            if(NpcPredictionSource.IsFlightNeighbor(style,Main.npc[slot]))return true;
+            for(int i=0;i<neighbors.Count;i++)if(neighbors[i].Id.Slot==slot)return true;
+            return false;
+        }
+        // A ladybug approaches a horizontal speed containing 0.8 * wind.
+        // Bound the accumulated effect of small wind drift to two pixels
+        // even if that speed delta applied for the entire horizon.
+        internal bool WindCurrent=>style!=115 || a!=0 ||
+            Math.Abs(Main.windSpeedTarget-wind)*.8f*NpcPredictionCache.Horizon<=2;
+        internal bool Current(NPC npc,long age)
+        {
+            if(style==0)return !Modeled(npc);
+            // Water striders use a native idle counter, including on a
+            // client. A reset or skipped count changes the next roll even
+            // while the body remains at the exact same water surface.
+            if(style==116)return npc.aiStyle==116 && npc.ai[1]==a+((int)npc.ai[0]==0?age:0);
+            return style==npc.aiStyle && day==Main.dayTime && hallow==Hallow(npc) && a==Mode(npc) &&
+                b==ScaleOrAnchor(npc) && Deadline(npc)>=deadline-age && age<=avoidAfter && WindCurrent;
         }
     }
 

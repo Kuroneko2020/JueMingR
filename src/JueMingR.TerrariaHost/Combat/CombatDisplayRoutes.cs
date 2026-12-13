@@ -12,6 +12,27 @@ namespace JueMingR.TerrariaHost.Combat
         internal int Last;
         internal float Confidence;
         internal bool Boss;
+
+        // A path may carry a much longer action horizon than the evidence
+        // warrants drawing. Limits are absolute indices from the sample,
+        // never a fresh allowance counted forward from the current frame.
+        internal static int LastStep(NpcTrajectory path)
+        {
+            int last=path.Count-1;
+            if(path.Quality==PredictionQuality.LimitedObservation)return Math.Min(last,12);
+            if(path.Quality==PredictionQuality.ObservedTrend)return Math.Min(last,24);
+            return last;
+        }
+        internal static float Strength(NpcTrajectory path)
+        {
+            if(path.Quality==PredictionQuality.LimitedObservation)return .35f;
+            if(path.Quality==PredictionQuality.ObservedTrend)return .55f;
+            return (path.Assumptions&(PredictionAssumption.ApproximateMechanism|PredictionAssumption.RandomRepresentative))==0?1f:.72f;
+        }
+        internal static CombatDisplayRoute Single(NpcTrajectory path,bool boss)
+        {
+            return new CombatDisplayRoute{Path=path,Last=LastStep(path),Confidence=Strength(path),Boss=boss};
+        }
     }
 
     // Completed-world presentation owns these leases. No result enters the
@@ -45,12 +66,17 @@ namespace JueMingR.TerrariaHost.Combat
         internal bool Published(NpcTrajectory path)
         {
             var e=leases[path.Identity.Slot];
-            return e.Revision==Revision && e.ValidTick==Tick && ReferenceEquals(e.Forecast?.Path,path);
+            return e.Revision==Revision && e.ValidTick==Tick && ReferenceEquals(e.Forecast?.Path,path) && e.Forecast.WindCurrent;
         }
         internal void InvalidateNpc(int slot,bool discontinuity)
         {
             if(!active || slot<0 || slot>=Capacity)return;
             leases[slot]=default(Entry);
+            if(!Shared)for(int i=0;i<requested;i++)
+            {
+                int owner=slots[i];
+                if(leases[owner].Forecast?.DependsOn(slot)==true)leases[owner]=default(Entry);
+            }
             predictor?.ObserveNpcQueryUpdate(slot,discontinuity);
         }
         internal void InvalidatePlayer(Player player)
@@ -159,7 +185,7 @@ namespace JueMingR.TerrariaHost.Combat
             int remaining=e.ValidTick==tick?(int)(prior.Path.SampleTick+prior.VisibleSteps-tick):0;
             if(!far)
             {
-                if(remaining>=12 || e.NearAttempt==tick)return;
+                if(remaining>0 || e.NearAttempt==tick)return;
                 e.NearAttempt=tick;
 #if DEBUG
                 NearAttempts++;
@@ -170,6 +196,9 @@ namespace JueMingR.TerrariaHost.Combat
                 if(e.FarAttempt==tick)return;
                 // Refill stable tails before their validity horizon. A stopped
                 // short route is not extended every update just because it is short.
+                if(remaining>0 && e.FarAttempt>=prior.Path.SampleTick &&
+                    tick-prior.Path.SampleTick<HostCombatObservation.DisplayMaximumAge &&
+                    (prior.Path.Quality==PredictionQuality.LimitedObservation || prior.Path.Quality==PredictionQuality.ObservedTrend))return;
                 if(remaining>12 && tick-prior.Path.SampleTick<HostCombatObservation.DisplayMaximumAge &&
                     (remaining>=60 || e.FarAttempt>prior.Path.SampleTick))return;
                 e.FarAttempt=tick;
@@ -185,7 +214,7 @@ namespace JueMingR.TerrariaHost.Combat
                 int horizon=remaining<=12?48:NpcPredictionCache.Horizon;
                 var next=far?predictor.Predict(e.Identity,tick,horizon):predictor.Near(e.Identity,tick);
                 if(next==null || !next.Path.Identity.Equals(e.Identity) || next.Path.SampleTick!=tick ||
-                    next.VisibleSteps<=0 || next.VisibleSteps<remaining && (next.Path.BudgetPaused || next.Confidence<prior.Confidence) || !next.Current(tick))return;
+                    next.VisibleSteps<=0 || next.VisibleSteps<remaining && (next.Path.BudgetPaused || next.Path.Stop==PredictionStop.None && next.Confidence<prior.Confidence) || !next.Current(tick))return;
                 e.Forecast=next;e.ValidTick=tick;
             }
             catch(CombatPredictionBudgetExceededException){ }
@@ -204,8 +233,7 @@ namespace JueMingR.TerrariaHost.Combat
             {
                 var path=host.DisplayPath;
                 requested=1;
-                if(path!=null)published[Count++]=new CombatDisplayRoute{Path=path,Last=path.Count-1,Boss=bosses.Count!=0,
-                    Confidence=(path.Assumptions&(PredictionAssumption.ApproximateMechanism|PredictionAssumption.RandomRepresentative))==0?1f:.72f};
+                if(path!=null)published[Count++]=CombatDisplayRoute.Single(path,bosses.Count!=0);
                 return;
             }
             using(CombatPredictionWork.Optional(3))
