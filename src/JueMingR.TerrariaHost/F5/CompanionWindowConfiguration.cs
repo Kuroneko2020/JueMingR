@@ -280,14 +280,14 @@ namespace JueMingR.TerrariaHost.F5
 
         private void ConfigurationBinding(string id, F5Rect rect, string hint)
         {
-            var control = Button("binding-" + id, "", rect, null, !host.Renaming(selected));
+            var control = Button("binding-" + id, "", rect, null, !rename.AwaitingReceipt);
             control.HotkeyId = id;
             // Freeze the human context from the first click, not just the
             // shared profile ID and the popup's final visible anchor.
             control.Execute = () =>
             {
                 hotkeyAnchorSession = host.DeletionViewSession;
-                if (hotkeyAnchorSession == 0 || !control.Enabled || host.Renaming(selected)) return;
+                if (hotkeyAnchorSession == 0 || !control.Enabled || rename.AwaitingReceipt) return;
                 CloseConfigurationPopups();
                 HotkeyClicked(id, control.Rect);
             };
@@ -340,10 +340,9 @@ namespace JueMingR.TerrariaHost.F5
                     configure ? null : (Action)(() => SetConfigurationSetting(setting, value)),
                     current, current && mode == 0);
                 button.Element = element;
-                // A failed rename can resume its draft before the next input
-                // sample. Do not open another popup in the receipt gap.
-                button.Enabled = available && !(configure && rename.AwaitingReceipt);
-                if (occupied) button.Hint = "正在钓鱼";
+                button.Enabled = available && !rename.AwaitingReceipt;
+                if (rename.AwaitingReceipt) button.Hint = host.Status(profile.Id);
+                else if (occupied) button.Hint = "正在钓鱼";
                 else if (activity && !available) button.Hint = "人物加入世界并可以行动后，才能开启钓鱼模式。";
                 if (configure)
                 {

@@ -20,7 +20,7 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
-    internal static class NativeCompanionConfigurationChecks
+    internal static partial class NativeCompanionConfigurationChecks
     {
         private sealed class PreviewIme:RealProxy
         {
@@ -317,7 +317,8 @@ namespace NativeWorldTextProbe
                     Require(Profile(host, other).Name == "手输队友" && GetOptional(window, "Editor") == null &&
                         Profile(host, other).Behavior.AutoTeleportBlockedSeconds == 30 &&
                         (Guid)Get(window, "selected") == other, "manual rename preserves the selection and saved teleport threshold");
-                    CheckRenameFishingHandoff(context, window, host, other, click, rest);
+                    CheckRenameFishingHandoff(context, window, host, other, id, click, rest);
+                    CheckRenameRejection(window, host, other, id, click, rest);
                 }
                 finally { imeField.SetValue(renameInput, priorIme); clipboard.SetValue(renameInput, priorClipboard); }
                 click("profile:" + id + "/");
@@ -450,6 +451,7 @@ namespace NativeWorldTextProbe
                 screen=new Vector2(1280,800);matrix=Matrix.Identity;projected=false;
                 Main.screenWidth=(int)screen.X;Main.screenHeight=(int)screen.Y;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1;
                 CheckDeletion(window, host, shell, id, other, click, rest, scrollTo, image);
+                CheckUnconfirmedRename(window, host, click, rest);
             }
             finally {Call(window,"Close");imeField.SetValue(text,originalIme);owner.name=ownerName;NativeToolsUiChecks.Mouse(Vector2.Zero,false);}
         }
@@ -534,7 +536,7 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void CheckRenameFishingHandoff(object context, object window, object host, Guid id,
+        private static void CheckRenameFishingHandoff(object context, object window, object host, Guid id, Guid neighbor,
             Action<string> click, Action rest)
         {
             click("configuration-fishing/");
@@ -585,9 +587,16 @@ namespace NativeWorldTextProbe
                     Press("Plus"); rest();
                     Require((bool)Call(host, "Renaming", id) && !(bool)Get(pane, "Visible") && GetOptional(window, "Editor") == null,
                         "the fishing popup cannot take over during a pending rename");
+                    CheckPendingRenameNavigation(context, window, host, id, neighbor, click, rest);
+                    var priorPane = pane;
+                    pane = Get(window, "fishingPane");
+                    Press("Plus"); rest();
+                    Require(!ReferenceEquals(pane, priorPane) && !(bool)Get(pane, "Visible") && GetOptional(window, "Editor") == null &&
+                        !(bool)Get(window, "OwnsTextToken"), "a rebuilt fishing page cannot capture a keyword while the same rename is pending");
                 }
                 Saved();
-                Require(Profile(host, id).Name == "钓鱼队友" && Profile(host, id).Fishing.List(1, 1).Keywords.Single() == "鲈鱼",
+                Require(Profile(host, id).Name == "钓鱼队友" && Profile(host, id).Fishing.List(1, 1).Keywords.Single() == "鲈鱼" &&
+                    Profile(host, id).Behavior.AutoTeleportBlockedSeconds == 30 && Profile(host, id).Revision == after.Revision + 1,
                     "a valid rename on the fishing page preserves the keyword list");
             }
             finally { ime.SetValue(text, originalIme); }

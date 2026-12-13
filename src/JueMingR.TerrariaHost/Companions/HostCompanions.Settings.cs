@@ -166,7 +166,7 @@ namespace JueMingR.TerrariaHost.Companions
             ReferenceEquals(Find(id)?.Fishing, expected) && profiles.IsSaved(id);
 
         internal bool CanUseFishingPreferences(Guid id) =>
-            Find(id) != null && !RecallPending(id);
+            Find(id) != null && !Renaming(id) && !RecallPending(id);
         internal string RespawnStatus(Guid id)
         {
             var profile=Find(id);if(profile==null)return "";
@@ -183,6 +183,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if(team<0 || team>5 || !ArchiveIdentityCurrent())return Result(false,"当前不能更改队伍。");
             var profile=Find(id);if(profile==null)return Result(false,"未找到自己的队友。");
+            if (profiles.RenameLock(id) is string reason) return Result(false, reason);
             Actor a;
             if(!actors.TryGetValue(id,out a))
             {

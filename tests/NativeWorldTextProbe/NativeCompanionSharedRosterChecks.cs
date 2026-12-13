@@ -123,9 +123,10 @@ namespace NativeWorldTextProbe
             Wait(() => !manager.Loading);
             var before = manager.Find(id);
             const string label = "小白 · 012abc";
+            string Caption(CompanionProfile target) => (string)AccessTools.Method(host.GetType(), "ProfileLabel",
+                new[] { typeof(CompanionProfile) }).Invoke(host, new object[] { target });
             Require(manager.CanCreate && before.Name == "小白" && before.Behavior.MainWeapons.Length == 0 &&
-                (string)AccessTools.Method(host.GetType(), "ProfileLabel", new[] { typeof(CompanionProfile) })
-                    .Invoke(host, new object[] { before }) == label, "filtered legacy profile uses a disambiguated caption");
+                Caption(before) == label, "filtered legacy profile uses a disambiguated caption");
 
             var bindings = (HotkeyBindings)Get(keys, "Bindings");
             var registry = (HotkeyRegistry)Get(keys, "Registry");
@@ -138,9 +139,28 @@ namespace NativeWorldTextProbe
             Wait(() => { bindings.Poll(); return !bindings.Busy; });
             Require(bindings.CompletionSucceeded && bindings.CompletionId == binding, "original binding saved");
             Refresh(id);
+            // A third character can take a generated caption literally. Reserve
+            // that suffix through durable deletion, without stealing the key.
+            var session = Get(host, "CreationSessionToken");
+            var literal = (CompanionRename)Call(host, "Rename", manager.Find(seed.Id), session, label);
+            Wait(() => literal.Completed);
+            Refresh(id);
+            Require(literal.Error == null && Caption(manager.Find(seed.Id)) == label &&
+                Caption(before) == label + "1" && Caption(manager.Find(sibling)) == "小白 · aabbcc" &&
+                registry.Find(life).Name.StartsWith(label + "1 · ", StringComparison.Ordinal) && chord.Equals(bindings.Get(life)),
+                "a literal caption extends only the colliding old profile's display and bound hotkey");
+            Require(manager.RequestDeletion(seed.OwnerId, seed.Id), "request deletion of the literal caption");
+            Wait(() => manager.Deletions.Single().FilesRemoved);
+            Refresh(id);
+            Require(Caption(before) == label + "1" && registry.Find(life).Name.StartsWith(label + "1 · ", StringComparison.Ordinal),
+                "the cleanup receipt still owns its literal label");
+            manager.FinishDeletion(seed.OwnerId, seed.Id);
+            Wait(() => manager.IsDeletionComplete(seed.Id));
+            Refresh(id);
+            Require(Caption(before) == label && registry.Find(life).Name.StartsWith(label + " · ", StringComparison.Ordinal),
+                "finished deletion releases the short caption");
             var old = registry.Find(life);
             var recall = registry.Find(prefix + "wormhole");
-            var session = Get(host, "CreationSessionToken");
             // No Pump between acceptance and the lock assertions. A fast disk
             // cannot publish a result here or change which state is exercised.
             var rename = (CompanionRename)Call(host, "Rename", before, session, label);

@@ -219,6 +219,7 @@ namespace JueMingR.TerrariaHost.F5
             if (PasswordPromptVisible) RetirePasswordPrompt();
             CancelDrag();
             RetireConfigurationInput();
+            rename.ForgetReceipts();
             SelectStorage(CompanionInventoryArea.Inventory, false);
             if (showCompanionAiPages)
             {

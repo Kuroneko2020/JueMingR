@@ -70,7 +70,13 @@ namespace JueMingR.TerrariaHost.F5
                     c.Enabled = enabled;
                     c.Hint = reason ?? (showRevive ? "点击复活" : "传送AI到玩家");
                 }
-                if(c.TeamIcon>=0)c.Selected=body!=null&&body.team==c.TeamIcon;
+                if (c.TeamIcon >= 0)
+                {
+                    // Team selection also writes an offline body. This page
+                    // need not rebuild when a rejected rename unlocks it.
+                    c.Enabled = !rename.AwaitingReceipt;
+                    c.Selected = body != null && body.team == c.TeamIcon;
+                }
             }
             UpdateLabel(selectedStatusLabel,host.Status(selected));
             UpdateLabel(respawnLabel,rename.Editor == null ? CompanionHeaderStatus() :
@@ -82,8 +88,8 @@ namespace JueMingR.TerrariaHost.F5
             if(c.TeamIcon>=0) {
                 var texture=TextureAssets.Pvp[1]?.Value;var highlight=TextureAssets.Pvp[2]?.Value;if(texture==null)return;
                 var frame=new Rectangle(c.TeamIcon*(texture.Width/6),0,texture.Width/6-2,texture.Height);
-                if((hover||c.Selected)&&highlight!=null)Main.spriteBatch.Draw(highlight,new Vector2(c.Rect.X-2,c.Rect.Y-2),Color.White);
-                Main.spriteBatch.Draw(texture,new Vector2(c.Rect.X,c.Rect.Y),frame,Color.White,0,Vector2.Zero,1,SpriteEffects.None,0);
+                if((hover && c.Enabled || c.Selected)&&highlight!=null)Main.spriteBatch.Draw(highlight,new Vector2(c.Rect.X-2,c.Rect.Y-2),Color.White);
+                Main.spriteBatch.Draw(texture,new Vector2(c.Rect.X,c.Rect.Y),frame,c.Enabled ? Color.White : Color.Gray,0,Vector2.Zero,1,SpriteEffects.None,0);
             }
             else {
                 renderer.Button(c.Element,false,c.Enabled,false,hover,hover&&armedKey==c.Key);

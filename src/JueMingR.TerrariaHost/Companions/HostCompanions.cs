@@ -209,7 +209,27 @@ namespace JueMingR.TerrariaHost.Companions
             int prefix = 6;
             foreach (var other in profiles.Profiles) Disambiguate(other.Id, other.Name);
             foreach (var other in profiles.Deletions) Disambiguate(other.ProfileId, other.Name);
-            return key == null ? name : name + " · " + key.Substring(0, prefix);
+            if (key == null) return name;
+
+            // A third character may literally be named "小白 · 012abc".
+            // Reserve every matching raw length, including pending deletions,
+            // only for duplicate groups. Extending the unique GUID prefix
+            // cannot reintroduce a sibling collision. Legacy deletion records
+            // may contain even a full GUID caption, so stop at the last digit.
+            string stem = name + " · ";
+            ulong reserved = 0;
+            foreach (var other in profiles.Profiles) ReserveLiteral(other.Name);
+            foreach (var other in profiles.Deletions) ReserveLiteral(other.Name);
+            while (prefix < key.Length && (reserved & (1UL << prefix)) != 0) prefix++;
+            return stem + key.Substring(0, prefix);
+
+            void ReserveLiteral(string literal)
+            {
+                int length = literal.Length - stem.Length;
+                if (length >= prefix && length <= key.Length && literal.StartsWith(stem, StringComparison.OrdinalIgnoreCase) &&
+                    String.Compare(literal, stem.Length, key, 0, length, StringComparison.OrdinalIgnoreCase) == 0)
+                    reserved |= 1UL << length;
+            }
 
             void Disambiguate(Guid other, string otherName)
             {
@@ -467,6 +487,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (System.Threading.Thread.CurrentThread.ManagedThreadId != itemThread) return false;
             var profile = Find(id);
             if (profile == null) return false;
+            if (profiles.RenameLock(id) is string reason) return Result(false, reason);
             try
             {
                 if (actors.TryGetValue(id, out var fishingActor) && FishingActive(fishingActor) && behavior.Follow != fishingActor.Preferences.Follow)

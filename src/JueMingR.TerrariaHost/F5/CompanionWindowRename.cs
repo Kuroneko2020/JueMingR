@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using JueMingR.Features.Companions;
 using JueMingR.Features.Text;
@@ -55,10 +56,16 @@ namespace JueMingR.TerrariaHost.F5
             private float width;
             private CompanionProfile firstClick, target;
             private CompanionRename pending;
+            // A page/selection change retires the text lease, not accepted work.
+            // Keep at most one receipt per character in this human/world session.
+            // No draft or native character is kept for a detached notification.
+            private readonly Dictionary<Guid, CompanionRename> detached = new Dictionary<Guid, CompanionRename>();
             private TextEditBuffer draft;
             public TextEditBuffer Editor => pending == null ? draft : null;
             internal bool HasDraft => draft != null;
-            internal bool AwaitingReceipt => pending != null;
+            // The manager owns pending and protected states, even after reopening.
+            // Keep the local guard until a retryable failure resumes its editor.
+            internal bool AwaitingReceipt => pending != null || window.host.Renaming(window.selected);
             internal readonly TextEditInput Input;
 
             internal RenameInput(CompanionWindow window)
@@ -68,6 +75,7 @@ namespace JueMingR.TerrariaHost.F5
             }
 
             internal void ResetClick() { click.Reset(); firstClick = null; }
+            internal void ForgetReceipts() => detached.Clear();
             internal void Click(CompanionProfile profile)
             {
                 if (draft != null || window.CurrentProfile() != profile || window.host.RenameBlock(profile) != null ||
@@ -95,6 +103,13 @@ namespace JueMingR.TerrariaHost.F5
             internal void BeforeSample(bool active)
             {
                 if (!active || Input.OtherTextOwner || window.page != 1) CancelEdit();
+                if (active && window.page == 1 && draft == null && detached.Count != 0 &&
+                    !Input.OtherTextOwner && detached.TryGetValue(window.selected, out var receipt) && receipt.Completed &&
+                    window.CurrentProfile() != null)
+                {
+                    detached.Remove(window.selected);
+                    window.ShowNotice(receipt.Error ?? "已改名。");
+                }
                 if (draft != null)
                 {
                     if (session != window.host.CreationSessionToken || target.Id != window.selected) CancelEdit();
@@ -133,6 +148,8 @@ namespace JueMingR.TerrariaHost.F5
                 ResetClick();
                 if (draft == null) return;
                 Input.Release(true);
+                if (pending != null && session == window.host.CreationSessionToken)
+                    detached[target.Id] = pending;
                 pending = null; target = null; draft = null; revision = -1;
                 window.Invalidate();
             }

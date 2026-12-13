@@ -96,6 +96,7 @@ namespace JueMingR.ArchitectureTests
                     current.CraftResultUnconfirmed && current.FishingDepositUnconfirmedSlots == 4 && !current.Behavior.AttackEnabled &&
                     current.NativeData.Last() == 23, "rename preserves terminal, inventory, behavior and v9 pending evidence");
                 RequireThrows<InvalidDataException>(() => files.SaveExisting(current.Revise(current.NativeData)), "reject matching identity but foreign old-name backup");
+                CheckRenameDeletionRetry(root, current, File.ReadAllBytes(path), File.ReadAllBytes(path + ".bak"), backup);
                 File.WriteAllBytes(path + ".bak", backup);
                 files.SaveExisting(current.Revise(current.NativeData));
             }
@@ -111,6 +112,29 @@ namespace JueMingR.ArchitectureTests
                 Require(manager.RequestDeletion(owner, id), "delete after consecutive renames");
                 Wait(manager, () => manager.Deletions.Single().FilesRemoved);
                 Require(!File.Exists(path) && !File.Exists(path + ".bak"), "retire the recognized older-name backup too");
+            }
+        }
+
+        private static void CheckRenameDeletionRetry(string root, CompanionProfile profile, byte[] primary, byte[] unrelated, byte[] previous)
+        {
+            string game = Path.Combine(root, "rename-delete");
+            string path = ProfileFile(game, profile.OwnerId, profile.Id);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllBytes(path, primary);
+            File.WriteAllBytes(path + ".bak", unrelated);
+            using (var manager = new CompanionProfileManager(new FileCompanionArchive(game)))
+            {
+                manager.SetPublicationAllowed(true); Wait(manager, () => manager.CanCreate);
+                Require(manager.RequestDeletion(profile.OwnerId, profile.Id), "request deletion with a valid primary");
+                Wait(manager, () => manager.Deletions.Single().Error != null);
+                Require(File.ReadAllBytes(path).SequenceEqual(primary) && File.ReadAllBytes(path + ".bak").SequenceEqual(unrelated) &&
+                    !File.Exists(path + ".delete") && !File.Exists(path + ".delete.tmp"),
+                    "same IDs and adjacent revision cannot authorize deletion of an old name with a different native tail");
+                File.WriteAllBytes(path + ".bak", previous);
+                Require(manager.RetryDeletion(profile.OwnerId, profile.Id), "retry after restoring the exact previous name");
+                Wait(manager, () => manager.Deletions.Single().FilesRemoved);
+                Require(!File.Exists(path) && !File.Exists(path + ".bak") && File.Exists(path + ".delete"),
+                    "a verified renamed pair is deleted under the normal cleanup intent");
             }
         }
 
