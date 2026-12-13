@@ -112,7 +112,7 @@ namespace NativeWorldTextProbe
                 // The existing integration prefix had already unlocked this
                 // independent display. Give the narrow fixture the same legal
                 // warm path; a cold first-click Basic is not an R2 counterexample.
-                if(!(bool)Get(Get(context,"CombatObservation"),"PathAccess"))NativeHiddenEntryChecks.RevealForComposition(context);
+
                 Check("R2 old",()=>FacingScene(context,true,true,ItemID.SniperRifle,ItemID.MoonlordBullet));
                 Check("R2 current",()=>FacingScene(context,false,true,ItemID.SniperRifle,ItemID.MoonlordBullet));
                 Check("R2 facing-off",()=>FacingScene(context,false,false,ItemID.SniperRifle,ItemID.MoonlordBullet));

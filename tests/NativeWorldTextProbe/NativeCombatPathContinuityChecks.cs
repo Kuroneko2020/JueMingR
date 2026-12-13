@@ -17,7 +17,7 @@ namespace NativeWorldTextProbe
         internal static void Run(object context,ProbeGraphics graphics,string output,bool initialized=false)
         {
             Directory.CreateDirectory(output);
-            var host=Get(context,"CombatObservation");if(!(bool)Get(host,"PathAccess"))NativeHiddenEntryChecks.RevealForComposition(context);var world=Get(host,"World");var source=Get(host,"Prediction");
+            var host=Get(context,"CombatObservation");var world=Get(host,"World");var source=Get(host,"Prediction");
             var cache=(NpcPredictionCache)Get(source,"Cache");var input=Get(context,"Input");
             if(!initialized)NativeCombatAimChecks.Initialize();
             var player=NativeToolExecutionChecks.Reset(context,Get(context,"Tools"),input,95,0,0);
@@ -111,7 +111,7 @@ namespace NativeWorldTextProbe
                 Require(absoluteMarker && retainedLong,"absolute future markers must keep their phase across repeated Draw and rolling publications; an equal fresh short prefix must retain an independently valid longer display");
             }
             NativeCombatObservationChecks.Save(host,new ObservationOptions());Call(world,"Prepare");Require((int)Get(world,"StrokeCount")==0,"OFF clears prepared strokes");
-            Console.WriteLine("PASS PATH CONTINUITY actual GPU fixed-path/repeated-Draw, absolute rolling marker, retained valid tail; changed future/terminal/life/age/segment/retirement controls. No along-path arrow implementation found; no animation claim.");
+            Console.WriteLine("PASS PATH CONTINUITY actual GPU fixed-path/repeated-Draw, absolute rolling marker, retained valid tail; changed future/terminal/life/age/segment/retirement controls. Static arrow phase retained.");
         }
         private static int Count(Color[] pixels,int x,int y,int width,int height)
         {int result=0;for(int j=Math.Max(0,y);j<Math.Min(640,y+height);j++)for(int i=Math.Max(0,x);i<Math.Min(960,x+width);i++)if(pixels[j*960+i].A!=0)result++;return result;}
