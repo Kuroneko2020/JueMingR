@@ -112,8 +112,10 @@ namespace NativeWorldTextProbe
                         object pins = Get(notes, "pins");
                         if (!reopening)
                         {
-                            object[] leftSide = { new Vector2(365, 30), new Vector2(969, 30), screen, null };
-                            object[] edge = { new Vector2(5, 830), new Vector2(950, 830), screen, null };
+                            object Window(float x, float y, float width, float height) => Activator.CreateInstance(
+                                assembly.GetType("JueMingR.TerrariaHost.F5.F5Rect"), Flags, null, new object[] { x, y, width, height }, null);
+                            object[] leftSide = { Window(377, 0, 580, 700), new Vector2(12, 32), screen, null };
+                            object[] edge = { Window(0, 798, 950, 62), new Vector2(12, 32), screen, null };
                             Require((bool)Call(pins, "TryPlaceNew", leftSide) && (float)Get(leftSide[3], "Right") <= 365 &&
                                 (bool)Call(pins, "TryPlaceNew", edge) && (float)Get(edge[3], "Bottom") <= screen.Y &&
                                 (float)Get(edge[3], "Right") <= screen.X, "measured note tries the left side before clamping to the viewport");
@@ -164,6 +166,7 @@ namespace NativeWorldTextProbe
                             Require((float)Get(pin, "Scroll") > 0, "the remaining material slots can be read after reopening");
                             graphics.Image(Path.Combine(output, "browser-zenith-pin-reopened.png"),
                                 () => Call(notes, "DrawPins"), Matrix.Identity, (int)screen.X, (int)screen.Y);
+                            CheckNewPositions(graphics, output, workspace, owner, notes, pins, screen, note);
                         }
                     }
                     finally { Call(notes, "FailClosed"); Call(owner, "OnExit", null, EventArgs.Empty); }
@@ -171,6 +174,63 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS physical recipe click, saved ten-slot Zenith pin and fresh Notes owner reload.");
             }
             finally { PlayerInput.MouseInfo = originalMouse; Set(page, "PinRecipe", null); Set(shell, "BeforeLeave", previousLeave); }
+        }
+
+        private static void CheckNewPositions(ProbeGraphics graphics, string output, NotesWorkspace workspace, object owner,
+            object notes, object pins, Vector2 screen, Note first)
+        {
+            var feature = workspace.Feature;
+            var matrix = Matrix.Identity;
+            void Drain()
+            {
+                NativeQuickItemChecks.Until(() => { Call(owner, "Update"); return !feature.Busy; });
+                Call(notes, "Prepare", true, matrix, screen);
+            }
+            Note Pin(string title, string body)
+            {
+                string error = "no receipt";
+                Call(notes, "PinRecipe", title, body, (Action<string>)(message => error = message));
+                Drain();
+                Require(error == null, "additional recipe receipt: " + error);
+                return feature.Saved.Notes.Last();
+            }
+            object[] Boxes() => ((IEnumerable)Get(pins, "Pins")).Cast<object>().Select(p => Get(p, "Rect")).ToArray();
+            void CheckFree()
+            {
+                var boxes = Boxes();
+                for (int i = 0; i < boxes.Length; i++)
+                {
+                    var a = boxes[i];
+                    Require((float)Get(a, "Right") <= screen.X && (float)Get(a, "Bottom") <= screen.Y, "pin is on screen");
+                    for (int j = 0; j < i; j++)
+                    {
+                        var b = boxes[j];
+                        Require((float)Get(a, "Right") <= (float)Get(b, "X") || (float)Get(b, "Right") <= (float)Get(a, "X") ||
+                            (float)Get(a, "Bottom") <= (float)Get(b, "Y") || (float)Get(b, "Bottom") <= (float)Get(a, "Y"),
+                            "new pin uses available space after removal, resize or re-pin");
+                    }
+                }
+            }
+            var second = Pin("B的配方", "木材 ×3");
+            CheckFree();
+            Require(workspace.Request(new NotesAction(NotesActionKind.Unpin, first.Id)), "unpin first after reloading");
+            Drain();
+            var third = Pin("C的配方", "木材 ×7");
+            var kept = feature.Saved.Find(second.Id);
+            Require(kept.X == second.X && kept.Y == second.Y && third.Id != second.Id && Boxes().Length == 2,
+                "replacement leaves the surviving pin in place");
+            CheckFree();
+            graphics.Image(Path.Combine(output, "browser-recipe-pins-after-unpin.png"),
+                () => Call(notes, "DrawPins"), Matrix.Identity, (int)screen.X, (int)screen.Y);
+
+            screen = new Vector2(2560, 1440);
+            matrix = Matrix.CreateScale(1.5f);
+            Call(notes, "Prepare", true, matrix, screen);
+            Require((bool)Call(notes, "Request", new NotesAction(NotesActionKind.Pin, first.Id)), "ordinary re-pin");
+            Drain();
+            for (int n = 0; n < 7; n++) Pin("同名的配方", "木材 ×1");
+            Require(Boxes().Length == 10, "more than eight confirmed pins on a scaled viewport");
+            CheckFree();
         }
     }
 }

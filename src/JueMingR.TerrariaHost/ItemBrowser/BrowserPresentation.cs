@@ -145,7 +145,9 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 return;
             }
             if (!RequestFinish()) return;
-            RetireRecipeNotice();
+            // The detail arrows only scroll, like Wheel. Other commands can
+            // replace the status row even when the selected recipe survives.
+            if (part.Command != 23) RetireRecipeNotice();
             var state = host.Workspace; dirty = true;
             switch (part.Command)
             {

@@ -118,9 +118,88 @@ namespace NativeWorldTextProbe
                         (string)Get(Get(renderer, "AnnouncementControls"), "SendBindingText") == chord.DisplayText, "actual native binding label fits its box while retaining full chord");
                     graphics.Image(Path.Combine(output, "announcement-bindings-" + chordCase.Item2 + ".png"), () => Call(shell, "DrawLayer"), Matrix.Identity, 960, 640);
                 }
-                Console.WriteLine("PASS: production composition and physical locate click -> automatic close -> F5 reopen -> clear click; world pixels disappear and F5 stays available.");
+                Call(state, "Navigate", 3); frame(0, 0, false, false);
+                string outcome = "pending";
+                Call(shell, "PinRecipe", "测试的配方", "木材 ×3", (Action<string>)(message => outcome = message));
+                NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); Call(context, "UpdateShell"); return outcome != "pending"; });
+                Require(outcome == null, "pointer test pin saved: " + outcome);
+                frame(0, 0, false, false); frame(0, 0, false, true); frame(0, 0, false, false);
+                Require(!(bool)Get(state, "Visible"), "F5 closed before picking");
+                CheckPinTarget(shell, Get(browser, "Targets"));
+                Console.WriteLine("PASS: production locate/close/clear and physical pin ownership at 100%, 125% and 150%.");
             }
             finally { var browser = GetOptional(context, "Browser"); if (browser != null) ((IDisposable)browser).Dispose(); StopContext(context); }
+        }
+
+        private static void CheckPinTarget(object shell, object targets)
+        {
+            object notes = Get(shell, "notes");
+            object hud = Get(Get(shell, "information"), "Hud");
+            var gate = shell.GetType().GetMethod("TargetPointOwned", Flags, null, new[] { typeof(Vector2) }, null);
+            var mouse = PlayerInput.MouseInfo;
+            var previous = Main.UIScaleMatrix;
+            var screen = PlayerInput.OriginalScreenSize;
+            void Resize(int width, int height)
+            {
+                Main.screenWidth = width; Main.screenHeight = height;
+                typeof(PlayerInput).GetField("_originalScreenWidth", Flags).SetValue(null, width);
+                typeof(PlayerInput).GetField("_originalScreenHeight", Flags).SetValue(null, height);
+            }
+            try
+            {
+                Resize(1440, 960);
+                Call(targets, "BeginPick");
+                Require((bool)Get(targets, "Picking"), "live pick started");
+                var originalHud = Get(hud, "Bounds");
+                var control = new Vector2(50, 440);
+                var previousPoint = control / 1.5f;
+                Console.WriteLine("Original control at 150%: HUD visible=" + Get(hud, "Visible") +
+                    " HUD contains=" + Call(originalHud, "Contains", previousPoint.X, previousPoint.Y) +
+                    " origin=" + Get(originalHud, "X") + "," + Get(originalHud, "Y"));
+                foreach (float scale in new[] { 1f, 1.25f, 1.5f })
+                {
+                    var matrix = Matrix.CreateScale(scale);
+                    typeof(Main).GetField("_uiScaleMatrix", Flags).SetValue(null, matrix);
+                    Call(notes, "Prepare", true, matrix, PlayerInput.OriginalScreenSize);
+                    var pin = ((IEnumerable)Get(Get(notes, "pins"), "Pins")).Cast<object>().Single();
+                    var box = Get(pin, "Rect");
+                    var inside = new Vector2((float)Get(box, "X") + 32, (float)Get(box, "Y") + 80);
+                    var outside = inside * 1.5f;
+                    Require(outside.X > (float)Get(box, "Right") && outside.X < Main.screenWidth, "outside control point");
+                    object Rect(Vector2 p) => Activator.CreateInstance(box.GetType(), Flags, null, new object[] { p.X, p.Y, 1f, 1f }, null);
+                    // The old 960x640 HUD starts at logical y=288. At 150%
+                    // (50,440) can land on it even though the pin is far away.
+                    Call(hud, "Prepare", Terraria.GameContent.FontAssets.MouseText.Value, 1440f / scale, 960f / scale, true, null);
+                    var bounds = Get(hud, "Bounds");
+                    var hudPoint = new Vector2((float)Get(bounds, "X") + 2, (float)Get(bounds, "Y") + 2);
+                    Require((bool)Get(hud, "Visible") && !(bool)Call(notes, "Overlaps", Rect(hudPoint * scale)) &&
+                        (bool)Call(shell, "OverlapsOnboarding", Rect(hudPoint)), "onboarding respects the logical HUD alone");
+                    foreach (var raw in new[] { inside, outside, control, new Vector2(50, 72) })
+                    {
+                        bool expected = raw == inside;
+                        var logical = Vector2.Transform(raw, Matrix.Invert(matrix));
+                        // Frozen and fresh points intentionally disagree.
+                        NativeToolsUiChecks.Mouse(expected ? outside : inside, false);
+                        Require((bool)gate.Invoke(shell, new object[] { logical }) == expected, "frozen point respects physical pin");
+                        bool onHud = logical.X < (float)Get(bounds, "Right") && logical.X + 1 > (float)Get(bounds, "X") &&
+                            logical.Y < (float)Get(bounds, "Bottom") && logical.Y + 1 > (float)Get(bounds, "Y");
+                        Require(!onHud || raw == control, "pin and blank control must be clear of the HUD");
+                        Require((bool)Call(notes, "Overlaps", Rect(raw)) == expected &&
+                            (bool)Call(shell, "OverlapsOnboarding", Rect(logical)) == (expected || onHud),
+                            "logical onboarding rect vs physical pin at " + raw + " scale=" + scale + " HUD=" + onHud);
+                        NativeToolsUiChecks.Mouse(raw, false); Call(targets, "Claim", 0, 0);
+                        Require((bool)Get(shell, "TargetPointerOwned") == expected, "live query/announcement gate " + scale);
+                        NativeToolsUiChecks.Mouse(raw, true);
+                        Require((int)Call(targets, "Claim", 1, 1) == (expected ? 0 : 1), "real pick claim inside/outside " + scale);
+                    }
+                }
+            }
+            finally
+            {
+                PlayerInput.MouseInfo = mouse; Resize((int)screen.X, (int)screen.Y);
+                typeof(Main).GetField("_uiScaleMatrix", Flags).SetValue(null, previous);
+                Call(notes, "Prepare", true, previous, screen);
+            }
         }
     }
 }

@@ -51,14 +51,73 @@ namespace JueMingR.TerrariaHost.Notes
         internal IReadOnlyList<NotesPin> Pins { get { return pins; } }
         internal NotesPins(NotesWorkspace workspace, NotesRenderer renderer, Func<NotesAction, bool> request)
         { this.workspace = workspace; this.renderer = renderer; this.request = request; }
-        internal bool TryPlaceNew(Vector2 left, Vector2 right, Vector2 screen, out F5Rect position)
+        internal bool TryPlaceNew(F5Rect window, Vector2 inset, Vector2 screen, out F5Rect position)
         {
             position = default(F5Rect);
-            if (!TrySize(new NotesPin(), NoteReading.Default, screen.X, screen.Y, out float w, out float h)) return false;
-            int offset = pins.Count % 8 * 20;
-            float x = right.X + w <= screen.X ? right.X + offset :
-                left.X >= w ? left.X - w - offset : screen.X - right.X >= left.X ? screen.X - w : 0;
-            position = Place((int)x, (int)right.Y + offset, w, h, screen.X, screen.Y);
+            var measure = new NotesPin();
+            if (!TrySize(measure, NoteReading.Default, screen.X, screen.Y, out float w, out float h)) return false;
+            int maxX = (int)(screen.X - w), maxY = (int)(screen.Y - h);
+            int right = (int)Math.Ceiling(window.Right + inset.X), left = (int)Math.Floor(window.X - inset.X - w);
+            int start = Math.Max(0, Math.Min(maxY, (int)(window.Y + inset.Y)));
+            // A receipt or resize can precede the next Prepare. Project the saved
+            // positions with the current reading sizes, without reflowing bodies
+            // or moving any existing note. Only an explicit pin runs this search.
+            var occupied = new List<F5Rect> { window };
+            foreach (var note in workspace.Feature.Saved.Notes)
+                if (note.Pinned && TrySize(measure, workspace.Feature.ReadingFor(note), screen.X, screen.Y, out float width, out float height))
+                    occupied.Add(Place(note.X, note.Y, width, height, screen.X, screen.Y));
+            occupied.Sort((a, b) => a.Y.CompareTo(b.Y));
+
+            // At a fixed X, scan the sorted vertical gaps once. Any free
+            // rectangle can slide left to X=0 or a blocker's right edge.
+            // Thus at most one extra column per pin, independent of resolution.
+            bool Free(int x, out F5Rect result)
+            {
+                result = default(F5Rect);
+                if (x < 0 || x > maxX) return false;
+                int y = 0, distance = int.MaxValue;
+                foreach (var box in occupied)
+                {
+                    if (box.Right <= x || box.X >= x + w) continue;
+                    int bottom = (int)Math.Floor(box.Y - h);
+                    if (y <= bottom)
+                    {
+                        int candidate = Math.Max(y, Math.Min(start, bottom));
+                        if (Math.Abs(candidate - start) < distance)
+                        {
+                            result = new F5Rect(x, candidate, w, h);
+                            distance = Math.Abs(candidate - start);
+                        }
+                    }
+                    y = Math.Max(y, (int)Math.Ceiling(box.Bottom));
+                    if (y > maxY) break;
+                }
+                if (y <= maxY && Math.Abs(Math.Max(start, y) - start) < distance)
+                    result = new F5Rect(x, Math.Max(start, y), w, h);
+                return result.Width > 0;
+            }
+            if (Free(right, out position) || Free(left, out position) || Free(maxX, out position) || Free(0, out position)) return true;
+            foreach (var box in occupied)
+                if (Free((int)Math.Ceiling(box.Right), out position)) return true;
+
+            // Crowded or narrow screen: try both clamped sides at a bounded
+            // set of heights. Prefer leaving the existing handles accessible.
+            float best = float.MaxValue;
+            foreach (int x in new[] { maxX, 0 })
+                for (int i = -1; i <= 24; i++)
+                {
+                    int y = i < 0 ? start : maxY * i / 24;
+                    float cost = 0;
+                    foreach (var box in occupied)
+                    {
+                        float dx = Math.Min(x + w, box.Right) - Math.Max(x, box.X);
+                        float dy = Math.Min(y + h, box.Bottom) - Math.Max(y, box.Y);
+                        if (dx <= 0 || dy <= 0) continue;
+                        cost += dx * dy;
+                        if (box.X == x && box.Y == y) cost += w * h * (Notebook.MaximumNotes + 1);
+                    }
+                    if (cost < best) { best = cost; position = new F5Rect(x, y, w, h); }
+                }
             return true;
         }
 

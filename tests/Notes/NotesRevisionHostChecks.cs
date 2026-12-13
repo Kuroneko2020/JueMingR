@@ -15,11 +15,12 @@ namespace Terraria
             {
                 var pins = new NotesPins(workspace, renderer, workspace.Request);
                 var screen = new Vector2(1920, 1080);
-                Check(pins.TryPlaceNew(new Vector2(420, 90), new Vector2(1180, 90), screen, out var right) && right.X == 1180,
+                var inset = new Vector2(12, 32);
+                Check(pins.TryPlaceNew(new F5Rect(432, 58, 736, 780), inset, screen, out var right) && right.X == 1180,
                     "recipe pin prefers the right side");
-                Check(pins.TryPlaceNew(new Vector2(1020, 90), new Vector2(1800, 90), screen, out var left) && left.Right <= 1020,
+                Check(pins.TryPlaceNew(new F5Rect(1032, 58, 756, 780), inset, screen, out var left) && left.Right <= 1020,
                     "recipe pin falls back to the left using actual pin metrics");
-                Check(pins.TryPlaceNew(new Vector2(10, 1050), new Vector2(1910, 1050), screen, out var clamped) &&
+                Check(pins.TryPlaceNew(new F5Rect(22, 1018, 1876, 62), inset, screen, out var clamped) &&
                     clamped.X >= 0 && clamped.Right <= 1920 && clamped.Bottom <= 1080, "recipe pin stays on screen");
             }, Notebook.Empty);
             CheckCompactControls(renderer);

@@ -143,6 +143,43 @@ namespace NativeWorldTextProbe
                 state.DetailScroll == scroll && state.Selected == 4956 && state.Kind == 0, "one static ten-slot Zenith pin, no pick or locate, same page");
             state.Kind = -1; Pin(); complete(null);
             Require(GetOptional(page, "recipeNotice") == null, "late recipe completion cannot follow filter change with the same item and offset");
+            state.Kind = 0;
+            Set(page, "ready", true);
+            foreach (var error in new[] { "保存失败（模拟回执）", null })
+            {
+                state.DetailScroll = 3;
+                int before = requests;
+                Call(page, "Execute", Pin(), false);
+                foreach (int step in new[] { -1, 1, 0 })
+                {
+                    button = Pin();
+                    int start = state.DetailScroll;
+                    if (step == 0) Require((bool)Call(page, "Wheel", 400f, 330f, 120), "wheel accepted");
+                    else
+                    {
+                        var arrow = ((IEnumerable)Get(page, "Parts")).Cast<object>().Single(p =>
+                            (int)Get(p, "Command") == 23 && (int)Get(p, "Argument") == step);
+                        Require((bool)Get(arrow, "Enabled"), "enabled reading arrow");
+                        Call(page, "Execute", arrow, false);
+                    }
+                    button = Pin();
+                    Call(page, "Execute", button, false);
+                    Require(state.DetailScroll != start && !(bool)Get(button, "Enabled") && (bool)Get(page, "pinPending") &&
+                        (string)Get(page, "recipeNotice") == "正在保存配方笔记。" && requests == before + 1,
+                        "reading does not rearm the same pending pin");
+                }
+                complete(error);
+                button = Pin();
+                Require((bool)Get(button, "Enabled") && !(bool)Get(page, "pinPending") &&
+                    (string)Get(page, "recipeNotice") == (error ?? "已悬挂配方笔记。"), "same recipe receives outcome after scrolling");
+            }
+            Set(page, "ready", false);
+            var category = ((IEnumerable)Get(page, "Parts")).Cast<object>().Single(p => (int)Get(p, "Command") == 3);
+            int previousCategory = state.Category;
+            Call(page, "Execute", category, false); Pin();
+            Require(GetOptional(page, "recipeNotice") == null, "a category change restores the catalog status");
+            state.Category = previousCategory;
+            state.Kind = -1; state.DetailScroll = scroll; Pin();
             button = Pin(); Call(page, "Execute", button, false);
             Set(catalog, "dirty", true);
             try { Require(Pin() == null, "language invalidation retires the stale recipe"); complete(null); }
