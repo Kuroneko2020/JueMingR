@@ -112,6 +112,18 @@ internal static class RuntimeCleanupChecks
             check(service.Execute("install", root).exitCode == 0 && Directory.GetFiles(dir).Length == (optional ? 8 : 10), "safe-retry-" + step);
         }
 
+        // The same machine-readable ID also covers a failed first readback.
+        string early = fresh("lost-before-first-check");
+        var initial = new InstallService(() => actual, step =>
+        {
+            if (step == "replace-config")
+                File.Move(Path.Combine(early, "JueMingR.dll"), Path.Combine(early, "moved.dll"));
+        }).Execute("install", early);
+        check(initial.status == "partial" && initial.exitCode == 3 && initial.failedStep == "verify-installed-pair" &&
+            !initial.completed.Contains("verify-installed-pair") &&
+            SetupResultPresentation.Details(initial, early).Contains("失败步骤：首次核验已安装的两个文件 [verify-installed-pair]"),
+            "installed-pair-details-identify-first-failure");
+
         foreach (string name in new[] { "Terraria.exe.config", "JueMingR.dll" })
         {
             string root = fresh("lost-" + name);
@@ -126,6 +138,12 @@ internal static class RuntimeCleanupChecks
             check(changed.status == "partial" && changed.exitCode == 3 && changed.failedStep == "verify-installed-pair" &&
                 changed.dllSha256 == null && changed.configSha256 == null && Directory.GetFiles(dir).Length == 10,
                 "lost-installed-pair-disallows-stale-success-" + name);
+            string details = SetupResultPresentation.Details(changed, root);
+            check(changed.completed.Contains("verify-installed-pair") && changed.completed.Contains("write-receipt") &&
+                details.Contains("失败步骤：最终复核已安装的两个文件 [verify-installed-pair]") &&
+                details.Contains("• 首次核验已安装的两个文件 [verify-installed-pair]") &&
+                !details.Contains("• 最终复核") && !details.Contains("SHA-256："),
+                "installed-pair-details-distinguish-final-failure-" + name);
         }
 
         string locked = fresh("locked-expansion");
