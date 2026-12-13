@@ -36,7 +36,7 @@ namespace JueMingR.TerrariaHost.Combat
         private bool WormReceiverCurrent()
         {
             var selection=observation.Selection;
-            if(!selection.Target.Equals(wormHit) || !selection.ClearLine || observation.Options.ClearLine)return true;
+            if(!selection.Target.Equals(wormHit) || !selection.ClearLine || !selection.Locked && observation.Options.ClearLine)return true;
             // The completed-world marker grants no capability to a new hand.
             // Native entry has already re-ranked at BeforeNpc. Check live
             // links, weapon and both paths again before the actual cursor read.
@@ -166,12 +166,12 @@ namespace JueMingR.TerrariaHost.Combat
         internal NPC DisplayCandidate(long tick,bool[] excluded)
         {
             var selection=observation.Selection;
-            if(!selection.HasTarget)return null;
-            if(excluded==null || !excluded[selection.Target.Slot])return Main.npc[selection.Target.Slot];
-            int count=selection.CandidateCount,first=-1,last=-1,prior=-1;
+            if(selection.HasTarget && (excluded==null || !excluded[selection.Target.Slot]))return Main.npc[selection.Target.Slot];
+            if(excluded==null)return null;
+            int count=selection.DisplayCount,first=-1,last=-1,prior=-1;
             for(int i=0;i<count;i++)
             {
-                var n=selection.Candidate(i);
+                var n=selection.DisplayCandidate(i);
                 if(excluded[n.whoAmI])continue;
                 if(first<0)first=i;
                 last=i;
@@ -179,14 +179,14 @@ namespace JueMingR.TerrariaHost.Combat
             }
             if(first<0)return null;
             if(first==last || !OriginalAttackPredictionAllowed || !observation.Options.ClearLine ||
-                !AttackObservationDemand || HostPlacementAttack.Handles(combat.Player.HeldItem))return selection.Candidate(first);
+                !AttackObservationDemand || HostPlacementAttack.Handles(combat.Player.HeldItem))return selection.DisplayCandidate(first);
             if(displayRank==null)displayRank=new PreviewPlan();
             int best=count,start=displayCursor>=first && displayCursor<=last?displayCursor:first,probes=0;
             for(int step=-2;step<=last-first && probes<8 && CombatPredictionWork.TryContinue();step++)
             {
                 int i=step==-2?first:step==-1?prior:first+(start-first+step)%(last-first+1);
                 if(i<first || i>=best || step>=-1 && i==first || step>=0 && i==prior)continue;
-                var n=selection.Candidate(i);
+                var n=selection.DisplayCandidate(i);
                 if(excluded[n.whoAmI])continue;
                 if(step>=0)displayCursor=i+1;
                 probes++;
@@ -200,9 +200,9 @@ namespace JueMingR.TerrariaHost.Combat
                 if(reuse?PlanPositive(current):RankPlan(n,tick,false,HostAttackPhase.CompletedWorld,displayRank) && PlanPositive(displayRank))
                 {best=i;if(best==first)break;}
             }
-            if(best==count)return selection.Candidate(first);
-            displayHint=CombatSelection.Identity(selection.Candidate(best),observation.Session);
-            return selection.Candidate(best);
+            if(best==count)return selection.DisplayCandidate(first);
+            displayHint=CombatSelection.Identity(selection.DisplayCandidate(best),observation.Session);
+            return selection.DisplayCandidate(best);
         }
         // Do not call EvaluateCandidate for display-only ranking. Its ticket
         // accounting, hand donation and hint consumption belong to main aim.

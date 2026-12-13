@@ -52,7 +52,7 @@ namespace JueMingR.TerrariaHost.Combat
             // can reject before Receives is called. Its unseen gate stays so.
             var live=Main.npc!=null && target.Slot>=0 && target.Slot<Main.npc.Length?Main.npc[target.Slot]:null;
             Trace.PrismTargetFacts(target,live,observation.Options.Dummy);
-            return Trace.Gate(Gate.TargetIdentity,CombatSelection.Valid(target,observation.Session)) && Trace.Gate(Gate.TargetReceives,CombatSelection.Receives(Main.npc[target.Slot],observation.Options.Dummy));
+            return Trace.Gate(Gate.TargetIdentity,CombatSelection.Valid(target,observation.Session) && observation.Selection.LockedReceiverCurrent) && Trace.Gate(Gate.TargetReceives,CombatSelection.Receives(Main.npc[target.Slot],observation.Options.Dummy));
         }
         private bool PrismBasicPermission()
         {

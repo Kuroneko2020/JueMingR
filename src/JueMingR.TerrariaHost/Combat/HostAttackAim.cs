@@ -54,7 +54,7 @@ namespace JueMingR.TerrariaHost.Combat
 #if JMR_AIM_LIGHT
             if(Prediction.AimLightTrace.PrismConsuming)return PrismReceiver();
 #endif
-            return observation.Selection.HasTarget && CombatSelection.Valid(observation.Selection.Target,observation.Session) && CombatSelection.Receives(Main.npc[observation.Selection.Target.Slot],observation.Options.Dummy);}}
+            return observation.Selection.HasTarget && CombatSelection.Valid(observation.Selection.Target,observation.Session) && observation.Selection.LockedReceiverCurrent && CombatSelection.Receives(Main.npc[observation.Selection.Target.Slot],observation.Options.Dummy);}}
         // This is the receiver already selected by aim, independent of the
         // current weapon's predicted contact. Marker/path alone grant no lock.
         internal bool TryWhipReceiver(out NpcIdentity target)

@@ -217,11 +217,22 @@ namespace NativeWorldTextProbe
             Apply("ObservationAimOff");Require(!((IEnumerable)Get(Get(state,"Layout"),"Elements")).Cast<object>().Any(e=>Get(e,"Command").ToString()=="ObservationRadius"),"OFF removes settings geometry");
             Apply("ObservationAimOn");elements=((IEnumerable)Get(Get(state,"Layout"),"Elements")).Cast<object>().ToArray();
             Require(elements.Count(e=>(string)GetOptional(e,"Text")=="辅助瞄准设置")==1,"one real shared card");
-            var title=elements.Single(e=>(string)GetOptional(e,"Text")=="辅助瞄准设置");var policy=Get(Find("ObservationPolicy"),"Rect");var dummy=Get(Find("ObservationDummy"),"Rect");
-            Require(Math.Abs(CenterY(title)-CenterY(Find("ObservationPolicy")))<1 && (float)Get(dummy,"Y")== (float)Get(policy,"Y"),"title and all three cycling controls share one compact row");
-            Require(510-(float)Get(dummy,"X")-(float)Get(dummy,"Width")>=(float)Get(dummy,"Width")+8,"first row reserves room for a future fourth real control");
+            var title=elements.Single(e=>(string)GetOptional(e,"Text")=="辅助瞄准设置");
+            var row=new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationMarker","ObservationAimLock"}.Select(Find).ToArray();
+            float right=(float)Get(Get(title,"Rect"),"Right");
+            foreach(var button in row)
+            {
+                var rect=Get(button,"Rect");
+                Require(Math.Abs(CenterY(title)-CenterY(button))<1 && (float)Get(rect,"X")>=right+4,"title and five settings share one compact row without overlap");
+                right=(float)Get(rect,"Right");
+            }
+            var lockKey=elements.Single(e=>(string)GetOptional(e,"HotkeyTarget")=="combat.aim-lock");
+            Require((float)Get(Get(lockKey,"Rect"),"X")==right && Math.Abs((float)Get(Get(lockKey,"Rect"),"Right")-514)<.001f && Math.Abs(CenterY(lockKey)-CenterY(title))<1,"actual binding entrance fits the last button");
+            NativeCombatAimUiChecks.RequireKeyColumn(elements);
+            var controls=Get(Get(shell,"renderer"),"CombatObservationControls");
+            Color DummyColor()=>(Color)Call(controls,"Selected",Get(Find("ObservationDummy"),"Command"));
             Require(CenterY(Find("ObservationCollisionOn"))<CenterY(Find("CombatAutoClickOn")) && elements.Count(e=>Get(e,"Command").ToString()=="ObservationPathOn")==1,"public combat page has one ordinary Path row beside Collision");
-            Apply("ObservationPolicy");Apply("ObservationCenter");Apply("ObservationDummy");Require(settings.Value.ClearLine && settings.Value.MouseCenter && settings.Value.Dummy,"shared choices actually persisted");
+            Apply("ObservationPolicy");Apply("ObservationCenter");Apply("ObservationDummy");Require(settings.Value.ClearLine && settings.Value.MouseCenter && settings.Value.Dummy && DummyColor()==Color.LightGreen,"shared choices actually persisted and dummy underline turned green");
             var field=Find("ObservationRadius");
             foreach(int value in new[]{0,25,50})
             {
@@ -250,7 +261,7 @@ namespace NativeWorldTextProbe
                 }
             }
             NativeCombatObservationChecks.Save(host,new ObservationOptions(false,false,false,false,false,25,false,true));UiFrame(context,Vector2.Zero,false);Position(Find("ObservationPolicy"));
-            Require((string)Get(Find("ObservationPolicy"),"Text")=="最近优先" && (string)Get(Find("ObservationCenter"),"Text")=="玩家中心" && (string)Get(Find("ObservationDummy"),"Text")=="追踪人偶：关","actual cycle labels reflect committed values after reset");
+            Require((string)Get(Find("ObservationPolicy"),"Text")=="最近优先" && (string)Get(Find("ObservationCenter"),"Text")=="玩家中心" && (string)Get(Find("ObservationDummy"),"Text")=="追踪人偶" && DummyColor()==Color.IndianRed,"actual cycle labels and dummy underline reflect committed values after reset");
             graphics.Image(Path.Combine(output,"observation-card-"+size[0]+"-"+size[1]+"-"+size[2]+".png"),()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix,size[0],size[1]);
         }
     }

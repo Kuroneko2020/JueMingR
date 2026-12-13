@@ -118,7 +118,14 @@ namespace JueMingR.TerrariaHost.Combat
         {
             // SetDefaults/Transform can restore the same type within one tick,
             // retaining both object and generation. Latch the reconstruction.
-            var owner=PredictionHost;if(owner!=null && __instance!=null && __instance.whoAmI>=0 && __instance.whoAmI<Main.maxNPCs && ReferenceEquals(Main.npc[__instance.whoAmI],__instance))owner.ObserveNpcChange(__instance.whoAmI,true,__instance);
+            var owner=PredictionHost;
+            // Idle aim still has a selectable receiver. Observe this reset
+            // without reviving prediction, relocation or packet observers.
+            var idle=current?.host.Selection;
+            if(owner==null && (idle==null || !idle.WatchingReset))return;
+            if(__instance==null || __instance.whoAmI<0 || __instance.whoAmI>=Main.maxNPCs || !ReferenceEquals(Main.npc[__instance.whoAmI],__instance))return;
+            if(owner!=null)owner.ObserveNpcChange(__instance.whoAmI,true,__instance);
+            else idle.ObserveReset(__instance);
         }
         private static void BeforeNetwork(MessageBuffer __instance,int __0,int __1,out NpcSyncScope __state)
         {

@@ -132,9 +132,8 @@ namespace JueMingR.TerrariaHost.Combat
         private NPC Extra(HostCombatObservation host,long tick,HostAttackAim attack)
         {
             var selection=host.Selection;
-            if(!selection.HasTarget)return null;
-            if(bosses.Count==0 || !bosses.Excluded[selection.Target.Slot])return Main.npc[selection.Target.Slot];
-            if(!bosses.HasExtra)return null;
+            if(selection.HasTarget && (bosses.Count==0 || !bosses.Excluded[selection.Target.Slot]))return Main.npc[selection.Target.Slot];
+            if(bosses.Count!=0 && !bosses.HasExtra)return null;
             if(attack!=null && host.Options.ClearLine)
             {
                 using(CombatPredictionWork.Optional(2))
@@ -145,9 +144,9 @@ namespace JueMingR.TerrariaHost.Combat
                 }
                 catch(CombatPredictionBudgetExceededException){ }
             }
-            for(int i=0;i<selection.CandidateCount;i++)
+            for(int i=0;i<selection.DisplayCount;i++)
             {
-                var candidate=selection.Candidate(i);
+                var candidate=selection.DisplayCandidate(i);
                 if(!bosses.Excluded[candidate.whoAmI])return candidate;
             }
             return null;

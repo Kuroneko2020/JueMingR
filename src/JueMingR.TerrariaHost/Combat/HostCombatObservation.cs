@@ -84,6 +84,7 @@ namespace JueMingR.TerrariaHost.Combat
         public string Unavailable(int field)
         {
             if(selectionFailed)return "战斗目标观察暂不可用，设置已保留；可点击开启重试。";
+            if(field==7)return Hooks.Ready?null:"瞄准锁定暂不可用，需要重新进入游戏。";
             if(field==6)return selectionFailed?"战斗目标观察暂不可用，设置已保留；可点击开启重试。":pathFailed || Attack?.Failed==true?"预测增强暂不可用，基础瞄准仍可运行；可点击开启重试增强。":null;
             if(LayerStatus==Rendering.WorldLayerStatus.Unavailable)return "世界显示入口不可用，设置已保留；需要重新进入游戏。";
             if(World.Failed && (field==0 || field==1 || field==5))return "战斗显示暂不可用，设置已保留；可点击开启重试。";
@@ -99,6 +100,25 @@ namespace JueMingR.TerrariaHost.Combat
         // that source; it never borrows a stale marker as an input target.
         private bool BasicSelectionDemand {get{return Settings.CanRun && Options.Aim && runtime.IsSessionActive;}}
         private bool SharedSelectionDemand {get{return BasicSelectionDemand || Experiments!=null && Experiments.HardLockEffective;}}
+        private const string AimLockAction=F5.CombatObservationControls.AimLockAction;
+        private Hotkeys.HotkeyStateFeedback aimFeedback;
+        private bool announcedLock;
+        private bool LockEnabled {get{return BasicSelectionDemand && Options.AimLock && !selectionFailed && Hooks.Ready;}}
+        internal void ToggleAimLock()
+        {
+            // This is a Gameplay action, not a preference command. A save
+            // in flight leaves the committed preferences effective.
+            if(!LockEnabled)return;
+            Selection.ToggleLock(Session,Options.Dummy);
+            PublishLockChange();
+        }
+        private void PublishLockChange()
+        {
+            if(announcedLock==Selection.Locked)return;
+            announcedLock=Selection.Locked;
+            if(announcedLock)aimFeedback?.ShowResult(AimLockAction,"瞄准目标已锁定",true,()=>Selection.Locked);
+            else aimFeedback?.ShowResult(AimLockAction,"瞄准目标已解除锁定",false,()=>!Selection.Locked);
+        }
         private bool hadOriginalTargetDemand;
         public bool Enabled {get{return !selectionFailed && (Collision || Path || Marker || SharedSelectionDemand || !pathFailed && Prediction.Cache.Required>0);}}
         public void Set(int field,bool value)
@@ -110,7 +130,7 @@ namespace JueMingR.TerrariaHost.Combat
             }
             if(value && (field==0 || field==1 || field==5))selectionFailed=false;
             if(value && (field==0 || field==1 || field==5))World.Recover();
-            bool prior=field==0?Options.Collision:field==1?Options.Path:field==2?Options.ClearLine:field==3?Options.MouseCenter:field==4?Options.Dummy:field==5?Options.Marker:Options.Aim;
+            bool prior=field==0?Options.Collision:field==1?Options.Path:field==2?Options.ClearLine:field==3?Options.MouseCenter:field==4?Options.Dummy:field==5?Options.Marker:field==7?Options.AimLock:Options.Aim;
             if(field==0 && value){collisionFailed=reportedCollision=false;Geometry.Failed=false;}
             if(field==1 && value){pathFailed=reportedPath=false;Array.Clear(failedTargets,0,failedTargets.Length);Attack?.RetryFaults();if(Prediction.Native!=null && Prediction.Native.Failed)Prediction.Native.Retry();}
             if(field==5 && value){reportedMarker=false;World.Marker.Reset();}
@@ -123,7 +143,10 @@ namespace JueMingR.TerrariaHost.Combat
 #if JMR_AIM_LIGHT
             AimTrace.PrismPoll(runtime.IsSessionActive);
 #endif
-            Settings.Poll();Experiments?.AcceptModeEdge();Attack?.Control.PollSources();Attack?.Demand();World.PollResources();bool collision=Collision,path=Path;
+            Settings.Poll();
+            if(Selection.WatchingReset)Selection.ValidateLock(LockEnabled,Session,Options.Dummy);
+            PublishLockChange();
+            Experiments?.AcceptModeEdge();Attack?.Control.PollSources();Attack?.Demand();World.PollResources();bool collision=Collision,path=Path;
             if(wasCollision && !collision)Geometry.Clear();
             if(wasPath && !path){Prediction.Cache.Release(0);Routes.Clear();RetireDisplay();}
             // Other registered consumers can outlive the path toggle. Retire
@@ -155,7 +178,7 @@ namespace JueMingR.TerrariaHost.Combat
         internal void CollisionFailed(){collisionFailed=true;Geometry.Clear();}
         public void OnSessionStarted(){Clear();Geometry.Session=runtime.Generation;}
         public void OnSessionEnded(){Clear();}
-        private void Clear(){Routes.Clear();actionFrame=optionalTick=displayLeaseTick=previewOptionalTick=displayShortTick=-1;displayPath=null;displayTerrain=null;displayFlight=default(FlightCondition);displayLeasePlayer=default(PredictionPlayerMotion);OptionalPreparation=false;Attack?.Reset();Geometry.Clear();Prediction.Cache.EndSession();Prediction.EndWorld();Selection.Clear();World.Recover();World.Marker.Reset();Array.Clear(failedTargets,0,failedTargets.Length);selectionFailed=collisionFailed=pathFailed=reportedCollision=reportedPath=reportedMarker=false;}
+        private void Clear(){announcedLock=false;Routes.Clear();actionFrame=optionalTick=displayLeaseTick=previewOptionalTick=displayShortTick=-1;displayPath=null;displayTerrain=null;displayFlight=default(FlightCondition);displayLeasePlayer=default(PredictionPlayerMotion);OptionalPreparation=false;Attack?.Reset();Geometry.Clear();Prediction.Cache.EndSession();Prediction.EndWorld();Selection.Clear();World.Recover();World.Marker.Reset();Array.Clear(failedTargets,0,failedTargets.Length);selectionFailed=collisionFailed=pathFailed=reportedCollision=reportedPath=reportedMarker=false;}
         public void FailClosed(){Clear();Prediction.Stop();selectionFailed=collisionFailed=pathFailed=true;}
         public void Update(ulong tick)
         {
@@ -200,7 +223,7 @@ namespace JueMingR.TerrariaHost.Combat
             Attack?.Demand(beforeNpc);
             if(!Enabled)return;
             if(!Hooks.Ready && !Marker && !SharedSelectionDemand){Selection.RetireTarget();Prediction.Clear();return;}
-            var player=Main.LocalPlayer;if(player==null || !player.active || player.dead || player.ghost){Selection.RetireTarget();Prediction.Clear();Geometry.BeginNpcs();return;}
+            var player=Main.LocalPlayer;if(player==null || !player.active || player.dead || player.ghost){Selection.ValidateLock(false,Session,false);Selection.RetireTarget();Prediction.Clear();Geometry.BeginNpcs();return;}
             if(Collision)Geometry.BeginNpcs();
             // Preferred demand records desired coverage, not this synchronous
             // call's work. Actual action prefixes run before optional tails.
@@ -233,7 +256,7 @@ namespace JueMingR.TerrariaHost.Combat
             // 3ms limit and warm cadence; charging it to display's shared 2ms
             // producer slice can repeatedly pause a reachable candidate before
             // Plan completes. Pure Path hypotheses retain the optional slice.
-            bool actionSelection=OriginalAttackPredictionAllowed && Attack!=null && Options.ClearLine && Attack.BasicPermission;
+            bool actionSelection=OriginalAttackPredictionAllowed && Attack!=null && !Selection.Locked && Options.ClearLine && Attack.BasicPermission;
             if(OriginalAttackPredictionAllowed)
             {
                 if(beforeNpc || Attack!=null && Attack.UrgentPreparation || actionSelection)Attack?.ResolveSelection(sampleTick,beforeNpc);
@@ -422,7 +445,9 @@ namespace JueMingR.TerrariaHost.Combat
                 }
                 finally
                 {
-                    Attack?.EndPreparation();AimTrace.Host(this,pathFailed,"update-exit",true);
+                    Attack?.EndPreparation();
+                    if(!beforeNpc)PublishLockChange();
+                    AimTrace.Host(this,pathFailed,"update-exit",true);
                 }
             }
         }
@@ -447,7 +472,7 @@ namespace JueMingR.TerrariaHost.Combat
         }
         internal void ObserveNpcChange(int slot,bool discontinuity,NPC reset)
         {
-            if(reset!=null)Prediction.ObserveNpcReset(reset);
+            if(reset!=null){Selection.ObserveReset(reset);Prediction.ObserveNpcReset(reset);}
             else Prediction.ObserveNpcQueryUpdate(slot,discontinuity);
             if(displayPath!=null && (displayPath.Identity.Slot==slot || displayFlight.DependsOn(slot)))RetireDisplay();
             Routes.InvalidateNpc(slot,discontinuity);
@@ -564,6 +589,8 @@ namespace JueMingR.TerrariaHost.Combat
             if(feedback!=null)aimCommand=feedback.Committed("combat.aim","辅助瞄准",aimCommand,()=>Settings.CanRun && Options.Aim?1:0,()=>CanConfigure && !selectionFailed,
                 ()=>Settings.AcceptedCommandId,()=>Settings.CompletedCommandId,()=>Settings.CompletionSucceeded);
             registry.Register(new HotkeyAction("combat.aim","辅助瞄准",HotkeyContext.Gameplay,()=>CanConfigure,aimCommand));
+            aimFeedback=feedback;
+            registry.Register(new HotkeyAction(AimLockAction,"瞄准锁定",HotkeyContext.Gameplay,()=>LockEnabled,ToggleAimLock));
             for(int i=0;i<F5.CombatObservationControls.Actions.Length;i++)
             {
                 int field=i;string id=F5.CombatObservationControls.Actions[i],name=F5.CombatObservationControls.Names[i];

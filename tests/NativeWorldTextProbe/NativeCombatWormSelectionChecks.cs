@@ -14,7 +14,7 @@ namespace NativeWorldTextProbe
     // solution, membership or line-of-sight result is injected here.
     internal static class NativeCombatWormSelectionChecks
     {
-        private static NPC Part(int slot,int type,int x,int y=667)
+        internal static NPC Part(int slot,int type,int x,int y=667)
         {
             var n=Main.npc[slot];n.SetDefaults(type);n.whoAmI=slot;n.active=true;
             n.Center=new Vector2(x,y);n.netOffset=n.velocity=Vector2.Zero;n.life=n.lifeMax=100000;
@@ -22,7 +22,7 @@ namespace NativeWorldTextProbe
             n.target=Main.myPlayer;n.damage=0;n.realLife=-1;n.knockBackResist=0;
             Array.Clear(n.ai,0,n.ai.Length);Array.Clear(n.immune,0,n.immune.Length);return n;
         }
-        private static void Chain(int slot,int count,int type)
+        internal static void Chain(int slot,int count,int type)
         {
             for(int i=0;i<count;i++)
             {

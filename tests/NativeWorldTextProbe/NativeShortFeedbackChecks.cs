@@ -62,7 +62,9 @@ namespace NativeWorldTextProbe
             Require((int)Get(display,"Count")==0,"F5/domain setter does not manufacture hotkey success");
             // Capture/edit/save/open commands keep their own operation result;
             // entering or cancelling an editor is not an enabled-state switch.
-            string[] once={"information-window.adjust","announcement.send","item-browser.query","tools.mining.select","companions.manage",
+            // Aim lock pins the current selection without changing a setting.
+            // Its two exact action messages are checked in CombatIntegrationCpu.
+            string[] once={"combat.aim-lock","information-window.adjust","announcement.send","item-browser.query","tools.mining.select","companions.manage",
                 "blueprint.placed-list","blueprint.capture","blueprint.save","blueprint.library","blueprint.move","blueprint.remove",
                 "blueprint.mirror","blueprint.trim","blueprint.trim.confirm","blueprint.materials"};
             Require(!(bool)Get(Get(context,"hiddenAccess"),"IsUnlocked") && registry.Find("combat.npc-path")!=null,
@@ -74,8 +76,8 @@ namespace NativeWorldTextProbe
             Require(ImmediateSwitchIds.Length==37 && CommittedSwitchIds.Length==33 && expected.Distinct(StringComparer.Ordinal).Count()==70 &&
                 actions.Length==70 && actions.Select(a=>a.Id).Distinct(StringComparer.Ordinal).Count()==70 &&
                 actions.Select(a=>a.Id).OrderBy(id=>id,StringComparer.Ordinal).SequenceEqual(expected.OrderBy(id=>id,StringComparer.Ordinal)) &&
-                once.Length==15 && once.Distinct(StringComparer.Ordinal).Count()==15 && once.All(id=>registry.Find(id)!=null),
-                "70 unique registered switches match the independent 37 Immediate/33 Committed identities; fifteen distinct once-actions remain registered");
+                once.Length==16 && once.Distinct(StringComparer.Ordinal).Count()==16 && once.All(id=>registry.Find(id)!=null),
+                "70 unique registered switches match the independent 37 Immediate/33 Committed identities; sixteen distinct once-actions remain registered");
             Require(ImmediateSwitchIds.Count(id=>id=="blueprint.substitution")==1 && !CommittedSwitchIds.Contains("blueprint.substitution") &&
                 !once.Contains("blueprint.substitution") && actions.Count(a=>a.Id=="blueprint.substitution")==1,
                 "the new substitution action is one actual synchronous switch and participates in the complete bidirectional feedback loop");
@@ -156,7 +158,7 @@ namespace NativeWorldTextProbe
             Require((int)Get(display,"Count")==0 && (int)Get(feedback,"PendingCount")==0,"session end releases all requests synchronously");
             Call(context,"UpdateRuntime");
             MapFailure(context,registry,display);
-            Console.WriteLine("PASS: 70 registered switch consumers (37 Immediate/33 Committed), fifteen once-actions classified separately in the ordinary locked composition, real bidirectional substitution state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
+            Console.WriteLine("PASS: 70 registered switch consumers (37 Immediate/33 Committed), sixteen once-actions classified separately in the ordinary locked composition, real bidirectional substitution state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
         }
         private static void AsyncFailures(object context,HotkeyRegistry registry,object display,object feedback)
         {

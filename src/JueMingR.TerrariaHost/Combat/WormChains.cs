@@ -72,8 +72,17 @@ namespace JueMingR.TerrariaHost.Combat
             if(member.Sample!=sample || !complete[member.Head] || !member.Identity.Equals(CombatSelection.Identity(part,session)))return null;
             return CombatSelection.Valid(members[member.Head].Identity,session)?Main.npc[member.Head]:null;
         }
-        // Only the actual input consumer needs a second read. Enumeration
-        // and ranking above always share the same linear, per-sample index.
+        // Enumerate only a complete, acyclic chain. Never follow an unchecked
+        // native link into a new head, a reused slot or another worm.
+        internal NPC Next(NPC head,NPC part)
+        {
+            Index();
+            var member=members[part.whoAmI];
+            return member.Sample==sample && member.Head==head.whoAmI && complete[member.Head] && member.Next>0
+                ?Main.npc[member.Next]:null;
+        }
+        // Lock acquisition and actual input need a second read. Enumeration
+        // and ranking share the same linear, per-sample index.
         internal bool StillLinked(NpcIdentity head)
         {
             int slot=head.Slot;

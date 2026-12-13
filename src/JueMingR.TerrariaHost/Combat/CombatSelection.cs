@@ -14,10 +14,31 @@ namespace JueMingR.TerrariaHost.Combat
     {
         private readonly NativeNpcObservation npcs;
         internal readonly WormChains Worms=new WormChains();
-        private readonly NPC[] ordered=new NPC[NpcPredictionCache.Capacity];
-        private readonly float[] distances=new float[NpcPredictionCache.Capacity];
-        internal int CandidateCount {get;private set;}
-        internal NPC Candidate(int index){return index>=0 && index<CandidateCount?ordered[index]:null;}
+        private sealed class Receivers
+        {
+            private readonly NPC[] ordered=new NPC[NpcPredictionCache.Capacity];
+            private readonly float[] distances=new float[NpcPredictionCache.Capacity];
+            internal int Count;
+            internal NPC At(int index){return index>=0 && index<Count?ordered[index]:null;}
+            internal void Clear(){Count=0;Array.Clear(ordered,0,ordered.Length);}
+            internal void Add(NPC n,Vector2 center,float radiusSquared)
+            {
+                var box=ReceiveBounds(n);
+                float dx=center.X-MathHelper.Clamp(center.X,box.Left,box.Right),dy=center.Y-MathHelper.Clamp(center.Y,box.Top,box.Bottom),distance=dx*dx+dy*dy;
+                if(distance>radiusSquared || Count>=ordered.Length)return;
+                int at=Count;
+                while(at>0 && (distances[at-1]>distance || distances[at-1]==distance && ordered[at-1].whoAmI>n.whoAmI))
+                {ordered[at]=ordered[at-1];distances[at]=distances[at-1];at--;}
+                ordered[at]=n;distances[at]=distance;Count++;
+            }
+        }
+        // The regular in-range list still feeds the independent extra route.
+        // Only the attack and its single marker use the restricted list.
+        private readonly Receivers ordinary=new Receivers(),parts=new Receivers();
+        internal int CandidateCount {get{return Locked?parts.Count:ordinary.Count;}}
+        internal NPC Candidate(int index){return (Locked?parts:ordinary).At(index);}
+        internal int DisplayCount {get{return ordinary.Count;}}
+        internal NPC DisplayCandidate(int index){return ordinary.At(index);}
         internal NpcIdentity Target {get;private set;}
         internal Vector2 RealMouse {get;private set;}
         internal bool HasMouse {get;private set;}
@@ -59,18 +80,66 @@ namespace JueMingR.TerrariaHost.Combat
         internal static NpcIdentity Identity(NPC n,long session){return new NpcIdentity(session,n,n.whoAmI,n.generation,n.type,n.netID);}
         internal static bool Valid(NpcIdentity key,long session)
         {return key.Session==session && Main.npc!=null && key.Slot>=0 && key.Slot<Main.npc.Length && Main.npc[key.Slot]!=null && Main.npc[key.Slot].active && Identity(Main.npc[key.Slot],session).Equals(key);}
-        internal void Clear(){Worms.Clear();HasTarget=HasMouse=ClearLine=false;Target=default(NpcIdentity);CandidateCount=0;Array.Clear(ordered,0,ordered.Length);}
+        private Player aimPlayer;
+        private NpcIdentity locked,selectedHead;
+        internal bool Locked {get{return locked.Token!=null;}}
+        internal bool WatchingReset {get{return aimPlayer!=null;}}
+        private static bool Alive(Player p){return p!=null && p.active && !p.dead && !p.ghost;}
+        internal void Clear(){Worms.Clear();RetireTarget();HasMouse=false;ordinary.Clear();parts.Clear();aimPlayer=null;locked=default(NpcIdentity);}
+        // The hotkey reads the effective selection synchronously, including a
+        // possible last-minute reachability replacement. No search or input
+        // intent survives a miss. A body must still belong to its sampled head.
+        internal void ToggleLock(long session,bool dummy)
+        {
+            if(Locked){locked=default(NpcIdentity);return;}
+            if(!Alive(aimPlayer) || !ReferenceEquals(aimPlayer,Main.LocalPlayer) || !HasTarget || !Valid(Target,session))return;
+            var n=Main.npc[Target.Slot];
+            if(!Receives(n,dummy))return;
+            if(WormChains.Family(n.type)==0 || WormChains.IsHead(n.type))locked=Target;
+            else if(selectedHead.Token!=null && Worms.StillLinked(selectedHead))locked=selectedHead;
+        }
+        internal void ValidateLock(bool enabled,long session,bool dummy)
+        {
+            if(!WatchingReset)return;
+            // Immunity is not an identity change. Keep the owner while the
+            // receive list is empty and re-evaluate eligibility next sample.
+            if(enabled && Alive(aimPlayer) && ReferenceEquals(aimPlayer,Main.LocalPlayer) &&
+                (!Locked || Valid(locked,session) && Main.npc[locked.Slot].life>0 && (dummy || locked.Type!=NPCID.TargetDummy)))return;
+            if(Locked)RetireTarget();
+            aimPlayer=null;locked=default(NpcIdentity);
+        }
+        internal void ObserveReset(NPC npc)
+        {
+            if(!WatchingReset)return;
+            bool owner=ReferenceEquals(locked.Token,npc);
+            if(owner || ReferenceEquals(Target.Token,npc) || ReferenceEquals(selectedHead.Token,npc))RetireTarget();
+            if(owner)locked=default(NpcIdentity);
+        }
+        internal bool LockedReceiverCurrent
+        {get{return !Locked || Target.Equals(locked) || selectedHead.Equals(locked) && Worms.StillLinked(locked);}}
         internal void Choose(NPC npc,long session,bool reachable)
-        {if(npc==null){RetireTarget();return;}HasTarget=true;Target=Identity(npc,session);ClearLine=reachable;}
-        internal void RetireTarget(){HasTarget=ClearLine=false;Target=default(NpcIdentity);}
+        {
+            if(npc==null){RetireTarget();return;}
+            HasTarget=true;Target=Identity(npc,session);ClearLine=reachable;
+            var head=WatchingReset?Worms.Head(npc):null;
+            selectedHead=head==null?default(NpcIdentity):Identity(head,session);
+        }
+        internal void RetireTarget(){HasTarget=ClearLine=false;Target=selectedHead=default(NpcIdentity);}
         internal void Update(ObservationOptions options,long session,bool select,CombatGeometry geometry)
         {
-            var player=Main.LocalPlayer;RetireTarget();CandidateCount=0;Worms.Begin(session);
-            if(player==null || !player.active || player.dead)return;
+            var player=Main.LocalPlayer;RetireTarget();ordinary.Count=parts.Count=0;Worms.Begin(session);
+            bool watch=select && options.Aim && options.AimLock;
+            ValidateLock(watch,session,options.Dummy);
+            if(!Alive(player))return;
+            aimPlayer=watch?player:null;
             Vector2 center=options.MouseCenter?RealMouse:player.Center;
-            bool canSelect=select && (!options.MouseCenter || HasMouse);
-            float radius=options.MouseCenter?options.Radius*16:PlayerRadius(player.Center);
-            for(int i=0;i<npcs.Count;i++)
+            bool canSelect=select && (!Locked || options.Path) && (!options.MouseCenter || HasMouse);
+            float radius=!canSelect?0:options.MouseCenter?options.Radius*16:PlayerRadius(player.Center);
+            // When presentation needs no list, the pinned root alone can
+            // seed the chain index. Other NPCs cannot enter this selection.
+            bool scan=canSelect || geometry!=null || !Locked;
+            if(!scan && WormChains.IsHead(locked.Type))Worms.ObserveHead(Main.npc[locked.Slot]);
+            for(int i=0;scan && i<npcs.Count;i++)
             {
                 var n=npcs.Active(i);if(n==null)continue;
                 geometry?.Npc(n);
@@ -79,20 +148,22 @@ namespace JueMingR.TerrariaHost.Combat
 #if DEBUG
                 Candidates++;
 #endif
-                var box=ReceiveBounds(n);
-                float dx=center.X-MathHelper.Clamp(center.X,box.Left,box.Right),dy=center.Y-MathHelper.Clamp(center.Y,box.Top,box.Bottom),distance=dx*dx+dy*dy;
-                if(distance>radius*radius)continue;
-                int at=CandidateCount;
-                if(at>=ordered.Length)continue;
-                while(at>0 && (distances[at-1]>distance || distances[at-1]==distance && ordered[at-1].whoAmI>n.whoAmI))
-                {ordered[at]=ordered[at-1];distances[at]=distances[at-1];at--;}
-                ordered[at]=n;distances[at]=distance;CandidateCount++;
+                ordinary.Add(n,center,radius*radius);
             }
-            // The unproved fallback is always the nearest receiver. Clear-line
-            // mode may replace it after a fresh bounded model-positive:
-            // representative Reachable or specialized Contact. Consumers
-            // separately validate permission before applying actual input.
-            if(CandidateCount>0)Choose(ordered[0],session,false);else ClearLine=false;
+            if(Locked)
+            {
+                // No camera/radius cut. Only walk the verified chain of this
+                // exact head; a new head after a split owns its own receivers.
+                var root=Main.npc[locked.Slot];
+                if(Receives(root,options.Dummy))parts.Add(root,player.Center,float.PositiveInfinity);
+                if(WormChains.IsHead(root.type))
+                    for(var n=Worms.Next(root,root);n!=null;n=Worms.Next(root,n))
+                        if(Receives(n,options.Dummy))parts.Add(n,player.Center,float.PositiveInfinity);
+            }
+            // Rank only inside the chosen list. The lock allows the ordinary
+            // same-chain reachability proof but no cross-target replacement.
+            // Actual input consumers still verify permission independently.
+            if(CandidateCount>0)Choose(Candidate(0),session,false);
         }
         internal static float PlayerRadius(Vector2 center)
         {

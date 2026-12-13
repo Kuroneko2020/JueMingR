@@ -129,16 +129,19 @@ namespace JueMingR.TerrariaHost.Combat
                 if(n!=null && n.whoAmI==i && n.life>0 && (eater && n.type==13 || twins && (n.type==125 || n.type==126)))Include(n,session);
             }
             if(Count==0)return;
-            for(int i=0;i<selection.CandidateCount;i++)
+            // A later same-worm reachability probe may select any pinned
+            // segment, including one outside the ordinary display radius.
+            int pinned=selection.Locked?selection.CandidateCount:0;
+            for(int i=0;i<selection.DisplayCount+pinned;i++)
             {
-                var n=selection.Candidate(i);
+                var n=i<pinned?selection.Candidate(i):selection.DisplayCandidate(i-pinned);
                 if(Part(n,brain,wall,plant,golem!=null,moon!=null,eater))Excluded[n.whoAmI]=true;
                 else if(WormChains.Family(n.type)!=0 && !WormChains.IsHead(n.type))
                 {
                     var head=selection.Worms.Head(n);
                     Excluded[n.whoAmI]=head==null || Excluded[head.whoAmI];
                 }
-                if(!Excluded[n.whoAmI])HasExtra=true;
+                if(i>=pinned && !Excluded[n.whoAmI])HasExtra=true;
             }
         }
     }
