@@ -32,6 +32,7 @@ namespace JueMingR.Setup
                 var suffixes = new List<string> { "", ".bak", ".tmp", ".lock" };
                 if (document == "features/guidance.json" || document == "features/information-display.json" ||
                     document == "features/item-automation.json" || document == "features/recovery-potions.json") suffixes.Add(".schema1-original");
+                if (document == "features/guidance.json") suffixes.Add(".schema2-original");
                 foreach (string suffix in suffixes)
                 {
                     string path = Path.Combine(config, document.Replace('/', Path.DirectorySeparatorChar)) + suffix;

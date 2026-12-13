@@ -38,6 +38,8 @@ namespace NativeWorldTextProbe
             {
                 Call(context, "InstallInformationSources"); Call(context, "InitializeRuntime", true);
                 object browser = Get(context, "Browser"), announcements = Get(browser, "Announcements");
+                var pinRecipe = (Delegate)Get(Get(browser, "page"), "PinRecipe");
+                Require(ReferenceEquals(pinRecipe.Target, Get(context, "Shell")), "query pin reaches the original F5 and Notes owner");
                 var keys = Get(Get(context, "Shell"), "hotkeys"); var bindings = (HotkeyBindings)Get(keys, "Bindings");
                 Until(() => { Call(context, "UpdateRuntime"); bindings.Poll(); return (bool)Get(announcements, "CanConfigure") && bindings.Loaded; });
                 foreach (string name in new[] { "Footprints", "MapFeatures", "DeathRecords", "Guidance", "Information", "WorldObjects", "WorldTargets", "Labels", "items", "notes" })
@@ -46,8 +48,11 @@ namespace NativeWorldTextProbe
                 if(queryOnly){NativeAnnouncementOutcomeChecks.QueryConsumers(context,()=>local+network);return;}
                 if(isolatedConsumer!=null){isolatedConsumer(context);return;}
                 var registry = (HotkeyRegistry)Get(keys, "Registry");
+                Require(HotkeyChord.TryParse("LeftShift+LeftAlt+Mouse1", out var defaultSend, out _), "documented default announcement gesture");
                 foreach (string id in new[] { "announcement.send", "announcement.toggle", "item-browser.query" })
-                    Require(registry.Actions.Any(a => a.Id == id && a.Context == HotkeyContext.Gameplay) && bindings.Get(id) == null, "shared action is available to both topologies and unbound by default: " + id);
+                    Require(registry.Actions.Any(a => a.Id == id && a.Context == HotkeyContext.Gameplay) &&
+                        (id == "announcement.send" ? defaultSend.Equals(bindings.Get(id)) : bindings.Get(id) == null),
+                        "shared action is available to both topologies with its own documented default: " + id);
                 var native = Get(Get(browser, "Knowledge"), "Native");
                 for (int i = 0; i < 120; i++) Call(context, "UpdateRuntime");
                 Require((long)Get(native, "ItemReads") == 0 && !(bool)Get(announcements, "Enabled"), "complete closed profile does no directory work and announcements default off");
@@ -94,6 +99,7 @@ namespace NativeWorldTextProbe
                 Call(Get(announcements, "cooldown"), "Clear"); Call(announcements, "Submit", empty);
                 Require(local == 1 && network == 1, "empty UI slot never falls back to public world text");
                 var savedDrops = Main.item;
+                using (new NativeAnnouncementObjectChecks.DropFrames())
                 try
                 {
                     Main.item = new WorldItem[savedDrops.Length]; Main.LocalPlayer.position = new Vector2(800, 800);
@@ -107,10 +113,23 @@ namespace NativeWorldTextProbe
                         Call(announcements, "Submit", mixed);
                         Require(local == beforeLocal + (mode == 0 ? 1 : 0) && network == beforeNetwork + (mode == 1 ? 1 : 0), "mixed world drops reach the correct intercepted outlet once");
                         NativeAnnouncementIconChecks.AssertMessage(last, "这里有 8 个 " + Lang.GetItemNameValue(9) + " 和11 个 " + Lang.GetItemNameValue(8) + " ", 9, 8);
+                        var prior = Main.item;
+                        try
+                        {
+                            Main.item = new WorldItem[savedDrops.Length];
+                            Main.item[0] = NativeAnnouncementObjectChecks.Drop(4956, 1, 20, 20);
+                            Call(Get(announcements, "cooldown"), "Clear");
+                            var world = assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.NativeTargetObservation").GetMethod("World", Flags);
+                            Call(announcements, "Submit", world.Invoke(null, new object[] { new Vector2(359, 272), native, true }));
+                            Require(local == beforeLocal + (mode == 0 ? 2 : 0) && network == beforeNetwork + (mode == 1 ? 2 : 0),
+                                "sword tip outside pickup hitbox reaches exactly the matching outlet");
+                            NativeAnnouncementIconChecks.AssertMessage(last, "这里有 1 个 " + Lang.GetItemNameValue(4956) + " ", 4956);
+                        }
+                        finally { Main.item = prior; }
                     }
                 }
                 finally { Main.item = savedDrops; }
-                Console.WriteLine("PASS: complete ItemBrowser profile, retained consumers, shared unbound actions, closed cost and production SP/client chat outlet selection. Outlets intercepted; no network or in-game claim.");
+                Console.WriteLine("PASS: complete ItemBrowser profile, retained consumers, shared action defaults, closed cost and production SP/client chat outlet selection. Outlets intercepted; no network or in-game claim.");
             }
             finally
             {

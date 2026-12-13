@@ -74,8 +74,16 @@ namespace NativeWorldTextProbe
                 Set(gesture, "PickCancelled", (Action)(() => cancelled++));
                 Action<bool> uiPass = blocked => { Call(gesture, "BeginPass"); Main.LocalPlayer.mouseInterface = blocked; Main.mouseText = blocked; Call(gesture, "BeforeWorldHover"); Call(gesture, "AfterResources", true); Main.mouseText = true; Call(gesture, "EndPass", true); };
                 uiPass(false); // A complete visible receipt precedes the trigger.
-                Call(gesture, "Request", 1); uiPass(false); UpdateGesture(gesture, 1L);
-                Require(delivered == 1 && result != null, "world tooltip flag after UI boundary is not UI遮挡");
+                var priorDrop = Main.item[0];
+                using (new NativeAnnouncementObjectChecks.DropFrames())
+                try
+                {
+                    Main.item[0] = NativeAnnouncementObjectChecks.Drop(4956, 1, 2, 3);
+                    Call(gesture, "Request", 1); uiPass(false); UpdateGesture(gesture, 1L);
+                    Require(delivered == 1 && result != null && (int)Get(result,"ItemType") == 4956,
+                        "world tooltip flag after UI boundary is not UI遮挡 at sword tip");
+                }
+                finally { Main.item[0] = priorDrop; }
                 Call(gesture, "Request", 1); uiPass(true); UpdateGesture(gesture, 2L);
                 Require(delivered == 1 && cancelled == 1, "fresh UI boundary vetoes world target");
                 Main.playerInventory = true; Main.LocalPlayer.inventory[0] = new Item();
