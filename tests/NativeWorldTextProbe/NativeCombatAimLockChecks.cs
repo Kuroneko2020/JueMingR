@@ -138,6 +138,75 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS lock immunity pause and resume, simultaneous two boss routes plus ordinary");
 
                 Save(new ObservationOptions());
+                Save(aim);
+                foreach(int type in new[]{397,396,398,517,422,507,493})
+                {
+                    foreach(var n in Main.npc)n.active=false;
+                    var other=Part(3,3,560);
+                    var target=Part(2,type,980);
+                    if(type==396 || type==397){Part(16,398,950,850).dontTakeDamage=true;target.ai[3]=16;}
+                    Mouse(target.Center);Press(target.Center);Mouse(other.Center);
+                    Require(Locked() && Selected()==2,"lock before native death phase "+type);
+                    // Closing an eye or teleporting the core can also disable
+                    // damage. The core's -2 has a different meaning from a hand's.
+                    target.dontTakeDamage=true;if(type==398)target.ai[0]=-2;
+                    Fresh();Require(Locked() && Selected()==-1,"temporary protection "+type);
+                    target.dontTakeDamage=false;target.ai[0]=0;
+                    Fresh();Require(Locked() && Selected()==2,"temporary protection ends "+type);
+                    byte generation=target.generation;
+                    target.life=0;target.checkDead();
+                    Require(target.active && target.life==target.lifeMax && target.dontTakeDamage &&
+                        ReferenceEquals(Main.npc[2],target) && target.generation==generation,
+                        "native death animation retains the live instance "+type);
+                    Fresh();Require(!Locked() && Selected()==3,"native defeat releases and reacquires on the next sample "+type);
+                    // A client can already know the phase before the next AI
+                    // update derives immunity from the received state.
+                    target.dontTakeDamage=false;Mouse(target.Center);Press(target.Center);
+                    Require(!Locked() && Selected()==-1,"terminal phase cannot be reacquired "+type);
+                }
+                Console.WriteLine("PASS lock native checkDead: both eyes, core and four pillars retire, temporary protection resumes");
+
+                foreach(int type in new[]{46,356})
+                {
+                    foreach(var n in Main.npc)n.active=false;
+                    foreach(var q in Main.projectile)q.active=false;
+                    var other=Part(3,3,560);
+                    var critter=Main.npc[2];critter.SetDefaults(type);critter.whoAmI=2;critter.active=true;
+                    critter.Center=new Vector2(980,667);critter.target=Main.myPlayer;
+                    // Age through vanilla's 90-update spawn immunity. A fresh
+                    // friendly critter would be rejected even without a guide.
+                    for(int i=0;i<91;i++){NativeQuickItemChecks.BeginWorldStep();Main.EverLastingTicker++;critter.UpdateNPC(2);}
+                    critter.Center=new Vector2(980,667);
+                    player.itemAnimation=player.itemTime=0;player.releaseUseItem=true;
+                    player.inventory[1].TurnToAir();
+                    NativeCombatSelectionPreviewChecks.Step(context,other.Center,false);
+                    Save(aim);Mouse(critter.Center);Press(critter.Center);Mouse(other.Center);
+                    Require(!player.dontHurtCritters && player.CanNPCBeHitByPlayerOrPlayerProjectile(critter) &&
+                        Locked() && Selected()==2,"unprotected critter lock "+type);
+                    player.inventory[1].SetDefaults(4767);
+                    NativeCombatSelectionPreviewChecks.Step(context,other.Center,true);
+                    var shot=Main.projectile.FirstOrDefault(q=>q.active && q.type==ProjectileID.Bullet);
+                    Require(player.dontHurtCritters && !critter.friendly && !critter.dontTakeDamage &&
+                        shot!=null && !player.CanNPCBeHitByPlayerOrPlayerProjectile(critter,shot) &&
+                        player.CanNPCBeHitByPlayerOrPlayerProjectile(other,shot),"guide applies to the actual outgoing bullet "+type);
+                    Require(!Locked() && Selected()==3 && shot.velocity.X<0 && (bool)Get(attack,"hasConsumedInput") &&
+                        (uint)Get(attack,"consumedInputStep")==Main.GameUpdateCount &&
+                        ((NpcIdentity)Get(Get(attack,"consumedInput"),"Target")).Slot==3,"guide activation retires the lock before real input "+type);
+                    Mouse(critter.Center);Press(critter.Center);
+                    Require(!Locked() && Selected()==-1,"protected critter cannot be acquired "+type);
+                    Save(aim.Toggle(6).Toggle(1));Mouse(critter.Center);
+                    Require(Selected()==2 && !Locked(),"path-only selection remains independent of the guide "+type);
+                }
+                var hostile=Part(2,539,980);hostile.aiStyle=3;
+                Save(aim);Mouse(hostile.Center);Press(hostile.Center);
+                Require(player.dontHurtCritters && hostile.IsCritterThatIsHostileToPlayers() &&
+                    player.CanNPCBeHitByPlayerOrPlayerProjectile(hostile) && Locked() && Selected()==2,
+                    "the native hostile critter exception remains lockable");
+                player.inventory[1].TurnToAir();
+                NativeCombatSelectionPreviewChecks.Step(context,empty,false);
+                Console.WriteLine("PASS lock guide activation, actual shot, unprotected and path-only critters, hostile exception");
+
+                Save(new ObservationOptions());
                 foreach(var n in Main.npc)n.active=false;
                 for(int y=5;y<115;y++)NativeToolsChecks.Tile(47,y,1);
                 Chain(2,3,13);Chain(8,3,13);

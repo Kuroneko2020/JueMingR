@@ -70,6 +70,29 @@ namespace JueMingR.TerrariaHost.Combat
             // struck while damage==0 and chaseable==false.
             return !n.friendly && !n.immortal;
         }
+        // Local protection applies to aim, not an NPC's global damage state.
+        // Leave path-only observation independent and let vanilla decide which
+        // critters have turned hostile. Consumers recheck after Player.Update
+        // has applied the inventory effects for the current hand.
+        internal static bool Selectable(NPC n,Player player,ObservationOptions options)
+        {return Receives(n,options.Dummy) && (!options.Aim || CanRemainAimTarget(n,player));}
+        private static bool CanRemainAimTarget(NPC n,Player player)
+        {
+            // Vanilla checkDead can restore lifeMax and leave the same actor
+            // active for the rest of the fight. Read the synchronized terminal
+            // phase even before client AI updates dontTakeDamage. Closed eyes
+            // and the core's teleport (-2) are temporary, not terminal.
+            switch(n.type)
+            {
+                case NPCID.MoonLordHead:return n.ai[0]!=-2 && n.ai[0]!=-3;
+                case NPCID.MoonLordHand:return n.ai[0]!=-2;
+                case NPCID.MoonLordCore:return n.ai[0]!=2 && n.ai[0]!=3;
+                case NPCID.LunarTowerSolar:case NPCID.LunarTowerVortex:
+                case NPCID.LunarTowerNebula:case NPCID.LunarTowerStardust:return n.ai[2]!=1;
+                case NPCID.DetonatingBubble:return n.ai[0]!=1;
+            }
+            return !player.dontHurtCritters || player.CanNPCBeHitByPlayerOrPlayerProjectile(n);
+        }
         internal static Rectangle ReceiveBounds(NPC n)
         {
             var box=new Rectangle((int)(n.position.X+n.netOffset.X),(int)(n.position.Y+n.netOffset.Y),n.width,n.height);
@@ -94,17 +117,18 @@ namespace JueMingR.TerrariaHost.Combat
             if(Locked){locked=default(NpcIdentity);return;}
             if(!Alive(aimPlayer) || !ReferenceEquals(aimPlayer,Main.LocalPlayer) || !HasTarget || !Valid(Target,session))return;
             var n=Main.npc[Target.Slot];
-            if(!Receives(n,dummy))return;
+            if(!Receives(n,dummy) || !CanRemainAimTarget(n,aimPlayer))return;
             if(WormChains.Family(n.type)==0 || WormChains.IsHead(n.type))locked=Target;
             else if(selectedHead.Token!=null && Worms.StillLinked(selectedHead))locked=selectedHead;
         }
         internal void ValidateLock(bool enabled,long session,bool dummy)
         {
             if(!WatchingReset)return;
-            // Immunity is not an identity change. Keep the owner while the
-            // receive list is empty and re-evaluate eligibility next sample.
+            // Temporary immunity empties the receive list without retiring
+            // the owner. Death phases and local protection retire it instead.
             if(enabled && Alive(aimPlayer) && ReferenceEquals(aimPlayer,Main.LocalPlayer) &&
-                (!Locked || Valid(locked,session) && Main.npc[locked.Slot].life>0 && (dummy || locked.Type!=NPCID.TargetDummy)))return;
+                (!Locked || Valid(locked,session) && Main.npc[locked.Slot].life>0 && (dummy || locked.Type!=NPCID.TargetDummy) &&
+                 CanRemainAimTarget(Main.npc[locked.Slot],aimPlayer)))return;
             if(Locked)RetireTarget();
             aimPlayer=null;locked=default(NpcIdentity);
         }
@@ -144,7 +168,7 @@ namespace JueMingR.TerrariaHost.Combat
                 var n=npcs.Active(i);if(n==null)continue;
                 geometry?.Npc(n);
                 if(select && WormChains.IsHead(n.type))Worms.ObserveHead(n);
-                if(!canSelect || !Receives(n,options.Dummy))continue;
+                if(!canSelect || !Selectable(n,player,options))continue;
 #if DEBUG
                 Candidates++;
 #endif
