@@ -346,7 +346,10 @@ namespace NativeWorldTextProbe
             }
             Require(ReferenceEquals(Get(role, "Fishing"), activity) && (bool)Get(activity, "Hold") &&
                 (Vector2)Get(Get(activity, "Water"), "Center") == center && NativeCompanionFishingLineChecks.WetBobber(actor) != null,
-                "the standing body returns to its fixed area and resumes a real line once danger clears");
+                "the standing body returns to its fixed area and resumes a real line once danger clears: " +
+                $"feet={feet}->{actor.Bottom}, goal={Get(activity, "FeetGoal")}, status={Get(role, "Status")}, " +
+                $"held={Get(activity, "Hold")}, water={center}->{Get(Get(activity, "Water"), "Center")}, " +
+                $"wet={NativeCompanionFishingLineChecks.WetBobber(actor)?.Center}, velocity={actor.velocity}");
             Console.WriteLine("PASS standing fishing body's danger avoidance and return to the fixed circle.");
         }
 

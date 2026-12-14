@@ -31,9 +31,8 @@ namespace NativeWorldTextProbe
                 Main.screenPosition = Vector2.Zero;
                 owner.inventory[slot] = new Item();
                 owner.inventory[slot].SetDefaults(Terraria.ID.ItemID.Gel);
-                for (int round = 0; round < 2; round++)
+                for (int round = 0; round < 3; round++)
                 {
-                    int x = 24 + round;
                     object before = Live();
                     click("zone-None/开始/");
                     rest();
@@ -41,7 +40,8 @@ namespace NativeWorldTextProbe
                         (bool)Get(shell, "ZonePointerOwned") && !(bool)Get(blueprint, "ShowToolbar") &&
                         !(bool)Get(blueprint, "CanRetainWorldInput"),
                         "Start closes the independent companion window and takes priority over held gel");
-                    graphics.Image(System.IO.Path.Combine(output, round == 0 ? "companion-zone-start.png" : "companion-zone-reopen.png"),
+                    graphics.Image(System.IO.Path.Combine(output, round == 0 ? "companion-zone-start.png" :
+                        round == 1 ? "companion-zone-reopen.png" : "companion-zone-erase.png"),
                         () => Call(shell, "DrawLayer"), Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
                     var bar = Get(shell, "zoneToolbar");
                     var buttons = (Array)Get(bar, "buttons");
@@ -77,25 +77,62 @@ namespace NativeWorldTextProbe
                         Sample(point, false);
                     }
                     void Tool(int index) => Press(NativeToolsUiChecks.Point(Get(buttons.GetValue(index), "Rect")));
-                    var tile = Vector2.Transform(new Vector2(x * 16 + 8, 24 * 16 + 8), Main.GameViewMatrix.ZoomMatrix);
-                    Press(tile);
-                    Require(!(bool)Get(draft, "CanUndo") && Value(Get(draft, "Map"), x) == 0,
+                    Vector2 Tile(int x, int y) =>
+                        Vector2.Transform(new Vector2(x * 16 + 8, y * 16 + 8), Main.GameViewMatrix.ZoomMatrix);
+                    Press(Tile(24, 24));
+                    Require(!(bool)Get(draft, "CanUndo") && Value(Get(draft, "Map"), 24) == (round == 0 ? 0 : 7),
                         "empty brush consumes the real click without changing a tile");
-                    Tool(2); Press(tile);
-                    Require(Value(Get(draft, "Map"), x) == 4 && Value(Live(), x) == 0,
-                        "only the draft sees the released brush until confirmation");
-                    Tool(round == 0 ? 8 : 9);
+                    if (round == 0)
+                    {
+                        Tool(0); Tool(1); Tool(2);
+                        graphics.Image(System.IO.Path.Combine(output, "companion-zone-hint.png"),
+                            () => Call(shell, "DrawLayer"), Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
+                        Sample(Tile(14, 10), true); Sample(Tile(50, 35), false);
+                    }
+                    else
+                    {
+                        Tool(4);
+                        if (round == 1)
+                            graphics.Image(System.IO.Path.Combine(output, "companion-zone-eraser-hint.png"), () =>
+                            {
+                                Call(shell, "DrawZones", new WorldTargetView(0, 0, 80, 50, 1));
+                                Call(shell, "DrawLayer");
+                            }, Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
+                        Sample(Tile(25, 25), true); Sample(Tile(24, 24), false);
+                    }
+                    Require(Value(Get(draft, "Map"), 24) == (round == 0 ? 7 : 0) &&
+                        Value(Get(draft, "Map"), 25) == (round == 0 ? 7 : 0) &&
+                        Value(Live(), 24) == (round == 0 ? 0 : 7), "only the draft sees an edit until confirmation");
+                    Tool(round == 1 ? 9 : 8);
                     NativeQuickItemChecks.Until(() => { rest(); return !(bool)Get(shell, "EditingZones"); });
-                    Require(Value(Live(), 24) == 4 && Value(Live(), 25) == 0 &&
+                    Require(Value(Live(), 24) == (round == 2 ? 0 : 7) && Value(Live(), 26) == 7 &&
+                        Convert.ToInt32(Get(Live(), "Visible")) == 7 &&
                         ReferenceEquals(before, Live()) == (round == 1),
-                        "successful confirmation publishes once, the next cancellation keeps the saved rule");
+                        "saved triple, cancelled erasure and confirmed erasure on a reopened map");
+                    if (round == 0)
+                    {
+                        void Render() => Call(shell, "DrawZones", new WorldTargetView(0, 0, 80, 50, 1));
+                        graphics.Image(System.IO.Path.Combine(output, "companion-zone-committed.png"), Render, Matrix.Identity, 1280, 800);
+                        var pixels = graphics.Pixels(Render, Matrix.Identity, 1280, 800);
+                        int dots = 0, blue = 0, red = 0;
+                        for (int y = 200; y < 504; y++)
+                        for (int x = 256; x < 720; x++)
+                        {
+                            var c = pixels[y * 1280 + x];
+                            if (c.R > 70 && c.G > 65 && c.B < 60) dots++;
+                            if (c.B > 80 && c.B > c.R * 2) blue++;
+                            if (c.R > 80 && c.R > c.G * 1.5 && c.R > c.B * 1.5) red++;
+                        }
+                        Require(dots > 100 && blue > 100 && red > 100,
+                            $"committed zone interior retains all patterns ({dots}, {blue}, {red})");
+                    }
                     Call(shell, "OpenCompanions", Get(Get(Get(shell, "State"), "Layout"), "Viewport"));
                     rest(); rest();
                     Require((bool)Get(window, "Visible"), "the companion manager reopens after editing");
                     if ((int)Get(window, "page") != 1) click("configuration/");
                     if (Get(window, "pane").ToString() != "Action") click("configuration-action/");
                 }
-                Console.WriteLine("ZONE SHELL PASS Start, held gel, native input capture, commit, cancel and reopen");
+                Console.WriteLine("ZONE SHELL PASS Start, held gel, native input capture, committed triple pixels, erase, cancel and reopen");
             }
             finally { owner.inventory[slot] = original; Main.screenPosition = camera; }
         }
@@ -133,6 +170,12 @@ namespace NativeWorldTextProbe
                 "an inclusive reverse drag previews an unpublished, clipped triple pattern");
             Frame(world, 4, 5);
             Require(At(4, 5) == 7 && At(7, 8) == 7 && At(8, 8) == 0, "release paints just the closed box");
+            Click(0); Click(1); Click(2); Click(4);
+            Frame(world, 7, 8, true); Frame(world, 4, 5, true);
+            Require(Project(0, 0) == 0 && At(4, 5) == 7, "empty eraser previews full removal without publication");
+            Frame(world, 4, 5);
+            Require(At(4, 5) == 0 && At(7, 8) == 0, "empty eraser clears every selected cell");
+            Click(7); Click(0); Click(1); Click(2);
             Click(0); Click(2); Click(4); Click(world, 4, 5);
             Require(At(4, 5) == 5 && At(5, 5) == 7, "erase removes only selected interaction");
             Click(5); Click(world, 4, 5); Frame(world, 10, 11);
@@ -166,8 +209,44 @@ namespace NativeWorldTextProbe
             var period = AccessTools.Method(overlay.GetType(), "Period");
             int Scale(int x, int y) => (int)period.Invoke(null, new[] { Call(Get(draft, "Map"), "SizeAt", x, y) });
             Require(Scale(4, 5) < Scale(300, 300), "a tiny isolated island keeps a finer pattern than a world-scale rectangle");
+            Frame(world, 82, 61, true); Frame(world, 8200, 61);
+            Frame(world, 56, 10, true); Frame(world, 56, 2290);
+            Frame(3, 0, 0);
+            int ProjectedPeriod(int x, int y)
+            {
+                Project(x, y - 31);
+                var cells = (Array)Get(overlay, "above");
+                return (int)Get(cells.GetValue(1), "Period");
+            }
+            Require(ProjectedPeriod(100, 61) == 32 && ProjectedPeriod(56, 128) == 32 &&
+                ProjectedPeriod(300, 300) == 48, "single rows and columns keep dots inside the rims at any zoomed view");
             var pixels = (Color[])AccessTools.Method(overlay.GetType(), "Patterns").Invoke(null, null);
             int width = pixels.Length / (3 * 96);
+            foreach (int span in new[] { 16, 32, 48 })
+            {
+                int offset = span == 16 ? 0 : span == 32 ? 16 : 48;
+                // A square repeat contains two diamond centres. Check the
+                // full atlas, including partial repeats at source seams.
+                int second = 8 + span / 2;
+                bool Core(int coordinate, int center) => (coordinate + span - center + 1) % span < 2;
+                for (int y = 0; y < span; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    int index = (offset + y) * width + x;
+                    bool dot = Core(x, 8) && Core(y, 8) || Core(x, second) && Core(y, second);
+                    bool up = (x + y + 1 - 16 + span) % span == span / 2;
+                    bool down = (x - y + span) % span == span / 2;
+                    Require((pixels[index].A > 128) == dot && (pixels[index + 96 * width].A > 128) == up &&
+                        (pixels[index + 192 * width].A > 128) == down, "one gold dot centred in every diamond");
+                }
+                for (int t = -3; t <= 3; t++)
+                {
+                    Require(pixels[(offset + 8) * width + 8 + t].A == pixels[8 * width + 8 + t].A &&
+                        pixels[(offset + 96) * width + 16 + span / 2 - 1 + t].A == pixels[96 * width + 7 + t].A &&
+                        pixels[(offset + 192) * width + span / 2 + t].A == pixels[192 * width + 8 + t].A,
+                        "dot diameter and both diagonal profiles stay fixed at each spacing");
+                }
+            }
             for (int band = 0; band < 3; band++)
             for (int slice = 0; slice < 3; slice++)
             {
@@ -197,7 +276,7 @@ namespace NativeWorldTextProbe
             object New(string name, params object[] args) => Activator.CreateInstance(TypeOf(name),
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic |
                 System.Reflection.BindingFlags.Public, null, args, null);
-            object empty = AccessTools.Method(TypeOf("Companions.CompanionZoneMap"), "Empty").Invoke(null, new object[] { 120, 120 });
+            object empty = AccessTools.Method(TypeOf("Companions.CompanionZoneMap"), "Empty").Invoke(null, new object[] { 800, 800 });
             var draft = New("Companions.CompanionZoneDraft", empty);
             var ui = New("F5.CompanionZoneEditor", draft);
             var overlay = New("F5.CompanionZoneOverlay");
@@ -213,7 +292,7 @@ namespace NativeWorldTextProbe
                 }
                 Stroke(0); Stroke(-1, 5, 5, 71, 26);
                 Stroke(1); Stroke(2); Stroke(-1, 8, 8, 21, 19); Stroke(-1, 35, 8, 68, 24);
-                Stroke(-1, 26, 11, 26, 11); Stroke(-1, 9, 31, 62, 32);
+                Stroke(-1, 26, 11, 26, 11); Stroke(-1, 9, 31, 700, 31); Stroke(-1, 2, 2, 2, 700);
                 graphics.Image(System.IO.Path.Combine(output, "companion-zone-overlay.png"), () =>
                 {
                     Call(overlay, "Draw", Get(draft, "Map"), new WorldTargetView(0, 0, 80, 50, 1), ui);

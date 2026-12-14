@@ -244,14 +244,17 @@ namespace NativeWorldTextProbe
                 image("companion-config-behavior");
                 click("configuration-action/");
                 var actionBindings = Controls(window).Cast<object>().Select(c => (string)GetOptional(c, "HotkeyId")).Where(key => key != null).ToArray();
-                Require(Get(window, "panel").Equals(panel) && actionBindings.Length == 4 &&
+                Require(Get(window, "panel").Equals(panel) && actionBindings.Count(key => key.StartsWith("companions.profile.", StringComparison.Ordinal)) == 4 &&
                     new[] { "follow", "auto-warp", "path-line", "wormhole" }.All(action =>
                         actionBindings.Any(key => key.EndsWith("." + action, StringComparison.Ordinal))),
-                    "action page owns all four existing personal bindings and no world shortcuts");
+                    "the four personal bindings keep their original identities alongside the new world actions");
                 int actionBuilds = (int)Get(window, "LayoutBuilds");
                 for (int i = 0; i < 120; i++) prepare();
                 Require((int)Get(window, "LayoutBuilds") == actionBuilds, "stable action page reuses the projected controls");
                 image("companion-config-action");
+                CheckZoneBindings(context, window, id, other, click, rest, scrollTo, image,
+                    () => graphics.Image(Path.Combine(output, "companion-zone-binding.png"),
+                        () => Call(shell, "DrawLayer"), matrix, (int)screen.X, (int)screen.Y));
                 scrollTo("zone-None/开始/");
                 image("companion-config-action-world");
                 NativeCompanionZoneUiChecks.FromConfiguration(context, window, graphics, output, click, rest);
@@ -425,6 +428,16 @@ namespace NativeWorldTextProbe
                 click("configuration-action/");
                 scrollTo("zone-None/开始/");
                 image("companion-config-narrow-action");
+                CheckZoneColumns(window, scrollTo);
+                image("companion-config-narrow-zones");
+                click("zone-Move/配置/"); rest();
+                Require(Get(window, "tintEditor").ToString() == "Move" &&
+                    (bool)Get(Control(window, "zone-slider-0/"), "Enabled"), "the last narrow half-row opens its sliders");
+                scrollTo("zone-discard/");
+                image("companion-config-narrow-zone-tint");
+                click("zone-discard/"); rest();
+                Require(Get(window, "tintEditor").ToString() == "None" && (int)Get(window, "bodyOffset") <= (int)Get(window, "bodyMaximum"),
+                    "closing the bottom tint editor clamps the narrow scroll position");
                 click("configuration-general/");
                 scrollTo("config-Buff/配置/");click("config-Buff/配置/");prepare();
                 var narrowPanel=Get(window,"panel");
@@ -488,6 +501,7 @@ namespace NativeWorldTextProbe
                 screen=new Vector2(1280,800);matrix=Matrix.Identity;projected=false;
                 Main.screenWidth=(int)screen.X;Main.screenHeight=(int)screen.Y;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1;
                 CheckDeletion(window, host, shell, id, other, click, rest, scrollTo, image);
+                CheckEmptyZoneBindings(context, window, click, rest, scrollTo);
                 CheckUnconfirmedRename(window, host, click, rest);
             }
             finally {Call(window,"Close");imeField.SetValue(text,originalIme);owner.name=ownerName;NativeToolsUiChecks.Mouse(Vector2.Zero,false);}

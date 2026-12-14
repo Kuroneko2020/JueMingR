@@ -15,11 +15,23 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool FlightDelivered { get; private set; }
         private bool lifting;
         private float ceilingY;
+        private float? shaftTop;
+#if DEBUG
+        internal int LiftCells { get; private set; }
+#endif
+
+        // A fresh job may replace the previous detour when an actual landing
+        // differs from the forecast. Do not rush back up through that gap
+        // between retiring the old route and polling the replacement.
+        private bool HasLiftAlternative =>
+            route != null && Vector2.DistanceSquared(lastGoal, route.RequestGoal) <= RouteGoalShift * RouteGoalShift ||
+            routeJobId >= 0 && Vector2.DistanceSquared(lastGoal, requestGoal) <= RouteGoalShift * RouteGoalShift;
 
         private void StopFlight()
         {
             FlightId = 0;
             FlightBlocked = FlightDelivered = false;
+            shaftTop = null;
         }
 
         private static bool CanFly(Player body, CompanionMobilityState native)
@@ -41,6 +53,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 ceilingY = body.position.Y;
                 FlightBlocked = true;
+                shaftTop = null;
             }
             else if (supported) StopFlight();
         }
@@ -67,17 +80,28 @@ namespace JueMingR.TerrariaHost.Companions
                         !CompanionTerrain.TryStride(body, Math.Sign(dx), out var stride) ||
                         stride.Ground || stride.Wall) return false;
                 }
-                if (FlightBlocked)
+                if (FlightBlocked && !supported) return false;
+                // A sloping ceiling changes height at every column. Leaving
+                // the previous impact point does not open a shaft. Before a
+                // retry, or replacing a live detour (including its walk-off),
+                // recheck the whole ascent with today's actual body.
+                bool detour = HasLiftAlternative;
+                var top = body.position - new Vector2(0f, Math.Min(rise, CompanionRouteGrid.MaxHeight * 16f));
+                if (CompanionZoneMotion.Enters(body, body.position, top)) return false;
+                if (FlightBlocked || detour)
                 {
-                    // Do not launch repeatedly into the same upper slab.
-                    // Check only the last contact height at today's column.
-                    // Horizontal progress or an edited roof reopens the lift.
-                    if (!supported) return false;
-                    var atRoof = new Vector2(body.position.X, ceilingY);
-                    if (body.position.Y >= ceilingY && body.position.Y - rise < ceilingY &&
-                        (!CompanionNativeContact.TryMove(body, atRoof, new Vector2(0, -2f),
-                        CompanionNativeContact.PlatformContact.Geometry(false), false, out var probe) ||
-                        probe.Position.Y > ceilingY - 1.9f)) return false;
+                    // Only the head enters new cells during ascent. A real
+                    // slope or half brick already touching the feet is legal.
+                    if (!LiftClear(body, top, body.position, false)) return false;
+                    // After a deliberate drop the shaft itself may be clear
+                    // while the balcony wall still separates it from the goal.
+                    // Give the current route priority until the crossing opens.
+                    if (detour)
+                    {
+                        float gap = Math.Max(0f, Math.Abs(dx) - acceptance.Horizontal);
+                        var end = top + new Vector2(Math.Sign(dx) * Math.Min(gap, CompanionRouteGrid.MaxWidth * 16f), 0);
+                        if (!LiftClear(body, top, end, true) || CompanionZoneMotion.Enters(body, top, end)) return false;
+                    }
                 }
                 if (supported)
                 {
@@ -88,12 +112,16 @@ namespace JueMingR.TerrariaHost.Companions
                         CompanionNativeContact.PlatformContact.Geometry(false), false, out var head) ||
                         head.Position.Y > body.position.Y - clearance + .1f) return false;
                 }
-                ClearProgram();
-                DiscardRoute();
                 // Native landing replenishes the reserve and releases Jump.
                 // Never infer a full tank (or an available edge) from contact.
                 if (supported && (!body.releaseJump || !state.UnlimitedWings && state.WingTime < state.WingTimeMax))
                     return true;
+                ClearProgram();
+                // A clear shaft and a clear crossing are not a clear diagonal.
+                // Keep the route until the real body reaches the turn. A failed
+                // launch can then resume the same detour from the next landing.
+                if (detour && rise >= LiftHeight) shaftTop = top.Y;
+                else DiscardRoute();
                 FlightBlocked = false;
                 FlightId = actionId + 1;
             }
@@ -103,6 +131,23 @@ namespace JueMingR.TerrariaHost.Companions
             // Tracking the owner's velocity keeps an already matched pursuit
             // from alternately tapping opposite directions at high speed.
             float vx = body.velocity.X;
+            if (shaftTop.HasValue)
+            {
+                if (body.position.Y <= shaftTop.Value || !HasLiftAlternative)
+                {
+                    shaftTop = null;
+                    DiscardRoute();
+                }
+                else
+                {
+                    dx = 0f;
+                    targetVelocity.X = 0f;
+                    // Hold the verified turn altitude, not a moving owner's
+                    // slightly lower floor. A larger change retires the route
+                    // above and immediately returns both axes to live pursuit.
+                    rise = body.position.Y - shaftTop.Value;
+                }
+            }
             float relative = vx - targetVelocity.X;
             float brake = Math.Max(.1f, state.WingSlowdown);
             float error = dx - relative * Math.Abs(relative) / (2f * brake);
@@ -118,7 +163,7 @@ namespace JueMingR.TerrariaHost.Companions
                 CompanionNativeContact.TryMove(body, body.position, new Vector2(Math.Sign(dx) * 6f, 0f),
                     CompanionNativeContact.PlatformContact.Geometry(false), false, out var side) && side.Wall;
             bool crossing = !ownerInAir && (Math.Abs(dx) > 52f || lip);
-            float altitude = lip ? rise + 8f : rise;
+            float altitude = lip || shaftTop.HasValue ? rise + 8f : rise;
             bool ascending = supported || altitude > Math.Max(4f, -vy * 4f);
             // Down+Jump is the real hover chord. Only use it while airborne
             // and still pursuing. Over a grounded owner release to land.
@@ -131,6 +176,27 @@ namespace JueMingR.TerrariaHost.Companions
             }
             GuardBoundary(body, ref frame);
             if (frame.ActionId == 0 && FlightId == actionId) StopFlight();
+            return true;
+        }
+
+        // Two narrow strips at most, bounded by one route capture in each
+        // direction. Platforms admit upward flight. Unknown cells cannot
+        // justify discarding a route through already observed terrain.
+        private bool LiftClear(Player body, Vector2 a, Vector2 b, bool horizontal)
+        {
+            int left = (int)Math.Floor(Math.Min(a.X, b.X) / 16f);
+            int right = (int)Math.Ceiling((Math.Max(a.X, b.X) + body.width) / 16f);
+            int top = (int)Math.Floor(Math.Min(a.Y, b.Y) / 16f);
+            int bottom = (int)Math.Ceiling((b.Y + (horizontal ? body.height : 0)) / 16f);
+            for (int y = top; y < bottom; y++)
+                for (int x = left; x < right; x++)
+                {
+#if DEBUG
+                    LiftCells++;
+#endif
+                    byte cell = CompanionRouteGrid.Classify(x, y);
+                    if (cell == CompanionRouteGrid.Solid || cell == CompanionRouteGrid.Unknown) return false;
+                }
             return true;
         }
     }

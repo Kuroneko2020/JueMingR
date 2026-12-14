@@ -1,6 +1,7 @@
 using System;
 using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.Companions;
+using JueMingR.TerrariaHost.Hotkeys;
 using Microsoft.Xna.Framework;
 
 namespace JueMingR.TerrariaHost.F5
@@ -15,8 +16,9 @@ namespace JueMingR.TerrariaHost.F5
         private ZoneKind tintEditor;
         private Color tint;
         private static readonly string[] WorldSwitch = { "开启", "关闭" };
-        private static readonly string[] Visibility = { "开启", "关闭", "配置颜色" };
+        private static readonly string[] Visibility = { "开启", "关闭", "配置" };
         private static readonly string[] StartEdit = { "开始" };
+        private static readonly string[] StartEditWithKey = { "开始", "键" };
         private static readonly string[] ChannelNames = { "红", "绿", "蓝", "不透明度" };
         private static readonly Color[] ChannelInk = { Color.Salmon, Color.LightGreen, Color.LightBlue, Color.White };
 
@@ -61,26 +63,50 @@ namespace JueMingR.TerrariaHost.F5
             shownZoneStatus = CompanionZones.Error;
             zoneSaving = CompanionZones.Saving;
             if (!string.IsNullOrEmpty(shownZoneStatus) && !zoneSaving) ConfigurationText(shownZoneStatus, row);
-            ZoneRow("禁止AI拆建", ZoneKind.None, WorldSwitch, shownZones.ForbidBuild, row);
-            ZoneRow("显示拆建禁区", ZoneKind.Build, Visibility, (shownZones.Visible & ZoneKind.Build) != 0, row);
-            ZoneRow("显示交互禁区", ZoneKind.Interact, Visibility, (shownZones.Visible & ZoneKind.Interact) != 0, row);
-            ZoneRow("显示通行禁区", ZoneKind.Move, Visibility, (shownZones.Visible & ZoneKind.Move) != 0, row);
-            ZoneRow("编辑禁区", ZoneKind.None, StartEdit, false, row);
+            float top = contentY + bodyOffset - configurationViewport.Y;
+            ZonePair(CompanionZoneAction.Forbid, CompanionZoneAction.Edit, row, ref top);
+            ZonePair(CompanionZoneAction.Build, CompanionZoneAction.Interact, row, ref top);
+            ZonePair(CompanionZoneAction.Move, null, row, ref top);
             FinishConfiguration();
         }
 
-        private void ZoneRow(string title, ZoneKind kind, string[] actions, bool active, float row)
+        private void ZonePair(CompanionZoneAction left, CompanionZoneAction right, float row, ref float top)
+        {
+            float x = configurationViewport.X, leftEnd = contentY, rightEnd = contentY;
+            ZoneRow(left, x, top, ref leftEnd);
+            if (right != null) ZoneRow(right, x + ConfigurationColumnWidth + 8, top, ref rightEnd);
+            // Either column can wrap. Open the shared slider area below both
+            // panels so the opposite column never covers a channel or button.
+            // The next scroll target excludes any currently open sliders:
+            // switching to a lower row first collapses the previous editor.
+            float end = Math.Max(leftEnd, rightEnd);
+            top += end - contentY;
+            contentY = end;
+            if (tintEditor != ZoneKind.None && (tintEditor == left.Kind || tintEditor == right?.Kind))
+                BuildTint(tintEditor, row);
+        }
+
+        private void ZoneRow(CompanionZoneAction item, float x, float top, ref float y)
         {
             rowElements.Clear();
             var map = shownZones;
-            float top = contentY + bodyOffset - configurationViewport.Y;
-            new F5RowLayout(rowElements, measure).Row(ref contentY, configurationViewport.X, configurationViewport.Width, title, actions);
+            var kind = item.Kind;
+            bool edit = item == CompanionZoneAction.Edit, active = item.Active(map);
+            string[] actions = HotkeyClicked == null
+                ? (edit ? StartEdit : kind == ZoneKind.None ? WorldSwitch : Visibility)
+                : (edit ? StartEditWithKey : kind == ZoneKind.None ? SwitchActions : ConfigurableActions);
+            new F5RowLayout(rowElements, measure).Row(ref y, x, ConfigurationColumnWidth, item.Name, actions);
             foreach (var element in rowElements)
             {
                 var r = element.Rect;
                 if (element.Kind == F5ElementKind.Panel) { AddActorHeader(r, configurationViewport); continue; }
                 if (!ConfigurationVisible(r)) continue;
                 if (element.Kind == F5ElementKind.Text) { labels.Add(element); continue; }
+                if (element.Kind == F5ElementKind.Hotkey)
+                {
+                    ConfigurationBinding(item.Id, r, edit ? "双击设置编辑禁区快捷键" : F5HotkeyHints.Toggle);
+                    continue;
+                }
                 string action = element.Text;
                 bool on = action == "开启", off = action == "关闭";
                 var button = ConfigurationButton("zone-" + kind + "/" + action, action, r, () =>
@@ -92,7 +118,7 @@ namespace JueMingR.TerrariaHost.F5
                             ShowNotice(string.IsNullOrEmpty(CompanionZones.Error) ? "请先关闭背包或结束当前操作。" : CompanionZones.Error);
                         return;
                     }
-                    if (action == "配置颜色")
+                    if (action == "配置")
                     {
                         CloseConfigurationPopups();
                         tintEditor = tintEditor == kind ? ZoneKind.None : kind;
@@ -101,17 +127,14 @@ namespace JueMingR.TerrariaHost.F5
                         Invalidate();
                         return;
                     }
-                    if (active == on) return;
-                    if (kind == ZoneKind.None) CompanionZones.SetForbidBuild(on);
-                    else CompanionZones.SetVisible(on ? map.Visible | kind : map.Visible & ~kind);
-                }, on && active || off && !active || action == "配置颜色" && tintEditor == kind, off && !active);
+                    if (active != on) item.Set(on);
+                }, on && active || off && !active || action == "配置" && tintEditor == kind, off && !active);
                 button.Element = element;
                 button.Enabled = CompanionZones.CanEdit && !rename.AwaitingReceipt;
                 button.ActionVersion = map.Revision;
                 button.Hint = !button.Enabled ? shownZoneStatus : kind != ZoneKind.None ? "隐藏后，禁区限制仍然生效。" :
                     action == "开始" ? "框选区域，确认后所有队友共用。" : "关闭后，拆建仍受禁区限制。";
             }
-            if (kind != ZoneKind.None && tintEditor == kind) BuildTint(kind, row);
         }
 
         // Sliders edit a local RGBA sample only. A drag never posts per-frame

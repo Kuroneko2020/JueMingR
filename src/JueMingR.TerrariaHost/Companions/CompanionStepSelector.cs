@@ -273,7 +273,7 @@ namespace JueMingR.TerrariaHost.Companions
             int frames = 0;
             // An air handoff may land on its very first step. Qualify that
             // touchdown too, before scoring any post-landing movement.
-            bool leftSupport = airborne, rejected = false, grounded = true, arrived = false;
+            bool leftSupport = airborne, rejected = false, grounded = true, arrived = false, coastOnly = false;
             Vector2 leftAt = state.Position;
             trialTrail[0] = state.Position;
             // 落地前一帧的状态与这一趟到过的最高点：空中候选的落点按这条候选自己的轨迹判定防摔。
@@ -323,9 +323,16 @@ namespace JueMingR.TerrariaHost.Companions
                 if (CompanionZoneMotion.Enters(body, previous.Position, state.Position))
                 {
                     if (kind == Kind.Walk && !airborne) walkMeetsZone = true;
-                    // Keep the last usable walking prefix. An incomplete jump
-                    // or fall has no legal landing and cannot be selected.
-                    if (kind != Kind.Walk || leftSupport || frames == 0) return;
+                    // Holding the direction after walking off can overshoot
+                    // the exit. Reject that whole fall, but still simulate
+                    // the single earlier grounded release saved below.
+                    if (kind != Kind.Walk || airborne || frames == 0) return;
+                    if (leftSupport)
+                    {
+                        if (restFrame < 0) return;
+                        coastOnly = true;
+                        break;
+                    }
                     state = previous;
                     grounded = true;
                     break;
@@ -361,7 +368,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (rejected) return;
             bool rescue = CompanionFallSafety.HasAerialRescue(body, mobility);
-            if (leftSupport)
+            if (leftSupport && !coastOnly)
             {
                 if (airborne)
                 {
@@ -383,7 +390,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             Vector2 endFeet = feet + (state.Position - start.Position);
-            float cost = Adjust(Score(path, goal, endFeet), state, start, grounded, arrived, startCost);
+            float cost = coastOnly ? float.MaxValue : Adjust(Score(path, goal, endFeet), state, start, grounded, arrived, startCost);
             int hold = frames;
             // 走：按住到"松手后停得最好"的那一帧，再松手滑到停稳。滑行途中滑出边缘按同样的防摔判定处理。
             if (kind == Kind.Walk && restFrame >= 0 && !arrived)
@@ -407,7 +414,8 @@ namespace JueMingR.TerrariaHost.Companions
                     coastGrounded = coastStep;
                     if (coastLeft && coastStep) break;
                 }
-                if (!coastRejected && !(coastLeft && !rescue && !CompanionFallSafety.CanWalkOff(body, mobility, coastLeftAt)))
+                if (!coastRejected && (!coastOnly || coastGrounded) &&
+                    !(coastLeft && !rescue && !CompanionFallSafety.CanWalkOff(body, mobility, coastLeftAt)))
                 {
                     Vector2 stop = feet + (coast.Position - start.Position);
                     bool received = coastGrounded && desired.ObservesArrival(stop, goal, coast.Velocity, true);

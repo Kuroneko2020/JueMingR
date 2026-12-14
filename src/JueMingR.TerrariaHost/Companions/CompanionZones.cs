@@ -19,6 +19,10 @@ namespace JueMingR.TerrariaHost.Companions
         private static int width, height;
         private static bool multiplayer, singlePlayerForbid, locked;
         private static long revision, command;
+        // Shortcut feedback must follow the same accepted write as the
+        // published map. World retirement invalidates even a late success.
+        internal static long AcceptedCommand => command;
+        internal static long CompletedCommand { get; private set; }
         internal static CompanionZoneMap Current => current;
         internal static bool Saving { get; private set; }
         internal static string Error { get; private set; } = "正在确认世界。";
@@ -29,6 +33,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal static void End()
         {
+            command++;
+            CompletedCommand = 0;
             if (worker != null)
             {
                 // Keep a single draining lease. A rapid reconnect cannot read
@@ -81,6 +87,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             if (current.Ready && !Saving || locked || !worker.TryTake(out var result)) return;
             Saving = false;
+            CompletedCommand = result.CommandId;
             if (!result.Success)
             {
                 locked = result.CommandId == 0 || result.IsProtected || result.CommitUnconfirmed;
@@ -107,7 +114,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!CanEdit) return false;
             if (multiplayer) value = value.With(value.Revision, singlePlayerForbid, value.Visible);
-            if (!worker.TrySubmit(++command, value)) return false;
+            if (!worker.TrySubmit(command + 1, value)) return false;
+            command++;
             Saving = true;
             Error = "正在保存禁区。";
             return true;
@@ -115,13 +123,15 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal static bool Confirm(CompanionZoneDraft draft) =>
             draft != null && draft.Valid && !draft.Holding &&
-            Submit(draft.Map.With(revision + 1, current.ForbidBuild, current.Visible));
+            Submit(draft.Map.With(ReferenceEquals(current, draft.Map) ? revision : revision + 1,
+                current.ForbidBuild, draft.VisibleOnCommit));
 
         internal static bool SetForbidBuild(bool value)
         {
             if (!CanEdit) return false;
             if (!multiplayer) return Submit(current.With(revision, value, current.Visible));
             current = current.With(++revision, value, current.Visible);
+            CompletedCommand = ++command;
             Error = "";
             return true;
         }

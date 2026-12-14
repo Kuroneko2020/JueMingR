@@ -313,6 +313,7 @@ namespace JueMingR.TerrariaHost.Companions
             uint now = Main.GameUpdateCount;
 #if DEBUG
             CompanionStepSelector.BeginTick();
+            LiftCells = 0;
 #endif
             if (generation != native.Generation)
             {
@@ -666,7 +667,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool CopyPathView(Player body, CompanionPathView view)
         {
             view.Clear();
-            if (zoneRevision != CompanionZones.Current.Revision || !hasGoal || TemporaryControl || body.width != bodyWidth || body.height != bodyHeight || body.CCed || body.dead || !body.active ||
+            if (zoneRevision != CompanionZones.Current.Revision || !hasGoal || TemporaryControl || Flying || body.width != bodyWidth || body.height != bodyHeight || body.CCed || body.dead || !body.active ||
                 body.gravDir != gravityDirection || pendingAction != 0 || delivered) return false;
             bool waiting = awaitingCell.HasValue || routeMissing.HasValue || missingContact.HasValue;
             bool accepted = movementDeliveredAt == Main.GameUpdateCount;

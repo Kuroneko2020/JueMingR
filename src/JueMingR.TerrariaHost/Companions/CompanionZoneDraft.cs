@@ -10,6 +10,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal CompanionZoneMap Map { get; private set; }
         internal readonly CompanionZoneMap Original;
         private CompanionZoneMap previous;
+        private ZoneKind reveal, previousReveal;
+        // Editor previews ignore display preferences. Only explicitly painted
+        // or moved layers are revealed on commit, including a retraced mark.
+        internal ZoneKind VisibleOnCommit => Original.Visible | (reveal & Map.Kinds);
         private int piece;
         private Rectangle bounds;
         internal int SourceX { get; private set; }
@@ -20,22 +24,28 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal CompanionZoneDraft(CompanionZoneMap map) { Original = Map = map; }
 
-        private bool Apply(CompanionZoneMap next)
+        private bool Apply(CompanionZoneMap next, ZoneKind show = ZoneKind.None)
         {
             if (next == null) { CompanionZones.TooFragmented(); return false; }
-            if (ReferenceEquals(Map, next)) return false;
+            if (ReferenceEquals(Map, next) && (show & ~VisibleOnCommit) == 0) return false;
             previous = Map;
+            previousReveal = reveal;
+            reveal = (reveal | show) & next.Kinds;
             Map = next;
             return true;
         }
 
         internal bool Paint(int x1, int y1, int x2, int y2, ZoneKind flags, bool erase)
         {
+            // A freshly reopened editor has no selected buttons. Its eraser
+            // clears the rectangle, while an empty add brush remains inert.
+            if (erase && flags == ZoneKind.None) flags = ZoneKind.All;
             if (Holding || flags == ZoneKind.None || (flags & ~ZoneKind.All) != 0) return false;
             int left = Math.Max(0, Math.Min(x1, x2)), top = Math.Max(0, Math.Min(y1, y2));
             int right = Math.Min(Map.Width - 1, Math.Max(x1, x2)), bottom = Math.Min(Map.Height - 1, Math.Max(y1, y2));
             if (left > right || top > bottom) return false;
-            return Apply(Map.Change(new Rectangle(left, top, right - left + 1, bottom - top + 1), flags, erase, 0, 0, 0));
+            return Apply(Map.Change(new Rectangle(left, top, right - left + 1, bottom - top + 1), flags, erase, 0, 0, 0),
+                erase ? ZoneKind.None : flags);
         }
 
         internal bool Delete(int x, int y)
@@ -69,7 +79,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!CanDrop(x, y)) return false;
             if ((x != SourceX || y != SourceY) &&
-                !Apply(Map.Change(default, ZoneKind.None, false, piece, x - SourceX, y - SourceY))) return false;
+                !Apply(Map.Change(default, ZoneKind.None, false, piece, x - SourceX, y - SourceY), Map.At(SourceX, SourceY))) return false;
             CancelPick();
             return true;
         }
@@ -79,6 +89,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!CanUndo) return false;
             Map = previous;
+            reveal = previousReveal;
             previous = null;
             return true;
         }

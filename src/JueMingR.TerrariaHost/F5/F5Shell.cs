@@ -9,6 +9,7 @@ using Terraria;
 using Terraria.GameInput;
 using JueMingR.Platform.Hotkeys;
 using JueMingR.TerrariaHost.Hotkeys;
+using JueMingR.TerrariaHost.Companions;
 using JueMingR.TerrariaHost.EntityLabels;
 using JueMingR.Features.HiddenFeatures;
 
@@ -354,6 +355,12 @@ namespace JueMingR.TerrariaHost.F5
                 RecoveryUi?.Selecting!=true && RecoveryUi?.PotionPopup.Visible!=true && items?.Selecting!=true &&
                 CombatInterval?.OwnsPointer!=true && CombatRadius?.OwnsPointer!=true && ViewZoom?.OwnsPointer!=true;}
         }
+        // Zone commands are world gestures. Unlike the manager toggle, they
+        // must never displace an active blueprint or take over a visible UI.
+        internal bool CanInvokeZoneHotkey => !EditingZones && CanToggleCompanionsFromHotkey &&
+            !CompanionUi.Visible && blueprint?.CanEdit == true && !blueprint.HasActiveCaptureWork &&
+            !blueprint.ProjectionEditing && !blueprintLeavePending && CompanionZones.CanEdit;
+
         internal void ToggleCompanionsFromHotkey(HotkeyChord chord)
         {
             if(!CanToggleCompanionsFromHotkey || !CompanionHotkeyPointerFree(chord))return;
@@ -1182,7 +1189,14 @@ namespace JueMingR.TerrariaHost.F5
                 hotkeys?.CompanionSettings?.Refresh(companions, hotkeys.Bindings, CompanionUi?.HotkeyProfile ?? Guid.Empty);
                 hotkeys?.Bindings.Dispatch(inputState.Hotkeys, Main.netMode == 0 ? HotkeyContext.SinglePlayer : HotkeyContext.Multiplayer,
                     gameplay, admit: admitHotkey);
-                QuickItems?.AfterDispatch(gameplay);
+                QuickItems?.AfterDispatch(gameplay && !EditingZones);
+                if (EditingZones)
+                {
+                    // A mouse chord can open the editor in this very sample.
+                    // Retire its mapped click before it can reach world use.
+                    inputState.ConsumeHotkeyActions();
+                    ProcessZoneInput();
+                }
             }
             catch (Exception exception) { FailClosed("input",exception); ConsumeSample(); }
         }
@@ -1212,6 +1226,7 @@ namespace JueMingR.TerrariaHost.F5
 
         private bool AdmitHotkey(HotkeyAction action, HotkeyChord chord)
         {
+            if (EditingZones) return false;
             // Hover may coexist with this keyboard-only UI intent. A mouse
             // primary already owned by a real control can never also toggle it.
             if(action.Id==CompanionWindow.ActionId)return dispatchCompanion && CompanionHotkeyPointerFree(chord);

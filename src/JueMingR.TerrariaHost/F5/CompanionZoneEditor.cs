@@ -27,7 +27,8 @@ namespace JueMingR.TerrariaHost.F5
             get
             {
                 if (!Pointing) return Rectangle.Empty;
-                if (Armed != World || !Painting || Brush == ZoneKind.None) return new Rectangle(X, Y, 1, 1);
+                if (Armed != World || !Painting || Mode == Tool.Add && Brush == ZoneKind.None)
+                    return new Rectangle(X, Y, 1, 1);
                 return new Rectangle(Math.Min(startX, X), Math.Min(startY, Y), Math.Abs(startX - X) + 1, Math.Abs(startY - Y) + 1);
             }
         }

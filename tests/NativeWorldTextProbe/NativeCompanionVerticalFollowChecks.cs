@@ -54,6 +54,11 @@ namespace NativeWorldTextProbe
                 }
                 // One setup owns the native fixture and wing table. An explicit
                 // specialist never claims the later room / equipment scenarios.
+                if (comparisonFocus == null || comparisonFocus == "roof")
+                {
+                    RoofDetours(host, profiles, human);
+                    if (comparisonFocus == "roof") return;
+                }
                 if (comparisonFocus == null || comparisonFocus == "zones")
                 {
                     NativeCompanionZoneChecks.Run(host);

@@ -31,6 +31,9 @@ namespace JueMingR.TerrariaHost.F5
 
         private void RetireConfigurationInput()
         {
+            // World actions keep their ID across profile switches, but their
+            // first click and open recorder belong to the old view.
+            hotkeyAnchorSession = 0;
             tintEditor = ZoneKind.None;
             rename.CancelEdit();
             RetireFishingPane();
@@ -196,10 +199,12 @@ namespace JueMingR.TerrariaHost.F5
             if (bodyOffset > bodyMaximum) { bodyOffset = bodyMaximum; bodyOffsetClamped = true; Invalidate(); }
         }
 
+        private float ConfigurationColumnWidth => (configurationViewport.Width - 8) / 2;
+
         private void ConfigurationPair(CompanionProfile profile, CompanionBehavior behavior, CompanionSetting left, CompanionSetting? right,
             bool recall = false)
         {
-            float x = configurationViewport.X, width = (configurationViewport.Width - 8) / 2;
+            float x = configurationViewport.X, width = ConfigurationColumnWidth;
             float leftEnd = contentY, rightEnd = contentY;
             ConfigurationRow(profile, behavior, left, x, width, ref leftEnd);
             if (right.HasValue) ConfigurationRow(profile, behavior, right.Value, x + width + 8, width, ref rightEnd);

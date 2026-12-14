@@ -74,6 +74,28 @@ namespace NativeWorldTextProbe
                 Require(!(bool)Get(d, "Valid") && At(Current(), 2, 2) == 1 && At(Current(), 8, 2) == 4 &&
                     (bool)Call(Current(), "Intersects", 6, 1, 8, 2, Kind(4)) &&
                     !(bool)Call(Current(), "Intersects", 6, 1, 7, 2, Kind(4)), "inclusive last boundary and published receipt");
+                // Old worlds may legitimately have all restrictions and only
+                // movement displayed. Reading them must not rewrite that choice.
+                d = Draft();
+                Require(Paint(d, 20, 20, 22, 22, 7) && (bool)Invoke("Confirm", d), "publish overlap"); Wait();
+                Require((bool)Invoke("SetVisible", Kind(4)), "show only movement"); Wait();
+                Invoke("End"); Wait();
+                int Visible() => Convert.ToInt32(Get(Current(), "Visible"));
+                Require(Visible() == 4 && At(Current(), 20, 20) == 7, "existing display switches survive load");
+                d = Draft();
+                Require(Paint(d, 20, 20, 20, 20, 7) && Convert.ToInt32(Get(d, "VisibleOnCommit")) == 7 &&
+                    (bool)Call(d, "Undo") && Convert.ToInt32(Get(d, "VisibleOnCommit")) == 4 && Visible() == 4 &&
+                    Paint(d, 20, 20, 20, 20, 7) && (bool)Invoke("Confirm", d) && Visible() == 4,
+                    "retrace reveals hidden layers only on receipt, and can be undone"); Wait();
+                Invoke("End"); Wait();
+                Require(Visible() == 7 && At(Current(), 20, 20) == 7, "all confirmed layers persist after re-entry");
+                d = Draft();
+                Require(Paint(d, 20, 20, 21, 21, 0, true) && Paint(d, 22, 22, 22, 22, 2, true) &&
+                    (bool)Invoke("Confirm", d), "erase a saved area or a selected layer"); Wait();
+                Invoke("End"); Wait();
+                Require(At(Current(), 20, 20) == 0 && At(Current(), 21, 21) == 0 &&
+                    At(Current(), 22, 21) == 7 && At(Current(), 22, 22) == 5 && Visible() == 7,
+                    "eraser changes persist without hiding untouched layers");
                 long revision = (long)Get(Current(), "Revision");
                 Require((bool)Invoke("SetVisible", Kind(3)), "visibility command"); Wait();
                 var custom = new Color(44, 91, 128, 61);

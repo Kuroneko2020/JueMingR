@@ -78,7 +78,7 @@ namespace JueMingR.TerrariaHost.F5
             }
             if (render && !box.IsEmpty && editor.Painting)
                 Outline(box.X * 16, box.Y * 16, box.Width * 16, box.Height * 16,
-                    true, true, true, true, editor.Mode == CompanionZoneEditor.Tool.Erase && editor.Brush != ZoneKind.None
+                    true, true, true, true, editor.Mode == CompanionZoneEditor.Tool.Erase
                         ? Color.Salmon : Color.White, 0, 2);
             return count;
 
@@ -89,14 +89,25 @@ namespace JueMingR.TerrariaHost.F5
                 {
                     int x = view.X + j - 1;
                     ZoneKind kind = moving ? editor.Draft.PreviewAt(x, y, editor.X, editor.Y) : map.At(x, y) & visible;
-                    bool brush = editor != null && editor.Painting && editor.Brush != ZoneKind.None && box.Contains(x, y);
+                    bool brush = editor != null && editor.Mode == CompanionZoneEditor.Tool.Add &&
+                        editor.Brush != ZoneKind.None && box.Contains(x, y);
                     if (brush) kind |= editor.Brush;
+                    // While dragging, preview only the layers that will remain.
+                    // Hover alone must not hide the target beneath the cursor.
+                    else if (editor != null && editor.Mode == CompanionZoneEditor.Tool.Erase &&
+                        editor.Armed == CompanionZoneEditor.World && box.Contains(x, y))
+                        kind = editor.Brush == ZoneKind.None ? ZoneKind.None : kind & ~editor.Brush;
                     if (kind == ZoneKind.None) { cells[j] = default; continue; }
                     bool moved = moving && editor.Draft.Picked(x - editor.X + editor.Draft.SourceX, y - editor.Y + editor.Draft.SourceY);
-                    int size = brush ? box.Width * box.Height : moved ? map.SizeAt(editor.Draft.SourceX, editor.Draft.SourceY) : map.SizeAt(x, y);
+                    bool strip = box.Width == 1 || box.Height == 1;
+                    int size = brush ? box.Width * box.Height :
+                        moved ? map.MeasureAt(editor.Draft.SourceX, editor.Draft.SourceY, out strip) : map.MeasureAt(x, y, out strip);
+                    // At 48px some rows intersect a dot only on the edge.
+                    // A one-tile strip needs centres clear of all three rims.
+                    int period = Period(size);
                     cells[j] = new Cell
                     {
-                        Kind = kind, Period = Period(size),
+                        Kind = kind, Period = strip ? Math.Min(period, 32) : period,
                         Selected = moved || brush || hit != 0 && map.PieceAt(x, y) == hit
                     };
                 }
@@ -158,15 +169,16 @@ namespace JueMingR.TerrariaHost.F5
                     for (int y = 0; y < p; y++)
                     for (int x = 0; x < AtlasWidth; x++)
                     {
-                        // Stagger the dots: each tile-wide row and column of
-                        // a long narrow strip intersects a dot every period,
-                        // even at the coarsest scale. Keep centres off lines.
-                        int offset = p == 32 ? 11 : 8;
-                        float dx = x % 16 + .5f - offset, dy = y % 16 + .5f - offset;
-                        if (kind == 0 && x % p / 16 != y / 16) continue;
-                        float phase = (kind == 1 ? x + y + 1 : x - y + p) % p;
-                        float distance = kind == 0 ? (float)Math.Sqrt(dx * dx + dy * dy) - (1 + p / 18f) :
-                            Math.Abs(phase - p / 2f) * .7071f - (.5f + p / 52f);
+                        // Sample pixel centres in the two diagonal coordinates
+                        // about world (8,8). Each line is half a period from
+                        // the corresponding centre. The perpendicular distances
+                        // are divided by sqrt(2) to keep the same physical width.
+                        float half = p / 2f;
+                        float up = Math.Abs((x + y + 1 - 16 + p) % p - half);
+                        float down = Math.Abs((x - y + p) % p - half);
+                        float du = half - up, dv = half - down;
+                        float distance = kind == 0 ? (float)Math.Sqrt((du * du + dv * dv) * .5f) - 1.5f :
+                            (kind == 1 ? up : down) * .7071f - .5f;
                         pixels[(start + y) * AtlasWidth + x] = Color.White * MathHelper.Clamp(.5f - distance, 0, 1);
                     }
                     start += p;

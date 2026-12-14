@@ -23,6 +23,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private readonly Run[][] rows;
         private readonly int[] sizes;
+        private readonly byte[] axes;
         private readonly Color build, interact, move;
         internal int Width { get; }
         internal int Height => rows.Length;
@@ -46,6 +47,7 @@ namespace JueMingR.TerrariaHost.Companions
             Ready = width > 0 && data.Length > 0;
             this.build = build; this.interact = interact; this.move = move;
             sizes = new int[count + 1];
+            axes = new byte[count + 1];
             Kinds = Ready ? Connect() : ZoneKind.All;
         }
 
@@ -58,7 +60,7 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionZoneMap(CompanionZoneMap source, long revision, bool forbid, ZoneKind visible,
             ZoneKind replace, Color tint)
         {
-            Width = source.Width; rows = source.rows; sizes = source.sizes; RunCount = source.RunCount;
+            Width = source.Width; rows = source.rows; sizes = source.sizes; axes = source.axes; RunCount = source.RunCount;
             Ready = source.Ready; Kinds = source.Kinds; Revision = revision; ForbidBuild = forbid; Visible = visible;
             build = replace == ZoneKind.Build ? tint : source.build;
             interact = replace == ZoneKind.Interact ? tint : source.interact;
@@ -100,6 +102,11 @@ namespace JueMingR.TerrariaHost.Companions
                     for (int i = 0; i < row.Length; i++)
                     {
                         int piece = row[i].Piece = Root(row[i].Piece);
+                        // Runs are maximal. Any second run in one connected
+                        // piece proves it spans rows. A non-unit run proves
+                        // it spans columns. Cache once, independently of view.
+                        if (sizes[piece] != 0) axes[piece] |= 2;
+                        if (row[i].Right != row[i].Left) axes[piece] |= 1;
                         sizes[piece] += row[i].Right - row[i].Left + 1;
                     }
             return kinds;
@@ -132,7 +139,13 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal ZoneKind At(int x, int y) => Find(x, y).Kind;
-        internal int SizeAt(int x, int y) => sizes[PieceAt(x, y)];
+        internal int SizeAt(int x, int y) => MeasureAt(x, y, out _);
+        internal int MeasureAt(int x, int y, out bool singleRowOrColumn)
+        {
+            int piece = PieceAt(x, y);
+            singleRowOrColumn = axes[piece] != 3;
+            return sizes[piece];
+        }
         internal int PieceAt(int x, int y) => Find(x, y).Piece;
         internal bool Has(int x, int y, ZoneKind flags) => (flags & Kinds) != 0 && (!Ready || (At(x, y) & flags) != 0);
         internal bool Intersects(int left, int top, int right, int bottom, ZoneKind flags)

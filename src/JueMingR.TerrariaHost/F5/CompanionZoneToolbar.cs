@@ -11,9 +11,16 @@ namespace JueMingR.TerrariaHost.F5
     {
         private static readonly string[] Names =
             { "禁止拆建", "禁止交互", "禁止进入", "添加", "擦除", "移动", "删除", "撤销", "确认", "取消" };
+        private static readonly string[] Hints =
+        {
+            "点击添加选区模式", "点击添加选区模式", "点击添加选区模式",
+            "左键按住拖动添加区域", "左键按住拖动擦除区域",
+            "点击需要移动的禁区", "点击需要删除的禁区", null, "确认操作并退出编辑模式", null
+        };
         private readonly ItemsRenderer renderer = new ItemsRenderer { ScaledTextOutline = true };
         private readonly F5Element[] buttons = new F5Element[Names.Length];
         private readonly F5Size[] sizes = new F5Size[Names.Length];
+        private readonly F5Rect[] hints = new F5Rect[Names.Length];
         private F5Rect panel, message;
         private Matrix matrix;
         private Vector2 screen;
@@ -62,6 +69,13 @@ namespace JueMingR.TerrariaHost.F5
                 else x += GapBefore(i);
                 var rect = new F5Rect(x, y, Width(i), height);
                 buttons[i] = new F5Element(F5ElementKind.Button, rect, Names[i], sizes[i], .7f, F5Command.None);
+                if (Hints[i] != null)
+                {
+                    var size = measure(Hints[i], .7f);
+                    float hintWidth = Math.Min(size.Width + 6, message.Width);
+                    float hintX = MathHelper.Clamp(x + (rect.Width - hintWidth) / 2, 8, w - hintWidth - 8);
+                    hints[i] = new F5Rect(hintX, message.Y, hintWidth, message.Height);
+                }
                 x += rect.Width;
             }
             matrix = transform; screen = physical; generation = renderer.Generation;
@@ -90,18 +104,13 @@ namespace JueMingR.TerrariaHost.F5
             if (editor.Draft.Holding && editor.Pointing && !editor.Draft.CanDrop(editor.X, editor.Y))
                 text = "超出世界边界，请换个位置。";
             if (!string.IsNullOrEmpty(text)) renderer.Text(text, message, Color.White);
+            else if ((uint)editor.Hover < (uint)Hints.Length && Hints[editor.Hover] != null)
+                renderer.Text(Hints[editor.Hover], hints[editor.Hover], Color.White);
             for (int i = 0; i < buttons.Length; i++)
             {
                 var b = buttons[i];
                 renderer.Button(b, editor.Selected(i), !CompanionZones.Saving && editor.Enabled(i) &&
                     (i != 8 || CompanionZones.CanEdit), false, editor.Hover == i, editor.Armed == i);
-                if (i < 3)
-                {
-                    var r = b.Rect;
-                    var color = editor.Draft.Map.Tint((ZoneKind)(1 << i));
-                    Main.spriteBatch.Draw(Terraria.GameContent.TextureAssets.MagicPixel.Value,
-                        new Rectangle((int)r.X + 4, (int)r.Y + 2, (int)r.Width - 8, 2), new Color(color.R, color.G, color.B));
-                }
             }
         }
 

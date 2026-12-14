@@ -150,12 +150,16 @@ namespace NativeWorldTextProbe
                 var icons = ((IEnumerable)Get(window, "controls")).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).Concat(generalIcons).ToArray();
                 string recallId = firstKeys + "wormhole";
                 var recallIcon = icons.Single(icon => (string)Get(icon, "HotkeyId") == recallId);
-                Require(generalIcons.Length == 8 && icons.Length == 12 && icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "path-line") && icons.Any(icon => (string)Get(icon, "HotkeyId") == autoTeleport) &&
+                var editIcon = icons.Single(icon => (string)Get(icon, "HotkeyId") == "companions.zones.edit");
+                Require(generalIcons.Length == 8 && icons.Length == 17 &&
+                    icons.Count(icon => ((string)Get(icon, "HotkeyId")).StartsWith(firstKeys, StringComparison.Ordinal)) == 12 &&
+                    icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "path-line") && icons.Any(icon => (string)Get(icon, "HotkeyId") == autoTeleport) &&
                     icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "nurse") &&
-                    icons.Where(icon => icon != recallIcon).All(icon =>
+                    icons.Where(icon => icon != recallIcon && icon != editIcon).All(icon =>
                     (string)Get(icon, "Hint") == "双击设置功能开关快捷键") &&
+                    (string)Get(editIcon, "Hint") == "双击设置编辑禁区快捷键" &&
                     (string)Get(recallIcon, "Hint") == "双击设置传送AI到玩家快捷键",
-                    "the eleven switches include the original nurse bind, while recall describes the separate one-shot action");
+                    "eleven personal and four world switches use toggle hints, while recall and editing describe their distinct actions");
                 NativeToolsUiChecks.UiFrame(context, NativeToolsUiChecks.Point(Get(icons[0], "Rect")), false);
                 var hint = Get(window, "hint");
                 Require((bool)Get(hint, "Visible") && (string)Get(hint, "text") == "双击设置功能开关快捷键",
