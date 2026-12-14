@@ -43,7 +43,8 @@ namespace JueMingR.TerrariaHost.Companions
         private long actionId, pendingAction, generation, progressSequence;
         private Vector2 progressFeet;
         private bool hasProgressFeet;
-        private int ownerSegment;
+        private int ownerSegment, bodyWidth, bodyHeight;
+        private bool walkDoors, retiredForecast;
         private CompanionOwnerTrail ownerTrail;
 
         private int routeOwner = CompanionRoutePlanner.NewOwner();
@@ -167,7 +168,14 @@ namespace JueMingR.TerrariaHost.Companions
                 // Record the original departure only. Air steering after a
                 // jump or deliberate drop is also called Walk; it cannot
                 // acquire permission to switch to wings just by replanning.
-                if (attempted && program.Length > 0 && !committed)
+                // A real walk can cross the lip while braking. Its delivered
+                // hold has already accelerated the body, and releasing the
+                // direction is part of that same walk-off. Only commit on
+                // actual support loss, never for idle or withheld controls.
+                bool walkedOut = wasSupported && program.Kind == CompanionStepSelector.Kind.Walk &&
+                    program.Hold > 0 && programFrame > program.Hold && programFrame <= program.Length &&
+                    body.velocity.Y * gravityDirection > 0f;
+                if ((attempted || walkedOut) && program.Length > 0 && !committed)
                 {
                     walkedOff = wasSupported && !TemporaryControl && acceptance.Kind == NavigationGoalKind.Follow &&
                         program.Kind == CompanionStepSelector.Kind.Walk;
@@ -211,7 +219,7 @@ namespace JueMingR.TerrariaHost.Companions
             program = default;
             programFrame = 0;
             pendingAction = 0;
-            delivered = committed = walkedOff = false;
+            delivered = committed = walkedOff = retiredForecast = false;
         }
 
         internal void ResetPosition()
@@ -310,8 +318,25 @@ namespace JueMingR.TerrariaHost.Companions
                 ResetPosition();
                 generation = native.Generation;
             }
-            gravityDirection = body.gravDir;
             bool following = desired.Kind == NavigationGoalKind.Follow;
+            bool canUseDoors = following && body.gravDir == 1f && !body.mount.Active && !state.Wet;
+            if (bodyWidth != body.width || bodyHeight != body.height || walkDoors != canUseDoors)
+            {
+                // A still-current worker job and its polyline belong to
+                // the old physical shape and door permissions. A speed
+                // change alone does not retire a valid route.
+                bodyWidth = body.width;
+                bodyHeight = body.height;
+                walkDoors = canUseDoors;
+                if (hasGoal)
+                {
+                    ResetRouteTask();
+                    if (!committed) ClearProgram();
+                    else retiredForecast = true;
+                    passage = 0;
+                }
+            }
+            gravityDirection = body.gravDir;
             if (hasGoal && (acceptance.Kind != desired.Kind || !following && feetGoal != lastGoal))
                 IntentChanged(native);
             missingContact = following && !contactKnown ? missingSupportCell : null;
@@ -385,6 +410,13 @@ namespace JueMingR.TerrariaHost.Companions
             int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
             if (!following) passage = 0;
             if (!following || !wings) StopFlight();
+            // An arriving route can point to a doorway behind us. Consume
+            // it before choosing a new ground action at that same entrance.
+            if (supported && !committed && !tactical)
+            {
+                PollRoute(feet, feetGoal);
+                CheckNearbyOpening(feet);
+            }
             if (following && CrossDoor(body, native, feetGoal, direction, ref frame))
             {
                 StopFlight();
@@ -437,7 +469,6 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 else
                 {
-                    PollRoute(feet, feetGoal);
                     TrackRoute(feet, feetGoal, now);
                     if (!routeMissing.HasValue && (route == null || renewRoute) && (!nearby || NoProgressFrames >= RetreatAfter))
                         RequestRoute(body, state, feet, feetGoal, now);
@@ -468,6 +499,7 @@ namespace JueMingR.TerrariaHost.Companions
                     ClearProgram();
                     frame.Status = "停留";
                 }
+                retiredForecast = false;
                 if (retreat) retreatUsed = true;
                 programFrame = 0;
                 routeChanged = false;
@@ -549,8 +581,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             if (!CompanionRoutePlanner.TryReserveCapture(now)) return;
-            var grid = CompanionRouteGrid.Capture(body, state, feet, goal, now,
-                acceptance.Kind == NavigationGoalKind.Follow && body.gravDir == 1f && !body.mount.Active && !state.Wet);
+            var grid = CompanionRouteGrid.Capture(body, state, feet, goal, now, walkDoors);
             grid.OwnerKey = routeOwner;
             routeEnd = null;
             routeJobId = CompanionRoutePlanner.Submit(grid);
@@ -625,12 +656,12 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool CopyPathView(Player body, CompanionPathView view)
         {
             view.Clear();
-            if (!hasGoal || TemporaryControl || body.CCed || body.dead || !body.active ||
+            if (!hasGoal || TemporaryControl || body.width != bodyWidth || body.height != bodyHeight || body.CCed || body.dead || !body.active ||
                 body.gravDir != gravityDirection || pendingAction != 0 || delivered) return false;
             bool waiting = awaitingCell.HasValue || routeMissing.HasValue || missingContact.HasValue;
             bool accepted = movementDeliveredAt == Main.GameUpdateCount;
             if (!accepted && !awaitingCell.HasValue) return false;
-            bool current = accepted && program.Length > 0 && programFrame > 0 && programFrame <= program.Length &&
+            bool current = accepted && !retiredForecast && program.Length > 0 && programFrame > 0 && programFrame <= program.Length &&
                 (committed || Vector2.DistanceSquared(program.Goal, lastGoal) <= GoalShift * GoalShift);
             if (!current && !awaitingCell.HasValue && !routeMissing.HasValue && (route == null || !supported)) return false;
             view.Begin(body, current ? program : default, programFrame);

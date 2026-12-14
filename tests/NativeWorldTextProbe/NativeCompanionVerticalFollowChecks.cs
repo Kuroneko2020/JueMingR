@@ -191,6 +191,21 @@ namespace NativeWorldTextProbe
                 // Run real door and wing consumers before unrelated legacy
                 // dash/mount contracts can block the rest of the formal suite.
                 // Keep the diagnostic slice and formal delegates identical.
+                var passages = new Action<object, object, Player>[]
+                {
+                    (h, p, owner) => CornerSteps(context, h, p, owner),
+                    NativeCompanionInstinctChecks.LateDetourDrop,
+                    (h, p, owner) => PassageWidth(context, h, p, owner, false),
+                    (h, p, owner) => PassageWidth(context, h, p, owner, true),
+                    (h, p, owner) => ExitAndClimb(context, h, p, owner, locked: true),
+                    (h, p, owner) => ExitAndClimb(context, h, p, owner, locked: false),
+                    (h, p, owner) => NearPartitionDoor(context, h, p, owner),
+                    (h, p, owner) => LowerRoom(context, h, p, owner, platform: true, open: false),
+                    (h, p, owner) => LowerRoom(context, h, p, owner, platform: true, open: true),
+                    (h, p, owner) => LowerRoom(context, h, p, owner, platform: true, open: false, narrow: true),
+                    (h, p, owner) => LowerRoom(context, h, p, owner, platform: false, open: false, late: true),
+                    (h, p, owner) => LowerRoom(context, h, p, owner, platform: false, open: false)
+                };
                 var doorFlight = new Action<object, object, Player>[]
                 {
                     NativeCompanionDoorFollowChecks.HalfBrick,
@@ -206,7 +221,8 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => NativeDirectLiftRecovery(context, h, p, owner, canopy: true),
                     (h, p, owner) => NativeDirectLiftRecovery(context, h, p, owner)
                 };
-                doorFlight = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Concat(moving, doorFlight));
+                doorFlight = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Concat(moving,
+                    System.Linq.Enumerable.Concat(passages, doorFlight)));
                 if (!historical)
                 {
                     var partition = new Action<object, object, Player>[]
@@ -255,6 +271,7 @@ namespace NativeWorldTextProbe
                             System.Linq.Enumerable.Concat(systemRepair, routeRecovery))))));
                 var scenarios = comparisonFocus == "pursuit" || comparisonFocus == "instinct" ? pursuit :
                     comparisonFocus == "door-flight" ? doorFlight :
+                    comparisonFocus == "passage" ? passages :
                     comparisonFocus == "flat-profile" ? new Action<object, object, Player>[]
                     { (h, p, owner) => FlatFollowCost(context, h, p, owner) } :
                     comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :

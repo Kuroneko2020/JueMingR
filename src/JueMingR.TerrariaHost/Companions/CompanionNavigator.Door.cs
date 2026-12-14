@@ -11,6 +11,7 @@ namespace JueMingR.TerrariaHost.Companions
         // mobility receipt exclusively owns the right to close an opened door.
         private Point doorway;
         private int passage;
+        private bool routePassage;
 
         // An owner can turn back before we brake. When the opening is
         // already clear but we are steering back into it, keep it for the
@@ -18,13 +19,73 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool EnteringDoor(CompanionDoor door, Player body) =>
             passage != 0 && doorway == door.Hinge && passage * (door.Target.X - body.Center.X) > 0f;
 
+        // World edits can narrow an opening after capture. Check just the
+        // occupied lip row at the current edge (or the next one after the
+        // approach), never walk the rest of the route on the game thread.
+        private void CheckNearbyOpening(Vector2 feet)
+        {
+            if (route == null) return;
+            int last = Math.Min(route.Moves.Length, route.Cursor + 2);
+            for (int i = route.Cursor; i < last; i++)
+            {
+                var move = route.Moves[i];
+                if (move != CompanionRouteMove.EdgeDrop && move != CompanionRouteMove.PlatformDrop) continue;
+                float x = route.Points[i + 1].X;
+                if (Math.Abs(x - feet.X) > 48f || Math.Abs(route.Points[i].Y - feet.Y) > 9f) return;
+                int row = route.Cells[i].Y;
+                int first = (int)Math.Floor((x - bodyWidth * .5f) / 16f);
+                int end = (int)Math.Ceiling((x + bodyWidth * .5f) / 16f);
+                for (int col = first; col < end; col++)
+                {
+                    var cell = CompanionRouteGrid.Classify(col, row);
+                    if (cell == CompanionRouteGrid.Air ||
+                        cell == CompanionRouteGrid.Platform && move == CompanionRouteMove.PlatformDrop) continue;
+                    DiscardRoute();
+                    routeChanged = true;
+                    if (cell == CompanionRouteGrid.Unknown) awaitingCell = new Point(col, row);
+                    return;
+                }
+                return;
+            }
+        }
+
         private bool CrossDoor(Player body, CompanionMobilityState native, Vector2 goal, int direction,
             ref CompanionMobilityFrame frame)
         {
             int previous = passage;
             passage = 0;
-            if (!supported || committed || body.gravDir != 1f || body.mount.Active ||
-                native.Observed.Wet || Math.Abs(body.Bottom.Y - goal.Y) > 32f) return false;
+            if (!supported || committed || !walkDoors) return false;
+
+            // On a detour the owner can be below us and on the opposite
+            // side of the screen. Only the current floor span can authorize
+            // a door, never a later crossing after a jump, drop or U-turn.
+            bool sameFloor = Math.Abs(body.Bottom.Y - goal.Y) <= 32f;
+            bool routed = route != null && Vector2.DistanceSquared(goal, route.RequestGoal) <= RouteGoalShift * RouteGoalShift;
+            if (routed && previous != 0 && sameFloor)
+            {
+                // A real reversal across the active door can retire the
+                // current leg. Mere proximity across a wall cannot.
+                float hinge = doorway.X * 16 + 8;
+                if ((route.RequestGoal.X - hinge) * previous > 0 && (goal.X - hinge) * previous < 0)
+                    routed = false;
+            }
+            if (routed)
+            {
+                if (previous != 0 && routePassage)
+                {
+                    // The cursor can already point to the next descent while
+                    // the trailing edge of the body is still inside the door.
+                    direction = previous;
+                    goal.X = doorway.X * 16 + 8 + previous * (body.width + 32);
+                }
+                else
+                {
+                    if (!route.TryFloorSpan(body.Bottom, out float end)) return false;
+                    goal.X = end;
+                    direction = Math.Sign(end - body.Center.X);
+                }
+            }
+            else if (!sameFloor) return false;
 
             CompanionDoor door = default;
             // The owner's stopping radius may extend through the door. Carry
@@ -74,6 +135,7 @@ namespace JueMingR.TerrariaHost.Companions
                 CompanionNativeContact.PlatformContact.Native(body, false, false), false, out var landing) ||
                 !landing.Ground || !CompanionMobilityGeometry.ClearBody(landing.Position, body.width, body.height))
             {
+                if (routed) { DiscardRoute(); routeChanged = true; }
                 awaitingCell = landing.MissingCell;
                 return awaitingCell.HasValue;
             }
@@ -87,7 +149,11 @@ namespace JueMingR.TerrariaHost.Companions
                         new Vector2(aperture.Left - 32, aperture.Top - 32), new Vector2(aperture.Right + 32, aperture.Bottom + 32));
                     if (awaitingCell.HasValue) return true;
                 }
-                if (!door.SwingClear(direction) && !door.SwingClear(-direction)) return false;
+                if (!door.SwingClear(direction) && !door.SwingClear(-direction))
+                {
+                    if (routed) { DiscardRoute(); routeChanged = true; }
+                    return false;
+                }
                 if (native.Action == CompanionMovementActivation.Door && native.Target == door.Target &&
                     native.Result == CompanionMobilityResult.Rejected && Main.GameUpdateCount - native.Started < RouteCooldown)
                     return false;
@@ -95,8 +161,10 @@ namespace JueMingR.TerrariaHost.Companions
 
             doorway = door.Hinge;
             passage = direction;
+            routePassage = routed;
             ClearProgram();
-            if (route != null || routeJobId >= 0 || routeMissing.HasValue) DiscardRoute();
+            if (routed) routeChanged = false;
+            else if (route != null || routeJobId >= 0 || routeMissing.HasValue) DiscardRoute();
             frame.ActionId = pendingAction = ++actionId;
             if (door.Open || !door.AtApproach(body, direction)) frame.Move = direction;
             else if (!native.AwaitingEquipmentObservation && native.Result != CompanionMobilityResult.Started)

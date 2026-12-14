@@ -32,6 +32,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal CompanionRouteStatus Status;
         // 要依次走到的落脚格；第一个是起点之后的那一格，最后一个通常就是目标格。
         internal Point[] Nodes;
+        internal Vector2[] FootPoints;
         // Moves[i] 是走到 Nodes[i] 的那一步。
         internal CompanionRouteMove[] Moves;
         internal Point Goal;
@@ -68,7 +69,6 @@ namespace JueMingR.TerrariaHost.Companions
         private const int MaxBlocked = 16;
         // 走不通的边记 20 秒；地形指纹变了立即作废。
         private const uint BlockedTicks = 1200;
-        private const int BodyRows = 3;
 
         private struct Blocked
         {
@@ -266,6 +266,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return result;
             }
 
+            int rows = grid.BodyRows;
             int capacity = grid.Width * grid.Height;
             var first = new int[capacity];
             for (int i = 0; i < capacity; i++) first[i] = -1;
@@ -375,16 +376,24 @@ namespace JueMingR.TerrariaHost.Companions
                         int ny = y + dy;
                         if (Outside(nx, ny)) continue;
                         if (!grid.Standable(nx, ny)) continue;
-                        if (!grid.Corridor(x, nx, Math.Min(y, ny) - BodyRows, Math.Max(y, ny) - 1)) continue;
+                        int high = Math.Min(y, ny);
+                        // 原版 StepUp 在横移前直接抬高，允许跨过背后顶角。
+                        // 下阶相反，必须先让整只脚走出高层支撑。低侧这一列
+                        // 从高处头顶到低处脚底都得有同一个能放下身体的位置。
+                        if (dy > 0)
+                        {
+                            if (!grid.Corridor(nx, nx, high - rows, ny - 1, walking: true)) continue;
+                        }
+                        else if (!grid.Corridor(x, nx, high - rows, high - 1, walking: true)) continue;
                         Add(current, nx, ny, g + 1 + Math.Abs(dy), CompanionRouteMove.Walk);
                     }
                     // 跳：同层或向上最多 MaxRiseRows 格，横向最多 ReachColumns 列。
                     // 先在原列起跳，再横向落到目标格上方；平台从下方穿过不挡。
-                    // 起跳列左右两列也要有头顶空间：身体比一格宽，站在这一列的边上起跳会顶到旁边的东西。
+                    // 从起跳列到最高一行要有同一个能容纳全身的水平位置。
                     for (int rise = 0; rise <= grid.MaxRiseRows; rise++)
                     {
-                        if (Outside(x, y - rise - BodyRows)) break;
-                        if (!grid.Corridor(x - 1, x + 1, y - rise - BodyRows, y - 1)) break;
+                        if (Outside(x, y - rise - rows)) break;
+                        if (!grid.Corridor(x, x, y - rise - rows, y - 1)) break;
                         int ny = y - rise;
                         for (int reach = 0; reach <= grid.ReachColumns; reach++)
                         {
@@ -392,33 +401,29 @@ namespace JueMingR.TerrariaHost.Companions
                             int tx = x + direction * reach;
                             if (Outside(tx, ny)) continue;
                             if (!grid.Standable(tx, ny)) continue;
-                            if (!grid.Corridor(x, tx, ny - BodyRows, ny - 1)) continue;
+                            if (!grid.Corridor(x, tx, ny - rows, ny - 1)) continue;
                             Add(current, tx, ny, g + 2 + rise + reach, CompanionRouteMove.Jump);
                         }
                     }
                     // 走出边缘：目标列脚下没有支撑时，沿这一列落到第一个支撑。
                     if (Outside(nx, y)) continue;
-                    if (grid.Passable(nx, y) && !grid.Support(nx, y))
+                    if (grid.Cell(nx, y) == CompanionRouteGrid.Air)
                     {
                         int landing = grid.FirstSupportBelow(nx, y + 1);
                         // 扫到区域底还没找到支撑：区域下面可能还有地面，不能当无路。
                         if (landing < 0 && grid.Top + grid.Height < grid.WorldHeight) truncated = true;
                         if (landing > 0 && landing - y <= grid.MaxDropRows && grid.Standable(nx, landing) &&
-                            grid.Corridor(nx, nx, y - BodyRows, landing - 1))
+                            grid.CanDescend(nx, y, landing, false))
                             Add(current, nx, landing, g + 2 + (landing - y), CompanionRouteMove.EdgeDrop);
                     }
                 }
-                // 穿平台：脚下是平台时，沿本列落到第一个支撑。
-                // 身体比一格宽：左右相邻列也得是平台，否则身体有一部分被实心砖托着，原版按"下"不会穿过去
-                // （Issue #203 的屋顶场景最初就卡在这里）。这一格站不住就换旁边能站的平台列。
-                if (grid.CanDropThrough && (grid.Cell(x, y) & CompanionRouteGrid.Platform) != 0 &&
-                    (grid.Cell(x - 1, y) & CompanionRouteGrid.Platform) != 0 &&
-                    (grid.Cell(x + 1, y) & CompanionRouteGrid.Platform) != 0)
+                // 平台入口只要实际宽度足够即可，贴墙的两格平台也能下穿。
+                if (grid.CanDropThrough && grid.Cell(x, y) == CompanionRouteGrid.Platform)
                 {
                     int landing = grid.FirstSupportBelow(x, y + 1);
                     if (landing < 0 && grid.Top + grid.Height < grid.WorldHeight) truncated = true;
                     if (landing > 0 && landing - y <= grid.MaxDropRows && grid.Standable(x, landing) &&
-                        grid.Corridor(x, x, y + 1, landing - 1))
+                        grid.CanDescend(x, y, landing, true))
                         Add(current, x, landing, g + 2 + (landing - y), CompanionRouteMove.PlatformDrop);
                 }
             }
@@ -439,15 +444,46 @@ namespace JueMingR.TerrariaHost.Companions
             }
             var path = new List<Point>();
             var moves = new List<CompanionRouteMove>();
-            for (int index = best; index > 0; index = parent[index])
+            var feet = new List<Vector2>();
+            int next = -1;
+            for (int index = best; index >= 0; index = parent[index])
             {
-                path.Add(new Point(nodeX[index], nodeY[index]));
-                moves.Add(nodeMove[index]);
+                var at = new Point(nodeX[index], nodeY[index]);
+                var move = nodeMove[index];
+                bool fall = move == CompanionRouteMove.EdgeDrop || move == CompanionRouteMove.PlatformDrop;
+                bool descending = fall || index > 0 && move == CompanionRouteMove.Walk && nodeY[parent[index]] < at.Y;
+                int top = descending ? nodeY[parent[index]] : at.Y;
+                int fallingFrom = !fall ? int.MaxValue : move == CompanionRouteMove.PlatformDrop ? top + 1 : top;
+                var landing = grid.FootPoint(at.X, at.Y, top, at.Y, move == CompanionRouteMove.Walk, fallingFrom);
+                var takeoff = landing;
+                if (next >= 0 && nodeMove[next] == CompanionRouteMove.PlatformDrop)
+                    takeoff.X = feet[feet.Count - 1].X;
+                if (next >= 0 && nodeMove[next] == CompanionRouteMove.Jump)
+                    takeoff = grid.FootPoint(at.X, at.Y, nodeY[next], at.Y, false, int.MaxValue);
+
+                // The next takeoff can use a different offset on the same
+                // footing. Keep the fall aligned all the way down and put
+                // that small adjustment after landing, never inside the shaft.
+                if (descending && landing != takeoff)
+                {
+                    path.Add(at);
+                    moves.Add(CompanionRouteMove.Walk);
+                    feet.Add(takeoff);
+                }
+                if (index > 0)
+                {
+                    path.Add(at);
+                    moves.Add(move);
+                }
+                feet.Add(descending ? landing : takeoff);
+                next = index;
             }
             path.Reverse();
             moves.Reverse();
+            feet.Reverse();
             result.Nodes = path.ToArray();
             result.Moves = moves.ToArray();
+            result.FootPoints = feet.ToArray();
             return result;
         }
 

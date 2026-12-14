@@ -16,8 +16,8 @@ namespace JueMingR.TerrariaHost.Companions
         // 折线经过的落脚格（粗格子）与对应的世界坐标脚点。
         internal Point[] Cells;
         internal Vector2[] Points;
-        // Reuse the immutable worker edges for presentation. Steering and
-        // progress continue to score the original foot-to-foot polyline.
+        // Steering, progress and presentation use the same edge metadata.
+        // An edge drop first clears the support, then descends.
         internal CompanionRouteMove[] Moves;
         // 这条路线是为哪个目标算的；主人走远了就作废。
         internal Vector2 RequestGoal;
@@ -38,13 +38,17 @@ namespace JueMingR.TerrariaHost.Companions
             var cells = new Point[result.Nodes.Length + 1];
             cells[0] = new Point(result.StartX, result.StartY);
             Array.Copy(result.Nodes, 0, cells, 1, result.Nodes.Length);
-            var points = new Vector2[cells.Length];
+            var points = result.FootPoints;
             var along = new float[cells.Length];
             float length = 0f;
             for (int i = 0; i < cells.Length; i++)
             {
-                points[i] = new Vector2(cells[i].X * 16 + 8, cells[i].Y * 16);
-                if (i > 0) length += Vector2.Distance(points[i - 1], points[i]);
+                if (i > 0)
+                {
+                    var step = points[i] - points[i - 1];
+                    length += result.Moves[i - 1] == CompanionRouteMove.EdgeDrop
+                        ? Math.Abs(step.X) + Math.Abs(step.Y) : step.Length();
+                }
                 along[i] = length;
             }
             if (length <= 0f) return null;
@@ -59,6 +63,23 @@ namespace JueMingR.TerrariaHost.Companions
                 along = along,
                 Length = length,
             };
+        }
+
+        // A door may be required on the way to (or away from) the owner's
+        // X. Limit the query to the contiguous floor ahead of the real cursor.
+        internal bool TryFloorSpan(Vector2 feet, out float end)
+        {
+            end = feet.X;
+            int last = Math.Min(Points.Length - 1, cursor + 8);
+            for (int i = cursor; i < last; i++)
+            {
+                var next = Points[i + 1];
+                if (Math.Abs(next.Y - feet.Y) > 17f || Math.Abs(Points[i].Y - feet.Y) > 17f ||
+                    Moves[i] == CompanionRouteMove.EdgeDrop || Moves[i] == CompanionRouteMove.PlatformDrop) break;
+                if ((end - feet.X) * (next.X - end) < 0f) break;
+                if (Math.Abs(next.X - feet.X) > 2f) end = next.X;
+            }
+            return end != feet.X;
         }
 
         internal float Observe(Vector2 feet, out float off, bool attach = false)
@@ -76,16 +97,41 @@ namespace JueMingR.TerrariaHost.Companions
             int first = attach ? 0 : Math.Max(0, cursor - 3);
             int end = attach ? Points.Length - 1 : Math.Min(Points.Length - 1, cursor + PreviewSegments);
             segment = first;
-            for (int i = first; i < end; i++)
+            // Twenty-four short edges can already include the entire return
+            // corridor downstairs. Bound projection by displacement as well:
+            // a right-angled turn takes at most sqrt(2) times its chord, plus
+            // a cell of footing tolerance. A wall cannot grant that detour.
+            float limit = along[cursor] + 16f + (float)Math.Sqrt(2f * Vector2.DistanceSquared(feet, Points[cursor]));
+            for (int i = first; i < end && along[i] <= limit; i++)
             {
-                Vector2 a = Points[i], ab = Points[i + 1] - a;
+                Vector2 a = Points[i], b = Points[i + 1];
+                float origin = along[i];
+                if (Moves[i] == CompanionRouteMove.EdgeDrop)
+                {
+                    // 折角与路径线一致。脚没完全迈出，还在上层的横段；
+                    // 直接投到斜弦会把最后一点横移当成偏航，诱发原地跳。
+                    float x = MathHelper.Clamp(feet.X, Math.Min(a.X, b.X), Math.Max(a.X, b.X));
+                    float horizontal = origin + Math.Abs(x - a.X);
+                    float gap = Vector2.DistanceSquared(feet, new Vector2(x, a.Y));
+                    if (horizontal <= limit && gap < best)
+                    {
+                        best = gap;
+                        bestAlong = horizontal;
+                        segment = i;
+                    }
+                    origin += Math.Abs(b.X - a.X);
+                    a.X = b.X;
+                }
+                Vector2 ab = b - a;
                 float lengthSquared = ab.LengthSquared();
                 if (lengthSquared <= 0f) continue;
                 float t = MathHelper.Clamp(Vector2.Dot(feet - a, ab) / lengthSquared, 0f, 1f);
                 float distance = Vector2.DistanceSquared(feet, a + ab * t);
                 if (distance >= best) continue;
+                float progress = origin + (along[i + 1] - origin) * t;
+                if (progress > limit) continue;
                 best = distance;
-                bestAlong = along[i] + (along[i + 1] - along[i]) * t;
+                bestAlong = progress;
                 segment = i;
             }
             off = (float)Math.Sqrt(best);

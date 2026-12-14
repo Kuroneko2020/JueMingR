@@ -11,18 +11,17 @@ namespace JueMingR.TerrariaHost.Companions
     // 换世界时整个数组还会被换掉。后台线程直接读原数组，既可能读到改了一半的格子，
     // 也可能读到已经作废的数组；抄成副本后两边不再共享任何可变状态。
     //
-    // 快照只按"格"分类，不记像素级几何：每一脚具体怎么走由短期现选层按真实身体推演，
-    // 路线层只给方向，所以这里的判断故意粗，宁可少给一条路线也不给一条走不通的。
+    // 地形按格，身体按实际像素宽高。路径检查可放下整具身体的区间，精细碰撞仍由近处预演核对。
     //
     // 只允许在游戏线程调用 Capture；Cells 之后只读。
     internal sealed class CompanionRouteGrid
     {
-        internal const byte Air = 1, Solid = 2, Platform = 4, Unknown = 8;
+        internal const byte Air = 1, Solid = 2, Platform = 4, Unknown = 8, Door = 16;
         // 区域上限：96 格宽 × 64 格高 = 6144 格，一次请求最多抄这么多。
         internal const int MaxWidth = 96, MaxHeight = 64;
         private const int MarginX = 16, MarginY = 10;
-        // 身体占三格高：脚下三格必须空。
-        private const int BodyRows = 3;
+        internal int BodyWidth, BodyHeight;
+        internal int BodyRows => (BodyHeight + 15) / 16;
         private const int MaxReach = 6;
 
         internal int OwnerKey;
@@ -30,6 +29,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal byte[] Cells;
         internal int TerrainHash;
         internal int StartX, StartY, GoalX, GoalY;
+        private float startCenter;
         internal int WorldWidth, WorldHeight;
         internal Vector2 RequestGoal;
         internal uint CapturedAt;
@@ -40,7 +40,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now, bool walkDoors)
         {
             int startX = (int)Math.Floor(feet.X / 16f);
-            int startY = (int)Math.Round(feet.Y / 16f);
+            int startY = (int)Math.Floor((feet.Y + .05f) / 16f);
             int goalX = (int)Math.Floor(goal.X / 16f);
             int goalY = (int)Math.Round(goal.Y / 16f);
 
@@ -79,6 +79,9 @@ namespace JueMingR.TerrariaHost.Companions
                 Top = top,
                 Width = Math.Max(1, right - left + 1),
                 Height = Math.Max(1, bottom - top + 1),
+                BodyWidth = body.width,
+                BodyHeight = body.height,
+                startCenter = feet.X,
                 StartX = startX,
                 StartY = startY,
                 GoalX = goalX,
@@ -89,16 +92,16 @@ namespace JueMingR.TerrariaHost.Companions
                 CapturedAt = now,
             };
             grid.Cells = new byte[grid.Width * grid.Height];
-            grid.Fill(walkDoors ? body.height : 0);
+            grid.Fill(walkDoors);
             grid.CaptureCapabilities(body, state);
             return grid;
         }
 
         // 主线程逐格分类。斜砖、半砖一律按实心算；家具、植物这类非实心装饰按空算，
         // 到底挡不挡由现选层按真实碰撞推演。
-        private void Fill(int height)
+        private void Fill(bool walkDoors)
         {
-            int hash = 17;
+            int hash = (BodyWidth * 31 + BodyHeight) * 2 + (walkDoors ? 1 : 0);
             for (int y = 0; y < Height; y++)
             {
                 for (int x = 0; x < Width; x++)
@@ -107,13 +110,12 @@ namespace JueMingR.TerrariaHost.Companions
                     // A complete, unlocked door may connect two floor spans.
                     // Only the worker sees that possibility. Actual collision
                     // stays solid until the actor observes the open structure.
-                    if (height > 0 && kind == Solid)
+                    if (walkDoors && kind == Solid)
                     {
                         ushort type = Main.tile[Left + x, Top + y].type;
                         if ((type == Terraria.ID.TileID.ClosedDoor || type == Terraria.ID.TileID.TallGateClosed) &&
-                            CompanionDoor.TryRead(new Point(Left + x, Top + y), out var door) && height <= door.Aperture.Height &&
-                            Math.Abs(door.Aperture.Bottom - RequestGoal.Y) <= 32f &&
-                            (door.SwingClear(1) || door.SwingClear(-1))) kind = Air;
+                            CompanionDoor.TryRead(new Point(Left + x, Top + y), out var door) && BodyHeight <= door.Aperture.Height &&
+                            (door.SwingClear(1) || door.SwingClear(-1))) kind = Door;
                     }
                     Cells[y * Width + x] = kind;
                     hash = hash * 31 + kind;
@@ -132,11 +134,12 @@ namespace JueMingR.TerrariaHost.Companions
             if (tile == null) return Unknown;
             if (!tile.active() || tile.inActive()) return Air;
             ushort type = tile.type;
-            // 先看 solidTop：原版平台同时带 tileSolid 与 tileSolidTop（Main.cs 8166-8167），
-            // 只看 tileSolid 会把平台当实心，路线就再也不会"穿平台下去"。
-            if (type < Main.tileSolidTop.Length && Main.tileSolidTop[type]) return Platform;
-            if (type < Main.tileSolid.Length && Main.tileSolid[type]) return Solid;
-            return Air;
+            // TileCollision accepts solid tiles plus the top frame of
+            // solidTop furniture. Table legs are empty, but real platforms
+            // also carry tileSolid and remain platforms in other styles.
+            bool solid = type < Main.tileSolid.Length && Main.tileSolid[type];
+            if (type < Main.tileSolidTop.Length && Main.tileSolidTop[type] && (solid || tile.frameY == 0)) return Platform;
+            return solid ? Solid : Air;
         }
 
         // Use both phases of the same full jump as the selector. Ignoring
@@ -171,32 +174,99 @@ namespace JueMingR.TerrariaHost.Companions
         // search limits and must never be submitted as network dependencies.
         internal Point? MissingStand(int x, int y)
         {
-            for (int row = y; row >= y - BodyRows; row--)
-                if (Inside(x, row) && Cell(x, row) == Unknown) return new Point(x, row);
-            return null;
+            if (Cell(x, y) == Unknown && Inside(x, y)) return new Point(x, y);
+            return Fit(x, y - BodyRows, y - 1, true, int.MaxValue, out _, out var missing) ? null : missing;
         }
 
-        internal bool Passable(int x, int y) => (Cell(x, y) & (Solid | Unknown)) == 0;
-
         internal bool Support(int x, int y) => (Cell(x, y) & (Solid | Platform)) != 0;
-
-        // 落脚格：(x,y) 能托住身体，且上方三格不挡。
         internal bool Standable(int x, int y)
         {
             if (!Support(x, y)) return false;
-            for (int row = 1; row <= BodyRows; row++)
-                if (!Passable(x, y - row)) return false;
+            // The actor opens only at a supported threshold and requires
+            // room for its whole body to stand just clear on the other side.
+            // No door edge leads straight into a pit or under a low lintel.
+            if (Cell(x, y - 1) == Door)
+            {
+                int span = (BodyWidth + 15) / 16;
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    if (!Support(x + side, y)) return false;
+                    Point? missing = null;
+                    for (int offset = 1; offset <= span; offset++)
+                        if (!ClearColumn(x + side * offset, y - BodyRows, y - 1, false, int.MaxValue, ref missing)) return false;
+                }
+            }
+            return Fit(x, y - BodyRows, y - 1, true, int.MaxValue, out _, out _);
+        }
+
+        // A column names a range of possible foot centres, not a 16px-wide
+        // body and not three mandatory columns. Intersect the clear span for
+        // the entire sweep. A 20px body can shift 2px away from a wall, but
+        // cannot change sides halfway down a one-tile shaft.
+        private bool Fit(int x, int top, int bottom, bool walking, int fallingFrom,
+            out float center, out Point? missing, bool centerOpening = false)
+        {
+            float left = x * 16, right = left + 16, half = BodyWidth * .5f;
+            center = left + 8;
+            missing = null;
+            if (!ClearColumn(x, top, bottom, walking, fallingFrom, ref missing)) return false;
+            if (BodyWidth <= 16) return true;
+            for (int col = x - 1; (col + 1) * 16 > left - half; col--)
+                if (!ClearColumn(col, top, bottom, walking, fallingFrom, ref missing))
+                {
+                    left = (col + 1) * 16 + half;
+                    break;
+                }
+            for (int col = x + 1; col * 16 < right + half; col++)
+                if (!ClearColumn(col, top, bottom, walking, fallingFrom, ref missing))
+                {
+                    right = col * 16 - half;
+                    break;
+                }
+            if (left > right) return false;
+            // 穿平台或走下边缘都要整只脚离开实体。瞄准刚好贴边的位置，
+            // 步行预演即使只停偏不足一像素也会被托住。用本列共同可行区间
+            // 的中点给两边留余量。宽阔平台仍取格心，不放宽任何碰撞条件。
+            center = centerOpening ? (left + right) * .5f : MathHelper.Clamp(center, left, right);
             return true;
         }
 
-        // 闭区间走廊：这一段身体经过的格子都不挡。
-        internal bool Corridor(int x0, int x1, int y0, int y1)
+        private bool ClearColumn(int x, int top, int bottom, bool walking, int fallingFrom, ref Point? missing)
         {
-            int from = Math.Min(x0, x1), to = Math.Max(x0, x1);
-            for (int x = from; x <= to; x++)
-                for (int y = y0; y <= y1; y++)
-                    if (!Passable(x, y)) return false;
+            for (int y = top; y <= bottom; y++)
+            {
+                byte cell = Cell(x, y);
+                if (cell == Unknown && Inside(x, y)) missing = new Point(x, y);
+                if (cell == Solid || cell == Unknown || cell == Door && !walking ||
+                    cell == Platform && y >= fallingFrom) return false;
+            }
             return true;
+        }
+
+        // A closed door is a possible walking edge only. Neither a jump
+        // across the room nor a vertical fall can spend an unopened door.
+        internal bool Corridor(int x0, int x1, int top, int bottom, bool walking = false)
+        {
+            if (!Fit(x0, top, bottom, walking, int.MaxValue, out _, out _)) return false;
+            if (x0 == x1) return true;
+            if (!Fit(x1, top, bottom, walking, int.MaxValue, out _, out _)) return false;
+            Point? missing = null;
+            for (int x = Math.Min(x0, x1) + 1; x < Math.Max(x0, x1); x++)
+                if (!ClearColumn(x, top, bottom, walking, int.MaxValue, ref missing)) return false;
+            return true;
+        }
+
+        // Only a real Down through a platform ignores that first row.
+        // A plain edge drop must clear even a neighbouring platform lip.
+        internal bool CanDescend(int x, int from, int landing, bool throughPlatform) =>
+            Fit(x, from - BodyRows, landing - 1, false, throughPlatform ? from + 1 : from, out _, out _);
+
+        // Give scoring and presentation the same usable centre as the
+        // worker. An edge drop uses the landing column from the very lip.
+        internal Vector2 FootPoint(int x, int y, int from, int to, bool walking, int fallingFrom)
+        {
+            Fit(x, from - BodyRows, to - 1, walking, fallingFrom, out float center, out _, centerOpening: fallingFrom != int.MaxValue);
+            return new Vector2(center, y * 16);
         }
 
         // 从 y 行往下第一个能托住身体的行；没有返回 -1。
@@ -217,10 +287,23 @@ namespace JueMingR.TerrariaHost.Companions
         // 起点：身体多半正站在格子上；空中时取脚下第一个能站的位置。
         internal bool TryStart(out Point start)
         {
-            for (int row = StartY; row <= StartY + MaxDropRows; row++)
+            if (Standable(StartX, StartY)) { start = new Point(StartX, StartY); return true; }
+            // At an edge the centre may already be over the hole while a
+            // foot is supported. Do not move the search origin to a distant
+            // floor underneath a slit the actual body cannot enter.
+            int left = (int)Math.Floor((startCenter - BodyWidth * .5f) / 16f);
+            int right = (int)Math.Floor((startCenter + BodyWidth * .5f - .01f) / 16f);
+            for (int x = left; x <= right; x++)
+                if (Standable(x, StartY)) { start = new Point(x, StartY); return true; }
+            if (Cell(StartX, StartY) == Air)
             {
-                if (!Inside(StartX, row)) break;
-                if (Standable(StartX, row)) { start = new Point(StartX, row); return true; }
+                int landing = FirstSupportBelow(StartX, StartY + 1);
+                if (landing > 0 && landing - StartY <= MaxDropRows && Standable(StartX, landing) &&
+                    CanDescend(StartX, StartY, landing, false))
+                {
+                    start = new Point(StartX, landing);
+                    return true;
+                }
             }
             start = default;
             return false;

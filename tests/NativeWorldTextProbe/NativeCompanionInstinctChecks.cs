@@ -189,15 +189,22 @@ namespace NativeWorldTextProbe
 
         // 必须绕路：上层被墙堵死，只能退到平台边缘跳下去，再从下层绕到主人身边。
         private static void DetourDrop(object host, object profiles, Player human)
+            => DetourDrop(host, profiles, human, false);
+
+        internal static void LateDetourDrop(object host, object profiles, Player human)
+            => DetourDrop(host, profiles, human, true);
+
+        private static void DetourDrop(object host, object profiles, Player human, bool late)
         {
             const int upper = 60, lower = 70;
             const float x = 60 * 16 + 8;
-            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "instinct-detour", x, upper, () =>
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, late ? "late-detour" : "instinct-detour", x, upper, () =>
             {
                 Fill(45, 69, upper, TileID.Stone);
                 Fill(30, 95, lower, TileID.Stone);
                 for (int row = upper - 20; row < upper; row++) Fill(70, 70, row, TileID.Stone);
             }, checkBlocked: true))
+            using (var reply = late ? new NativeCompanionVerticalFollowChecks.LateEdgeReply(run.Actor) : null)
             {
                 int admissions = (int)Get(host, "AutoTeleportAdmissions");
                 human.Bottom = new Vector2(82 * 16 + 8, lower * 16);
@@ -207,14 +214,16 @@ namespace NativeWorldTextProbe
                 for (int tick = 0; tick < 900 && !reached; tick++)
                 {
                     int before = ReadPredictions(predictions);
+                    reply?.Before(tick);
                     run.StepOwner(Vector2.Zero);
+                    reply?.After(tick);
                     leftEdge |= run.Body.Center.X < 45 * 16;
                     int after = ReadPredictions(predictions);
                     if (before >= 0 && after >= 0 && after - before > worst) worst = after - before;
                     reached = leftEdge && Settled(run.Body, human, ref stable);
                 }
                 Console.WriteLine(FormattableString.Invariant(
-                    $"INSTINCT detour reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom} worstPredictionsPerTick={worst}"));
+                    $"INSTINCT detour reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom} worstPredictionsPerTick={worst} late={late} recalls={(int)Get(host, "AutoTeleportAdmissions") - admissions}"));
                 Require(reached, "detour: a blocked upper level is left by dropping to the lower floor and walking around");
                 Require(run.Body.active && !run.Body.dead, "detour: the companion survives the drop");
                 Require(GetOptional(run.Actor, "AutoTeleport") != null && (int)Get(host, "AutoTeleportAdmissions") == admissions,

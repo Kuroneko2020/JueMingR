@@ -407,6 +407,12 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
             if (cost >= bestCost) return;
+            // 台边的可用脚点允许亚格偏移。平地走和跳能到同一落脚处时，
+            // 不为进展容差内的取整差起跳。换层、跨障或已有空中动作不受影响。
+            if (!airborne && !arrived && jumpHold > 0 && grounded && best.Kind == Kind.Walk && best.Landed &&
+                bestCost < startCost - ProgressEpsilon && bestCost - cost <= ProgressEpsilon &&
+                Math.Abs(state.Position.Y - start.Position.Y) <= ProgressEpsilon &&
+                Vector2.DistanceSquared(state.Position, best.Predicted[best.Length]) <= ProgressEpsilon * ProgressEpsilon) return;
 
             bestCost = cost;
             any = true;
