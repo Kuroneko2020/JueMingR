@@ -53,6 +53,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal Point? Missing { get; private set; }
         private int horizon = MinHorizon;
         private int walkWindow = MinHorizon;
+        private bool walkMeetsZone;
 
 #if DEBUG
         private static int stepsThisTick, scoresThisTick, worstStepsPerTick;
@@ -76,7 +77,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         // 松手后地面摩擦每帧把水平速度减 RunSlow，减到 RunSlow 以内直接归零；
         // 所以"现在就松手会滑多远"可以按当前速度直接算出来，不必再推演一遍。
-        private static float RestDrift(float velocityX, float runSlow)
+        internal static float RestDrift(float velocityX, float runSlow)
         {
             float speed = Math.Abs(velocityX);
             if (runSlow <= 0f || speed <= runSlow) return 0f;
@@ -138,6 +139,7 @@ namespace JueMingR.TerrariaHost.Companions
             CompanionRoutePath path, bool supported, NavigationAcceptance desired, bool allowRetreat, bool blockedLift, out Program program)
         {
             Missing = null;
+            walkMeetsZone = false;
             var parameters = CompanionMotionBody.ForNavigator(body, mobility);
             var start = new CompanionMotionState
             {
@@ -201,7 +203,9 @@ namespace JueMingR.TerrariaHost.Companions
 
                 // 跳与穿平台只在需要时推演（省下大量预测）：走没进展、目标在上方，或目标在下方。
                 float rise = (feet.Y - goal.Y) * body.gravDir;
-                bool needExpensive = !any || bestCost >= startCost - ProgressEpsilon || rise > 16f || rise < -16f;
+                // A legal walking prefix can still use up the only viable
+                // takeoff. Compare jumps now, before braking at the boundary.
+                bool needExpensive = walkMeetsZone || !any || bestCost >= startCost - ProgressEpsilon || rise > 16f || rise < -16f;
                 // A rejected lift leaves the horizontal walk available. Do not
                 // replace useful steps with a jump into the same overhead slab.
                 if (needExpensive && !(blockedLift && any && bestCost < startCost))
@@ -316,6 +320,16 @@ namespace JueMingR.TerrariaHost.Companions
 #if DEBUG
                 stepsThisTick++;
 #endif
+                if (CompanionZoneMotion.Enters(body, previous.Position, state.Position))
+                {
+                    if (kind == Kind.Walk && !airborne) walkMeetsZone = true;
+                    // Keep the last usable walking prefix. An incomplete jump
+                    // or fall has no legal landing and cannot be selected.
+                    if (kind != Kind.Walk || leftSupport || frames == 0) return;
+                    state = previous;
+                    grounded = true;
+                    break;
+                }
                 frames++;
                 trialTrail[frames] = state.Position;
                 if ((state.Position.Y - apexY) * parameters.GravDir < 0f) apexY = state.Position.Y;
@@ -327,7 +341,9 @@ namespace JueMingR.TerrariaHost.Companions
                     if (here < closestCost) { closestCost = here; closestFrame = frames; closestState = state; }
                     if (kind == Kind.Walk)
                     {
-                        float rest = Score(path, goal, hereFeet + new Vector2(RestDrift(state.Velocity.X, parameters.RunSlow), 0f));
+                        var drift = new Vector2(RestDrift(state.Velocity.X, parameters.RunSlow), 0f);
+                        float rest = CompanionZoneMotion.Enters(body, state.Position, state.Position + drift) ?
+                            float.MaxValue : Score(path, goal, hereFeet + drift);
                         if (rest < restCost) { restCost = rest; restFrame = frames; restState = state; }
                     }
                 }
@@ -384,6 +400,7 @@ namespace JueMingR.TerrariaHost.Companions
 #if DEBUG
                     stepsThisTick++;
 #endif
+                    if (CompanionZoneMotion.Enters(body, coastTrail[coastFrames], coast.Position)) { coastRejected = true; break; }
                     coastFrames++;
                     coastTrail[coastFrames] = coast.Position;
                     if (!coastStep && !coastLeft) { coastLeft = true; coastLeftAt = coast.Position; }

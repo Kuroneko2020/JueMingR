@@ -234,8 +234,9 @@ namespace JueMingR.TerrariaHost.Companions
             if(item.useAmmo>0)
             {
                 var ammo=AttackAmmoSnapshot.Source(a.Body,item);
-                if(ammo==null || !AttackSourceAvailable(a,Array.IndexOf(a.Body.inventory,ammo)))return false;
+                if(ammo==null || !AttackSourceAvailable(a,Array.IndexOf(a.Body.inventory,ammo)) || TerrainShotRestricted(item, ammo))return false;
             }
+            else if (TerrainShotRestricted(item, null)) return false;
             if (!RoomToSummon(a,item)) return false;
             manaCost = PotionRecovery.ManaCost(a.Body, item);
             return manaCost <= a.Body.statManaMax2;

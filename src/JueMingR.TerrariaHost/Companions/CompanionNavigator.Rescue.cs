@@ -159,7 +159,7 @@ namespace JueMingR.TerrariaHost.Companions
                 releaseMissing = releaseMissing ?? first.MissingCell;
                 return false;
             }
-            if (Hazard(body, first.Position)) return false;
+            if (Hazard(body, first.Position) || CompanionZoneMotion.Enters(body, body.position, first.Position)) return false;
             releaseDown = down;
             releaseDirection = releaseLength = 0;
             if (first.Ground) return true;
@@ -184,7 +184,7 @@ namespace JueMingR.TerrariaHost.Companions
                         releaseMissing = releaseMissing ?? missing;
                         break;
                     }
-                    if (Hazard(body, pose.Position)) break;
+                    if (Hazard(body, pose.Position) || CompanionZoneMotion.Enters(body, releasePath[i], pose.Position)) break;
                     if (!ground) continue;
                     // The motion forecast also stops a jump at Collision.up.
                     // A ceiling is not support: verify the gravity-facing side

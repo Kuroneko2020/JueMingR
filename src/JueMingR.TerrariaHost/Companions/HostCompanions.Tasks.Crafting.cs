@@ -185,6 +185,7 @@ namespace JueMingR.TerrariaHost.Companions
                 !ReferenceEquals(Main.chest[chest.index], chest) || !CraftingRequests.CanCraftFromChest(chest, actor.Body.whoAmI)) return false;
             var origin = Main.tile[chest.x, chest.y];
             return origin.active() && TileID.Sets.BasicChest[origin.type] &&
+                ObjectPermitted(chest.x, chest.y, ZoneKind.Interact) &&
                 (Main.netMode != 1 || !ReferenceEquals(actor.Connection, actor.ExpiredCraftConnection) && ChestReceiveObserver.TaskContentsCurrent(chest));
         }
 

@@ -167,6 +167,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal static bool MobilityDoor(CompanionDoor door, int direction, bool close)
         {
+            if (!door.InteractionAllowed(direction)) return false;
             Point tile = door.Hinge;
             // Player.TileInteractionsUse and MessageBuffer 19 share these
             // outlets. In a client the primary stream owns shared terrain;

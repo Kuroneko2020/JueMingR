@@ -249,9 +249,12 @@ namespace JueMingR.TerrariaHost.Companions
             }
             result.StartX = start.X;
             result.StartY = start.Y;
-            bool goalInRegion = grid.TryGoal(out Point goal);
-            var missingGoal = grid.Inside(grid.GoalX, grid.GoalY) ? grid.MissingStand(grid.GoalX, grid.GoalY) : null;
-            if (missingGoal.HasValue || !goalInRegion && grid.Inside(grid.GoalX, grid.GoalY))
+            // A forbidden target can only offer direction. Use the nearest
+            // reachable frontier, never a successful task arrival inside it.
+            Point goal = default;
+            bool goalInRegion = !grid.RestrictedGoal && grid.TryGoal(out goal);
+            var missingGoal = !grid.RestrictedGoal && grid.Inside(grid.GoalX, grid.GoalY) ? grid.MissingStand(grid.GoalX, grid.GoalY) : null;
+            if (missingGoal.HasValue || !grid.RestrictedGoal && !goalInRegion && grid.Inside(grid.GoalX, grid.GoalY))
             {
                 result.UnknownCell = missingGoal;
                 result.Status = CompanionRouteStatus.NoGoal;

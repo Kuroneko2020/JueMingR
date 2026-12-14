@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Items;
+using JueMingR.TerrariaHost.ChestLocator;
 using JueMingR.TerrariaHost.Fishing;
 using JueMingR.TerrariaHost.Items;
+using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.GameContent;
@@ -25,6 +27,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal CompanionProfile ProtectedRevision;
             internal ulong HeldSlots;
             internal long Session, Activation;
+            internal long CapacityZoneRevision;
             internal int ActorSlot, Mode, TaskFish = -1, Moved;
             internal uint NextTaskRead;
             internal Vector2 RequestPosition, CapacityPosition;
@@ -213,9 +216,11 @@ namespace JueMingR.TerrariaHost.Companions
                     actual.prefix != source.Prefix || actual.stack != source.Stack) state.Queued.RemoveAt(i);
             }
             if (state.Queued.Count == 0) return;
-            if (Vector2.DistanceSquared(state.CapacityPosition, p.position) > 16f * 16f)
+            if (state.CapacityZoneRevision != CompanionZones.Current.Revision ||
+                Vector2.DistanceSquared(state.CapacityPosition, p.position) > 16f * 16f)
             {
                 state.CapacityBackoff.Clear();
+                state.CapacityZoneRevision = CompanionZones.Current.Revision;
                 state.CapacityPosition = p.position;
             }
             FishSource first = null;
@@ -240,14 +245,15 @@ namespace JueMingR.TerrariaHost.Companions
                 slots[i] = new PlayerItemSlotID.SlotReference(p, PlayerItemSlotID.Inventory0 + source.Slot);
             }
             var native = CompanionHooks.FishingChestStack;
-            if (native == null) return;
+            if (native == null || !CompanionZones.Current.Ready) return;
             try
             {
                 using (CompanionHooks.Enter(a, a.Aim, inventory: true))
                 {
                     var identity = new ItemIdentity(first.Type, (byte)first.Prefix);
                     int bankMoved = native.ExecuteBanks(p, identity, items, slots, ulong.MaxValue,
-                        bank => FishBankAdmitted(a, bank, first.Type)).GetValueOrDefault();
+                        bank => FishBankAdmitted(a, bank, first.Type),
+                        entranceAllowed: (CompanionZones.Current.Kinds & ZoneKind.Interact) == 0 ? null : FishEntrance).GetValueOrDefault();
                     if (bankMoved != 0)
                     {
                         // Private slots are saved and synchronized by this
@@ -268,14 +274,19 @@ namespace JueMingR.TerrariaHost.Companions
                         batch.RemoveRange(remaining, batch.Count - remaining);
                         Array.Resize(ref items, remaining); Array.Resize(ref slots, remaining);
                     }
-                    if (Main.netMode == 0 && !HasLocalFishChest(p, first.Type))
+                    if (Main.netMode == 0)
                     {
-                        if (bankMoved == 0) RememberFullFishChests(state, first, p.position);
-                        return;
+                        if (!SelectLocalFishChests(p, first.Type, out var targets))
+                        {
+                            if (bankMoved == 0) RememberFullFishChests(state, first, p.position);
+                            return;
+                        }
+                        var packed = native.Prepare(p, items, slots);
+                        if (targets == null) native.Execute(p, packed);
+                        else native.TransferSelected(p, packed, targets);
                     }
-                    if (Main.netMode == 0) native.Execute(p, native.Prepare(p, items, slots));
                 }
-                if (Main.netMode == 1) PrepareFishDeposit(a, state, batch.ToArray());
+                if (Main.netMode == 1 && CanSendFishDeposit(p, first.Type)) PrepareFishDeposit(a, state, batch.ToArray());
                 else if (Main.netMode == 0)
                 {
                     bool moved = false;
@@ -342,6 +353,10 @@ namespace JueMingR.TerrariaHost.Companions
             var native = CompanionHooks.FishingChestStack;
             var p = actor.Body;
             var sources = state.Pending;
+            // Staging can span a save, edits and real movement. Only an
+            // unsent batch can be released here; submitted replies keep their
+            // original slot ownership and evidence regardless of later edits.
+            if (!CanSendFishDeposit(p, sources[0].Type)) { CancelUnsentFishStorage(actor); return; }
             var items = new Item[sources.Length];
             var slots = new PlayerItemSlotID.SlotReference[sources.Length];
             for (int i = 0; i < sources.Length; i++)
@@ -457,16 +472,74 @@ namespace JueMingR.TerrariaHost.Companions
                 ? new FishSource { Slot = slot, Item = item, Type = item.type, Prefix = item.prefix, Stack = item.stack } : null;
         }
 
-        private static bool HasLocalFishChest(Player player, int type)
+        private static readonly Predicate<Rectangle> FishEntrance = box => !CompanionZones.Current.Intersects(
+            box.Left, box.Top, box.Right - 1, box.Bottom - 1, ZoneKind.Interact);
+
+        // Terraria 1.4.6.2 publishes the origin for each 2x2 chest or
+        // 3x2 dresser in the section packet, before sending any contents.
+        private static bool FishChestAllowed(Chest chest)
         {
+            int x = chest.x, y = chest.y;
+            if (!CompanionMobilityGeometry.Known(x, y)) return false;
+            int width = Main.tile[x, y].type == TileID.Dressers ? 3 : 2;
+            return FishEntrance(new Rectangle(x, y, width, 2));
+        }
+
+        private static bool FishChestHas(Chest chest, int type)
+        {
+            for (int i = 0; i < chest.maxItems; i++)
+                if (!chest.item[i].IsAir && chest.item[i].type == type) return true;
+            return false;
+        }
+
+        private static bool SelectLocalFishChests(Player player, int type, out List<PositionedChest> targets)
+        {
+            bool filter = (CompanionZones.Current.Kinds & ZoneKind.Interact) != 0;
+            targets = null;
             foreach (var target in NearbyChests.GetChestsInRangeOf(player.position))
             {
                 var chest = target.chest;
-                if (chest.bankChest || chest.IsLockedOrInUse()) continue;
-                for (int i = 0; i < chest.maxItems; i++)
-                    if (!chest.item[i].IsAir && chest.item[i].type == type) return true;
+                if (chest.bankChest || filter && !FishChestAllowed(chest) || chest.IsLockedOrInUse() || !FishChestHas(chest, type)) continue;
+                if (!filter) return true;
+                if (targets == null) targets = new List<PositionedChest>();
+                targets.Add(target);
             }
-            return false;
+            return targets != null;
+        }
+
+        // Packet 85 identifies source slots, never a destination. A loaded
+        // section proves the chest locations, but an unobserved inventory
+        // cannot rule out a match. Check only at staging and actual send.
+        private static bool CanSendFishDeposit(Player player, int type)
+        {
+            var zones = CompanionZones.Current;
+            if (!zones.Ready) return false;
+            if ((zones.Kinds & ZoneKind.Interact) == 0) return true;
+            Point center = player.position.ToTileCoordinates();
+            const int reach = 600 / 16 + 2;
+            int left = Math.Max(0, center.X - reach), right = Math.Min(Main.maxTilesX - 1, center.X + reach);
+            int top = Math.Max(0, center.Y - reach), bottom = Math.Min(Main.maxTilesY - 1, center.Y + reach);
+            if (!zones.Intersects(left, top, right, bottom, ZoneKind.Interact)) return true;
+            if (!WorldTileKnowledge.RegionKnown(left, top, right + 1, bottom + 1))
+            {
+                // A marked last member can belong to a dresser whose origin
+                // is in an adjacent, unloaded section. Test possible origins
+                // against the same circle as NearbyChests, not the whole map.
+                for (int y = top; y <= bottom; y++)
+                    for (int x = left; x <= right; x++)
+                    {
+                        if (WorldTileKnowledge.CellKnown(x, y) ||
+                            Vector2.DistanceSquared(player.position, new Vector2(x * 16 + 16, y * 16 + 16)) > 600 * 600) continue;
+                        if (zones.Intersects(x, y, x + 2, y + 1, ZoneKind.Interact)) return false;
+                    }
+            }
+            foreach (var target in NearbyChests.GetChestsInRangeOf(player.position))
+            {
+                var chest = target.chest;
+                if (chest.bankChest || FishChestAllowed(chest)) continue;
+                if (!ChestReceiveObserver.TaskContentsCurrent(chest) || FishChestHas(chest, type)) return false;
+            }
+            return true;
         }
 
         private static int StorageKey(FishSource source) => (source.Type << 8) | source.Prefix;

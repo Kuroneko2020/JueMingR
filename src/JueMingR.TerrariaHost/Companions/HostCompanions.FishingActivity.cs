@@ -431,7 +431,9 @@ namespace JueMingR.TerrariaHost.Companions
                         hold = true;
                         activity.AnnouncedSeat = false;
                     }
-                    else if (body.gravDir > 0 && body.IsWithinSnappngRangeToTile(seat.X, seat.Y, PlayerSittingHelper.ChairSittingMaxDistance) &&
+                    else if (ObjectPermitted(seat.X, seat.Y, ZoneKind.Interact) &&
+                        !CompanionZoneMotion.Enters(body, body.position, sitting - new Vector2(body.width * .5f, body.height)) &&
+                        body.gravDir > 0 && body.IsWithinSnappngRangeToTile(seat.X, seat.Y, PlayerSittingHelper.ChairSittingMaxDistance) &&
                         body.CanSnapToPosition(sitting - body.Bottom))
                     {
                         hold = true;
@@ -445,7 +447,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 bool horizontal = Math.Abs(feet.X - activity.FeetGoal.X) <= 14f;
                 bool elevation = Math.Abs(feet.Y - activity.FeetGoal.Y) <= 16f;
-                hold = horizontal && elevation && Math.Abs(body.velocity.X) <= 1.5f &&
+                hold = horizontal && elevation && !CompanionZoneMotion.AtFeet(body, activity.FeetGoal) &&
+                    Math.Abs(body.velocity.X) <= 1.5f &&
                     Math.Abs(body.velocity.Y) <= 1.0f && body.gravDir == activity.Gravity &&
                     !body.pulley && body.grappling[0] < 0 && actor.Behavior.Navigator.Supported;
             }
@@ -552,6 +555,9 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (ReadFishingTile(seat.X, seat.Y) is Tile tile && tile.active() && tile.type == activity.SeatType &&
                 tile.frameX == activity.SeatFrameX && tile.frameY == activity.SeatFrameY &&
+                ObjectPermitted(seat.X, seat.Y, ZoneKind.Interact) &&
+                PlayerSittingHelper.GetSittingTargetInfo(body, seat.X, seat.Y, out _, out Vector2 sitting, out _, out _) &&
+                (!CompanionZoneMotion.Enabled || !CompanionZoneMotion.Swept(body, body.position, sitting - new Vector2(body.width * .5f, body.height))) &&
                 body.IsWithinSnappngRangeToTile(seat.X, seat.Y, PlayerSittingHelper.ChairSittingMaxDistance))
             {
                 // The original chair interaction uses this same method and

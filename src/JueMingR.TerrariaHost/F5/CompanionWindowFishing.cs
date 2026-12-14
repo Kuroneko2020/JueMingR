@@ -9,16 +9,10 @@ namespace JueMingR.TerrariaHost.F5
     internal sealed partial class CompanionWindow
     {
         private FishingPresentation fishingPane;
-        private bool fishingPage, shownFishing, shownFishingReady;
+        private bool shownFishing, shownFishingReady;
+        private bool fishingPage => pane == Pane.Fishing;
         private float fishingFilterTop;
         private bool FishingPageVisible => Visible && ready && page == 1 && fishingPage && !PasswordPromptVisible;
-
-        private void SelectFishingPage(bool value)
-        {
-            if (fishingPage == value) return;
-            RetireConfigurationInput();
-            fishingPage = value; bodyOffset = 0; notice = null; Invalidate();
-        }
 
         private void BuildFishingRows(CompanionProfile profile, float row)
         {

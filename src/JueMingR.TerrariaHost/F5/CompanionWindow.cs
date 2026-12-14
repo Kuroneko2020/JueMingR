@@ -26,6 +26,7 @@ namespace JueMingR.TerrariaHost.F5
             internal bool Enabled = true, Selected, Off;
             internal Action Execute;
             internal int ItemType, Stack, Prefix=-1;
+            internal int TintChannel;
             internal Player Portrait;
             internal F5Element Element;
             internal string Hint, Placeholder, StackText, Availability, StateText;
@@ -250,6 +251,8 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal void Close()
         {
+            tintEditor = ZoneKind.None;
+            shownZones = null;
             rename.CancelEdit();
             if (!Visible && !ready && editor == null) return;
             CancelDrag();
@@ -290,7 +293,7 @@ namespace JueMingR.TerrariaHost.F5
             }
             UpdateWeaponDraft();
             UpdateOnceSelection();
-            if(page==1&&ready&&(CurrentProfile()==null||(CurrentProfile()?.DataEpoch??0)!=viewDataEpoch))RetireConfigurationInput();
+            if (page == 1 && ready && (CurrentProfile()?.DataEpoch ?? 0) != viewDataEpoch) RetireConfigurationInput();
             if (resources && !renderer.Refresh() || transform.M11 <= 0 || transform.M22 <= 0) { Close(); return; }
             if (page >= ChatPage) ObserveAiPage();
             Vector2 logical = physical / transform.M11;
@@ -459,7 +462,7 @@ namespace JueMingR.TerrariaHost.F5
                 presentedOwnerName != Main.LocalPlayer?.name || archiveRetry != host.CanRetryArchive || archiveCreate != host.CanCreate) return true;
             var deletions = host.Deletions;
             bool deletionsChanged = !ReferenceEquals(shownDeletions, deletions);
-            if (page == 1 && deletionsChanged) return true;
+            if (page == 1 && (deletionsChanged || pane == Pane.Action && ZonesChanged)) return true;
             var profiles = host.Profiles;
             if (profiles.Count != previousProfileCount) return true;
             // Labels depend on offscreen profiles and tombstones. Only a new
@@ -642,6 +645,8 @@ namespace JueMingR.TerrariaHost.F5
                     if (hit == null && aiInput.Editor != null) BlurAiInput();
                 }
             }
+            if (tintEditor != ZoneKind.None && armedKey != null && armedGeneration == generation)
+                UpdateTint(point.X);
             if (!wasDragging && !left && previousLeft && armedKey != null && armedGeneration == generation &&
                 hit?.Key == armedKey && hit.ActionVersion == armedActionVersion)
             {
@@ -736,6 +741,7 @@ namespace JueMingR.TerrariaHost.F5
                         if (hover) Fill(c.Rect, Color.White * .10f);
                         renderer.Text(c.Text, c.Rect, Color.White, .75f);
                     }
+                    else if (c.TintChannel != 0) DrawTint(c);
                     else if (c.Element != null) renderer.Button(c.Element, c.Selected, c.Enabled, c.Off, hover,hover&&armedKey==c.Key);
                     else if (c.IsSlot)
                     {

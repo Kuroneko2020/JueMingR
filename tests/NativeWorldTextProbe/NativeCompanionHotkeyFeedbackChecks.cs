@@ -144,15 +144,18 @@ namespace NativeWorldTextProbe
                     "the former name's active result is retired after an actual archive revision and roster change");
                 Call(shell, "OpenCompanions", Get(Get(Get(shell, "State"), "Layout"), "Viewport"));
                 release(); click("profile:" + first + "/"); release();
-                var icons = ((IEnumerable)Get(window, "controls")).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).ToArray();
+                click("configuration-general/");
+                var generalIcons = ((IEnumerable)Get(window, "controls")).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).ToArray();
+                click("configuration-action/");
+                var icons = ((IEnumerable)Get(window, "controls")).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).Concat(generalIcons).ToArray();
                 string recallId = firstKeys + "wormhole";
                 var recallIcon = icons.Single(icon => (string)Get(icon, "HotkeyId") == recallId);
-                Require(icons.Length == 11 && icons.Any(icon => (string)Get(icon, "HotkeyId") == autoTeleport) &&
+                Require(generalIcons.Length == 8 && icons.Length == 12 && icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "path-line") && icons.Any(icon => (string)Get(icon, "HotkeyId") == autoTeleport) &&
                     icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "nurse") &&
                     icons.Where(icon => icon != recallIcon).All(icon =>
                     (string)Get(icon, "Hint") == "双击设置功能开关快捷键") &&
                     (string)Get(recallIcon, "Hint") == "双击设置传送AI到玩家快捷键",
-                    "the ten switches include the original nurse bind, while recall describes the separate one-shot action");
+                    "the eleven switches include the original nurse bind, while recall describes the separate one-shot action");
                 NativeToolsUiChecks.UiFrame(context, NativeToolsUiChecks.Point(Get(icons[0], "Rect")), false);
                 var hint = Get(window, "hint");
                 Require((bool)Get(hint, "Visible") && (string)Get(hint, "text") == "双击设置功能开关快捷键",
@@ -215,7 +218,7 @@ namespace NativeWorldTextProbe
                     release(); click("profile:" + first + "/"); release();
                 }
                 finally { actorBody.position = oldPosition; actorBody.inventory[slot] = previousItem; }
-                Console.WriteLine("PASS ten companion switch keys plus the actual one-shot recall key, shared physical binding popup, exact archive receipts, and native short feedback.");
+                Console.WriteLine("PASS eleven companion switch keys plus the actual one-shot recall key, shared physical binding popup, exact archive receipts, and native short feedback.");
             }
             finally
             {

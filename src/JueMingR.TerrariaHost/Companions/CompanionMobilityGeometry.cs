@@ -116,6 +116,9 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             // The occupied starting pose can retain fractional native
             // floor overlap. From the first movement sample, require clearance.
+            if (CompanionZoneMotion.Enabled && bodyDistance > 0 && CompanionZoneMotion.Enters(body,
+                center + delta * Math.Min(travel, bodyDistance) - halfSize,
+                center + delta * Math.Min(travel + 6f, bodyDistance) - halfSize)) return false;
             return travel <= 0 || travel > bodyDistance || ClearBody(point - halfSize, body.width, body.height);
         }
 
@@ -152,11 +155,13 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static Vector2 PylonTopLeft(Player body, TeleportPylonInfo info) => info.PositionInTiles.ToWorldCoordinates() - new Vector2(0, body.HeightOffsetBoost);
         private static bool PylonExit(Player body, TeleportPylonInfo info) => PylonPresent(info) &&
+            !CompanionZoneMotion.Occupied(body, PylonTopLeft(body, info)) &&
             ClearBody(PylonTopLeft(body, info), body.width, body.height);
         private static bool PylonPresent(TeleportPylonInfo info)
         {
             int x = info.PositionInTiles.X, y = info.PositionInTiles.Y;
-            return Known(x, y) && Main.tile[x, y].nactive() && Main.tile[x, y].type == TileID.TeleportationPylon;
+            return Known(x, y) && Main.tile[x, y].nactive() && Main.tile[x, y].type == TileID.TeleportationPylon &&
+                !CompanionZones.Current.Intersects(x, y, x + 2, y + 3, ZoneKind.Interact);
         }
 
         private static bool PortalPair(int[,] known, int owner, int side, out Projectile from, out Projectile to)
@@ -184,7 +189,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!Collision.CheckAABBvLineCollision(body.position + body.velocity, body.Size, start, end, 2f, ref collision)) continue;
                     var exit = portalOut(body.Size, to.Center, to.ai[0], out int dx, out int dy) +
                         Vector2.Normalize(new Vector2(dx, dy)) * body.Hitbox.Distance(from.Center);
-                    return !float.IsNaN(exit.X) && !float.IsNaN(exit.Y) && ClearBody(exit, body.width, body.height, 18);
+                    return !float.IsNaN(exit.X) && !float.IsNaN(exit.Y) && !CompanionZoneMotion.Occupied(body, exit) &&
+                        ClearBody(exit, body.width, body.height, 18);
                 }
             return false;
         }
@@ -221,6 +227,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static RodPosition RodDestination(Player body, Vector2 point)
         {
+            if (CompanionZoneMotion.Occupied(body, point)) return RodPosition.FootprintBlocked;
             if (point.X <= 50 || point.Y <= 50 || point.X >= Main.maxTilesX * 16f - 50 || point.Y >= Main.maxTilesY * 16f - 50) return RodPosition.Unreachable;
             Vector2 limited = point;
             body.LimitPointToPlayerReachableArea(ref limited);

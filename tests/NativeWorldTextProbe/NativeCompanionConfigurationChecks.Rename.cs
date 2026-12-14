@@ -21,9 +21,12 @@ namespace NativeWorldTextProbe
         {
             void Blocked()
             {
+                click("configuration-general/");
+                Require(!(bool)Get(Control(window, "config-Attack/关闭/"), "Enabled"), "rename still blocks general settings");
+                click("configuration-action/");
                 click(TeleportSettings); rest();
                 Require((bool)Call(host, "Renaming", id) && !(bool)Get(Control(window, TeleportSettings), "Enabled") &&
-                    !(bool)Get(Control(window, "config-Attack/关闭/"), "Enabled") &&
+                    !(bool)Get(Control(window, "config-Follow/关闭/"), "Enabled") &&
                     !(bool)Get(Get(window, "autoTeleportPopup"), "Visible") && GetOptional(window, "Editor") == null,
                     "a detached rename bars settings and text input on the same profile");
             }
@@ -110,7 +113,7 @@ namespace NativeWorldTextProbe
                 var command = (CompanionRename)Call(host, "Rename", manager.Find(id), Get(host, "CreationSessionToken"), UnknownName);
                 NativeQuickItemChecks.Until(() => { rest(); return command.Completed; });
                 rest();
-                click("configuration-fishing/"); click("configuration-general/"); click(TeleportSettings);
+                click("configuration-fishing/"); click("configuration-action/"); click(TeleportSettings);
                 Require(command.Error != null && manager.RenameLock(id) == command.Error && manager.Find(id).Name == "待核对队友" &&
                     manager.NameInUse(UnknownName) && !(bool)Get(Control(window, "rename/"), "Enabled") &&
                     !(bool)Get(Get(window, "autoTeleportPopup"), "Visible") && !(bool)Call(host, "CanUseFishingPreferences", id) &&

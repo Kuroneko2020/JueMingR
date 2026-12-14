@@ -132,6 +132,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly Dictionary<int,PredictedNpc> NpcViews=new Dictionary<int,PredictedNpc>();
         }
         private readonly CompanionProfiles profiles;
+        private readonly string zoneGameDirectory;
         private readonly CompanionSteamBridge steam=new CompanionSteamBridge();
         private readonly Dictionary<Guid,Actor> actors=new Dictionary<Guid,Actor>();
         private Actor joiningFeedback;
@@ -244,6 +245,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal HostCompanions(string gameDirectory, bool modelChatAvailable = true)
         {
             this.modelChatAvailable = modelChatAvailable;
+            zoneGameDirectory = System.IO.Path.GetFullPath(gameDirectory);
             profiles=new CompanionProfiles(new FileCompanionArchive(gameDirectory));
             try{CompanionHooks.Install(this);CompanionProfiles.InstallSerializationHooks(CompanionHooks.Harmony);}
             catch(Exception e){CompanionHooks.Uninstall();failed=true;Feedback="AI队友原生接口不可用："+e.GetBaseException().Message;}
@@ -501,6 +503,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         public void OnSessionStarted()
         {
+            CompanionZones.Pump(zoneGameDirectory);
             // Runtime announces the new human immediately after the old end
             // edge. Preserve the previous fields while that exact flow drains.
             if(archiveRetiring)return;
@@ -508,6 +511,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         public void OnSessionEnded()
         {
+            CompanionZones.End();
             var next=Main.ActivePlayerFileData?.Player;
             if(!failed && !Main.gameMenu && world!=null && ReferenceEquals(world,Main.ActiveWorldFileData) &&
                 ownerArchivePath!=null && next?.active==true && (archiveRetiring || !ReferenceEquals(owner,next)) &&
@@ -520,6 +524,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal void EndNativeWorld(bool saveAndQuit = false)
         {
+            CompanionZones.End();
             // IngameOptions sets gameMenu before calling SaveAndQuit. The
             // explicit hook still owns the old archive and socket here.
             bool settleCraft = saveAndQuit && Main.netMode == 1 &&
@@ -633,6 +638,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Native bodies borrow Main.myPlayer in a bounded scope. Such a
             // callback is neither a new human owner nor a missing file identity.
             if(CompanionHooks.CurrentActor!=null)return;
+            CompanionZones.Pump(zoneGameDirectory);
             UpdateArchiveIdentity();
             F5.CompanionCreationSession.Validate(this);
             ValidateItemGesture();
@@ -728,7 +734,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void Exit(object sender,EventArgs args){DisposeChat(processExit:true);Dispose();}
         // CLR shutdown never reads native objects. Normal game-thread leaving
         // captures characters first; disposal only drains accepted bytes/locks.
-        public void Dispose(){AppDomain.CurrentDomain.ProcessExit-=Exit;DisposeChat();ClearRetiringConnections();steam.Dispose();profiles.Dispose();}
+        public void Dispose(){AppDomain.CurrentDomain.ProcessExit-=Exit;CompanionZones.Stop();DisposeChat();ClearRetiringConnections();steam.Dispose();profiles.Dispose();}
         internal Actor Owned(Player p){Actor a;return p!=null && bodies.TryGetValue(p,out a) && p.whoAmI>=0 && p.whoAmI<Main.maxPlayers && ReferenceEquals(Main.player[p.whoAmI],p)?a:null;}
         internal Actor OwnedSlot(int slot){Actor a;return slots.TryGetValue(slot,out a) && ReferenceEquals(Owned(a.Body),a)?a:null;}
     }

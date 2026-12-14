@@ -263,6 +263,7 @@ namespace NativeWorldTextProbe
                 step(neutral, false, held);
                 Require((bool)Get(window, "Visible"), "the actual CompanionWindow prepared without a GPU draw");
                 if ((int)Get(window, "page") != 1) Click(ControlPoint("configuration/"));
+                Click(ControlPoint("configuration-action/"));
                 Click(ControlPoint("config-AutoTeleportEnabled/配置/"));
                 Require(Visible(), "native input opens the actual automatic teleport popup");
             }

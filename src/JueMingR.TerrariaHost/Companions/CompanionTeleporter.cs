@@ -27,6 +27,10 @@ namespace JueMingR.TerrariaHost.Companions
             destination = Vector2.Zero;
             if (!body.IsInTileInteractionRange(trigger.X, trigger.Y, TileReachCheckSettings.Simple) ||
                 !TryPads(trigger, out var first, out var second)) return false;
+            var zones = CompanionZones.Current;
+            if (zones.Has(trigger.X, trigger.Y, ZoneKind.Interact) ||
+                zones.Intersects(first.X, first.Y, first.X + 2, first.Y, ZoneKind.Interact) ||
+                zones.Intersects(second.X, second.Y, second.X + 2, second.Y, ZoneKind.Interact)) return false;
 
             var box1 = new Rectangle(first.X * 16, first.Y * 16 - 48, 48, 48);
             var box2 = new Rectangle(second.X * 16, second.Y * 16 - 48, 48, 48);
@@ -43,7 +47,8 @@ namespace JueMingR.TerrariaHost.Companions
 
             var delta = new Vector2((second.X - first.X) * 16, (second.Y - first.Y) * 16);
             destination = body.position + (fromFirst ? delta : -delta);
-            return CompanionMobilityGeometry.ClearBody(destination, body.width, body.height);
+            return !CompanionZoneMotion.Occupied(body, destination) &&
+                CompanionMobilityGeometry.ClearBody(destination, body.width, body.height);
         }
 
         private static bool TryPads(Point trigger, out Point first, out Point second)

@@ -21,6 +21,7 @@ namespace JueMingR.TerrariaHost.Companions
         private Item openingWeapon;
         private int openingGeneration, openingSegment, openingSite = -1, rejectedSites;
         private uint nextTacticalProbe;
+        private long openingZoneRevision;
         private Vector2 openingPosition, openingOrigin, enemyAtOpening;
         private PredictionTerrain.CellLease openingTerrain;
         internal CompanionOwnerTrail OwnerTrail { private get; set; }
@@ -78,12 +79,16 @@ namespace JueMingR.TerrariaHost.Companions
                 ownerRegroup = false;
                 if (!segmentChanged) Navigator.IntentChanged(mobility);
             }
-            if (segmentChanged)
+            if (segmentChanged || openingZoneRevision != CompanionZones.Current.Revision)
             {
+                openingZoneRevision = CompanionZones.Current.Revision;
                 openingTarget = null;
                 openingTerrain = null;
                 nextTacticalProbe = Main.GameUpdateCount;
             }
+            bool inside = CompanionZoneMotion.Occupied(body, body.position);
+            if (currentOwner == null && fishing == null && TaskTravel == null && !inside &&
+                CompanionZoneMotion.Occupied(body, anchor - body.Size * .5f)) anchor = body.Center;
             CompanionOwnerTrail.Sample pose = default;
             bool hasPose = currentOwner != null && OwnerTrail?.TryGetCurrent(out pose) == true;
             Vector2 center = hasPose ? pose.Center : currentOwner?.Center ?? anchor;
@@ -122,7 +127,7 @@ namespace JueMingR.TerrariaHost.Companions
             // A close hand may enter legal swing range before its native
             // swing connects. Keep the same bounded approach through that
             // handoff instead of turning back toward the standby anchor.
-            else if (mobility.Observed.Ready && (!canAttack || maintainMeleeApproach) && combatTarget != null &&
+            else if (!inside && mobility.Observed.Ready && (!canAttack || maintainMeleeApproach) && combatTarget != null &&
                 TryCombatPosition(body, follow, combatTarget, pursuitWeapon, closeCombat, canAttack, allowPlanning, out var opening))
             {
                 temporary = opening;
@@ -133,7 +138,7 @@ namespace JueMingR.TerrariaHost.Companions
             // A settled fishing pose is ordinary native physics without
             // navigation's small correction inputs. Dangers still get their
             // usual temporary goal, and the fixed anchor remains intact.
-            if (fishing?.Hold == true && !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted &&
+            if (!inside && fishing?.Hold == true && !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted &&
                 !mobility.Observed.GrappleInFlight && !mobility.Observed.GrappleAttached)
                 return new CompanionMobilityFrame { Status = "停留" };
 
@@ -213,7 +218,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var feet = openingPosition + new Vector2(0, body.height * .5f * body.gravDir);
                 bool arrivedWithoutOpening = !canAttack && Vector2.DistanceSquared(position, openingPosition) <= 8f * 8f;
-                if (!arrivedWithoutOpening && Vector2.DistanceSquared(openingPosition, follow) <= leash * leash &&
+                if (!arrivedWithoutOpening && !CompanionZoneMotion.AtFeet(body, feet) && Vector2.DistanceSquared(openingPosition, follow) <= leash * leash &&
                     !Navigator.TemporaryStandpointFailed(feet))
                 {
                     position = openingPosition;
@@ -235,6 +240,7 @@ namespace JueMingR.TerrariaHost.Companions
                     (body.height - target.height) * .5f * body.gravDir) + new Vector2(0, candidate == 2 ? -24 * body.gravDir : 0) :
                     openingOrigin + (candidate == 2 ? new Vector2(toward * 64, -52 * body.gravDir) : new Vector2(side * 96, 0));
                 if (Vector2.DistanceSquared(destination, follow) > leash * leash ||
+                    CompanionZoneMotion.Occupied(body, destination - body.Size * .5f) ||
                     !LocalOpening(body, target, weapon, geometry, destination, enemy)) continue;
                 position = openingPosition = destination;
                 openingSite = candidate;

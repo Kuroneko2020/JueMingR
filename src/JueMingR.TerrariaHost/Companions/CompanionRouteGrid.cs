@@ -17,6 +17,8 @@ namespace JueMingR.TerrariaHost.Companions
     internal sealed class CompanionRouteGrid
     {
         internal const byte Air = 1, Solid = 2, Platform = 4, Unknown = 8, Door = 16;
+        private const byte Restricted = 32;
+        internal bool RestrictedGoal;
         // 区域上限：96 格宽 × 64 格高 = 6144 格，一次请求最多抄这么多。
         internal const int MaxWidth = 96, MaxHeight = 64;
         private const int MarginX = 16, MarginY = 10;
@@ -89,6 +91,7 @@ namespace JueMingR.TerrariaHost.Companions
                 WorldWidth = Main.maxTilesX,
                 WorldHeight = Main.maxTilesY,
                 RequestGoal = goal,
+                RestrictedGoal = CompanionZoneMotion.AtFeet(body, goal),
                 CapturedAt = now,
             };
             grid.Cells = new byte[grid.Width * grid.Height];
@@ -101,6 +104,9 @@ namespace JueMingR.TerrariaHost.Companions
         // 到底挡不挡由现选层按真实碰撞推演。
         private void Fill(bool walkDoors)
         {
+            var zones = CompanionZones.Current;
+            bool restrict = (zones.Kinds & ZoneKind.Move) != 0 &&
+                zones.Intersects(Left, Top, Left + Width - 1, Top + Height - 1, ZoneKind.Move);
             int hash = (BodyWidth * 31 + BodyHeight) * 2 + (walkDoors ? 1 : 0);
             for (int y = 0; y < Height; y++)
             {
@@ -117,6 +123,9 @@ namespace JueMingR.TerrariaHost.Companions
                             CompanionDoor.TryRead(new Point(Left + x, Top + y), out var door) && BodyHeight <= door.Aperture.Height &&
                             (door.SwingClear(1) || door.SwingClear(-1))) kind = Door;
                     }
+                    // A restricted air cell cannot support a foot. Preserve
+                    // real floors/platforms and block body clearance separately.
+                    if (restrict && zones.Has(Left + x, Top + y, ZoneKind.Move)) kind |= Restricted;
                     Cells[y * Width + x] = kind;
                     hash = hash * 31 + kind;
                 }
@@ -237,7 +246,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 byte cell = Cell(x, y);
                 if (cell == Unknown && Inside(x, y)) missing = new Point(x, y);
-                if (cell == Solid || cell == Unknown || cell == Door && !walking ||
+                if ((cell & Restricted) != 0 || cell == Solid || cell == Unknown || cell == Door && !walking ||
                     cell == Platform && y >= fallingFrom) return false;
             }
             return true;

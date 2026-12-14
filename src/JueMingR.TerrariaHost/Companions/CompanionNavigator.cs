@@ -262,7 +262,8 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal bool TaskArrived(Player body, Vector2 goal) =>
-            !TemporaryControl && acceptance.Kind == NavigationGoalKind.FixedStand && hasGoal && goal == lastGoal &&
+            !TemporaryControl && !CompanionZoneMotion.AtFeet(body, goal) &&
+            acceptance.Kind == NavigationGoalKind.FixedStand && hasGoal && goal == lastGoal &&
             acceptance.ObservesArrival(CompanionNativeContact.Feet(body), goal, body.velocity, supported);
 
         // Safety branches may interrupt normal steering without chopping off
@@ -292,7 +293,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var velocity = new Vector2(MathHelper.Clamp(targetX - position.X, -12f, 12f),
                     Math.Max(.05f, body.gravity) * body.gravDir);
                 if (!CompanionNativeContact.TryMove(body, position, velocity, contact, true, out var step) ||
-                    step.Wall || !step.Ground) return false;
+                    step.Wall || !step.Ground || CompanionZoneMotion.Enters(body, position, step.Position)) return false;
                 position = step.Position;
             }
             return Math.Abs(targetX - position.X) <= 1f;
@@ -318,6 +319,8 @@ namespace JueMingR.TerrariaHost.Companions
                 ResetPosition();
                 generation = native.Generation;
             }
+            if (CompanionZoneMotion.Enabled || zoneRevision != CompanionZones.Current.Revision || leavingZone)
+                ObserveZones(body, CompanionNativeContact.Feet(body), feetGoal, now);
             bool following = desired.Kind == NavigationGoalKind.Follow;
             bool canUseDoors = following && body.gravDir == 1f && !body.mount.Active && !state.Wet;
             if (bodyWidth != body.width || bodyHeight != body.height || walkDoors != canUseDoors)
@@ -342,7 +345,7 @@ namespace JueMingR.TerrariaHost.Companions
             missingContact = following && !contactKnown ? missingSupportCell : null;
             acceptance = desired;
             TemporaryControl = emergency;
-            if (body.CCed || state.Controlled || !body.active || body.dead || !state.Ready)
+            if (body.CCed || state.Controlled || !body.active || body.dead || !state.Ready || !CompanionZones.Current.Ready)
             {
                 StopFlight();
                 passage = 0;
@@ -382,7 +385,12 @@ namespace JueMingR.TerrariaHost.Companions
                 return frame;
             }
 
-            if (emergency)
+            if (leavingZone)
+            {
+                offered = zoneExit;
+                offeredSpacing = 0;
+            }
+            else if (emergency)
             {
                 StopFlight();
                 passage = 0;
@@ -424,7 +432,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (following && wings && Fly(body, state, dx, dy, targetVelocity, ownerInAir, ref frame)) return frame;
             bool nearby = supported && following && Math.Abs(dx) <= FollowBandHorizontal && Math.Abs(dy) <= FollowBandVertical;
-            bool arrived = supported && desired.ObservesArrival(feet, feetGoal, body.velocity, supported);
+            bool prohibitedGoal = CompanionZoneMotion.AtFeet(body, feetGoal);
+            bool arrived = !prohibitedGoal && supported && desired.ObservesArrival(feet, feetGoal, body.velocity, supported);
             bool hasRoute = route != null || routeJobId >= 0 || routeMissing.HasValue;
             bool direct = nearby && Math.Abs(dy) <= desired.Vertical &&
                 (arrived || hasRoute) && DirectApproach(body, dx);
@@ -470,7 +479,8 @@ namespace JueMingR.TerrariaHost.Companions
                 else
                 {
                     TrackRoute(feet, feetGoal, now);
-                    if (!routeMissing.HasValue && (route == null || renewRoute) && (!nearby || NoProgressFrames >= RetreatAfter))
+                    if (!routeMissing.HasValue && (route == null || renewRoute) && (!nearby || NoProgressFrames >= RetreatAfter ||
+                        CompanionZoneMotion.Enabled && !direct))
                         RequestRoute(body, state, feet, feetGoal, now);
                 }
             }
@@ -479,7 +489,7 @@ namespace JueMingR.TerrariaHost.Companions
             // A drop owns Down only through the actual platform. Once clear,
             // re-evaluate safe steering from this body, including a neutral
             // trajectory for narrow shafts. Neither transition polls a new route.
-            bool retreat = !tactical && supported && route == null && !retreatUsed && NoProgressFrames >= RetreatAfter;
+            bool retreat = !tactical && !prohibitedGoal && supported && route == null && !retreatUsed && NoProgressFrames >= RetreatAfter;
             bool deviated = program.Predicted != null && programFrame < program.Length &&
                 Vector2.DistanceSquared(body.position, program.Predicted[programFrame]) > Deviation * Deviation;
             // An unexpected fall past the predicted landing needs fresh air
@@ -656,7 +666,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool CopyPathView(Player body, CompanionPathView view)
         {
             view.Clear();
-            if (!hasGoal || TemporaryControl || body.width != bodyWidth || body.height != bodyHeight || body.CCed || body.dead || !body.active ||
+            if (zoneRevision != CompanionZones.Current.Revision || !hasGoal || TemporaryControl || body.width != bodyWidth || body.height != bodyHeight || body.CCed || body.dead || !body.active ||
                 body.gravDir != gravityDirection || pendingAction != 0 || delivered) return false;
             bool waiting = awaitingCell.HasValue || routeMissing.HasValue || missingContact.HasValue;
             bool accepted = movementDeliveredAt == Main.GameUpdateCount;

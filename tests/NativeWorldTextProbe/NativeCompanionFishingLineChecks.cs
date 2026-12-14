@@ -706,6 +706,34 @@ namespace NativeWorldTextProbe
                         ReferenceEquals(first.inventory[slot], original) && ReferenceEquals(first.inventory[otherSlot], otherOriginal),
                         "a superseded candidate is proven unsent; its old receipt never unlocks a send or changes real stock");
 
+                    // Paint the last member of the nearby 2x2 chest between
+                    // durable staging and the native send. No slot can remain
+                    // quarantined for an operation that never left the relay.
+                    var zoneField = AccessTools.Field(host.GetType().Assembly.GetType(
+                        "JueMingR.TerrariaHost.Companions.CompanionZones", true), "current");
+                    var oldRules = zoneField.GetValue(null);
+                    try
+                    {
+                        foreach (var source in offered) sources.Add(source);
+                        Call(host, "AdvanceFishStorage", actor);
+                        var staged = ActorRevision();
+                        Require(staged.FishingDepositUnconfirmedSlots == mask, "both fish sources are staged before the edit");
+                        NativeCompanionCraftWireChecks.WaitForArchive(profiles, staged);
+                        NativeCompanionVerticalFollowChecks.PublishZone(host, 37, 42, 37, 42, "Interact");
+                        Call(host, "AdvanceFishStorage", actor);
+                        Call(host, "PumpConnection", actor);
+                        Require(wire.Count == 0 && GetOptional(state, "Pending") == null &&
+                            ActorRevision().FishingDepositUnconfirmedSlots == 0 &&
+                            !first.inventoryChestStack[slot] && !first.inventoryChestStack[otherSlot] &&
+                            ReferenceEquals(first.inventory[slot], original) && ReferenceEquals(first.inventory[otherSlot], otherOriginal),
+                            "newly protected destination cancels unsent 85, clears slot holds and preserves exact sources");
+                        foreach (var source in offered) sources.Add(source);
+                        Call(host, "AdvanceFishStorage", actor);
+                        Require(wire.Count == 0 && GetOptional(state, "Pending") == null, "protected destination prevents staging");
+                        Console.WriteLine("ZONE STORAGE WIRE PASS no send and both slots unlocked after a staged edit");
+                    }
+                    finally { zoneField.SetValue(null, oldRules); }
+
                     // Re-offer the same intact stock as a separate catch opportunity.
                     foreach (var source in offered) sources.Add(source);
                     Call(host, "AdvanceFishStorage", actor);

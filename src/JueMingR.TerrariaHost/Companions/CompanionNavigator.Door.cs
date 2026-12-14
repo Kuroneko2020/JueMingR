@@ -133,7 +133,8 @@ namespace JueMingR.TerrariaHost.Companions
             var far = new Vector2(direction > 0 ? aperture.Right : aperture.Left - body.width, aperture.Bottom - body.height);
             if (!CompanionNativeContact.TryMove(body, far, new Vector2(0f, 10f),
                 CompanionNativeContact.PlatformContact.Native(body, false, false), false, out var landing) ||
-                !landing.Ground || !CompanionMobilityGeometry.ClearBody(landing.Position, body.width, body.height))
+                !landing.Ground || !CompanionMobilityGeometry.ClearBody(landing.Position, body.width, body.height) ||
+                CompanionZoneMotion.Enters(body, body.position, landing.Position))
             {
                 if (routed) { DiscardRoute(); routeChanged = true; }
                 awaitingCell = landing.MissingCell;

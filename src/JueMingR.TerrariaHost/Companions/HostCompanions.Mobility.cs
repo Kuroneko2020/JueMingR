@@ -133,6 +133,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool StageMobility(Actor actor, CompanionMobilityFrame frame, bool maintenance, bool handNeedsShapeExit, bool attackReady,
             out CompanionMovementDelivery delivery)
         {
+            actor.Behavior.Navigator.GuardZoneInput(actor.Body, actor.Mobility.Observed, ref frame);
             bool occupiesHand = StageMobilityInputs(actor, frame, maintenance, handNeedsShapeExit, attackReady, out var deferral);
             delivery = new CompanionMovementDelivery(actor.Body, actor.Mobility, frame, deferral);
             return occupiesHand;

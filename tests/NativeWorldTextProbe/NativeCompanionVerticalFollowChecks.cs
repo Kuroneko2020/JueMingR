@@ -54,6 +54,13 @@ namespace NativeWorldTextProbe
                 }
                 // One setup owns the native fixture and wing table. An explicit
                 // specialist never claims the later room / equipment scenarios.
+                if (comparisonFocus == null || comparisonFocus == "zones")
+                {
+                    NativeCompanionZoneChecks.Run(host);
+                    NativeCompanionZoneUiChecks.Run(context, host, profiles, human);
+                    RunZoneChecks(context, host, profiles, human);
+                    if (comparisonFocus == "zones") return;
+                }
                 if (comparisonFocus == null || comparisonFocus == "instinct" || comparisonFocus == "pursuit")
                 {
                     NativeCompanionInstinctChecks.RunBase(context, host, profiles, human);

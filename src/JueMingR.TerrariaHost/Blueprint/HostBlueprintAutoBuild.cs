@@ -100,7 +100,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         private bool CanRetainBuildIntent(Player p, bool forPreparation, bool ownedPreparationIntent = false)
         {
-            return AutoBuildEnabled && ControlsEnabled && buildTools != null && buildTools.Available && HasSession &&
+            return Shell?.EditingZones != true && AutoBuildEnabled && ControlsEnabled && buildTools != null && buildTools.Available && HasSession &&
                 ReferenceEquals(p, player) && !State.Active && !HasActiveCaptureWork && !ProjectionEditing && pendingProjection == null && !deletePending &&
                 (ownedPreparationIntent ? buildTools.CanRetainBuildPreparationIntent(p) : buildTools.CanRetainUse(p, false)) &&
                 (forPreparation || !buildTools.ManualLeft) && !buildTools.ManualRight && !p.ghost && !p.noBuilding;

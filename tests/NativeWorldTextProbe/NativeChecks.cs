@@ -318,7 +318,7 @@ namespace NativeWorldTextProbe
                             NativeCompanionNavigationChecks.Run(context, plannedOnly: focus == "planned", facilityOnly: focus == "tail");
                         else if (!historical && (focus == "vertical-all" || focus == "system-repair" || focus == "r5-navigation" || focus == "pursuit"))
                             NativeCompanionVerticalFollowChecks.Run(context, focus);
-                        else if (!historical && (focus == "timing" || focus == "flat-profile" || focus == "door-flight" || focus == "passage"))
+                        else if (!historical && (focus == "timing" || focus == "flat-profile" || focus == "door-flight" || focus == "passage" || focus == "zones"))
                             NativeCompanionVerticalFollowChecks.Run(context, focus);
                         else if (!historical && focus == "deep-route")
                             NativeCompanionVerticalFollowChecks.Run(context, "deep-route");
