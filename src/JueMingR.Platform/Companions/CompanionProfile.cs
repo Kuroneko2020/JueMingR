@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using JueMingR.Features.Fishing;
 
 namespace JueMingR.Platform.Companions
@@ -179,6 +181,34 @@ namespace JueMingR.Platform.Companions
         // craft or reconstruct an original refund.
         public bool CraftResultUnconfirmed { get; }
         public byte[] NativeData { get { return (byte[])nativeData.Clone(); } }
+
+        // The embedded v326 stream starts with the format tag and a BinaryWriter
+        // string. Replacing only this prefix preserves even opaque native fields.
+        // The host also runs the actual native reader before admitting the edit.
+        public const int NativePayloadFormat = 326;
+        public CompanionProfile Rename(string name)
+        {
+            var encoding = new UTF8Encoding(false, true);
+            if (String.IsNullOrWhiteSpace(name) || name.Length > 20 || name != name.Trim())
+                throw new ArgumentException("名字须为 1 至 20 个字符。");
+            foreach (char c in name)
+                if (Char.IsControl(c)) throw new ArgumentException("名字不能包含控制字符。");
+            encoding.GetByteCount(name);
+            using (var source = new MemoryStream(nativeData, false))
+            using (var reader = new BinaryReader(source, encoding))
+            using (var output = new MemoryStream())
+            using (var writer = new BinaryWriter(output, encoding))
+            {
+                if (reader.ReadInt32() != NativePayloadFormat || reader.ReadString() != Name || source.Position == source.Length)
+                    throw new InvalidDataException("队友人物数据与档案不符。");
+                writer.Write(NativePayloadFormat);
+                writer.Write(name);
+                writer.Flush();
+                source.CopyTo(output);
+                return new CompanionProfile(Id, OwnerId, name, checked(Revision + 1), DataEpoch, behavior,
+                    output.ToArray(), PermanentlyDead, CraftResultUnconfirmed);
+            }
+        }
         public CompanionProfile Revise(byte[] data, CompanionBehavior preferences = null, bool reset = false, bool? permanentlyDead = null,
             ulong resolvedStorageSlots = 0, bool? craftResultUnconfirmed = null)
         {
@@ -228,6 +258,8 @@ namespace JueMingR.Platform.Companions
         public string Error { get; }
     }
 
+    public enum CompanionRenameResult { Saved, SavedProtected, Protected, Unconfirmed }
+
     // Called only by the single document worker. The host captures native bytes
     // on the game thread; infrastructure never receives a live Player or Item.
     public interface ICompanionArchive : IDisposable
@@ -238,6 +270,7 @@ namespace JueMingR.Platform.Companions
         // covers the first commit. Ordinary captures may only update a known body.
         void Create(CompanionProfile profile);
         void SaveExisting(CompanionProfile profile);
+        CompanionRenameResult Rename(CompanionProfile expected, CompanionProfile candidate);
         void DeleteFiles(CompanionDeletion deletion, long maximumRevision);
         void FinishDeletion(CompanionDeletion deletion);
     }

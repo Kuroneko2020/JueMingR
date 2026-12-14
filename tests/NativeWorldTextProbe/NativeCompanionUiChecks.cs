@@ -46,7 +46,11 @@ namespace NativeWorldTextProbe
                 NativeToolsUiChecks.Mouse(origin, false);
                 Call(window, "Toggle", Get(layout, "Viewport")); prepare();
                 Require((bool)Get(window, "Visible"), "real manager opens");
-                string[] tabs = Controls(window).Select(c => (string)Get(c, "Text")).Where(t => t == "背包" || t == "配置" || t == "聊天").ToArray();
+                // The header is built from its right edge. Inspect visible order,
+                // excluding the separate configuration actions inside the page.
+                string[] tabs = Controls(window).Where(c => new[] { "inventory", "configuration", "chat", "model" }
+                    .Contains(((string)Get(c, "Key")).Split('/')[0])).OrderBy(c => (float)Get(Get(c, "Rect"), "X"))
+                    .Select(c => (string)Get(c, "Text")).ToArray();
                 Require(tabs.SequenceEqual(new[] { "背包", "配置" }), "first batch exposes exactly the two actual tabs");
                 var list = Get(window, "listView"); var plus = Get(Controls(window).Single(c => (string)Get(c, "Text") == "＋"), "Rect");
                 Require((float)Get(plus, "Y") >= (float)Get(list, "Bottom"), "create plus remains below the persistent left list");

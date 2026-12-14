@@ -270,7 +270,8 @@ namespace JueMingR.TerrariaHost.F5
         internal void Prepare(F5Interaction state, float width, float height, float scale)
         {
             if (BlueprintControls != null) { state.Layout.SetBlueprintMode(BlueprintControls.Active); state.Layout.SetBlueprintOperation(BlueprintControls.OperationMode); state.Layout.SetBlueprintPreviewRevision(BlueprintControls.PreviewRevision); }
-            if(CombatObservationControls!=null)state.Layout.SetObservationOptions(CombatObservationControls.Options);
+            if(CombatObservationControls!=null && state.Layout.SetObservationOptions(CombatObservationControls.Options))
+                state.CancelObservationTogglePress();
             if(state.Page==2){PrepareMapValue();state.Layout.SetAnnouncementWidth(sendFieldWidth);}
             state.Layout.Ensure(width, height, scale, state.Page, font, measure);
             if (state.Page == 2 && ViewZoom != null) PrepareZoomValue(state.Layout);
@@ -520,6 +521,7 @@ namespace JueMingR.TerrariaHost.F5
             { target = F5HintLayout.Intersect(hover.Rect.Offset(view.X, view.Y - state.Scroll), visible); return state.Layout.About.Hint(hover.Command); }
             target = F5HintLayout.Intersect(hover.Rect.Offset(view.X, view.Y - state.Scroll), visible);
             if (hover.HotkeyTarget == F5.AnnouncementControls.SendActionId) return AnnouncementControls?.SendHint;
+            if (hover.HotkeyTarget == F5.CombatObservationControls.AimLockAction) return "双击设置锁定或解除瞄准目标的快捷键";
             if (hover.HotkeyTarget == F5.BlueprintControls.SaveAction) return "双击设置保存采集的快捷键";
             if (hover.HotkeyTarget == F5.BlueprintControls.LibraryAction) return "双击设置打开蓝图库的快捷键";
             if (hover.HotkeyTarget == F5.BlueprintControls.PlacedListAction) return "双击设置已放置列表的快捷键";

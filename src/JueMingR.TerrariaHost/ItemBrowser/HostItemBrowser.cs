@@ -36,6 +36,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal void Attach(F5Shell owner, HostHotkeys hotkeys)
         {
             shell = owner; page = new BrowserPresentation(Knowledge, shell.State, input);
+            page.PinRecipe = shell.PinRecipe;
             shell.AttachBrowser(page); shell.TargetGestureBusy = () => Targets.Busy;
             Targets.CanPick = () => !disposed && shell.CanTargetInput;
             Targets.CanAnnounce = CanAnnounce;

@@ -25,6 +25,11 @@ namespace JueMingR.TerrariaHost.F5
         // owns the preference; viewport clamping must never become a command.
         private WindowPosition positionProjection, positionToSave;
         private F5Element armed;
+        internal void CancelObservationTogglePress()
+        {
+            if (armed != null && (armed.Command == F5Command.ObservationDummy || armed.Command == F5Command.ObservationMarker ||
+                armed.Command == F5Command.ObservationAimLock)) armed = null;
+        }
         private int armedGeneration;
         private int scrollGeneration;
         private float scrollContentHeight;

@@ -174,7 +174,7 @@ namespace NativeWorldTextProbe
                 foreach (var pair in points) { if (pair.Value == null) Terraria.UI.Gamepad.UILinkPointNavigator.Points.Remove(pair.Key); else Terraria.UI.Gamepad.UILinkPointNavigator.Points[pair.Key] = pair.Value; }
             }
         }
-        private static ReLogic.Content.Asset<Texture2D> CpuTexture(int width, int height)
+        internal static ReLogic.Content.Asset<Texture2D> CpuTexture(int width, int height)
         {
             var texture = (Texture2D)FormatterServices.GetUninitializedObject(typeof(Texture2D)); GC.SuppressFinalize(texture);
             typeof(Texture2D).GetField("_width", Flags).SetValue(texture, width); typeof(Texture2D).GetField("_height", Flags).SetValue(texture, height);

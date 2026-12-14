@@ -12,10 +12,14 @@ namespace JueMingR.Features.Companions
         private sealed class Entry
         {
             internal CompanionProfile Profile;
+            // A legacy weapon choice can be filtered for gameplay without a
+            // write. Only those entries need a separate on-disk rename source.
+            internal CompanionProfile UnnormalizedSource;
             internal bool Published;
             internal long SavedRevision;
             internal long Activation;
             internal string SaveError;
+            internal CompanionRename Rename;
             internal SettingReceipt[] Settings;
             // Set before the first queued save, then owned by the worker. A
             // second write can start before Pump receives the first receipt.
@@ -48,7 +52,7 @@ namespace JueMingR.Features.Companions
         {
             Entry entry;
             if (disposed || IsDeleting(profile.Id) || !entries.TryGetValue(profile.Id, out entry) ||
-                profile.OwnerId != entry.Profile.OwnerId || profile.Name != entry.Profile.Name ||
+                entry.Rename != null || profile.OwnerId != entry.Profile.OwnerId || profile.Name != entry.Profile.Name ||
                 profile.Revision <= entry.Profile.Revision || profile.DataEpoch < entry.Profile.DataEpoch)
                 throw new InvalidOperationException("队友人物修订已失效。");
             // New commands require the shared membership and the host's current
@@ -66,12 +70,15 @@ namespace JueMingR.Features.Companions
                         profile.SettingValue((CompanionSetting)i) != entry.Profile.SettingValue((CompanionSetting)i)))
                         receipt.Revision = profile.Revision;
                 }
+            // An ordinary revision persists the live preferences. Renaming
+            // stays blocked until that exact revision has been acknowledged.
+            entry.UnnormalizedSource = null;
             entry.Profile = profile; Refresh(); QueueSave(entry);
         }
         public bool TryReserve(Guid id, out long generation)
         {
             generation = 0;
-            if (!TryFindManageable(id, out var entry) || entry.Profile.PermanentlyDead ||
+            if (!TryFindManageable(id, out var entry) || entry.Rename != null || entry.Profile.PermanentlyDead ||
                 entry.SavedRevision != entry.Profile.Revision || entry.Activation != 0) return false;
             entry.Activation = generation = checked(++nextActivation); return true;
         }

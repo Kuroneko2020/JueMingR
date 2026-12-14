@@ -931,7 +931,7 @@ namespace JueMingR.TerrariaHost
                 }
 
                 preferences = new HostPreferences(gameDirectory);
-                JueMingR.TerrariaHost.Companions.CompanionNavTrace.Initialize(gameDirectory);
+                JueMingR.TerrariaHost.Companions.CompanionNavTrace.Initialize(gameDirectory);
 #if JMR_BLUEPRINT_DIAGNOSTIC
                 JueMingR.TerrariaHost.Blueprint.BlueprintBuildTrace.Initialize(gameDirectory,PackageId,Terraria.Main.versionNumber);
 #endif
@@ -993,7 +993,7 @@ namespace JueMingR.TerrariaHost
                     runtime.SharedRuntime.AddFeature(Companions);
                     var humanFishingBackground = Tools.FishingBackgroundDemand;
                     Tools.FishingBackgroundDemand = () => humanFishingBackground?.Invoke() == true || Companions.WantsFishingBackground;
-                    CombatObservation=new Combat.HostCombatObservation(gameDirectory,runtime.SharedRuntime,Input,nativeNpcs,predictionHostHash==null?null:new Combat.Prediction.PredictionLaunchIdentity(predictionHostHash,gameDirectory),PackageId,exactPredictionComparison,hiddenAccess){LayerStatus=entityLayerStatus};runtime.SharedRuntime.AddFeature(CombatObservation);
+                    CombatObservation=new Combat.HostCombatObservation(gameDirectory,runtime.SharedRuntime,Input,nativeNpcs,predictionHostHash==null?null:new Combat.Prediction.PredictionLaunchIdentity(predictionHostHash,gameDirectory),PackageId,exactPredictionComparison){LayerStatus=entityLayerStatus};runtime.SharedRuntime.AddFeature(CombatObservation);
                     Combat.Attack=CombatObservation.Attack=new Combat.HostAttackAim(Combat,CombatObservation);
                     CombatExperiments=new Combat.HostCombatExperiments(gameDirectory,Combat,CombatObservation,hiddenAccess);
                     runtime.SharedRuntime.AddFeature(CombatExperiments);CombatExperiments.Install();

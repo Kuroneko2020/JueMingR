@@ -198,7 +198,27 @@ namespace JueMingR.TerrariaHost.Companions
             int prefix = 6;
             foreach (var other in profiles.Profiles) Disambiguate(other.Id, other.Name);
             foreach (var other in profiles.Deletions) Disambiguate(other.ProfileId, other.Name);
-            return key == null ? name : name + " · " + key.Substring(0, prefix);
+            if (key == null) return name;
+
+            // A third character may literally be named "小白 · 012abc".
+            // Reserve every matching raw length, including pending deletions,
+            // only for duplicate groups. Extending the unique GUID prefix
+            // cannot reintroduce a sibling collision. Legacy deletion records
+            // may contain even a full GUID caption, so stop at the last digit.
+            string stem = name + " · ";
+            ulong reserved = 0;
+            foreach (var other in profiles.Profiles) ReserveLiteral(other.Name);
+            foreach (var other in profiles.Deletions) ReserveLiteral(other.Name);
+            while (prefix < key.Length && (reserved & (1UL << prefix)) != 0) prefix++;
+            return stem + key.Substring(0, prefix);
+
+            void ReserveLiteral(string literal)
+            {
+                int length = literal.Length - stem.Length;
+                if (length >= prefix && length <= key.Length && literal.StartsWith(stem, StringComparison.OrdinalIgnoreCase) &&
+                    String.Compare(literal, stem.Length, key, 0, length, StringComparison.OrdinalIgnoreCase) == 0)
+                    reserved |= 1UL << length;
+            }
 
             void Disambiguate(Guid other, string otherName)
             {
@@ -239,6 +259,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal string Status(Guid id)
         {
             var profile=Find(id);if(profile==null)return "";
+            if(profiles.RenameLock(id) is string renameStatus)return renameStatus;
             actors.TryGetValue(id,out var actor);
             if(profiles.SaveFailed(id))return (actor?.TerminalFailure==null?"":actor.TerminalFailure+"；")+"保存失败，请重试";
             if(actor?.RecallAfterItemReceipt==true && !actor.Closing)return RecallSettlementMessage;
@@ -259,7 +280,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool IsJoined(Guid id){return Find(id)!=null && actors.ContainsKey(id);}
         internal long ActivationGeneration(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a)?a.Generation:0;}
         internal bool CanTransfer(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a) && a.Ready && !a.Closing && !a.DrainingActions && a.Body.active && !a.Body.dead && !a.Profile.PermanentlyDead && !HasUnconfirmedStorageProfile(a.Profile);}
-        private CompanionProfile Find(Guid id){return ArchiveIdentityCurrent()?profiles.Find(id):null;}
+        internal CompanionProfile Find(Guid id){return ArchiveIdentityCurrent()?profiles.Find(id):null;}
         private bool Result(bool value,string text){joiningFeedback=null;Feedback=text;return value;}
         private void RetireJoinFeedback(Actor actor)
         {
@@ -279,6 +300,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool Join(Guid id)
         {
             if(failed || !ArchiveIdentityCurrent())return Result(false,"当前不能加入队友。");
+            if(profiles.RenameLock(id) is string renameStatus)return Result(false,renameStatus);
             if(actors.ContainsKey(id))return Result(false,"该人物已加入或正在加入。");var profile=Find(id);if(profile==null)return Result(false,"人物不存在。");
             if(profile.FishingDepositUnconfirmedSlots!=0)return Result(false,FishingDepositUnconfirmedMessage);
             if(profile.PermanentlyDead)return Result(false,"该人物已永久死亡。清空配置后可重新创建身体。");
@@ -454,6 +476,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (System.Threading.Thread.CurrentThread.ManagedThreadId != itemThread) return false;
             var profile = Find(id);
             if (profile == null) return false;
+            if (profiles.RenameLock(id) is string reason) return Result(false, reason);
             try
             {
                 if (actors.TryGetValue(id, out var fishingActor) && FishingActive(fishingActor) && behavior.Follow != fishingActor.Preferences.Follow)

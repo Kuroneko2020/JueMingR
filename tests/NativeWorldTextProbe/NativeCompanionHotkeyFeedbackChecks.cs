@@ -123,7 +123,7 @@ namespace NativeWorldTextProbe
                 CheckPersistence(host, archive, feedback, display, second, secondLife, press, release, saved, shown);
                 CheckAutoTeleport(host, archive, feedback, display, first, second, autoTeleport, press, release, saved, shown);
                 var oldAction = registry.Find(secondLife);
-                Rename(archive, Profile(host, second), "更名队友");
+                Rename(host, archive, Profile(host, second), "更名队友");
                 Require(!oldAction.Invoke(HotkeyContext.SinglePlayer), "old action cannot label the renamed character before registry refresh");
                 saved(second);
                 press(Keys.F19); saved(second);
@@ -138,7 +138,7 @@ namespace NativeWorldTextProbe
                     Require((int)Get(display, "Count") == 0, "a new owner's display never retains the old character's result");
                 }
                 finally { Main.ActivePlayerFileData = previousOwner; }
-                Rename(archive, Profile(host, second), originalSecond.Name);
+                Rename(host, archive, Profile(host, second), originalSecond.Name);
                 saved(second);
                 Require(!NativeShortFeedbackChecks.Entries(display).Any(e => (string)Get(e, "Id") == secondLife),
                     "the former name's active result is retired after an actual archive revision and roster change");
@@ -224,7 +224,9 @@ namespace NativeWorldTextProbe
                 Main.showItemText = showItems;
                 Call(host, "SetBehavior", first, originalFirst.Behavior);
                 Call(host, "SetBehavior", second, originalSecond.Behavior);
-                release();
+                // The following activation needs the restored revision, while
+                // an arbitrary number of UI frames is not a disk receipt.
+                saved(first); saved(second);
             }
         }
 
@@ -368,16 +370,12 @@ namespace NativeWorldTextProbe
             saved(id);
         }
 
-        private static void Rename(object archive, CompanionProfile profile, string name)
+        private static void Rename(object host, object archive, CompanionProfile profile, string name)
         {
-            // Present a valid newly named roster entry to the registry. There
-            // is no companion rename button; do not invent one for the check.
-            var body = (Player)Call(archive, "LoadBody", profile);
-            body.name = name;
-            var bytes = (byte[])Call(archive, "Capture", body);
-            var renamed = new CompanionProfile(profile.Id, profile.OwnerId, name, profile.Revision + 1, profile.DataEpoch,
-                profile.Behavior, bytes, profile.PermanentlyDead);
-            Call(Get(archive, "manager"), "Update", renamed, 0L);
+            var command = Call(host, "Rename", profile, Get(host, "CreationSessionToken"), name);
+            NativeQuickItemChecks.Until(() => { Call(archive, "Pump"); return (bool)Get(command, "Completed"); });
+            Require(GetOptional(command, "Error") == null && Profile(host, profile.Id).Name == name,
+                "production worker published the renamed profile before the next hotkey refresh");
         }
     }
 }

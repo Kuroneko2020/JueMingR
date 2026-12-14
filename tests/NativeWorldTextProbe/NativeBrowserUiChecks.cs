@@ -3,6 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.Remoting.Messaging;
+using System.Runtime.Remoting.Proxies;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
@@ -20,7 +22,7 @@ namespace NativeWorldTextProbe
         private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
         internal static void Run(Assembly assembly, object catalog)
         {
-            object host = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge"), true);
+            object host = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge"), Flags, null, new object[] { null }, null);
             ((IDisposable)Get(host, "Native")).Dispose(); Set(host, "Native", catalog);
             object shell = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.F5.F5Interaction"), true);
             object input = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.Input.HostInputState"), true);
@@ -50,6 +52,7 @@ namespace NativeWorldTextProbe
                         Require(!Overlap(Get(Get(buttons[i], "Element"), "Rect"), Get(Get(buttons[j], "Element"), "Rect")), "browser controls cannot overlap at height=" + height + " commands=" + Get(buttons[i], "Command") + "," + Get(buttons[j], "Command"));
                 }
                 CheckCompleteRelations(assembly, catalog, host, page);
+                CheckRecipePin(catalog, host, page);
                 CheckDynamicTextLifetime(host, shell, page);
                 CheckExplicitClear(assembly, host, page);
                 var draft = Get(page, "query"); Call(draft, "SelectAll"); Call(draft, "Insert", "最后一个字"); Set(page, "editing", 1);
@@ -70,6 +73,134 @@ namespace NativeWorldTextProbe
             var directory = (BrowserCatalog)Get(catalog, "Catalog");
             return ((IEnumerable<ItemRelation>)Get(catalog, "RecipeValues")).Where(r => r.Ingredients.Count > 0).OrderByDescending(r => r.Ingredients.Max(i => (i.Types.Count > 1 ? i.Label : directory.Find(i.Types[0])?.Name ?? "").Length)).First();
         }
+        // The OS candidate list can remain visible after Toggle(false). Only
+        // the OS service is substituted; Submit and the editor lease are real.
+        private sealed class RecipeIme : RealProxy
+        {
+            internal bool Candidates = true;
+            internal RecipeIme(Type type) : base(type) { }
+            public override IMessage Invoke(IMessage message)
+            {
+                var call = (IMethodCallMessage)message;
+                object value = call.MethodName == "get_Composition" ? (object)"" :
+                    call.MethodName == "get_Candidates" ? (object)Candidates : null;
+                return new ReturnMessage(value, null, 0, call.LogicalCallContext, call);
+            }
+        }
+
+        private static void CheckRecipePin(object catalog, object host, object page)
+        {
+            var directory = (BrowserCatalog)Get(catalog, "Catalog");
+            var state = (BrowserWorkspace)Get(host, "Workspace");
+            int requests = 0, other = 0;
+            string title = null, body = null;
+            Action<string> complete = null;
+            Set(page, "matchedCatalog", directory); Set(page, "revision", Get(host, "Revision"));
+            Set(page, "PinRecipe", (Action<string, string, Action<string>>)((t, b, reply) =>
+            { requests++; title = t; body = b; complete = reply; }));
+            Set(page, "PickRequested", (Action)(() => other++));
+            Set(page, "LocateSelectedRequested", (Action<int>)(_ => other++));
+            object Pin()
+            {
+                Call(page, "Build");
+                return ((IEnumerable)Get(page, "Parts")).Cast<object>().SingleOrDefault(p => (int)Get(p, "Command") == 29);
+            }
+            state.Navigate(4956, false); state.DetailScroll = 3;
+            object button = Pin();
+            Require(button != null && (bool)Get(button, "Enabled"), "ordinary Zenith recipe available in all sources");
+            int scroll = state.DetailScroll;
+            Call(page, "Execute", button, true);
+            state.Kind = 0; Call(page, "Execute", button, false);
+            Require(requests == 0, "right button and a stale source filter cannot commit");
+            button = Pin();
+            var text = Get(page, "TextInput");
+            var previousIme = Get(text, "ime");
+            var ime = new RecipeIme(previousIme.GetType().GetInterfaces().Single(t => t.Name == "INotesIme"));
+            Set(text, "ime", ime.GetTransparentProxy());
+            try
+            {
+                Set(page, "editing", 1);
+                var editor = Get(page, "Editor");
+                Call(editor, "SelectAll");
+                Call(editor, "Insert", "天顶");
+                Call(page, "BeforeInput", true);
+                Call(page, "Execute", button, false);
+                button = Pin();
+                Require(requests == 0 && ReferenceEquals(Get(page, "Editor"), editor) && (string)Get(editor, "Text") == "天顶" &&
+                    (bool)Get(text, "HasComposition") && ((IEnumerable)Get(page, "Parts")).Cast<object>().Any(p =>
+                        (string)GetOptional(Get(p, "Element"), "Text") == "请先完成输入，再悬挂配方。"), "pending IME keeps search draft and shows a refusal on the page");
+                state.Kind = -1; Pin();
+                Require(GetOptional(page, "recipeNotice") == null, "a different filter retires the refusal");
+                state.Kind = 0; button = Pin(); Call(page, "Execute", button, false);
+                ime.Candidates = false;
+                Call(page, "Execute", button, false); Call(page, "Execute", button, false);
+                Require((string)Get(page, "recipeNotice") == "正在保存配方笔记。" && state.Query == "天顶", "a valid retry replaces the refusal and commits the search");
+            }
+            finally { Call(page, "CancelEdit"); Set(text, "ime", previousIme); }
+            int[] ingredientIds = { 757, 3063, 3065, 2880, 1826, 3018, 65, 1123, 989, 3507 };
+            Require(requests == 1 && other == 0 && title == directory.Find(4956).Name + "的配方" &&
+                body.Split('\n').SequenceEqual(ingredientIds.Select(id => directory.Find(id).Name + " ×1")) &&
+                state.DetailScroll == scroll && state.Selected == 4956 && state.Kind == 0, "one static ten-slot Zenith pin, no pick or locate, same page");
+            state.Kind = -1; Pin(); complete(null);
+            Require(GetOptional(page, "recipeNotice") == null, "late recipe completion cannot follow filter change with the same item and offset");
+            state.Kind = 0;
+            Set(page, "ready", true);
+            foreach (var error in new[] { "保存失败（模拟回执）", null })
+            {
+                state.DetailScroll = 3;
+                int before = requests;
+                Call(page, "Execute", Pin(), false);
+                foreach (int step in new[] { -1, 1, 0 })
+                {
+                    button = Pin();
+                    int start = state.DetailScroll;
+                    if (step == 0) Require((bool)Call(page, "Wheel", 400f, 330f, 120), "wheel accepted");
+                    else
+                    {
+                        var arrow = ((IEnumerable)Get(page, "Parts")).Cast<object>().Single(p =>
+                            (int)Get(p, "Command") == 23 && (int)Get(p, "Argument") == step);
+                        Require((bool)Get(arrow, "Enabled"), "enabled reading arrow");
+                        Call(page, "Execute", arrow, false);
+                    }
+                    button = Pin();
+                    Call(page, "Execute", button, false);
+                    Require(state.DetailScroll != start && !(bool)Get(button, "Enabled") && (bool)Get(page, "pinPending") &&
+                        (string)Get(page, "recipeNotice") == "正在保存配方笔记。" && requests == before + 1,
+                        "reading does not rearm the same pending pin");
+                }
+                complete(error);
+                button = Pin();
+                Require((bool)Get(button, "Enabled") && !(bool)Get(page, "pinPending") &&
+                    (string)Get(page, "recipeNotice") == (error ?? "已悬挂配方笔记。"), "same recipe receives outcome after scrolling");
+            }
+            Set(page, "ready", false);
+            var category = ((IEnumerable)Get(page, "Parts")).Cast<object>().Single(p => (int)Get(p, "Command") == 3);
+            int previousCategory = state.Category;
+            Call(page, "Execute", category, false); Pin();
+            Require(GetOptional(page, "recipeNotice") == null, "a category change restores the catalog status");
+            state.Category = previousCategory;
+            state.Kind = -1; state.DetailScroll = scroll; Pin();
+            button = Pin(); Call(page, "Execute", button, false);
+            Set(catalog, "dirty", true);
+            try { Require(Pin() == null, "language invalidation retires the stale recipe"); complete(null); }
+            finally { Set(catalog, "dirty", false); }
+            Require(GetOptional(page, "recipeNotice") == null, "language change retires the command feedback");
+            state.Navigate(4956, true);
+            Require(Pin() == null, "uses never offers an acquisition recipe");
+            var recipe = ((IEnumerable<ItemRelation>)Get(catalog, "RecipeValues")).First(r => r.Ingredients.Any(i => i.Types.Count > 1 && i.Count > 1));
+            state.Navigate(recipe.Output, false); state.Kind = 0;
+            var choices = ((IEnumerable<ItemRelation>)Call(Get(host, "Sources"), "Find", recipe.Output, false, 0, catalog, Get(host, "Shops"))).ToArray();
+            state.RelationOffset = Array.IndexOf(choices, recipe);
+            button = Pin(); Call(page, "Execute", button, false);
+            var group = recipe.Ingredients.First(i => i.Types.Count > 1 && i.Count > 1);
+            Require(body.Split('\n').Contains("任选〈" + group.Label + "〉 ×" + group.Count), "one substitute group occupies one line with its count");
+            state.Group = recipe.Ingredients.ToList().IndexOf(group);
+            Require(Pin() == null, "expanded alternatives never offer a recipe pin");
+            complete(null);
+            state.Group = -1;
+            Set(page, "PinRecipe", null); Set(page, "PickRequested", null); Set(page, "LocateSelectedRequested", null);
+        }
+
         private static void CheckExplicitClear(Assembly assembly, object host, object page)
         {
             var state = (BrowserWorkspace)Get(host, "Workspace");

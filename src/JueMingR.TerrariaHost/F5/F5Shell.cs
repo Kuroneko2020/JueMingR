@@ -25,6 +25,7 @@ namespace JueMingR.TerrariaHost.F5
         private readonly NotesPresentation notes;
         private readonly ItemsPresentation items;
         internal IBrowserPage Browser { get; private set; }
+        internal void PinRecipe(string title, string body, Action<string> completed) => notes.PinRecipe(title, body, completed);
         internal Func<bool> TargetGestureBusy { get; set; }
         internal Func<bool> NativeTargetControlOwnsPointer { get; set; }
         private readonly HostItems hostItems;
@@ -423,7 +424,12 @@ namespace JueMingR.TerrariaHost.F5
         {
             var hud = information?.Hud;
             var b = hud == null ? default(F5Rect) : hud.Bounds;
-            return hud != null && hud.Visible && b.X < rect.Right && b.Right > rect.X && b.Y < rect.Bottom && b.Bottom > rect.Y || notes.Overlaps(rect);
+            if (hud != null && hud.Visible && b.X < rect.Right && b.Right > rect.X && b.Y < rect.Bottom && b.Bottom > rect.Y) return true;
+            // HUD and onboarding share logical UI space. Only the floating
+            // notes are drawn and hit-tested in physical screen pixels.
+            var a = Vector2.Transform(new Vector2(rect.X, rect.Y), Main.UIScaleMatrix);
+            var end = Vector2.Transform(new Vector2(rect.Right, rect.Bottom), Main.UIScaleMatrix);
+            return notes.Overlaps(new F5Rect(a.X, a.Y, end.X - a.X, end.Y - a.Y));
         }
         internal void AttachQuickItems(QuickItems.HostQuickItems owner) { QuickItems = owner; items?.AttachQuick(owner); }
         internal void AttachCoinDeposit(CoinDeposit.HostCoinDeposit owner) { coinDeposit = owner; EnsureMiscUi().AttachCoins(owner); }
@@ -731,11 +737,13 @@ namespace JueMingR.TerrariaHost.F5
                 if (failed || !CanPresentNow) return true;
                 Vector2 raw = new Vector2(PlayerInput.MouseInfo.X * PlayerInput.RawMouseScale.X, PlayerInput.MouseInfo.Y * PlayerInput.RawMouseScale.Y);
                 Vector2 point = Vector2.Transform(raw, Matrix.Invert(Main.UIScaleMatrix));
-                return TargetPointOwned(point, false);
+                return TargetPointOwned(point, raw, false);
             }
         }
-        internal bool TargetPointOwned(Vector2 point) { return TargetPointOwned(point, true); }
-        private bool TargetPointOwned(Vector2 point, bool pure)
+        // A frozen UI point must never borrow the current mouse position.
+        // Live input already has the exact pixel, avoiding a scale round trip.
+        internal bool TargetPointOwned(Vector2 point) { return TargetPointOwned(point, Vector2.Transform(point, Main.UIScaleMatrix), true); }
+        private bool TargetPointOwned(Vector2 point, Vector2 physical, bool pure)
         {
                 if (failed || !CanPresentNow) return true;
                 Vector2 screen = PlayerInput.OriginalScreenSize;
@@ -746,7 +754,7 @@ namespace JueMingR.TerrariaHost.F5
                 // business revision without refreshing layout or reading R.
                 bool toolbar = pure ? blueprint?.Toolbar.OwnsPoint(point) == true : blueprint?.Toolbar.HitCurrent() == true;
                 return State.OwnsCurrentPointer(screen.X, screen.Y, Main.UIScaleMatrix.M11, point.X, point.Y) || ClaimsPopupPoint(point) || toolbar ||
-                    inputState.HotkeyPointerOwned || notes.CapturesPointer || notes.Overlaps(new F5Rect(point.X, point.Y, 1, 1)) ||
+                    inputState.HotkeyPointerOwned || notes.CapturesPointer || notes.ContainsPin(physical) ||
                     information?.Adjustment.Dragging == true || BlueprintReplacementPopup?.BlockPointer == true ||
                     smartFallPopup?.Contains(point) == true || smartFallPopup?.Captured == true ||
                     smartFallPopup?.ConsumeLeft == true || smartFallPopup?.ConsumeRight == true ||

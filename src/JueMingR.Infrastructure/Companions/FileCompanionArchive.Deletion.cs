@@ -134,6 +134,7 @@ namespace JueMingR.Infrastructure.Companions
             // capture. A matching GUID and revision alone do not authorize a
             // replacement body. An uncommitted draft may have no files at all.
             byte[] expectedPrimary = current?.Contents;
+            CompanionProfile primary = null;
             for (int i = 0; i < hashes.Length; i++)
             {
                 string member = path + DeletedSuffixes[i];
@@ -151,6 +152,13 @@ namespace JueMingR.Infrastructure.Companions
                     if (profile.Id != deletion.ProfileId || profile.OwnerId != deletion.OwnerId || profile.Revision > maximumRevision ||
                         (i == 0 && (expectedPrimary == null || !EqualBytes(expectedPrimary, bytes))))
                         throw new IOException("档案文件身份或内容已变化，相关文件已保留。");
+                    // A different name in .bak is legitimate only for the exact
+                    // predecessor of the verified primary. Check before creating
+                    // an intent. Replay still uses its committed hashes alone.
+                    if (i == 0) primary = profile;
+                    else if (DeletedSuffixes[i] == ".bak" && profile.Name != (primary?.Name ?? deletion.Name) &&
+                        (primary == null || !IsRename(profile, primary)))
+                        throw new IOException("无法确认改名前的队友备份，已保留档案和备份。");
                     hashes[i] = Hash(bytes);
                 }
             }
