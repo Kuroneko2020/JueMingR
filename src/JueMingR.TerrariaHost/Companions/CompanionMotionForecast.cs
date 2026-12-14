@@ -1,4 +1,5 @@
 using System;
+using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
 
@@ -44,20 +45,27 @@ namespace JueMingR.TerrariaHost.Companions
         // 上一帧的液体与状态标志：原版每帧开头就是按这些选重力基准的。
         internal bool Wet, HoneyWet, Merman, Trident, LavaWet, ShimmerWet, Shimmering, VortexDebuff, DownDash, PortalPhysics;
 
-        internal static CompanionMotionBody Capture(Player body) => new CompanionMotionBody
+        // The phase-zero comparison samples the active vanilla Update. Navigation runs
+        // before that update, when the static fields can belong to another player.
+        internal static CompanionMotionBody Capture(Player body) => Read(body, Player.jumpSpeed, Player.jumpHeight);
+
+        internal static CompanionMotionBody ForNavigator(Player body, CompanionMobilitySnapshot observed) =>
+            Read(body, observed.JumpSpeed, observed.JumpHeight);
+
+        private static CompanionMotionBody Read(Player body, float jumpSpeed, int jumpHeight) => new CompanionMotionBody
         {
             Width = body.width,
             Height = body.height,
             Grapple = body.grappling[0],
             Carpet = body.carpetFrame,
-            JumpHeight = Player.jumpHeight,
+            JumpHeight = jumpHeight,
             DashDelay = body.dashDelay,
             Sliding = body.sliding,
             OnTrack = body.onTrack,
             IsRidingTracks = body.IsRidingTracks,
             WaterWalk = body.waterWalk || body.waterWalk2,
             GravDir = body.gravDir,
-            JumpSpeed = Player.jumpSpeed,
+            JumpSpeed = jumpSpeed,
             MaxRun = body.maxRunSpeed,
             RunAcc = body.runAcceleration,
             RunSlow = body.runSlowdown,
@@ -79,12 +87,17 @@ namespace JueMingR.TerrariaHost.Companions
 
     internal static class CompanionMotionForecast
     {
-        // 推算一帧。返回 false 表示这一帧需要原版的分片扫掠，本模型不覆盖。
+        // A failed step can require substepping or a missing network section.
         // grounded 用产品接缝 CompanionNativeContact.Move 的同一套落地判定（请求的下落被地形挡住，
         // 或斜坡碰撞把身体沿坡面抬起且剩余速度很小），不由调用方自己猜。
         internal static bool Step(in CompanionMotionBody body, in CompanionMotionInput input, ref CompanionMotionState state,
-            out bool substepped, out bool grounded)
+            out bool substepped, out bool grounded) =>
+            TryStep(body, input, ref state, out substepped, out grounded, out _);
+
+        internal static bool TryStep(in CompanionMotionBody body, in CompanionMotionInput input, ref CompanionMotionState state,
+            out bool substepped, out bool grounded, out Point? missing)
         {
+            missing = null;
             var pos = state.Position;
             var vel = state.Velocity;
             int gravDir = body.GravDir >= 0f ? 1 : -1;
@@ -190,6 +203,15 @@ namespace JueMingR.TerrariaHost.Companions
             // 重力与下落钳制。
             vel.Y += gravity * gravDir;
             if (gravDir == 1 && vel.Y > maxFall) vel.Y = maxFall;
+
+            // Check the actual sweep, including StepUp / StepDown neighbors,
+            // before touching vanilla collision. Allocated tiles can lack an ACK.
+            if (Main.netMode == 1)
+            {
+                missing = WorldTileKnowledge.FirstUnknownSection(
+                    CompanionNativeContact.FootprintBounds(body.Width, body.Height, pos, vel));
+                if (missing.HasValue) return false;
+            }
 
             // 原版 Collision 的这些静态函数会改临时状态，推算前后保存还原。
             using (CompanionCollisionScope.Save())

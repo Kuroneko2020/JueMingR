@@ -217,7 +217,8 @@ namespace NativeWorldTextProbe
         private static void Measure(long ticks, ref long elapsed, ref long peak)
         { elapsed += ticks; peak = Math.Max(peak, ticks); }
 
-        private static string PlanStatus(object navigation) =>
+        private static string PlanStatus(object navigation) => GetOptional(navigation, "QueryGeneration") == null ?
+            $"routeJob={Get(navigation, "routeJobId")} action={Get(Get(navigation, "program"), "Kind")} committed={Get(navigation, "ActionCommitted")}" :
             $"query={Get(navigation, "QueryStatus")}/{Get(navigation, "QueryGeneration")} age={Get(navigation, "QueryPendingAge")} " +
             $"action={Get(navigation, "ActionId")}/{Get(navigation, "ActionKind")}/{Get(navigation, "ActionOutcome")} reason={Get(navigation, "LastDeferral")}";
 

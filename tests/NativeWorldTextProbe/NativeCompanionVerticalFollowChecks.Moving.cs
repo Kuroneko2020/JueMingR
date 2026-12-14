@@ -78,8 +78,8 @@ namespace NativeWorldTextProbe
                 int worldEpochAtInterruption = -1;
                 var primaryWork = new RoomWork(sameNavigator);
                 var peerWork = new RoomWork(run.PeerActor == null ? null : Navigator(run.PeerActor));
-                bool realReleaseTimer = !primaryWork.Available && sameNavigator != null;
-                using (var measurement = realReleaseTimer ? new RoomPhaseTiming(sameNavigator,
+                bool needsTiming = !primaryWork.Available && sameNavigator != null;
+                using (var measurement = needsTiming ? new RoomPhaseTiming(sameNavigator,
                     run.PeerActor == null ? null : Navigator(run.PeerActor)) : null)
                 {
                     int maxTeamTiles = 0, maxTeamExpansions = 0, maxTeamPredictions = 0, maxTeamShapes = 0;
@@ -176,8 +176,9 @@ namespace NativeWorldTextProbe
                         $"active={RoomDeadline - 45} {NativeStepTiming(samples.GetRange(45, RoomDeadline - 45))} " +
                         $"nativeStepAllocatedBytes={(allocationCounter == null ? "unavailable" : allocated.ToString())} " +
                         $"processGcAllSteps={GC.CollectionCount(0) - gen0}/{GC.CollectionCount(1) - gen1}/{GC.CollectionCount(2) - gen2}");
-                    Console.WriteLine($"MOVING ROOM work primary[{primaryWork}] peer[{peerWork}] " +
-                        $"maxTeamTiles/expansions/prediction/shapes={maxTeamTiles}/{maxTeamExpansions}/{maxTeamPredictions}/{maxTeamShapes}");
+                    if (primaryWork.Available)
+                        Console.WriteLine($"MOVING ROOM work primary[{primaryWork}] peer[{peerWork}] " +
+                            $"maxTeamTiles/expansions/prediction/shapes={maxTeamTiles}/{maxTeamExpansions}/{maxTeamPredictions}/{maxTeamShapes}");
                     measurement?.Report(variant);
                     // The solo loop owns repeated through-door proof. The team
                     // requires both actual paths and checks rotation and recovery
@@ -968,8 +969,9 @@ namespace NativeWorldTextProbe
 
         private static float RoomX(int tile) => tile * 16 + 8;
 
-        // Timing is injected only by the isolated ordinary-Release probe. A
-        // sample is one world's step and includes only actual method invocations.
+        // Only the isolated probe installs these observers. On the worker
+        // implementation RequestRoute is part of Decide, so its time is
+        // inclusive and does not measure asynchronous search or frame rate.
         private sealed class RoomPhaseTiming : IDisposable
         {
             private static RoomPhaseTiming current;
@@ -978,6 +980,8 @@ namespace NativeWorldTextProbe
             private readonly List<long> firstSamples = new List<long>(RoomDeadline), secondSamples = new List<long>(RoomDeadline),
                 teamSearchSamples = new List<long>(RoomDeadline);
             private long firstTime, secondTime, teamSearchTime;
+            private readonly bool asynchronous;
+            private int firstDeliveries, firstObservations, secondDeliveries, secondObservations;
 
             internal RoomPhaseTiming(object first, object second)
             {
@@ -989,7 +993,11 @@ namespace NativeWorldTextProbe
                 {
                     harmony.Patch(AccessTools.Method(type, "Decide"), enter, new HarmonyMethod(typeof(RoomPhaseTiming), nameof(Control)));
                     harmony.Patch(AccessTools.Method(type, "Observe"), enter, new HarmonyMethod(typeof(RoomPhaseTiming), nameof(Control)));
-                    harmony.Patch(AccessTools.Method(type, "Advance"), enter, new HarmonyMethod(typeof(RoomPhaseTiming), nameof(Search)));
+                    asynchronous = type.GetMethod("RequestRoute", ReflectionMembers) != null;
+                    harmony.Patch(AccessTools.Method(type, asynchronous ? "RequestRoute" : "Advance"),
+                        enter, new HarmonyMethod(typeof(RoomPhaseTiming), nameof(Search)));
+                    if (asynchronous)
+                        harmony.Patch(AccessTools.Method(type, "RecordDelivery"), postfix: new HarmonyMethod(typeof(RoomPhaseTiming), nameof(Delivered)));
                     current = this;
                 }
                 catch { harmony.UnpatchAll(harmony.Id); throw; }
@@ -997,11 +1005,24 @@ namespace NativeWorldTextProbe
 
             private static void Enter(out long __state) => __state = Stopwatch.GetTimestamp();
 
-            private static void Control(object __instance, long __state)
+            private static void Delivered(object __instance)
+            {
+                var sample = current;
+                if (sample == null) return;
+                if (ReferenceEquals(__instance, sample.first)) sample.firstDeliveries++;
+                else if (ReferenceEquals(__instance, sample.second)) sample.secondDeliveries++;
+            }
+
+            private static void Control(object __instance, MethodBase __originalMethod, long __state)
             {
                 var sample = current;
                 if (sample == null) return;
                 long elapsed = Stopwatch.GetTimestamp() - __state;
+                if (__originalMethod.Name == "Observe")
+                {
+                    if (ReferenceEquals(__instance, sample.first)) sample.firstObservations++;
+                    else if (ReferenceEquals(__instance, sample.second)) sample.secondObservations++;
+                }
                 if (ReferenceEquals(__instance, sample.first)) sample.firstTime += elapsed;
                 else if (ReferenceEquals(__instance, sample.second)) sample.secondTime += elapsed;
             }
@@ -1026,12 +1047,19 @@ namespace NativeWorldTextProbe
 
             internal void Report(string variant)
             {
+                if (asynchronous)
+                {
+                    Console.WriteLine($"MOVING ROOM deliveries/observations={firstDeliveries}/{firstObservations} peer={secondDeliveries}/{secondObservations}");
+                    Require(firstDeliveries == RoomDeadline && firstObservations == RoomDeadline &&
+                        (second == null || secondDeliveries == RoomDeadline && secondObservations == RoomDeadline),
+                        "each native update delivers and observes one movement on each actual follower");
+                }
                 Require(firstSamples.Exists(x => x > 0) && teamSearchSamples.Exists(x => x > 0) &&
                     (second == null || secondSamples.Exists(x => x > 0)), "the isolated timing hooks observe both actual control and budgeted navigation");
                 Console.WriteLine($"MOVING ROOM phase timings variant={variant} samples={firstSamples.Count} " +
                     $"firstObservedControl[{NativeStepTiming(firstSamples)}] " +
                     $"secondObservedControl[{(second == null ? "—" : NativeStepTiming(secondSamples))}] " +
-                    $"teamAdvance[{NativeStepTiming(teamSearchSamples)}]");
+                    $"{(asynchronous ? "teamRequestInclusive" : "teamAdvance")}[{NativeStepTiming(teamSearchSamples)}]");
             }
 
             public void Dispose()

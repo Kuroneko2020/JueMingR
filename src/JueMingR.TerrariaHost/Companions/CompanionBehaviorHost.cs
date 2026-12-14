@@ -87,11 +87,11 @@ namespace JueMingR.TerrariaHost.Companions
             else if (TaskTravel != null && !TaskTravel.FollowOwner)
                 center = TaskTravel.Feet - new Vector2(0, body.height * .5f * body.gravDir);
             Vector2 follow = center, velocity = hasPose ? pose.Velocity : currentOwner?.velocity ?? Vector2.Zero;
-            // A fixed task is reached on its selected floor within one body
-            // width. Requiring a pixel-perfect stop disagrees with the native
-            // ground action's braking and can replan around a stationary body.
+            // Navigation's braking envelope and TaskArrived use the same
+            // acceptance. A column-specific stand can narrow the tolerance.
             float spacing = currentOwner != null ? 34f : fishing != null ? 8f : TaskTravel != null
-                ? TaskTravel.Destination?.StandAnchor?.TravelSpacing(body, TaskTravel.Feet) ?? body.width : 0f;
+                ? Math.Min(CompanionNavigator.TaskArrivedHorizontal,
+                    TaskTravel.Destination?.StandAnchor?.TravelSpacing(body, TaskTravel.Feet) ?? body.width) : 0f;
             bool needsAir = body.wet && body.breath < body.breathMax / 3 && !body.gills && !mobility.Observed.BreathProtected;
             if (!body.wet) { lastAir = body.Center; hasAir = true; }
             bool lava = body.lavaWet && !body.lavaImmune && (!mobility.Observed.Ready || mobility.Observed.LavaTime <= 24);

@@ -295,9 +295,11 @@ namespace NativeWorldTextProbe
                         var host = NativeInformationChecks.Get(context, "Companions");
                         bool historical = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionNavigator") == null;
                         string focus = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_NAV_FOCUS");
-                        if (!historical && (focus == "integration" || focus == "planned" || focus == "tail"))
+                        if (!historical && focus == "instinct")
+                            NativeCompanionInstinctChecks.Run(context);
+                        else if (!historical && (focus == "integration" || focus == "planned" || focus == "tail"))
                             NativeCompanionNavigationChecks.Run(context, plannedOnly: focus == "planned", facilityOnly: focus == "tail");
-                        else if (!historical && (focus == "vertical-all" || focus == "system-repair" || focus == "r5-navigation"))
+                        else if (!historical && (focus == "vertical-all" || focus == "system-repair" || focus == "r5-navigation" || focus == "pursuit"))
                             NativeCompanionVerticalFollowChecks.Run(context, focus);
                         else if (!historical && (focus == "timing" || focus == "flat-profile"))
                             NativeCompanionVerticalFollowChecks.Run(context, focus);

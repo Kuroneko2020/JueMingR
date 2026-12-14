@@ -46,6 +46,12 @@ namespace NativeWorldTextProbe
                 Main.maxTilesX = Width; Main.maxTilesY = Height;
                 Main.rightWorld = Width * 16; Main.bottomWorld = Height * 16;
                 Terraria.Initializers.WingStatsInitializer.Load();
+                // One setup owns the native fixture and wing table. An explicit
+                // specialist never claims the later room / equipment scenarios.
+                if (comparisonFocus == null || comparisonFocus == "instinct" || comparisonFocus == "pursuit")
+                {
+                    NativeCompanionInstinctChecks.RunBase(context, host, profiles, human);
+                }
                 var existing = new Action<object, object, Player>[]
                     { Platform, Ledge, UnsafeLedge, StarboardFlight, Sequence, HoverTransitions, ChangedFallEquipment, ChangedShaftLiquid, ChangedLedgeWall };
                 var terrain = new Action<object, object, Player>[]
@@ -117,6 +123,18 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => NativeLandedOwnerPlatform(context, h, p, owner)
                 };
                 var contact = new Action<object, object, Player>[] { NativeContactAndDescent, RunUpJumpAndHighExit };
+                // Run the existing independent-owner controls before equipment
+                // or door tests. These replays use native owner input, not the
+                // scripted trajectory of the small terrain fixtures above.
+                var pursuit = new Action<object, object, Player>[]
+                {
+                    (h, p, owner) => NativeOffsetColdStart(context, h, p, owner),
+                    (h, p, owner) => NativeOwnerJumpFollow(context, h, p, owner),
+                    (h, p, owner) => NativeLandedOwnerPlatform(context, h, p, owner),
+                    (h, p, owner) => NativeOwnerReverses(context, h, p, owner),
+                    (h, p, owner) => NativeSteadyGroundPursuit(context, h, p, owner),
+                    (h, p, owner) => NativePlatformPursuit(context, h, p, owner)
+                };
                 var edgeTrials = new Action<object, object, Player>[]
                 {
                     (h, p, owner) => NativeFollowAtEdge(context, h, p, owner, platform: true),
@@ -124,9 +142,7 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => NativeFollowAtEdge(context, h, p, owner, platform: true, stoneNeighbor: true, centered: true),
                     (h, p, owner) => NativeFollowAtEdge(context, h, p, owner, platform: false),
                     (h, p, owner) => NativeSteadyPursuitAtLip(context, h, p, owner),
-                    (h, p, owner) => NativeSteadyGroundPursuit(context, h, p, owner),
                     (h, p, owner) => NativeFixedPlatformBraking(context, h, p, owner),
-                    (h, p, owner) => NativePlatformPursuit(context, h, p, owner),
                     (h, p, owner) => NativeOppositeAimPursuit(context, h, p, owner),
                     (h, p, owner) => NativeSteadyDashPursuit(context, h, p, owner)
                 };
@@ -170,13 +186,9 @@ namespace NativeWorldTextProbe
                 {
                     var partition = new Action<object, object, Player>[]
                     {
-                        (h, p, owner) => NativeOffsetColdStart(context, h, p, owner),
-                        (h, p, owner) => NativeOwnerJumpFollow(context, h, p, owner),
-                        (h, p, owner) => NativeLandedOwnerPlatform(context, h, p, owner),
+                        (h, p, owner) => NativeMovingFall(context, h, p, owner),
                         (h, p, owner) => NativeWallFirstLift(context, h, p, owner),
                         (h, p, owner) => NativeDirectLiftRecovery(context, h, p, owner),
-                        (h, p, owner) => NativeOwnerReverses(context, h, p, owner),
-                        (h, p, owner) => NativeMovingFall(context, h, p, owner),
                         (h, p, owner) => NativeAirDashSelection(context, h, p, owner),
                         (h, p, owner) => NativeGroundMountSelection(context, h, p, owner),
                         (h, p, owner) => NativePendingRunway(context, h, p, owner),
@@ -186,13 +198,20 @@ namespace NativeWorldTextProbe
                         (h, p, owner) => SlicedLongHookProof(context, h, p, owner),
                         (h, p, owner) => NativeMovedActionRetires(context, h, p, owner)
                     };
-                    moving = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Concat(moving, partition));
+                    moving = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Concat(pursuit,
+                        System.Linq.Enumerable.Concat(moving, partition)));
                 }
                 bool fixedBudgetAvailable = host.GetType().GetField("NavigationBudgetOverride", ReflectionMembers) != null;
+                bool sharedCapture = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionRoutePlanner")
+                    ?.GetProperty("CellsThisTick", ReflectionMembers) != null;
                 if (comparisonFocus == null)
-                    Require(fixedBudgetAvailable, "the formal navigation leaf runs with the real Debug measurement and pressure seam");
+                    Require(sharedCapture, "formal navigation requires measured shared captures and the native paired pursuit pressure case");
                 Console.WriteLine("FOLLOW VERTICAL checks: native behavior scenarios; " +
-                    (fixedBudgetAvailable ? "including fixed Debug budget and counters" : "ordinary Host with no Debug budget override"));
+                    (sharedCapture ? "per-body decisions and shared team captures" :
+                        fixedBudgetAvailable ? "historical fixed Debug budget and counters" : "ordinary Host with no Debug budget override"));
+                // Slicing the removed synchronous graph has no meaning for a
+                // worker. TeamPursuit now contends for the real capture slot in
+                // the formal base group. Keep historical comparisons runnable.
                 if (fixedBudgetAvailable)
                 {
                     var pressure = new Action<object, object, Player>[]
@@ -210,7 +229,8 @@ namespace NativeWorldTextProbe
                     System.Linq.Enumerable.Concat(edgeTrials, System.Linq.Enumerable.Concat(shaped,
                         System.Linq.Enumerable.Concat(dashSources, System.Linq.Enumerable.Concat(warpReturn,
                             System.Linq.Enumerable.Concat(systemRepair, routeRecovery))))));
-                var scenarios = comparisonFocus == "flat-profile" ? new Action<object, object, Player>[]
+                var scenarios = comparisonFocus == "pursuit" || comparisonFocus == "instinct" ? pursuit :
+                    comparisonFocus == "flat-profile" ? new Action<object, object, Player>[]
                     { (h, p, owner) => FlatFollowCost(context, h, p, owner) } :
                     comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :
                     comparisonFocus == "system-repair" ? System.Linq.Enumerable.Concat(systemRepair, repairAdjacent) :
@@ -226,6 +246,7 @@ namespace NativeWorldTextProbe
                     comparisonFocus == "moving-room" ?
                         historical ? moving : System.Linq.Enumerable.Concat(moving, new Action<object, object, Player>[] { RouteGraphContracts }) :
                         full;
+                int completed = 0;
                 foreach (Action<object, object, Player> scenario in scenarios)
                 {
                     try { scenario(host, profiles, human); }
@@ -234,9 +255,12 @@ namespace NativeWorldTextProbe
                         Console.WriteLine("FOLLOW VERTICAL FAILURE " + scenario.Method.Name + ": " + failure);
                         if (firstFailure == null) firstFailure = ExceptionDispatchInfo.Capture(failure);
                     }
+                    if (++completed == pursuit.Length && firstFailure == null &&
+                        (comparisonFocus == null || comparisonFocus == "pursuit" || comparisonFocus == "instinct"))
+                        Console.WriteLine("PASS NAV PURSUIT: native owner cold start, two jumps, platform descent, reversals, stone and platform runs.");
                 }
                 firstFailure?.Throw();
-                Console.WriteLine("PASS executed production navigation scenarios. Original crop coverage is reported separately.");
+                Console.WriteLine($"PASS vertical selection={comparisonFocus ?? "formal"} scenarios={completed}. No whole navigation or game qualification.");
             }
             finally
             {
@@ -788,6 +812,8 @@ namespace NativeWorldTextProbe
         private static string RouteStep(object actor)
         {
             object navigator = Navigator(actor);
+            if (GetOptional(navigator, "ActionId") == null)
+                return $"local={Get(Get(navigator, "program"), "Kind")} committed={Get(navigator, "ActionCommitted")}";
             long identity = (long)Get(navigator, "ActionId");
             if (identity == 0) return "local";
             object step = Get(navigator, "ActionTransition");
@@ -839,7 +865,7 @@ namespace NativeWorldTextProbe
             internal readonly object Actor;
 
             internal Scenario(object host, object profiles, Player human, string name, float x, int floor, Action terrain,
-                int accessory = 0, int tileColumns = Width)
+                int accessory = 0, int tileColumns = Width, bool checkBlocked = false)
             {
                 this.host = host; this.profiles = profiles; this.human = human;
                 Main.tile = new Tile[tileColumns, Height];
@@ -862,7 +888,11 @@ namespace NativeWorldTextProbe
                     Body.Bottom = human.Bottom;
                     if (accessory != 0) Body.armor[3] = new Item(accessory);
                     Require((bool)Call(host, "SetBehavior", id, new CompanionBehavior
-                    { Follow = true, AttackEnabled = false, HealthRecoveryEnabled = false }), "the saved companion accepts its ordinary Follow setting");
+                    {
+                        Follow = true, AttackEnabled = false, HealthRecoveryEnabled = false,
+                        AutoTeleportEnabled = checkBlocked, AutoTeleportBlockedEnabled = true,
+                        AutoTeleportBlockedSeconds = checkBlocked ? 1 : 5, AutoTeleportDistanceEnabled = !checkBlocked
+                    }), "the saved companion accepts its ordinary Follow setting");
                     for (int tick = 0; tick < 8; tick++) StepOwner(Vector2.Zero);
                     Require(Body.active && !Body.dead && OnFloor(Body, floor), "the actual joined actor is warm and supported at the scenario start");
                 }

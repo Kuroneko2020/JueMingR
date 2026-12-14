@@ -140,7 +140,7 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private static Rectangle FootprintBounds(int width, int height, Vector2 from, Vector2 velocity)
+        internal static Rectangle FootprintBounds(int width, int height, Vector2 from, Vector2 velocity)
         {
             // Two tiles cover Tile/SlopeCollision neighbors plus StepUp headroom
             // and StepDown's two foot rows, including the swept body.

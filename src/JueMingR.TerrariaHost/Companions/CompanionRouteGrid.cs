@@ -25,6 +25,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const int BodyRows = 3;
         private const int MaxReach = 6;
 
+        internal int OwnerKey;
         internal int JobId, Left, Top, Width, Height;
         internal byte[] Cells;
         internal int TerrainHash;
@@ -35,8 +36,6 @@ namespace JueMingR.TerrariaHost.Companions
         // 身体能力（与地形同一时刻抄下来）：能跳多高、能横跨多远、能落多深。
         internal int MaxRiseRows, ReachColumns, MaxDropRows;
         internal bool CanDropThrough;
-        // 区域里最近的未知格；路线因未知格走不通时由宿主去要地形。
-        internal Point? UnknownCell;
 
         internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now)
         {
@@ -100,7 +99,6 @@ namespace JueMingR.TerrariaHost.Companions
         private void Fill()
         {
             int hash = 17;
-            int nearest = int.MaxValue;
             for (int y = 0; y < Height; y++)
             {
                 for (int x = 0; x < Width; x++)
@@ -108,16 +106,6 @@ namespace JueMingR.TerrariaHost.Companions
                     byte kind = Classify(Left + x, Top + y);
                     Cells[y * Width + x] = kind;
                     hash = hash * 31 + kind;
-                    if (kind == Unknown)
-                    {
-                        int dx = Left + x - StartX, dy = Top + y - StartY;
-                        int distance = dx * dx + dy * dy;
-                        if (distance < nearest)
-                        {
-                            nearest = distance;
-                            UnknownCell = new Point(Left + x, Top + y);
-                        }
-                    }
                 }
             }
             TerrainHash = hash;
@@ -140,15 +128,19 @@ namespace JueMingR.TerrariaHost.Companions
             return Air;
         }
 
-        // 起跳按住期间原版把上升速度钉回起跳速度，所以最高点只由起跳速度与按住帧数决定，与重力无关；
-        // 重力只影响滞空时间，也就是能横跨多远。
+        // Use both phases of the same full jump as the selector. Ignoring
+        // ascent after release disconnects otherwise reachable return platforms.
+        // One tile of margin remains for takeoff offsets and coarse clearance.
         private void CaptureCapabilities(Player body, CompanionMobilitySnapshot state)
         {
-            float rise = Math.Max(0.1f, state.JumpSpeed) * Math.Max(1, state.JumpHeight);
-            MaxRiseRows = Math.Max(1, (int)(rise / 16f) - 1);
             float gravity = Math.Max(0.02f, Math.Abs(state.Gravity));
+            float speed = Math.Max(0f, state.JumpSpeed - gravity);
+            int hold = state.JumpHeight + 1;
+            int coast = (int)(speed / gravity);
+            float rise = (hold + coast) * speed - gravity * coast * (coast + 1) * .5f;
+            MaxRiseRows = Math.Max(1, (int)(rise / 16f) - 1);
             int fallFrames = (int)Math.Ceiling(Math.Sqrt(2f * rise / gravity));
-            int reach = (int)(Math.Max(0.5f, state.Speed) * (state.JumpHeight + fallFrames) / 16f) - 1;
+            int reach = (int)(Math.Max(0.5f, state.Speed) * (hold + coast + fallFrames) / 16f) - 1;
             ReachColumns = Math.Min(MaxReach, Math.Max(1, reach));
             MaxDropRows = CompanionFallSafety.MaxSafeDropRows(body);
             // 平台下穿由现选层按真实几何判定；粗路线只在脚下确实是平台时提出这种走法。
@@ -161,6 +153,16 @@ namespace JueMingR.TerrariaHost.Companions
             // 区域外一律按未知：路线不会把身体带出已经核对过的范围。
             if (cx < 0 || cy < 0 || cx >= Width || cy >= Height) return Unknown;
             return Cells[cy * Width + cx];
+        }
+
+        // Only an in-snapshot hole on a required footing or at a reachable
+        // frontier can ask the host for data. Snapshot boundaries are local
+        // search limits and must never be submitted as network dependencies.
+        internal Point? MissingStand(int x, int y)
+        {
+            for (int row = y; row >= y - BodyRows; row--)
+                if (Inside(x, row) && Cell(x, row) == Unknown) return new Point(x, row);
+            return null;
         }
 
         internal bool Passable(int x, int y) => (Cell(x, y) & (Solid | Unknown)) == 0;
@@ -190,7 +192,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal int FirstSupportBelow(int x, int y)
         {
             for (int row = y; row <= Top + Height - 1; row++)
+            {
+                if (Cell(x, row) == Unknown) break;
                 if (Support(x, row)) return row;
+            }
             return -1;
         }
 

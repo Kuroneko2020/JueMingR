@@ -337,7 +337,9 @@ namespace NativeWorldTextProbe
             {
                 Player body = run.Body;
                 var nav = Navigator(run.Actor);
-                Require((long)Get(nav, "ActionId") == 0 && OnFloor(body, lower) && OnFloor(human, upper),
+                bool fresh = GetOptional(nav, "ActionId") is long action ? action == 0 :
+                    !(bool)Get(nav, "ActionCommitted") && (int)Get(Get(nav, "program"), "Length") == 0;
+                Require(fresh && OnFloor(body, lower) && OnFloor(human, upper),
                     "the cold companion has no preceding Walk and the owner starts one floor above");
                 int firstRight = -1;
                 for (int tick = 0; tick < samples; tick++)
@@ -479,6 +481,13 @@ namespace NativeWorldTextProbe
 
         private static void NativeDirectLiftRecovery(object context, object host, object profiles, Player human)
         {
+            // The old flight recovery proof reads a persistent Flight action
+            // and its rejection receipt. A jump is not that capability. Leave
+            // this and the remaining legacy cases unqualified until it exists.
+            var type = NavigationType(host.GetType().Assembly, "CompanionNavigator");
+            if (type.GetProperty("ActionId", ReflectionMembers) == null && type.GetField("ActionId", ReflectionMembers) == null)
+                throw new NotSupportedException("BLOCKED NativeDirectLiftRecovery: the flight action/receipt contract is absent. " +
+                    "Earlier business failures are recorded separately. Remaining legacy scenarios were not run.");
             const int upper = 73, floor = 86, roof = floor - 4, ownerMoves = 42, ticks = 108;
             float start = RoomX(55);
             using (var run = new NativeFollowWorld(context, host, profiles, human, "offset-lift-retry",
@@ -582,7 +591,7 @@ namespace NativeWorldTextProbe
                             Math.Abs(body.velocity.X) < 1.8f) slowed = true;
                         if (tick >= firstStop && tick < firstReverse && (tick - firstStop) % 5 == 0)
                             Console.WriteLine($"FOLLOW LIVE TURN brake tick={tick} gap={gap:F1} velocities={human.velocity.X:F2}/{body.velocity.X:F2} " +
-                                $"keys={body.controlLeft}/{body.controlRight} id={(long)Get(navigation, "ActionId")}");
+                                $"keys={body.controlLeft}/{body.controlRight} {PlanStatus(navigation)}");
                         if (tick >= firstReverse && tick < secondStop && firstUsefulLeft < 0 && gap <= -48 && human.velocity.X < -1)
                             firstUsefulLeft = tick;
                         if (firstUsefulLeft >= 0 && firstLeft < 0 && body.controlLeft && !body.controlRight) firstLeft = tick;

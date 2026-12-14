@@ -1,9 +1,8 @@
 using System;
-using System.Diagnostics;
 using System.Reflection;
-using System.Threading;
-using HarmonyLib;
+using System.Runtime.ExceptionServices;
 using JueMingR.Platform.Companions;
+using JueMingR.Testing;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -11,57 +10,51 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
-    // 第一步本能层的跟随断言：能走就走、遇坎试跳、卡住会退避、主人起跳不跟跳，
-    // 以及每帧原版预测次数的工作量上界。旧路线与走廊的检查随实现删除，不在本文件。
+    // 正式导航和专项共用同一组原版身体场景。后台自行调度，不在每帧等路线返回。
     internal static class NativeCompanionInstinctChecks
     {
-        private const int Width = 160;
-        private const int Height = 160;
         private const int Floor = 60;
 
-        internal static void Run(object context)
+        internal static void Run(object context) => NativeCompanionVerticalFollowChecks.Run(context, "instinct");
+
+        internal static void RunBase(object context, object host, object profiles, Player human)
         {
-            new Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(AccessTools.Method(typeof(Player), "Spawn"),
-                HarmonyPatchType.Prefix, "JueMingR.Tests.QuickItemOutlets");
-            Main.spawnTileX = 60; Main.spawnTileY = 58;
-            Main.leftWorld = Main.topWorld = 0; Main.rightWorld = Main.maxTilesX * 16; Main.bottomWorld = Main.maxTilesY * 16;
-            Fill(2, 118, Floor, TileID.Stone);
-            NativeCompanionCoreLifecycleChecks.PrepareHuman();
-            var host = Get(context, "Companions");
-            var profiles = Get(host, "profiles");
-            NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); Call(host, "Update", 0UL); return (bool)Get(profiles, "Ready"); });
             var originalTiles = Main.tile;
-            int oldWidth = Main.maxTilesX, oldHeight = Main.maxTilesY;
-            float oldRight = Main.rightWorld, oldBottom = Main.bottomWorld;
-            var human = Main.LocalPlayer;
+            int spawnX = Main.spawnTileX, spawnY = Main.spawnTileY, fallStart = human.fallStart;
             var ownerStart = human.position;
             var ownerSpeed = human.velocity;
             try
             {
-                Main.maxTilesX = Width; Main.maxTilesY = Height;
-                Main.rightWorld = Width * 16; Main.bottomWorld = Height * 16;
-                Terraria.Initializers.WingStatsInitializer.Load();
-                FlatWalk(host, profiles, human);
-                StepJump(host, profiles, human);
-                OwnerHopNoMimic(host, profiles, human);
-                StuckRetreat(host, profiles, human);
-                DetourDrop(host, profiles, human);
-                StairClimb(host, profiles, human);
-                PlatformToGround(host, profiles, human);
-                JumpOutPit(host, profiles, human);
-                BlockStairs(host, profiles, human);
-                WorkloadBound(host, profiles, human);
-                RoofDropBesideLedge(host, profiles, human);
-                ClimbPlatformLadder(host, profiles, human);
-                ClimbPlatformLadderMovingOwner(host, profiles, human);
-                ThreatDodgeJumpsFully(host, profiles, human);
-                PathLineTrail(host, profiles, human);
+                ExceptionDispatchInfo firstFailure = null;
+                var cases = new Action<object, object, Player>[]
+                {
+                    FlatWalk, StepJump, OwnerHopNoMimic, StuckRetreat, DetourDrop, NearWall, StairClimb,
+                    PlatformToGround, JumpOutPit, BlockStairs, WorkloadBound, RoofDropBesideLedge,
+                    ClimbPlatformLadder, ClimbPlatformLadderMovingOwner, ThreatDodgeJumpsFully, PathLineTrail,
+                    NativeCompanionVerticalFollowChecks.LateJumpRoute,
+                    NativeCompanionVerticalFollowChecks.ReplanDuringDrop,
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.SectionBoundary(context, h, p, owner, wet: false, ahead: false),
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.SectionBoundary(context, h, p, owner, wet: false, ahead: true),
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.SectionBoundary(context, h, p, owner, wet: true, ahead: true),
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.MissingDestination(context, h, p, owner),
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.TeamPursuit(context, h, p, owner)
+                };
+                foreach (var scenario in cases)
+                {
+                    try { scenario(host, profiles, human); }
+                    catch (BusinessAssertionException failure)
+                    {
+                        Console.WriteLine("NAV BASE FAILURE " + scenario.Method.Name + ": " + failure.Message);
+                        if (firstFailure == null) firstFailure = ExceptionDispatchInfo.Capture(failure);
+                    }
+                }
+                firstFailure?.Throw();
+                Console.WriteLine("PASS NAV BASE: native follow, terrain, movement continuity and bounded work.");
             }
             finally
             {
                 Main.tile = originalTiles;
-                Main.maxTilesX = oldWidth; Main.maxTilesY = oldHeight;
-                Main.rightWorld = oldRight; Main.bottomWorld = oldBottom;
+                Main.spawnTileX = spawnX; Main.spawnTileY = spawnY; human.fallStart = fallStart;
                 human.position = ownerStart; human.velocity = ownerSpeed;
             }
         }
@@ -74,15 +67,37 @@ namespace NativeWorldTextProbe
             {
                 float startX = run.Body.Center.X;
                 bool jumped = false;
+                int settled = 0, firstStride = -1;
+                float reverse = 0;
                 for (int tick = 0; tick < 140; tick++)
                 {
+                    float before = run.Body.Center.X;
                     run.StepToward(new Vector2(x + 240, Floor * 16), new Vector2(3.2f, 0));
+                    reverse += Math.Max(0f, before - run.Body.Center.X);
+                    if (firstStride < 0 && run.Body.Center.X > startX) firstStride = tick;
+                    settled = AtRest(run.Body, human) ? settled + 1 : 0;
                     if (run.Body.controlJump) jumped = true;
                 }
                 Console.WriteLine(FormattableString.Invariant($"INSTINCT flat startX={startX:F1} endX={run.Body.Center.X:F1} jumped={jumped} bottom={run.Body.Bottom.Y:F1}"));
                 Require(run.Body.Center.X > startX + 60f, "flat: the companion advances toward a moving owner on the same floor");
                 Require(!jumped, "flat: walking toward a same-floor owner never presses jump");
                 Require(Math.Abs(run.Body.Bottom.Y - Floor * 16) < 4f, "flat: the companion stays on the floor");
+                for (int tick = 0; tick < 24; tick++)
+                {
+                    run.StepOwner(Vector2.Zero);
+                    settled = AtRest(run.Body, human) ? settled + 1 : 0;
+                }
+                Require(firstStride >= 0 && firstStride <= 12 && reverse < 1f && settled >= 12,
+                    $"flat: prompt stride and rest inside Follow spacing, first={firstStride} reverse={reverse:F1} settled={settled}");
+                // 原地到达后，主人重新往回走。同名任务的上一次好成绩不能变成新一轮退走依据。
+                float wrongWay = 0;
+                for (int tick = 0; tick < 164; tick++)
+                {
+                    float before = run.Body.Center.X;
+                    run.StepToward(new Vector2(x, Floor * 16), new Vector2(3.2f, 0));
+                    wrongWay += Math.Max(0, run.Body.Center.X - before);
+                }
+                Require(AtRest(run.Body, human) && wrongWay < 1f, $"flat: return leg settles without retreat, wrong-way={wrongWay:F1}");
             }
         }
 
@@ -109,6 +124,7 @@ namespace NativeWorldTextProbe
                 Console.WriteLine(FormattableString.Invariant($"INSTINCT step jumped={jumped} highest={highest:F1} bottom={run.Body.Bottom.Y:F1} owner={human.Bottom.Y:F1}"));
                 Require(jumped, "step: a two-tile step between the companion and its owner produces a jump");
                 Require(highest < Floor * 16 - 24f, "step: the companion actually rises above the lower floor");
+                Require(AtRest(run.Body, human), "step: the two-tile climb ends on the owner's upper floor");
             }
         }
 
@@ -121,14 +137,11 @@ namespace NativeWorldTextProbe
                 bool jumped = false;
                 for (int tick = 0; tick < 60; tick++)
                 {
-                    float rise = tick < 14 ? -4f : tick < 28 ? 0f : 4f;
-                    run.StepOwner(new Vector2(0f, tick < 28 ? rise : Math.Min(rise, 0f)));
+                    float rise = tick < 14 ? -4f : tick < 28 ? 0f : tick < 42 ? 4f : 0f;
+                    run.StepOwner(new Vector2(0f, rise));
                     if (run.Body.controlJump) jumped = true;
                 }
-                // 主人回到地面再收尾，否则回收队友时容易超时。
-                human.Bottom = new Vector2(x, Floor * 16);
-                human.velocity = Vector2.Zero;
-                for (int tick = 0; tick < 4; tick++) run.StepOwner(Vector2.Zero);
+                Require(human.Bottom == new Vector2(x, Floor * 16), "hop: the owner landed through its scripted arc");
                 Console.WriteLine(FormattableString.Invariant($"INSTINCT hop jumped={jumped} ownerBottom={human.Bottom.Y:F1} body={run.Body.Bottom.Y:F1}"));
                 Require(!jumped, "hop: an owner's casual hop on the same floor does not make the companion jump");
                 Require(Math.Abs(run.Body.Bottom.Y - Floor * 16) < 4f, "hop: the companion stays on the floor during the owner's hop");
@@ -156,6 +169,11 @@ namespace NativeWorldTextProbe
                 Console.WriteLine(FormattableString.Invariant($"INSTINCT wall startX={startX:F1} furthest={furthest:F1} retreated={retreated:F1}"));
                 Require(furthest > startX + 16f, "wall: the companion first approaches the obstacle");
                 Require(retreated < furthest - 16f, "wall: a blocked companion backs away instead of standing forever");
+                for (int row = Floor - 20; row < Floor; row++) Main.tile[70, row].active(false);
+                for (int tick = 0; tick < 240; tick++) run.StepOwner(Vector2.Zero);
+                Console.WriteLine($"INSTINCT wall-open feet={run.Body.Bottom} owner={human.Bottom}");
+                Require(retreated >= startX, "wall: a local retry does not send the companion past the original approach");
+                Require(AtRest(run.Body, human), "wall: once the wall opens, the same actor crosses it and settles");
             }
         }
 
@@ -169,27 +187,58 @@ namespace NativeWorldTextProbe
                 Fill(45, 69, upper, TileID.Stone);
                 Fill(30, 95, lower, TileID.Stone);
                 for (int row = upper - 20; row < upper; row++) Fill(70, 70, row, TileID.Stone);
-            }))
+            }, checkBlocked: true))
             {
+                int admissions = (int)Get(host, "AutoTeleportAdmissions");
                 human.Bottom = new Vector2(82 * 16 + 8, lower * 16);
                 var predictions = PredictionsProperty(host);
-                int worst = 0;
-                bool reached = false;
+                int worst = 0, stable = 0;
+                bool reached = false, leftEdge = false;
                 for (int tick = 0; tick < 900 && !reached; tick++)
                 {
                     int before = ReadPredictions(predictions);
                     run.StepOwner(Vector2.Zero);
-                    SettleRoutes(host);
+                    leftEdge |= run.Body.Center.X < 45 * 16;
                     int after = ReadPredictions(predictions);
                     if (before >= 0 && after >= 0 && after - before > worst) worst = after - before;
-                    reached = Math.Abs(run.Body.Bottom.Y - lower * 16) < 4f &&
-                        Math.Abs(run.Body.Center.X - human.Center.X) <= 48f;
+                    reached = leftEdge && Settled(run.Body, human, ref stable);
                 }
                 Console.WriteLine(FormattableString.Invariant(
                     $"INSTINCT detour reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom} worstPredictionsPerTick={worst}"));
                 Require(reached, "detour: a blocked upper level is left by dropping to the lower floor and walking around");
                 Require(run.Body.active && !run.Body.dead, "detour: the companion survives the drop");
+                Require(GetOptional(run.Actor, "AutoTeleport") != null && (int)Get(host, "AutoTeleportAdmissions") == admissions,
+                    "detour: actual progress away from the owner does not trigger a blocked recall");
                 if (predictions != null) Require(worst <= 600, "detour: a route search tick stays within the bounded prediction budget");
+            }
+        }
+
+        // 两人仅相距 72 像素。第一步畅通，整段却隔墙；只有往左离开实心层、
+        // 从墙下穿过，再跳回右侧平台，才能到达主人的真实落脚处。
+        private static void NearWall(object host, object profiles, Player human)
+        {
+            const int upper = 65, lower = 70;
+            using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human, "near-wall", 1080, upper, () =>
+            {
+                Fill(59, 69, upper, TileID.Stone);
+                Fill(71, 90, upper, TileID.Platforms);
+                Fill(30, 110, lower, TileID.Stone);
+                for (int row = upper - 20; row <= upper; row++) Fill(70, 70, row, TileID.Stone);
+            }))
+            {
+                human.Bottom = new Vector2(1152, upper * 16);
+                int stable = 0;
+                bool left = false, passed = false;
+                for (int tick = 0; tick < 900 && stable < 12; tick++)
+                {
+                    run.StepOwner(Vector2.Zero);
+                    left |= run.Body.Bottom.X < 59 * 16;
+                    passed |= left && run.Body.Bottom.Y >= lower * 16 - 2 && run.Body.Bottom.X > 71 * 16;
+                    Settled(run.Body, human, ref stable);
+                }
+                Console.WriteLine($"NAV near-wall left={left} passed={passed} settled={stable} feet={run.Body.Bottom} owner={human.Bottom}");
+                Require(passed && stable >= 12 && run.Body.Left.X >= 71 * 16,
+                    "the short direct distance cannot discard the only detour around the partition");
             }
         }
 
@@ -209,16 +258,13 @@ namespace NativeWorldTextProbe
                     tile.active(true); tile.type = TileID.Stone;
                     tile.slope(2);
                 }
+                // The scripted owner stands one column beyond the last slope.
+                // Supply a real landing there rather than a target floating in air.
+                Fill(first + steps, first + steps + 4, floor - steps, TileID.Stone);
             }))
             {
                 human.Bottom = new Vector2((first + steps) * 16 + 8, (floor - steps) * 16);
-                bool reached = false;
-                for (int tick = 0; tick < 600 && !reached; tick++)
-                {
-                    run.StepOwner(Vector2.Zero);
-                    reached = Math.Abs(run.Body.Center.X - human.Center.X) <= 48f &&
-                        Math.Abs(run.Body.Bottom.Y - human.Bottom.Y) <= 24f;
-                }
+                bool reached = FollowUntilSettled(run, human, 600);
                 Console.WriteLine(FormattableString.Invariant(
                     $"INSTINCT stairs reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
                 Require(reached, "stairs: the companion walks up a diagonal staircase to its owner");
@@ -237,13 +283,7 @@ namespace NativeWorldTextProbe
             }))
             {
                 human.Bottom = new Vector2(78 * 16 + 8, floor * 16);
-                bool reached = false;
-                for (int tick = 0; tick < 600 && !reached; tick++)
-                {
-                    run.StepOwner(Vector2.Zero);
-                    reached = Math.Abs(run.Body.Bottom.Y - floor * 16) < 4f &&
-                        Math.Abs(run.Body.Center.X - human.Center.X) <= 48f;
-                }
+                bool reached = FollowUntilSettled(run, human, 600);
                 Console.WriteLine(FormattableString.Invariant(
                     $"INSTINCT platformGround reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
                 Require(reached, "platformGround: the companion leaves a high platform and reaches an owner on the ground below");
@@ -264,13 +304,7 @@ namespace NativeWorldTextProbe
             }))
             {
                 human.Bottom = new Vector2(71 * 16 + 8, pit * 16);
-                bool reached = false;
-                for (int tick = 0; tick < 500 && !reached; tick++)
-                {
-                    run.StepOwner(Vector2.Zero);
-                    reached = Math.Abs(run.Body.Bottom.Y - pit * 16) < 4f &&
-                        Math.Abs(run.Body.Center.X - human.Center.X) <= 48f;
-                }
+                bool reached = FollowUntilSettled(run, human, 500);
                 Console.WriteLine(FormattableString.Invariant(
                     $"INSTINCT jumpPit reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
                 Require(reached, "jumpPit: a pit it can jump out of is entered and the owner inside is reached");
@@ -290,16 +324,11 @@ namespace NativeWorldTextProbe
                     int column = first + i;
                     for (int row = ground - 1 - i; row < ground; row++) Fill(column, column, row, TileID.Stone);
                 }
+                Fill(first + steps, first + steps + 4, ground - steps, TileID.Stone);
             }))
             {
                 human.Bottom = new Vector2((first + steps) * 16 + 8, (ground - steps) * 16);
-                bool reached = false;
-                for (int tick = 0; tick < 700 && !reached; tick++)
-                {
-                    run.StepOwner(Vector2.Zero);
-                    reached = Math.Abs(run.Body.Center.X - human.Center.X) <= 48f &&
-                        Math.Abs(run.Body.Bottom.Y - human.Bottom.Y) <= 24f;
-                }
+                bool reached = FollowUntilSettled(run, human, 700);
                 Console.WriteLine(FormattableString.Invariant(
                     $"INSTINCT blockStairs reached={reached} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
                 Require(reached, "blockStairs: the companion climbs a staircase of full blocks to its owner");
@@ -327,13 +356,12 @@ namespace NativeWorldTextProbe
             {
                 human.Bottom = new Vector2(80 * 16 + 8, (floor - 9) * 16);
                 bool reached = false, leftRoof = false, returnedToRoof = false;
-                int tick = 0;
+                int tick = 0, stable = 0;
                 int requestsBefore = PlannerValue(host, "Requests");
                 var trace = new System.Text.StringBuilder();
                 for (; tick < 900 && !reached; tick++)
                 {
                     run.StepOwner(Vector2.Zero);
-                    SettleRoutes(host);
                     if (run.Body.Bottom.Y > roof * 16 + 32f) leftRoof = true;
                     // 回到屋顶 = 真的站上去了（下落后速度被原版清零）。
                     // 只看"高度差不多、速度很小"会把起跳最高点正好路过屋顶高度算进去——测试世界只有 160 行，
@@ -341,8 +369,7 @@ namespace NativeWorldTextProbe
                     else if (leftRoof && Math.Abs(run.Body.Bottom.Y - roof * 16) < 2f && Math.Abs(run.Body.velocity.Y) < .0001f)
                         returnedToRoof = true;
                     if (tick % 30 == 0) trace.Append(FormattableString.Invariant($"[{tick}:{run.Body.Center.X:F0},{run.Body.Bottom.Y:F0}]"));
-                    reached = Math.Abs(run.Body.Center.X - human.Center.X) <= 48f &&
-                        Math.Abs(run.Body.Bottom.Y - human.Bottom.Y) <= 24f;
+                    reached = leftRoof && Settled(run.Body, human, ref stable);
                 }
                 int requests = PlannerValue(host, "Requests") - requestsBefore;
                 Console.WriteLine(FormattableString.Invariant(
@@ -378,22 +405,15 @@ namespace NativeWorldTextProbe
                 }
                 int forecast = worstSteps == null ? -1 : (int)worstSteps.GetValue(null);
                 Console.WriteLine(FormattableString.Invariant($"INSTINCT workload worstPredictionsPerTick={worst} available={predictions != null} worstForecastStepsPerTick={forecast}"));
-                if (predictions == null)
-                {
-                    Console.WriteLine("INSTINCT workload: prediction counter unavailable in this configuration; bound not asserted");
-                }
-                else
-                {
-                    Require(worst <= 64, "workload: one follow tick stays within the bounded native prediction budget");
-                }
+                Require(predictions != null && worst > 0 && worst <= 64, "workload: one follow tick stays within the bounded native prediction budget");
                 // 现选层每帧最多把"候选数 × 窗口帧数"推演完：候选按规则枚举——走 2 条（左、右）、
                 // 跳 6 条（左/右/原地 × 满跳/短跳）、先停稳再原地跳 1 条、穿平台 1 条，共 10 条；
                 // 窗口按身体重力与起跳速度算、上限 120 帧，所以结构上界是 1200。这个断言证明它不会随时间无界增长。
-                Require(forecast >= 0 && forecast <= 1200, "workload: one follow tick stays within the bounded forecast budget");
+                Require(forecast > 0 && forecast <= 1200, "workload: one follow tick stays within the bounded forecast budget");
                 // 长期路线层每次重算在主线程抄的地形有界：区域上限 96 格宽 × 64 格高。
                 int cells = PlannerValue(host, "WorstCells");
                 Console.WriteLine(FormattableString.Invariant($"INSTINCT workload worstRouteCellsPerRequest={cells}"));
-                if (cells >= 0) Require(cells <= 96 * 64, "workload: one route request captures at most the bounded 96x64 region");
+                Require(cells > 0 && cells <= 96 * 64, "workload: one route request captures at most the bounded 96x64 region");
             }
         }
 
@@ -453,15 +473,14 @@ namespace NativeWorldTextProbe
                 human.Bottom = new Vector2(75 * 16 + 8, topFloor * 16);
                 human.velocity = Vector2.Zero;
                 bool reached = false;
+                int stable = 0;
                 int tick = 0;
                 var trace = new System.Text.StringBuilder();
                 for (; tick < 900 && !reached; tick++)
                 {
                     run.StepOwner(Vector2.Zero);
-                    SettleRoutes(host);
                     if (tick % 30 == 0) trace.Append(FormattableString.Invariant($"[{tick}:{run.Body.Center.X:F0},{run.Body.Bottom.Y:F0}]"));
-                    reached = Math.Abs(run.Body.Center.X - human.Center.X) <= 48f &&
-                        Math.Abs(run.Body.Bottom.Y - human.Bottom.Y) <= 24f;
+                    reached = Settled(run.Body, human, ref stable);
                 }
                 Console.WriteLine(FormattableString.Invariant(
                     $"INSTINCT ladder reached={reached} tick={tick} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
@@ -487,7 +506,8 @@ namespace NativeWorldTextProbe
             {
                 const float left = 72 * 16 + 8, right = 80 * 16 + 8;
                 float ownerX = 75 * 16 + 8, ownerY = topFloor * 16;
-                int direction = 1;
+                human.Bottom = new Vector2(ownerX, ownerY);
+                int direction = 1, tracking = 0;
                 bool reached = false;
                 int tick = 0;
                 var trace = new System.Text.StringBuilder();
@@ -503,13 +523,14 @@ namespace NativeWorldTextProbe
                     float nextY = topFloor * 16 - hop;
                     float vy = nextY - ownerY;
                     ownerY = nextY;
-                    human.Bottom = new Vector2(ownerX, ownerY);
                     run.StepOwner(new Vector2(vx, vy));
-                    SettleRoutes(host);
+                    Require(human.Bottom == new Vector2(ownerX, ownerY), "owner input advances its scripted position exactly once");
                     if (tick % 30 == 0) trace.Append(FormattableString.Invariant($"[{tick}:{run.Body.Center.X:F0},{run.Body.Bottom.Y:F0}]"));
-                    // 站上顶层、离主人 48 像素以内算到；主人跳起来的那几帧不算。
-                    reached = Math.Abs(run.Body.Bottom.Y - topFloor * 16) < 2f && Math.Abs(run.Body.velocity.Y) < .25f &&
-                        Math.Abs(run.Body.Center.X - human.Center.X) <= 48f;
+                    // 主人仍在走，队友不必静止，但要连续在顶层跟上，不能只从上方路过。
+                    bool following = hop == 0 && Math.Abs(run.Body.Bottom.Y - topFloor * 16) < 2f &&
+                        Math.Abs(run.Body.velocity.Y) < .25f && Math.Abs(run.Body.Center.X - human.Center.X) <= 48f;
+                    tracking = following ? tracking + 1 : 0;
+                    reached = tracking >= 12;
                 }
                 Console.WriteLine(FormattableString.Invariant(
                     $"INSTINCT ladderMoving reached={reached} tick={tick} bottom={run.Body.Bottom.Y:F1} x={run.Body.Center.X:F1} owner={human.Bottom}"));
@@ -579,14 +600,27 @@ namespace NativeWorldTextProbe
             return property == null ? -1 : (int)property.GetValue(null);
         }
 
-        // 路线层在后台线程里算。测试跑的是真实的后台路径，但每帧先等它算完再继续，
-        // 免得整段循环跑得比线程调度还快、把结果随机延后；等待有上限，超时按原样继续。
-        private static void SettleRoutes(object host)
+        // 同层、静止并真正落地；跳跃顶点路过距离窗不能算到达。
+        private static bool AtRest(Player body, Player owner) =>
+            Math.Abs(body.Bottom.X - owner.Bottom.X) <= 34f &&
+            Math.Abs(body.Bottom.Y - owner.Bottom.Y) < 2f && body.velocity.LengthSquared() < .01f &&
+            !body.controlLeft && !body.controlRight && !body.controlJump && !body.dead;
+
+        private static bool Settled(Player body, Player owner, ref int stable)
         {
-            var busy = PlannerProperty(host, "Busy");
-            if (busy == null) return;
-            var watch = Stopwatch.StartNew();
-            while ((bool)busy.GetValue(null) && watch.ElapsedMilliseconds < 2000) Thread.Sleep(1);
+            stable = AtRest(body, owner) ? stable + 1 : 0;
+            return stable >= 12;
+        }
+
+        private static bool FollowUntilSettled(NativeCompanionVerticalFollowChecks.Scenario run, Player human, int limit)
+        {
+            int stable = 0;
+            for (int tick = 0; tick < limit; tick++)
+            {
+                run.StepOwner(Vector2.Zero);
+                if (Settled(run.Body, human, ref stable)) return true;
+            }
+            return false;
         }
 
         private static void Fill(int start, int end, int y, ushort type)

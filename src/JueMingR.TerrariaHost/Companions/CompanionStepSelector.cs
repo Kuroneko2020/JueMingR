@@ -7,12 +7,8 @@ namespace JueMingR.TerrariaHost.Companions
     // 短期现选层：每一步从真实位置出发，试几个候选动作，用 CompanionMotionForecast 推演，
     // 用同一套打分挑一个，然后按的就是预演的那串键。
     //
-    // 所有候选都推演同一个时间窗口 Horizon 再比较：不同长度的程序不能直接比"谁离目标近"，
-    // 否则跳因为在空中跑得久，会在平地上也显得更优（实测就是这样乱跳的）。
-    //
-    // 只有一套判断：候选之间只比落点/窗口末位置离目标还差多少 + 罚分，
-    // 不再有第二套"能不能走/够不够得着"的规则在旁边否决。
-    // 绝不能愣住：站着不动不在候选里；顶着墙原地不动的候选重罚，让"退开"赢过它。
+    // Compare predicted landings locally. Arrival bonuses and penalties never enter
+    // the navigator's history of actual progress. Only an all-rejected set may stand.
     internal sealed class CompanionStepSelector
     {
         private const int MinHorizon = 36;
@@ -54,25 +50,20 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly Vector2[] trialTrail = new Vector2[MaxHorizon + 1];
         // 走候选松手滑行那一段的轨迹：与主推演分开存，选中滑行结果时再写回 trialTrail。
         private readonly Vector2[] coastTrail = new Vector2[MaxHorizon + 1];
-        private int noProgressDecisions;
+        internal Point? Missing { get; private set; }
         private int horizon = MinHorizon;
         private int walkWindow = MinHorizon;
-        // "这一带已经到过的最好位置"的评分，以及它对应的目标位置。
-        // 主人的位置挪开超过一格就重新算：否则主人走远时评分只会越来越大，会被误判成没进展。
-        private float bestSoFar = float.MaxValue;
-        private Vector2 progressGoal;
-        private const float ProgressGoalShift = 32f;
 
 #if DEBUG
-        private static int stepsThisTick, worstStepsPerTick;
+        private static int stepsThisTick, scoresThisTick, worstStepsPerTick;
+        internal static int StepsThisTick => stepsThisTick;
+        internal static int ScoresThisTick => scoresThisTick;
         internal static int WorstStepsPerTick => worstStepsPerTick;
-        internal static void BeginTick() { stepsThisTick = 0; }
+        internal static void BeginTick() { stepsThisTick = scoresThisTick = 0; }
         internal static int EndTick() { if (stepsThisTick > worstStepsPerTick) worstStepsPerTick = stepsThisTick; return stepsThisTick; }
         // 断言里按场景重置，避免把别的场景的峰值算进来。
         internal static void ResetWorst() { worstStepsPerTick = 0; }
 #endif
-
-        internal int NoProgressDecisions => noProgressDecisions;
 
         // 按程序第 frame 帧的按键。跳的按下沿：前 ReleasePrefix 帧必须不按跳，原版才肯起跳。
         // 走：前 Hold 帧按住方向，之后松手——真实身体带着速度是停不住的，要停在评分最好的那一格必须提前松手。
@@ -88,17 +79,17 @@ namespace JueMingR.TerrariaHost.Companions
         private static float RestDrift(float velocityX, float runSlow)
         {
             float speed = Math.Abs(velocityX);
-            if (speed <= runSlow) return 0f;
+            if (runSlow <= 0f || speed <= runSlow) return 0f;
             float steps = (float)Math.Floor(speed / runSlow);
             return Math.Sign(velocityX) * (steps * speed - runSlow * steps * (steps + 1f) / 2f);
         }
 
         // 一次满跳从起跳到落回同一高度要多少帧：按住跳的帧数（期间上升速度钉在起跳速度上）
         // + 松手后减速到最高点的帧数 + 从最高点落回来的帧数。
-        private static float JumpAirtime(float gravity)
+        private static float JumpAirtime(in CompanionMotionBody body, float gravity)
         {
-            float speed = Player.jumpSpeed;
-            int hold = Math.Max(1, Player.jumpHeight);
+            float speed = body.JumpSpeed;
+            int hold = Math.Max(1, body.JumpHeight);
             float rise = hold * speed + speed * speed / (2f * gravity);
             return hold + speed / gravity + (float)Math.Sqrt(2f * rise / gravity);
         }
@@ -123,8 +114,8 @@ namespace JueMingR.TerrariaHost.Companions
                 case Kind.Walk:
                     return new CompanionMotionInput(left, right, false, false, false);
                 case Kind.Drop:
-                    // 穿平台：只按"下"，不按方向。落地就停，落地之后朝哪走由下一个目标决定；
-                    // 带着方向落下去再一路跑开，会把"下去"这个动作的落点算到几百像素外去。
+                    // Forecast the straight descent. At the real platform exit
+                    // the navigator can hand steering to the airborne selector.
                     return new CompanionMotionInput(false, false, false, true, false);
                 case Kind.JumpSettled:
                     // 先松手等地面摩擦把水平速度停掉，再原地起跳：带着速度起跳会漂走，
@@ -146,7 +137,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool Choose(Player body, CompanionMobilitySnapshot mobility, Vector2 feet, Vector2 goal,
             CompanionRoutePath path, bool supported, NavigationAcceptance desired, bool allowRetreat, out Program program)
         {
-            var parameters = CompanionMotionBody.Capture(body);
+            Missing = null;
+            var parameters = CompanionMotionBody.ForNavigator(body, mobility);
             var start = new CompanionMotionState
             {
                 Position = body.position,
@@ -167,25 +159,17 @@ namespace JueMingR.TerrariaHost.Companions
             // 原来的估法漏了按住的那一段：重力 0.4 时窗口只有 42 帧，而满跳落地要 51 帧，
             // 于是每个跳都被截在半空，落地那一下永远算不出来。
             float gravity = Math.Max(0.02f, Math.Abs(body.gravity));
-            horizon = (int)Math.Ceiling(JumpAirtime(gravity)) + 16;
+            horizon = (int)Math.Ceiling(JumpAirtime(parameters, gravity)) + 16;
             if (horizon < MinHorizon) horizon = MinHorizon;
             if (horizon > MaxHorizon) horizon = MaxHorizon;
             // 走不需要等落地：它的窗口按正常重力下的满跳落地帧数封顶，
             // 免得低重力区一次"认准退开"就是三四百像素。
-            walkWindow = Math.Min(horizon, (int)Math.Ceiling(JumpAirtime(Player.defaultGravity)) + 16);
+            walkWindow = Math.Min(horizon, (int)Math.Ceiling(JumpAirtime(parameters, Player.defaultGravity)) + 16);
             int direction = Math.Abs(goal.X - feet.X) > 2f ? Math.Sign(goal.X - feet.X) : 0;
             float startCost = Score(path, goal, feet);
-            // 进展按"这一带已经到过的最好位置"算，而不是只比这一步的起点：
-            // 原地起跳落回原处、在主人正下方来回踱步都不算进展——否则永远攒不够"连续没进展"，
-            // 卡住时就不会认准退开。空中只是把上一个动作做完，不更新这个最好位置。
-            if (Vector2.DistanceSquared(goal, progressGoal) > ProgressGoalShift * ProgressGoalShift) bestSoFar = float.MaxValue;
-            progressGoal = goal;
-            if (supported && startCost < bestSoFar) bestSoFar = startCost;
-
             Program best = default;
             float bestCost = float.MaxValue;
             bool any = false;
-            // 反方向这条单独留着：连续没进展时要"认准就走"，不能每轮回头再比一次。
             Program away = default;
             float awayCost = float.MaxValue;
             bool awayAny = false;
@@ -208,14 +192,21 @@ namespace JueMingR.TerrariaHost.Companions
                 int toward = direction != 0 ? direction : 1;
                 Consider(Kind.Walk, toward, 0, release, false, body, mobility, parameters, start, feet, goal, path, desired, startCost, ref best, ref bestCost, ref any, ownTrail);
                 Consider(Kind.Walk, -toward, 0, release, false, body, mobility, parameters, start, feet, goal, path, desired, startCost, ref away, ref awayCost, ref awayAny, awayTrail);
-                if (awayAny && awayCost < bestCost) { best = away; bestCost = awayCost; any = true; }
+                if (awayAny && awayCost < bestCost && (path != null || direction == 0 || !any && !Missing.HasValue || awayCost < startCost))
+                {
+                    best = away;
+                    bestCost = awayCost;
+                    any = true;
+                }
 
                 // 跳与穿平台只在需要时推演（省下大量预测）：走没进展、目标在上方，或目标在下方。
                 float rise = (feet.Y - goal.Y) * body.gravDir;
                 bool needExpensive = !any || bestCost >= startCost - ProgressEpsilon || rise > 16f || rise < -16f;
                 if (needExpensive)
                 {
-                    int fullHold = start.Jump > 0 ? 0 : Player.jumpHeight;
+                    // The press sets the counter. Only subsequent held updates
+                    // decrement it, so a full jump needs the extra press frame.
+                    int fullHold = start.Jump > 0 ? 0 : parameters.JumpHeight + 1;
                     // 跳按规则枚举：左、右、原地三个方向 × 满跳/短跳。
                     // 不手写"该往哪边跳"——目标在正上方时原地起跳自然就在里面。
                     for (int jumpDirection = -1; jumpDirection <= 1; jumpDirection++)
@@ -235,7 +226,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             if (!any)
             {
-                // 所有候选都被否掉：要么每一步都会摔死，要么推演需要本模型不覆盖的高速分片。
+                // No safe forecast (fall risk, missing section or native substep).
                 // 这时站着比送死好；路线层会另外给方向。
                 program = new Program
                 {
@@ -248,19 +239,20 @@ namespace JueMingR.TerrariaHost.Companions
                     Predicted = null,
                     Landed = false,
                 };
-                noProgressDecisions++;
                 return false;
             }
 
-            noProgressDecisions = bestCost >= bestSoFar - ProgressEpsilon ? noProgressDecisions + 1 : 0;
-            if (best.Landed && bestCost < bestSoFar) bestSoFar = bestCost;
-            // 认准就走：连续没进展时不再每轮回头比较，认准"退开"走完整个窗口。
-            // 只在站在地上时退开：空中退开没有意义，只会把这一个动作的落点带偏。
-            // 计数不清零：退开之后还是没进展，就继续退，直到路线层给出一个真正走得通的方向。
-            if (supported && noProgressDecisions >= 2 && awayAny && allowRetreat)
+            // A failed real approach may probe a short distance for another
+            // takeoff. Never repeat an entire forecast window backwards.
+            if (supported && allowRetreat && awayAny && !Missing.HasValue && bestCost >= startCost - ProgressEpsilon)
             {
-                program = away;
-                return true;
+                best = away;
+                for (int i = 1; i < best.Length; i++)
+                    if (Math.Abs(best.Predicted[i].X - start.Position.X) >= 32f)
+                    {
+                        best.Length = i;
+                        break;
+                    }
             }
             program = best;
             return true;
@@ -273,12 +265,14 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var state = start;
             int frames = 0;
-            bool leftSupport = false, rejected = false, grounded = true, arrived = false;
+            // An air handoff may land on its very first step. Qualify that
+            // touchdown too, before scoring any post-landing movement.
+            bool leftSupport = airborne, rejected = false, grounded = true, arrived = false;
             Vector2 leftAt = state.Position;
             trialTrail[0] = state.Position;
             // 落地前一帧的状态与这一趟到过的最高点：空中候选的落点按这条候选自己的轨迹判定防摔。
             CompanionMotionState previous = start;
-            float apexY = start.Position.Y;
+            float apexY = airborne ? CompanionFallSafety.AirborneOriginY(body) : start.Position.Y;
             // 动作做到"站着的、评分最好的那一刻"为止：再多按只会走过头。
             // 目标在上方时，走是走不上去的，最好的位置就是它的正下方——在那里停下，下一步才谈得上起跳。
             // 一步都没改善时不截断：那种动作本来就是用来脱困的（退开），截成零长度就等于站着不动。
@@ -300,7 +294,23 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!settled) settleFrames++;
                 var input = InputFor(kind, direction, jumpHold, release, settled ? settleFrames : int.MaxValue, frames);
                 previous = state;
-                if (!CompanionMotionForecast.Step(parameters, input, ref state, out bool substepped, out grounded)) { rejected = true; break; }
+                if (!CompanionMotionForecast.TryStep(parameters, input, ref state, out _, out grounded, out var missing))
+                {
+                    if (missing.HasValue)
+                    {
+                        if (!Missing.HasValue) Missing = missing;
+                        // Preserve known walking room, never an incomplete
+                        // airborne landing. Delivery checks braking every tick.
+                        if (!leftSupport && !airborne && kind == Kind.Walk && frames > 0)
+                        {
+                            state = previous;
+                            grounded = true;
+                            break;
+                        }
+                    }
+                    rejected = true;
+                    break;
+                }
 #if DEBUG
                 stepsThisTick++;
 #endif
@@ -321,7 +331,7 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 // 推演里到了就停：调用方到了会停，走过头不该被算成更差。
                 // 必须落地才算到：空中路过目标不算，否则跳会为了"路过"拿到到达奖励。
-                if (grounded && desired.Near(feet + (state.Position - start.Position), goal))
+                if (grounded && desired.ObservesArrival(feet + (state.Position - start.Position), goal, state.Velocity, true))
                 {
                     arrived = true;
                     break;
@@ -340,8 +350,8 @@ namespace JueMingR.TerrariaHost.Companions
                     // 空中重新决定：落点按这条候选自己的轨迹扫，从落地前一帧接着往下扫。
                     // 不能从当前位置直直往下扫——身体正往窄平台飘的时候，直直往下是扫不到落点的，
                     // 会把好端端的落点判成"未知落差"而全部否掉。
-                    if (!rescue && grounded && !CompanionFallSafety.LandingIsSafe(body,
-                        CompanionFallSafety.Sweep(body, previous.Position, previous.Velocity, false), apexY)) return;
+                    if (!rescue && (!grounded || !CompanionFallSafety.LandingIsSafe(body,
+                        CompanionFallSafety.Sweep(body, previous.Position, previous.Velocity, false), apexY))) return;
                 }
                 // 起跳的落点已由 CanJump 判定过；这里只管走出边缘与穿平台之后的落点。
                 else if ((kind == Kind.Walk || kind == Kind.Stand) && !rescue &&
@@ -380,7 +390,9 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (!coastRejected && !(coastLeft && !rescue && !CompanionFallSafety.CanWalkOff(body, mobility, coastLeftAt)))
                 {
-                    float coastCost = Adjust(Score(path, goal, feet + (coast.Position - start.Position)), coast, start, coastGrounded, false, startCost);
+                    Vector2 stop = feet + (coast.Position - start.Position);
+                    bool received = coastGrounded && desired.ObservesArrival(stop, goal, coast.Velocity, true);
+                    float coastCost = Adjust(Score(path, goal, stop), coast, start, coastGrounded, received, startCost);
                     if (coastCost < cost)
                     {
                         cost = coastCost;
@@ -415,9 +427,14 @@ namespace JueMingR.TerrariaHost.Companions
         private static float DistanceCost(Vector2 feet, Vector2 goal) =>
             Math.Abs(goal.X - feet.X) + VerticalWeight * Math.Abs(goal.Y - feet.Y);
 
-        // 有路线时按路线打分：沿折线还剩多远 + 离折线多偏。
-        // 没有路线（或路线没覆盖到这一带）时退回直线距离，由本能层自己找路。
-        private static float Score(CompanionRoutePath path, Vector2 goal, Vector2 feet) =>
-            path == null ? DistanceCost(feet, goal) : path.Remaining(feet, out float off) + off * LateralWeight;
+        // Navigator detaches stale or distant paths before selection. Keep the
+        // same scale for all hypothetical landings within one comparison.
+        private static float Score(CompanionRoutePath path, Vector2 goal, Vector2 feet)
+        {
+#if DEBUG
+            scoresThisTick++;
+#endif
+            return path == null ? DistanceCost(feet, goal) : path.Remaining(feet, out float off) + off * LateralWeight;
+        }
     }
 }

@@ -8,7 +8,7 @@ using Terraria;
 namespace JueMingR.TerrariaHost.Companions
 {
     // 导航器：目标理解（主人是否在起跳/空中、到达判定）与安全（防摔、紧急避险、钩爪救生）留在这一层；
-    // "具体怎么走"只由 CompanionStepSelector 一套判断决定，路线搜索只提供子目标、不再自己出按键。
+    // CompanionStepSelector 比较输入，路线只提供方向。原版身体更新后的脚点才决定实际进展。
     //
     // 为什么这样拆：之前本能层和路线接管各有一套"能不能走/够不够得着"，互相否决，
     // 结果是简单的事也变得犹豫。现在只有一套打分，路线只给方向。
@@ -16,128 +16,211 @@ namespace JueMingR.TerrariaHost.Companions
     {
         private const int RouteCooldown = 45;
         private const int RouteAbandonFrames = 90;
-        // 路线走不通后的退避：同一片地形不必每 45 帧重搜一遍。
+        private const int RetreatAfter = 18;
         private const uint RouteExhaustedBackoff = 300;
-        // 沿路线还剩多远要有可见的减少才算进展。
         private const float RouteProgressEpsilon = 8f;
-        // 主人走开后旧路线作废的位移。
         private const float RouteGoalShift = 96f;
-        // 重算上限：单次任务最多 100 次；5 秒内重算 4 次以上且离目标没有净进展就判路线失败。
         private const int MaxReplans = 100;
         private const uint ReplanWindow = 300;
         private const int ReplanFailCount = 4;
-        private const float ReplanProgress = 16f;
-        // 判失败后主人挪开这么远才算"目标变了"，给路线层一次新的机会。
-        private const float RouteRetryShift = 384f;
         private const int RescueCooldown = 12;
         private const float GoalShift = 32f;
         private const float Deviation = 6f;
-        private const int UnknownMargin = 24;
         private const int IgnoreAirborneFrames = 90;
         private const float JumpRiseSpeed = 3f;
         private const float GoalRiseSpeed = 3f;
-        private const float TaskArrivedHorizontal = 8f, TaskArrivedVertical = 16f;
+        internal const float TaskArrivedHorizontal = 8f;
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
         private readonly CompanionStepSelector selector = new CompanionStepSelector();
         private CompanionStepSelector.Program program;
         private int programFrame;
-        // 路线层只给方向（一条粗折线）；怎么走由现选层按"沿折线还剩多远"自己决定。
+        private bool delivered, attempted, committed, retreatUsed;
+        private long actionId, pendingAction, generation, progressSequence;
+        private Vector2 progressFeet;
+        private bool hasProgressFeet;
+        private int ownerSegment;
+        private CompanionOwnerTrail ownerTrail;
+
+        private int routeOwner = CompanionRoutePlanner.NewOwner();
         private CompanionRoutePath route;
         private int routeJobId = -1;
-        // 路线层刚给了一条新路线：这一帧就按新方向重新决定，不把旧方向的那段程序走完。
-        private bool routeChanged;
-        // 主人已经走开、手上这条路线不再指向主人：新路线回来之前先照它走。
-        private bool routeStale;
-        private float routeBestRemaining = float.MaxValue;
-        private uint lastRouteRequest, routeProgressAt, nextRouteAllowedAt;
-        private int replans, windowRequests;
-        private uint windowStart;
-        private float windowAnchor;
-        private bool routeFailed;
-        private Vector2 routeFailedGoal;
+        private bool routeChanged, renewRoute, routeFailed;
+        private float routeBestRemaining;
+        private uint lastRouteRequest, retryDelay, windowStart;
+        private int replans, windowRequests, revision, routeLostAt;
+        private Vector2 requestGoal;
+        private NavigationQueryStatus routeStatus;
         private bool supported, hasGoal;
         private Vector2 lastGoal;
-        // 上一次站在地上时的脚点高度：不追主人高度时，目标就放在这一层。
+        private NavigationAcceptance acceptance;
         private float lastSupportedFeetY;
         private bool hasSupportedFeetY;
-        private bool hasLastGoalY, chasingHeight;
-        private float lastGoalY;
+        private bool hasLastGoalY;
+        private float lastGoalY, gravityDirection;
         private int sequence, ownerAirFrames;
-        private uint lastRescue, lastDumpTick;
-        private Point? awaitingCell;
-        private string traceBranch = "none";
+        private uint lastRescue;
+        private Point? awaitingCell, missingContact, routeMissing;
 
         internal bool PylonConfirmed => false;
         internal int PylonCandidates => 0;
-        internal bool ActionCommitted => false;
-        internal NavigationQueryStatus QueryStatus => NavigationQueryStatus.Idle;
+        internal bool ActionCommitted => committed;
+        internal int NoProgressFrames { get; private set; }
+        internal NavigationQueryStatus QueryStatus =>
+            awaitingCell.HasValue || routeMissing.HasValue || missingContact.HasValue ? NavigationQueryStatus.AwaitingWorldData :
+            route != null ? NavigationQueryStatus.ReadyPrefix :
+            routeJobId >= 0 ? NavigationQueryStatus.PendingBudget : routeStatus;
         internal bool Supported => supported;
-        internal bool TemporaryControl => false;
-        // 迈步或净空查询踩到未加载区块时交出缺失格，宿主据此请求地形。
-        internal Point? AwaitingCell => awaitingCell;
-        internal Point? AwaitingRouteCell => null;
-        internal bool HasBoundedFollowWait => false;
+        internal bool TemporaryControl { get; private set; }
+        internal Point? AwaitingCell => TemporaryControl ? awaitingCell : missingContact ?? awaitingCell;
+        internal Point? AwaitingRouteCell => TemporaryControl ? null : routeMissing ?? awaitingCell;
+        internal bool HasBoundedFollowWait => QueryStatus == NavigationQueryStatus.AwaitingWorldData || committed;
 
         internal bool TemporaryStandpointFailed(Vector2 feet) => false;
-        internal CompanionNavigationProgress ReadTaskProgress(Vector2 feetGoal) => default;
-        internal Vector2 DeliveredTravelAxis(CompanionMovementDelivery delivery, Vector2 feet) => Vector2.Zero;
+        internal CompanionNavigationProgress ReadTaskProgress(Vector2 feetGoal)
+        {
+            if (!hasGoal || feetGoal != lastGoal) return default;
+            var waiting = TemporaryControl ? CompanionNavigationWait.TemporaryControl :
+                AwaitingRouteCell.HasValue ? CompanionNavigationWait.WorldData :
+                committed ? CompanionNavigationWait.NativeAction :
+                route == null && routeJobId >= 0 ? CompanionNavigationWait.Planning : CompanionNavigationWait.None;
+            var scope = QueryStatus == NavigationQueryStatus.NoRouteInKnownGraph && NoProgressFrames >= RouteAbandonFrames
+                ? CompanionNavigationFailureScope.Standpoint : CompanionNavigationFailureScope.None;
+            return new CompanionNavigationProgress(QueryStatus, scope, waiting, lastGoal, revision, progressSequence);
+        }
+
+        internal Vector2 DeliveredTravelAxis(CompanionMovementDelivery delivery, Vector2 feet)
+        {
+            if (delivery.InputsDeferred || delivery.Generation != generation) return Vector2.Zero;
+            // Only a real key (or an ongoing ballistic phase) can offer a direction.
+            // The teleport observer measures actual displacement and rejects loops.
+            float y = delivery.Jump ? -gravityDirection : delivery.Vertical != 0 ? delivery.Vertical * gravityDirection :
+                committed ? Math.Sign(delivery.Velocity.Y) : 0f;
+            var axis = new Vector2(delivery.Move, y);
+            return axis == Vector2.Zero ? axis : Vector2.Normalize(axis);
+        }
         internal bool HasTaskPylonReceipt(Guid job, Point? source, Point? destination) => false;
         internal bool HasTaskPylonPending(Guid job, CompanionMobilityState native) => false;
         internal void CarryPylonReceipt(Guid previousJob, Guid nextJob) { }
-        internal bool ObserveOwnerTrail(CompanionOwnerTrail trail, CompanionMobilityState native) => false;
+        internal bool ObserveOwnerTrail(CompanionOwnerTrail trail, CompanionMobilityState native)
+        {
+            int segment = trail?.Segment ?? 0;
+            if (ReferenceEquals(ownerTrail, trail) && ownerSegment == segment) return false;
+            ownerTrail = trail;
+            ownerSegment = segment;
+            IntentChanged(native);
+            return true;
+        }
         internal void OfferTemporaryControl(Vector2? feet, float spacing) { }
-        internal void RecordDelivery(CompanionMovementDelivery delivery) { }
-        internal void Observe(Player body, CompanionMobilityState native) => supported = CompanionNativeContact.ObservedSupport(body);
 
-        // 位置突变（传送、换身体）后清掉所有与"当前位置"绑定的状态：预演和路线都从新位置重算。
-        internal void ResetPosition()
+        // Proposal, delivery and the post-Update contact are distinct. A frame
+        // replaced during hand arbitration must not consume a jump edge or a step.
+        internal void RecordDelivery(CompanionMovementDelivery delivery)
+        {
+            delivered = pendingAction != 0 && delivery.ActionId == pendingAction &&
+                delivery.Generation == generation && !delivery.InputsDeferred;
+            pendingAction = 0;
+            if (!delivered) return;
+            programFrame++;
+            attempted = delivery.Move != 0 || delivery.Jump || delivery.Vertical != 0;
+        }
+
+        internal void Observe(Player body, CompanionMobilityState native)
+        {
+            supported = CompanionNativeContact.ObservedSupport(body);
+            if (!delivered || native.Generation != generation)
+            {
+                // The host can suppress a frame during a fishing handoff. A real
+                // landing still ends the in-flight lock, with no movement credit.
+                if (supported && committed) ClearProgram();
+                return;
+            }
+            delivered = false;
+            if (!supported)
+            {
+                // Walk-off, jump and platform drop carry their chosen steering to
+                // first contact. Standing on a release prefix does not commit.
+                if (attempted) committed = true;
+                return;
+            }
+            bool landed = committed;
+            if (landed) ClearProgram();
+            if (!attempted && !landed) return;
+            var feet = CompanionNativeContact.Feet(body);
+            if (!hasProgressFeet) { progressFeet = feet; hasProgressFeet = true; return; }
+            bool advanced;
+            if (route != null)
+            {
+                float remaining = route.Observe(feet, out float off);
+                advanced = remaining + off <= routeBestRemaining - RouteProgressEpsilon;
+                if (advanced) routeBestRemaining = remaining + off;
+            }
+            else
+            {
+                // Compare both real positions against today's target. An owner
+                // moving at the same speed cannot erase useful ground travel.
+                advanced = Vector2.Distance(progressFeet, lastGoal) - Vector2.Distance(feet, lastGoal) >= RouteProgressEpsilon;
+            }
+            if (advanced)
+            {
+                progressFeet = feet;
+                routeLostAt = NoProgressFrames = windowRequests = 0;
+                if (replans < MaxReplans) routeFailed = false;
+                progressSequence++;
+                retreatUsed = false;
+                routeStatus = NavigationQueryStatus.Idle;
+            }
+            else if (NoProgressFrames < int.MaxValue) NoProgressFrames++;
+        }
+
+        private void ClearProgram()
         {
             program = default;
             programFrame = 0;
+            pendingAction = 0;
+            delivered = committed = false;
+        }
+
+        internal void ResetPosition()
+        {
+            ClearProgram();
             lastRescue = 0;
-            hasLastGoalY = false;
-            hasSupportedFeetY = false;
-            ownerAirFrames = 0;
-            awaitingCell = null;
-            ResetRouteTask();
+            supported = false;
+            ResetIntent();
         }
 
         internal void IntentChanged(CompanionMobilityState native)
         {
-            program = default;
-            programFrame = 0;
-            hasLastGoalY = false;
+            // A new destination retires the route, not a jump already in flight.
+            if (!committed || native.Generation != generation) ClearProgram();
+            ResetIntent();
+        }
+
+        private void ResetIntent()
+        {
+            hasGoal = hasLastGoalY = hasSupportedFeetY = TemporaryControl = false;
+            ownerAirFrames = 0;
+            missingContact = awaitingCell = null;
+            routeOwner = CompanionRoutePlanner.NewOwner();
             ResetRouteTask();
         }
 
-        // 路线层的一次任务结束（到了主人身边、换了意图、换了位置）：重算次数与失败判定从头算。
         private void ResetRouteTask()
         {
-            route = null;
-            routeJobId = -1;
-            routeChanged = false;
-            routeStale = false;
-            routeBestRemaining = float.MaxValue;
-            nextRouteAllowedAt = 0;
-            replans = 0;
-            windowRequests = 0;
-            windowStart = 0;
-            routeFailed = false;
+            DiscardRoute();
+            routeChanged = routeFailed = false;
+            retryDelay = windowStart = 0;
+            replans = windowRequests = routeLostAt = NoProgressFrames = 0;
+            hasProgressFeet = retreatUsed = false;
         }
 
-        internal bool TaskArrived(Player body, Vector2 goal)
-        {
-            var feet = CompanionNativeContact.Feet(body);
-            return supported && Math.Abs(goal.X - feet.X) <= TaskArrivedHorizontal &&
-                Math.Abs((goal.Y - feet.Y) * body.gravDir) <= TaskArrivedVertical;
-        }
+        internal bool TaskArrived(Player body, Vector2 goal) =>
+            acceptance.Kind == NavigationGoalKind.FixedStand && hasGoal && goal == lastGoal &&
+            acceptance.ObservesArrival(CompanionNativeContact.Feet(body), goal, body.velocity, supported);
 
-        // 起跳的按住阶段属于身体：原版只要 jump 计数还在走、身体还在上升，就要求每一帧都按着跳；
-        // 中途松一帧，计数清零，最高点就被削掉。紧急避险、到达、液体、未加载地形这些分支自己不推演，
-        // 所以它们交出的这一帧必须替身体把按住阶段走完——否则避险时永远只是"点一下"的高度。
-        // 现选层交出的程序不在此列：继续按住还是松开，它已经按落点推演过。
+        // Safety branches may interrupt normal steering without chopping off
+        // the native jump. A planned short jump still releases on schedule.
         private static void KeepJumpHold(Player body, ref CompanionMobilityFrame frame)
         {
             if (body.jump > 0 && body.velocity.Y * body.gravDir < 0f) frame.Jump = true;
@@ -146,8 +229,27 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool WithinOwnerFollowBand(Player body)
         {
             var feet = CompanionNativeContact.Feet(body);
-            return hasGoal && supported && Math.Abs(lastGoal.X - feet.X) <= FollowBandHorizontal &&
+            return hasGoal && acceptance.Kind == NavigationGoalKind.Follow && supported && Math.Abs(lastGoal.X - feet.X) <= FollowBandHorizontal &&
                 Math.Abs((lastGoal.Y - feet.Y) * body.gravDir) <= FollowBandVertical;
+        }
+
+        // Only check a close shortcut when it would stop movement or retire a
+        // detour. A clear first step can still end against the other side of a
+        // wall. Use short native sweeps through the whole gap (at most 96 px).
+        private static bool DirectApproach(Player body, float dx)
+        {
+            var position = body.position;
+            var contact = CompanionNativeContact.PlatformContact.Native(body, false, body.stairFall);
+            float targetX = position.X + dx;
+            for (int i = 0; i < 8 && Math.Abs(targetX - position.X) > 1f; i++)
+            {
+                var velocity = new Vector2(MathHelper.Clamp(targetX - position.X, -12f, 12f),
+                    Math.Max(.05f, body.gravity) * body.gravDir);
+                if (!CompanionNativeContact.TryMove(body, position, velocity, contact, true, out var step) ||
+                    step.Wall || !step.Ground) return false;
+                position = step.Position;
+            }
+            return Math.Abs(targetX - position.X) <= 1f;
         }
 
         internal CompanionMobilityFrame Decide(Player body, CompanionMobilityState native, Vector2 feetGoal, Vector2 targetVelocity,
@@ -157,219 +259,298 @@ namespace JueMingR.TerrariaHost.Companions
             var frame = Idle();
             var state = native.Observed;
             awaitingCell = null;
+            pendingAction = 0;
             uint now = Main.GameUpdateCount;
 #if DEBUG
             CompanionStepSelector.BeginTick();
 #endif
-            if (body.CCed || state.Controlled || !body.active || body.dead)
+            if (generation != native.Generation)
             {
+                ResetPosition();
+                generation = native.Generation;
+            }
+            gravityDirection = body.gravDir;
+            bool following = desired.Kind == NavigationGoalKind.Follow;
+            if (hasGoal && (acceptance.Kind != desired.Kind || !following && feetGoal != lastGoal))
+                IntentChanged(native);
+            missingContact = following && !contactKnown ? missingSupportCell : null;
+            acceptance = desired;
+            TemporaryControl = emergency;
+            if (body.CCed || state.Controlled || !body.active || body.dead || !state.Ready)
+            {
+                ClearProgram();
                 frame.Status = "停留";
-                traceBranch = "cced";
                 return frame;
             }
 
             var feet = CompanionNativeContact.Feet(body);
-            lastGoal = feetGoal;
-            hasGoal = true;
-            float dx = feetGoal.X - feet.X;
-            // 原版 Y 向下为正：身体比目标低时 rise 为正，即需要上升。
-            float dy = (feet.Y - feetGoal.Y) * body.gravDir;
-            int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
-            // 主人是否正在起跳：既看速度，也看目标位置这一帧有没有突然升高。
-            // 轨迹采样滞后一帧，只看速度会在主人起跳的头一两帧误判成"主人在高处"。
+            if (supported || !hasSupportedFeetY) { lastSupportedFeetY = feet.Y; hasSupportedFeetY = true; }
             float goalRise = hasLastGoalY ? (lastGoalY - feetGoal.Y) * body.gravDir : 0f;
             lastGoalY = feetGoal.Y;
             hasLastGoalY = true;
             bool ownerJumping = targetVelocity.Y * body.gravDir < -JumpRiseSpeed || goalRise > GoalRiseSpeed;
-            // 主人空中时的高度差是否当真：刚离地或还在起跳上升都不当真，只跟水平；
-            // 持续在空中且不再上升（真的在飞）才追高度；主人落地一律按真实高度差。
-            // 主人一离地就立刻改成"不追高度"：头几帧如果还沿用落地时的旧判断，
-            // 队友会去追主人那一下起跳的高度差，跟着跳起来。
-            if (!ownerInAir)
+            ownerAirFrames = following && ownerInAir ? ownerAirFrames + 1 : 0;
+            // Only filter a brief rise. A lower floor, a fixed task and a real
+            // landing must reach arrival, the selector and the worker unchanged.
+            bool chasingHeight = !following || (lastSupportedFeetY - feetGoal.Y) * body.gravDir <= 0f ||
+                (!ownerJumping && (!ownerInAir || ownerAirFrames >= IgnoreAirborneFrames));
+            if (!chasingHeight) feetGoal.Y = lastSupportedFeetY;
+            if (!hasGoal || !hasProgressFeet)
             {
-                ownerAirFrames = 0;
-                chasingHeight = !ownerJumping;
+                progressFeet = feet;
+                hasProgressFeet = true;
             }
-            else
-            {
-                ownerAirFrames++;
-                chasingHeight = ownerAirFrames >= IgnoreAirborneFrames && !ownerJumping;
-            }
-            if (!chasingHeight && dy > 0f) dy = 0f;
+            lastGoal = feetGoal;
+            hasGoal = true;
+            float dx = feetGoal.X - feet.X, dy = (feet.Y - feetGoal.Y) * body.gravDir;
+            int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
 
-            // 钩爪救生之后一旦站稳就松钩；挂着时绝不能按跳，原版按下沿会拔掉全部钩爪。
             if (state.GrappleAttached && supported)
             {
+                ClearProgram();
                 frame.Activation = CompanionMovementActivation.ReleaseHook;
                 frame.Sequence = ++sequence;
-                traceBranch = "hook";
                 return frame;
             }
 
-            // 紧急避险优先：被卡住时的挪动不能挡住逃生。
             if (emergency)
             {
+                ClearProgram();
                 frame.Move = threatDirection != 0 ? threatDirection : direction;
                 frame.Vertical = state.Wet ? -1 : 0;
-                // 只有上方比现在更安全时才起跳：威胁就在头顶时跳上去是迎上去。
-                // 起跳之后由 KeepJumpHold 把按住阶段走完，跳出去的是完整的一跳。
                 if (supported && jumpClear && CompanionFallSafety.CanJump(body, state, frame.Move)) frame.Jump = true;
                 KeepJumpHold(body, ref frame);
-                traceBranch = "emergency";
+                GuardBoundary(body, ref frame);
                 return frame;
             }
 
-            if (Math.Abs(dx) <= desired.Horizontal && Math.Abs(dy) <= desired.Vertical &&
-                (!desired.RequiresStableSupport || supported))
+            bool nearby = supported && following && Math.Abs(dx) <= FollowBandHorizontal && Math.Abs(dy) <= FollowBandVertical;
+            bool arrived = supported && desired.ObservesArrival(feet, feetGoal, body.velocity, supported);
+            bool hasRoute = route != null || routeJobId >= 0 || routeMissing.HasValue;
+            bool direct = nearby && Math.Abs(dy) <= desired.Vertical &&
+                (arrived || hasRoute) && DirectApproach(body, dx);
+            if (arrived && (!following || direct))
             {
                 frame.Status = "停留";
-                program = default;
-                programFrame = 0;
-                // 到了主人身边就算完成一次跟随：路线层的重算次数与失败判定从头算。
+                ClearProgram();
                 ResetRouteTask();
-                KeepJumpHold(body, ref frame);
-                traceBranch = "arrive";
                 return frame;
             }
 
-            // 液体：预演没有覆盖液体（重力与跳跃参数都不同），这里保持原有游动。
             if (state.Wet && !state.Shimmer)
             {
+                ClearProgram();
                 frame.Move = direction;
                 frame.Vertical = dy > 8f ? -1 : dy < -8f ? 1 : 0;
                 KeepJumpHold(body, ref frame);
-                traceBranch = "wet";
+                GuardBoundary(body, ref frame);
                 return frame;
             }
 
-            // 未加载地形：停在已加载区域边上等宿主请求地形，不走进未知区域（客机行为不变）。
-            var unknown = WorldTileKnowledge.FirstUnknownSection(new Rectangle(
-                (int)(feet.X / 16f) - UnknownMargin, (int)(feet.Y / 16f) - UnknownMargin,
-                UnknownMargin * 2 + 1, UnknownMargin * 2 + 1));
-            if (unknown.HasValue)
+            if (routeMissing is Point missing && (Main.netMode != 1 || WorldTileKnowledge.CellKnown(missing.X, missing.Y) ||
+                Vector2.DistanceSquared(feetGoal, requestGoal) > RouteGoalShift * RouteGoalShift))
             {
-                awaitingCell = unknown;
-                frame.Status = "停留";
-                KeepJumpHold(body, ref frame);
-                traceBranch = "unknown";
-                return frame;
-            }
-
-            // 路线层的结果随时可能回来：先取结果，再决定这一步朝哪走。
-            PollRoute(body);
-
-            // 路线只给方向：现选层按"沿路线还剩多远"自己决定怎么走，这里不指定任何落脚点。
-            Vector2 goal = feetGoal;
-            if (supported || !hasSupportedFeetY) { lastSupportedFeetY = feet.Y; hasSupportedFeetY = true; }
-            if (!chasingHeight)
-            {
-                // 主人刚起跳或还在上升时不追高度：把目标高度压到身体站着的这一层，只跟水平。
-                // 否则主人随便跳一下，队友就会跟着起跳。
-                // 必须用"上一次站在地上"的高度：身体自己起跳时脚点会跟着升，
-                // 目标跟着脚点跑会让每一跳都被判成"目标挪开了"，跳到一半就被重新决定。
-                goal.Y = lastSupportedFeetY;
-            }
-            if (route != null) TrackRoute(feet, feetGoal, now);
-
-            bool decide = program.Length == 0 || programFrame >= program.Length || routeChanged ||
-                Vector2.DistanceSquared(goal, program.Goal) > GoalShift * GoalShift ||
-                (program.Predicted != null && programFrame < program.Length &&
-                 Vector2.DistanceSquared(body.position, program.Predicted[programFrame]) > Deviation * Deviation);
-            routeChanged = false;
-            if (decide)
-            {
-                selector.Choose(body, state, feet, goal, route, supported, desired, route == null, out program);
-                programFrame = 0;
-                traceBranch = route != null ? "select-route" : "select";
-            }
-
-            var input = CompanionStepSelector.InputAt(program, programFrame);
-            frame.Move = input.Left ? -1 : input.Right ? 1 : 0;
-            frame.Jump = input.Jump;
-            frame.Drop = input.Down;
-            programFrame++;
-
-            // 空中致命下落：优先钩爪，否则用翅膀/火箭靴/二段跳自救。
-            if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown &&
-                CompanionFallSafety.FallingIsFatal(body))
-                TryRescue(body, state, ref frame);
-
-            // 只要手上没有路线、后台也还没在算，就向路线层要一条：方向由它给，现选层只负责怎么走。
-            // 能走就走仍然优先——路线回来之前身体照常按本能走。
-            // 重算有冷却、有次数上限；连续重算还没净进展就判失败，之后本任务只靠本能层，绝不站着等。
-            if (routeFailed && Vector2.DistanceSquared(feetGoal, routeFailedGoal) > RouteRetryShift * RouteRetryShift)
-            {
-                // 主人挪开了：目标变了，路线层重新有机会。
-                routeFailed = false;
-                replans = 0;
+                // A newly loaded section changes the available graph. Awaiting
+                // its ACK cannot spend more replans or poison the retry window.
+                routeMissing = null;
+                retryDelay = 0;
                 windowRequests = 0;
             }
-            if ((route == null || routeStale) && !routeFailed && supported && routeJobId < 0 &&
-                now - lastRouteRequest >= RouteCooldown &&
-                now >= nextRouteAllowedAt)
-                RequestRoute(body, state, feet, feetGoal, now);
+            if (supported && !committed)
+            {
+                if (direct)
+                {
+                    if (hasRoute)
+                    {
+                        DiscardRoute();
+                        routeChanged = true;
+                    }
+                }
+                else
+                {
+                    PollRoute(feet, feetGoal);
+                    TrackRoute(feet, feetGoal, now);
+                    if (!routeMissing.HasValue && (route == null || renewRoute) && (!nearby || NoProgressFrames >= RetreatAfter))
+                        RequestRoute(body, state, feet, feetGoal, now);
+                }
+            }
 
-            RecordFrame(body, state, feet, feetGoal, now, frame, ownerInAir, targetVelocity, dx, dy);
+            // The jump owns its release edge, hold length and landing control.
+            // A drop owns Down only through the actual platform. Once clear,
+            // re-evaluate safe steering from this body, including a neutral
+            // trajectory for narrow shafts. Neither transition polls a new route.
+            bool retreat = supported && route == null && !retreatUsed && NoProgressFrames >= RetreatAfter;
+            bool deviated = program.Predicted != null && programFrame < program.Length &&
+                Vector2.DistanceSquared(body.position, program.Predicted[programFrame]) > Deviation * Deviation;
+            // An unexpected fall past the predicted landing needs fresh air
+            // steering. Do not replay an exhausted trajectory indefinitely.
+            bool missedLanding = committed && programFrame >= program.Length && body.jump <= 0;
+            bool clearedPlatform = committed && program.Kind == CompanionStepSelector.Kind.Drop &&
+                (body.position.Y - program.Predicted[0].Y) * body.gravDir > 16f && body.velocity.Y * body.gravDir > 0f;
+            if (clearedPlatform || missedLanding || !committed && (programFrame >= program.Length || routeChanged || retreat || deviated ||
+                Vector2.DistanceSquared(feetGoal, program.Goal) > GoalShift * GoalShift ||
+                program.Kind == CompanionStepSelector.Kind.Walk && direction != 0 && route == null &&
+                direction != program.Direction && !retreatUsed))
+            {
+                if (!selector.Choose(body, state, feet, feetGoal, route, supported, desired, retreat, out program) &&
+                    selector.Missing.HasValue)
+                {
+                    awaitingCell = selector.Missing;
+                    ClearProgram();
+                    frame.Status = "停留";
+                }
+                if (retreat) retreatUsed = true;
+                programFrame = 0;
+                routeChanged = false;
+            }
+
+            if (programFrame < program.Length)
+            {
+                var input = CompanionStepSelector.InputAt(program, programFrame);
+                frame.Move = input.Left ? -1 : input.Right ? 1 : 0;
+                frame.Jump = input.Jump;
+                frame.Drop = input.Down;
+            }
+            else KeepJumpHold(body, ref frame);
+            if (!awaitingCell.HasValue) frame.ActionId = pendingAction = ++actionId;
+            if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown &&
+                CompanionFallSafety.FallingIsFatal(body))
+            {
+                TryRescue(body, state, ref frame);
+                if (frame.EmergencyHand || frame.Jump)
+                {
+                    TemporaryControl = true;
+                    ClearProgram();
+                }
+            }
+
+            GuardBoundary(body, ref frame);
 #if DEBUG
             CompanionStepSelector.EndTick();
 #endif
             return frame;
         }
 
-        // 向后台路线层要一次路线。快照在游戏线程抄，搜索在后台线程算，这里不等待。
-        private void RequestRoute(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 feetGoal, uint now)
+        // Multiplayer: check the swept body and braking space along the actual
+        // command. An unloaded section behind a stationary body is irrelevant.
+        private void GuardBoundary(Player body, ref CompanionMobilityFrame frame)
         {
-            lastRouteRequest = now;
-            replans++;
-            float distance = Vector2.Distance(feet, feetGoal);
-            if (now - windowStart > ReplanWindow)
+            if (Main.netMode != 1) return;
+            float x = body.velocity.X;
+            float braking = x * Math.Abs(x) / (2f * Math.Max(.05f, body.runSlowdown));
+            var travel = new Vector2(x + braking + frame.Move * 8f,
+                body.velocity.Y + (frame.Jump ? -16 : frame.Drop ? 16 : 8 * frame.Vertical) * body.gravDir);
+            var unknown = CompanionNativeContact.FirstUnknownFootprint(body, body.position, travel);
+            if (!unknown.HasValue) return;
+            awaitingCell = unknown;
+            frame = Idle();
+            frame.Status = "停留";
+            ClearProgram();
+        }
+
+        private void DiscardRoute()
+        {
+            CompanionRoutePlanner.Cancel(routeJobId);
+            routeJobId = -1;
+            route = null;
+            routeMissing = null;
+            renewRoute = false;
+            routeStatus = NavigationQueryStatus.Idle;
+        }
+
+        private void RequestRoute(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now)
+        {
+            bool moved = Vector2.DistanceSquared(goal, requestGoal) > RouteGoalShift * RouteGoalShift;
+            if (moved)
+            {
+                if (routeFailed || replans >= MaxReplans)
+                {
+                    windowRequests = replans = 0;
+                    routeFailed = false;
+                }
+                if (retryDelay > RouteCooldown) retryDelay = RouteCooldown;
+                if (routeJobId >= 0)
+                {
+                    CompanionRoutePlanner.Cancel(routeJobId);
+                    routeJobId = -1;
+                }
+            }
+            if (routeFailed || routeJobId >= 0 || now - lastRouteRequest < retryDelay) return;
+            if (windowRequests == 0 || now - windowStart > ReplanWindow)
             {
                 windowStart = now;
                 windowRequests = 0;
-                windowAnchor = distance;
             }
-            windowRequests++;
-            // 5 秒内重算 4 次以上、离目标却没有净进展：判路线失败。
-            if (windowRequests >= ReplanFailCount && distance > windowAnchor - ReplanProgress) routeFailed = true;
-            // 单次任务的重算上限。
-            if (replans >= MaxReplans) routeFailed = true;
-            if (routeFailed)
+            // Useful movement resets the burst window in Observe, including
+            // travel away from the owner along a detour. Waiting for a shared
+            // capture slot cannot spend an attempt.
+            if (replans >= MaxReplans || windowRequests >= ReplanFailCount)
             {
-                routeFailedGoal = feetGoal;
+                routeFailed = true;
                 return;
             }
-            routeJobId = CompanionRoutePlanner.Submit(CompanionRouteGrid.Capture(body, state, feet, feetGoal, now));
+            if (!CompanionRoutePlanner.TryReserveCapture(now)) return;
+            var grid = CompanionRouteGrid.Capture(body, state, feet, goal, now);
+            grid.OwnerKey = routeOwner;
+            routeJobId = CompanionRoutePlanner.Submit(grid);
+            requestGoal = goal;
+            lastRouteRequest = now;
+            retryDelay = RouteCooldown;
+            windowRequests++;
+            replans++;
+            revision++;
         }
 
-        // 取后台算完的结果。只有真正通向目标的路线（或目标太远时朝目标方向的一段）才会被采用；
-        // 区域内确实无路时退避，缺地形时把缺的那一格交给宿主去要。
-        private void PollRoute(Player body)
+        private void PollRoute(Vector2 feet, Vector2 goal)
         {
             if (routeJobId < 0) return;
             if (!CompanionRoutePlanner.TryTake(routeJobId, out var result))
             {
-                // 被别的队友的新请求顶掉的请求不会有结果：清掉，需要时再要。
                 if (CompanionRoutePlanner.Superseded(routeJobId)) routeJobId = -1;
                 return;
             }
             routeJobId = -1;
+            if (Vector2.DistanceSquared(goal, result.RequestGoal) > RouteGoalShift * RouteGoalShift) return;
             if (result.Status == CompanionRouteStatus.Reached || result.Status == CompanionRouteStatus.Partial)
             {
-                route = CompanionRoutePath.From(result);
-                routeBestRemaining = float.MaxValue;
-                routeProgressAt = Main.GameUpdateCount;
+                var next = CompanionRoutePath.From(result);
+                if (next == null) return;
+                float remaining = next.Observe(feet, out float off, true);
+                if (off > RouteGoalShift || remaining < RouteProgressEpsilon) return;
+                route = next;
+                routeBestRemaining = remaining + off;
                 routeChanged = true;
-                routeStale = false;
+                renewRoute = false;
+                routeLostAt = NoProgressFrames;
+                return;
+            }
+            if (result.UnknownCell is Point missing && Main.netMode == 1 && !WorldTileKnowledge.CellKnown(missing.X, missing.Y))
+            {
+                routeMissing = missing;
                 return;
             }
             if (result.Status == CompanionRouteStatus.Exhausted || result.Status == CompanionRouteStatus.RegionLimited)
-                nextRouteAllowedAt = Main.GameUpdateCount + RouteExhaustedBackoff;
-            if (result.UnknownCell is Point missing) awaitingCell = missing;
-            if (CompanionNavTrace.Enabled && Main.GameUpdateCount - lastDumpTick > 300)
             {
-                lastDumpTick = Main.GameUpdateCount;
-                CompanionNavTrace.DumpTerrain(body, result.RequestGoal, Main.GameUpdateCount, "no-route");
+                retryDelay = RouteExhaustedBackoff;
+                routeStatus = result.Status == CompanionRouteStatus.Exhausted && !result.UnknownCell.HasValue
+                    ? NavigationQueryStatus.NoRouteInKnownGraph : NavigationQueryStatus.NeedsMoreRegion;
             }
+        }
+
+        private void TrackRoute(Vector2 feet, Vector2 goal, uint now)
+        {
+            if (route == null) return;
+            float remaining = route.Observe(feet, out float off);
+            // A partial segment near its end needs a successor. Once exhausted
+            // discard it even if the worker is late, so it cannot pull us back.
+            renewRoute = route.Partial && remaining <= RouteGoalShift;
+            bool stale = Vector2.DistanceSquared(goal, route.RequestGoal) > RouteGoalShift * RouteGoalShift;
+            bool exhausted = remaining <= RouteProgressEpsilon || off > RouteGoalShift;
+            if (!stale && !exhausted && NoProgressFrames - routeLostAt < RouteAbandonFrames) return;
+            if (!stale && !exhausted) route.BlockNearestSegment(routeOwner, feet, now);
+            route = null;
+            renewRoute = false;
+            routeChanged = true;
         }
 
         // 路径线第一版：只读当前这一步推演出来的近处轨迹（世界坐标，身体左上角），供绘制层画短线。
@@ -381,27 +562,6 @@ namespace JueMingR.TerrariaHost.Companions
             int count = Math.Min(destination.Length, program.Length - programFrame + 1);
             Array.Copy(trail, programFrame, destination, 0, count);
             return count;
-        }
-
-        // 路线只给方向，所以这里不判断"到了哪一格"，只看沿路线还剩多远有没有变少：
-        // 主人走远了旧路线作废；长时间没进展就放弃这条路，并记住卡住的那一段走不通。
-        private void TrackRoute(Vector2 feet, Vector2 feetGoal, uint now)
-        {
-            // 主人走开了：旧路线不再指向主人，但先留着照走，等新路线回来再换。
-            // 直接丢掉会让身体在等新路线的几十帧里退回本能——正在半空时就会为了追主人乱拐，踩不上窄平台。
-            if (Vector2.DistanceSquared(feetGoal, route.RequestGoal) > RouteGoalShift * RouteGoalShift) routeStale = true;
-            float remaining = route.Remaining(feet, out _);
-            if (remaining < routeBestRemaining - RouteProgressEpsilon)
-            {
-                routeBestRemaining = remaining;
-                routeProgressAt = now;
-            }
-            if (now - routeProgressAt > RouteAbandonFrames)
-            {
-                route.BlockNearestSegment(feet, now);
-                route = null;
-                routeStale = false;
-            }
         }
 
         // 走出边缘与空中自救的致命判定都在 CompanionFallSafety；这里只负责把自救手段接出去。
@@ -430,27 +590,6 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
             if (CompanionFallSafety.CanRise(state)) frame.Jump = true;
-        }
-
-        // 逐帧诊断：位置、速度、按键、判断分支、路线与现选程序。合并前必须随 CompanionNavTrace 一起删除。
-        private void RecordFrame(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 feetGoal, uint now,
-            CompanionMobilityFrame frame, bool ownerInAir, Vector2 targetVelocity, float dx, float dy)
-        {
-            if (!CompanionNavTrace.Enabled) return;
-            try
-            {
-                CompanionNavTrace.Record(string.Format(
-                    "{0} {1} {2:F1} {3:F1} {4:F2} {5:F2} {6} {7:F1} {8:F1} {9:F1} {10:F1} {11} {12} {13} {14:F1} {15} {16} {17} {18} {19} {20} {21} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32}",
-                    now, traceBranch, feet.X, feet.Y, body.velocity.X, body.velocity.Y, supported ? 1 : 0,
-                    feetGoal.X, feetGoal.Y, dx, dy, chasingHeight ? 1 : 0, ownerAirFrames, ownerInAir ? 1 : 0, targetVelocity.Y,
-                    route != null ? 1 : 0, 0, route == null ? 0 : route.Points.Length,
-                    frame.Move, frame.Jump ? 1 : 0, frame.Drop ? 1 : 0, frame.Vertical,
-                    (int)frame.Activation, frame.Sequence,
-                    body.controlLeft ? 1 : 0, body.controlRight ? 1 : 0, body.controlDown ? 1 : 0,
-                    body.controlJump ? 1 : 0, state.GrappleAttached ? 1 : 0, awaitingCell.HasValue ? 1 : 0,
-                    selector.NoProgressDecisions, program.Length, programFrame));
-            }
-            catch { CompanionNavTrace.Disable(); }
         }
 
         private static CompanionMobilityFrame Idle() => new CompanionMobilityFrame

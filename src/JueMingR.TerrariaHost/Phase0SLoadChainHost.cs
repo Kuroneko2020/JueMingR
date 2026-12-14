@@ -931,7 +931,6 @@ namespace JueMingR.TerrariaHost
                 }
 
                 preferences = new HostPreferences(gameDirectory);
-                JueMingR.TerrariaHost.Companions.CompanionNavTrace.Initialize(gameDirectory);
 #if JMR_BLUEPRINT_DIAGNOSTIC
                 JueMingR.TerrariaHost.Blueprint.BlueprintBuildTrace.Initialize(gameDirectory,PackageId,Terraria.Main.versionNumber);
 #endif

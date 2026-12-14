@@ -23,7 +23,7 @@ namespace JueMingR.TerrariaHost.Companions
         NoGoal,
     }
 
-    // 路线上每一步是怎么走的。只用于"身体到位了没有"的判断，不用于出按键。
+    // Edge metadata describes the coarse path. Only the local selector emits keys.
     internal enum CompanionRouteMove { Walk, Jump, EdgeDrop, PlatformDrop }
 
     internal sealed class CompanionRouteResult
@@ -50,9 +50,9 @@ namespace JueMingR.TerrariaHost.Companions
     //
     // 线程与收尾（性能治理规则第十二节）：
     //   创建：第一次 Submit 时创建一条后台线程（IsBackground），没有请求时阻塞在 Monitor.Wait 上。
-    //   队列有界：待办只有一个槽，新的请求顶掉旧的，被顶掉的请求不会产生结果。
-    //   不积压：已发布结果没人取时超过上限就整表清空。
-    //   主线程等待点：没有。Submit 与 TryTake 只在锁内做引用交换，搜索全程在锁外。
+    //   FIFO 只保留各导航器当前任务的快照，重置时按编号撤销，不保留 Player 或 Navigator 引用。
+    //   已发布结果逐个淘汰。未取回、正在计算、已发布三种状态由同一把锁保护。
+    //   主线程不等搜索。队列、发布与失败边快照只在短锁下操作，格子搜索在锁外。
     //   停止：功能关闭时没有 Submit，线程一直睡着；世界切换时旧任务编号不再被取用，
     //         残留结果按上限淘汰；进程退出时后台线程直接结束。
     //
@@ -63,7 +63,8 @@ namespace JueMingR.TerrariaHost.Companions
         // 节点上限不小于区域格数（96×64），所以"预算用尽"不会先于"区域走完"发生：
         // 拿不到路线就等于区域内确实无路，不会出现"给一条其实不通的路线"。
         private const int MaxNodes = CompanionRouteGrid.MaxWidth * CompanionRouteGrid.MaxHeight;
-        private const int MaxPublished = 8;
+        // One possible request per native player slot, including queued work.
+        private const int MaxPublished = 256;
         private const int MaxBlocked = 16;
         // 走不通的边记 20 秒；地形指纹变了立即作废。
         private const uint BlockedTicks = 1200;
@@ -72,21 +73,42 @@ namespace JueMingR.TerrariaHost.Companions
         private struct Blocked
         {
             internal long Edge;
-            internal int Terrain;
+            internal int Terrain, OwnerKey;
             internal uint Until;
         }
 
         private static readonly object gate = new object();
         private static readonly List<Blocked> blocked = new List<Blocked>(MaxBlocked);
-        private static readonly Dictionary<int, CompanionRouteResult> published = new Dictionary<int, CompanionRouteResult>(MaxPublished);
-        private static CompanionRouteGrid pending;
+        private static readonly List<CompanionRouteResult> published = new List<CompanionRouteResult>();
+        private static readonly List<CompanionRouteGrid> pending = new List<CompanionRouteGrid>();
         private static Thread worker;
-        private static bool computing;
-        private static int lastSubmitted;
+        private static int computing = -1;
+        private static bool cancelled;
+        private static int lastSubmitted, ownerSequence;
+        private static bool captured;
+        private static uint captureTick;
+
+        internal static int NewOwner() => Interlocked.Increment(ref ownerSequence);
+
+        // Main thread only. A successful request enters per-body cooldown. A peer
+        // denied this tick retries on its next control frame without spending a replan.
+        internal static bool TryReserveCapture(uint tick)
+        {
+            if (captured && captureTick == tick) return false;
+            lock (gate)
+            {
+                if (pending.Count >= MaxPublished) return false;
+            }
+            captureTick = tick;
+            captured = true;
+            return true;
+        }
 
 #if DEBUG
         // 断言用：请求数与单次快照最大格数。只在调试构建里存在。
         private static int requests, worstCells;
+        private static int capturedCells;
+        internal static int CellsThisTick => captureTick == Terraria.Main.GameUpdateCount ? capturedCells : 0;
         internal static int Requests => requests;
         internal static int WorstCells => worstCells;
 #endif
@@ -94,7 +116,7 @@ namespace JueMingR.TerrariaHost.Companions
         // 后台是否还在忙（待办或正在算）：只给测试与诊断看，主线程从不等待它。
         internal static bool Busy
         {
-            get { lock (gate) return pending != null || computing; }
+            get { lock (gate) return pending.Count != 0 || computing >= 0; }
         }
 
         // 主线程：提交一次请求，返回任务编号。快照由调用方在游戏线程抄好。
@@ -108,8 +130,9 @@ namespace JueMingR.TerrariaHost.Companions
                     worker.Start();
                 }
                 grid.JobId = ++lastSubmitted;
-                pending = grid;
+                pending.Add(grid);
 #if DEBUG
+                capturedCells = grid.Cells.Length;
                 requests++;
                 if (grid.Cells.Length > worstCells) worstCells = grid.Cells.Length;
 #endif
@@ -125,29 +148,52 @@ namespace JueMingR.TerrariaHost.Companions
             if (jobId < 0) return false;
             lock (gate)
             {
-                if (!published.TryGetValue(jobId, out result)) return false;
-                published.Remove(jobId);
+                for (int i = 0; i < published.Count; i++)
+                {
+                    if (published[i].JobId != jobId) continue;
+                    result = published[i];
+                    published.RemoveAt(i);
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        // A faster peer may publish between TryTake and this check. Its serial
+        // number says nothing about whether this job is still live.
+        internal static bool Superseded(int jobId)
+        {
+            lock (gate)
+            {
+                if (computing == jobId && !cancelled) return false;
+                foreach (var job in pending) if (job.JobId == jobId) return false;
+                foreach (var result in published) if (result.JobId == jobId) return false;
                 return true;
             }
         }
 
-        // 主线程：请求是否已经被别人的新请求顶掉（被顶掉的请求永远不会有结果）。
-        internal static bool Superseded(int jobId)
+        internal static void Cancel(int jobId)
         {
-            if (jobId < 0) return true;
-            lock (gate) return jobId < lastSubmitted;
+            if (jobId < 0) return;
+            lock (gate)
+            {
+                if (computing == jobId) cancelled = true;
+                for (int i = pending.Count - 1; i >= 0; i--)
+                    if (pending[i].JobId == jobId) pending.RemoveAt(i);
+                for (int i = published.Count - 1; i >= 0; i--)
+                    if (published[i].JobId == jobId) published.RemoveAt(i);
+            }
         }
 
-        // 主线程：记一条走不通的边，下次搜索不再选它。
-        internal static void Block(Point from, Point to, int terrainHash, uint now)
+        internal static void Block(int ownerKey, Point from, Point to, int terrainHash, uint now)
         {
             long edge = EdgeKey(from, to);
             lock (gate)
             {
                 for (int i = 0; i < blocked.Count; i++)
-                    if (blocked[i].Edge == edge) { blocked.RemoveAt(i); break; }
+                    if (blocked[i].OwnerKey == ownerKey && blocked[i].Edge == edge) { blocked.RemoveAt(i); break; }
                 if (blocked.Count >= MaxBlocked) blocked.RemoveAt(0);
-                blocked.Add(new Blocked { Edge = edge, Terrain = terrainHash, Until = now + BlockedTicks });
+                blocked.Add(new Blocked { OwnerKey = ownerKey, Edge = edge, Terrain = terrainHash, Until = now + BlockedTicks });
             }
         }
 
@@ -158,10 +204,11 @@ namespace JueMingR.TerrariaHost.Companions
                 CompanionRouteGrid job;
                 lock (gate)
                 {
-                    while (pending == null) Monitor.Wait(gate);
-                    job = pending;
-                    pending = null;
-                    computing = true;
+                    while (pending.Count == 0) Monitor.Wait(gate);
+                    job = pending[0];
+                    pending.RemoveAt(0);
+                    computing = job.JobId;
+                    cancelled = false;
                 }
                 CompanionRouteResult result;
                 try
@@ -175,9 +222,10 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 lock (gate)
                 {
-                    computing = false;
-                    if (published.Count >= MaxPublished) published.Clear();
-                    published[job.JobId] = result;
+                    computing = -1;
+                    if (cancelled) continue;
+                    if (published.Count >= MaxPublished) published.RemoveAt(0);
+                    published.Add(result);
                 }
             }
         }
@@ -188,19 +236,24 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 JobId = grid.JobId,
                 TerrainHash = grid.TerrainHash,
-                UnknownCell = grid.UnknownCell,
                 StartX = grid.StartX,
                 StartY = grid.StartY,
                 RequestGoal = grid.RequestGoal,
             };
-            if (!grid.TryStart(out Point start))
+            var missingStart = grid.MissingStand(grid.StartX, grid.StartY);
+            if (missingStart.HasValue || !grid.TryStart(out Point start))
             {
+                result.UnknownCell = missingStart;
                 result.Status = CompanionRouteStatus.NoStart;
                 return result;
             }
+            result.StartX = start.X;
+            result.StartY = start.Y;
             bool goalInRegion = grid.TryGoal(out Point goal);
-            if (!goalInRegion && grid.Inside(grid.GoalX, grid.GoalY))
+            var missingGoal = grid.Inside(grid.GoalX, grid.GoalY) ? grid.MissingStand(grid.GoalX, grid.GoalY) : null;
+            if (missingGoal.HasValue || !goalInRegion && grid.Inside(grid.GoalX, grid.GoalY))
             {
+                result.UnknownCell = missingGoal;
                 result.Status = CompanionRouteStatus.NoGoal;
                 return result;
             }
@@ -231,6 +284,8 @@ namespace JueMingR.TerrariaHost.Companions
 
             // 搜索撞到区域边界就不算"无路"：区域外还有没看过的地形。
             bool truncated = false;
+            Point? frontier = null;
+            float nearest = heuristic(start.X, start.Y);
             bool Outside(int x, int y)
             {
                 if (grid.Inside(x, y)) return false;
@@ -307,6 +362,13 @@ namespace JueMingR.TerrariaHost.Companions
                 for (int direction = -1; direction <= 1; direction += 2)
                 {
                     int nx = x + direction;
+                    // A reachable edge toward the destination is a candidate
+                    // dependency only if the rest of the known graph fails.
+                    if (grid.MissingStand(nx, y) is Point missing && heuristic(nx, y) < nearest)
+                    {
+                        frontier = missing;
+                        nearest = heuristic(nx, y);
+                    }
                     // 走：相邻列，同层或上下各一格台阶。
                     for (int dy = -1; dy <= 1; dy++)
                     {
@@ -366,10 +428,11 @@ namespace JueMingR.TerrariaHost.Companions
             result.Status = reached ? CompanionRouteStatus.Reached
                 : goalInRegion ? (truncated ? CompanionRouteStatus.RegionLimited : CompanionRouteStatus.Exhausted)
                 : CompanionRouteStatus.Partial;
+            if (!reached && (goalInRegion || best == 0)) result.UnknownCell = frontier;
             if (!reached && best == 0)
             {
                 // 连一步进展都没有：不交路线。
-                if (goalInRegion && truncated) result.Status = CompanionRouteStatus.RegionLimited;
+                if (!goalInRegion) result.Status = CompanionRouteStatus.RegionLimited;
                 result.Nodes = Array.Empty<Point>();
                 result.Moves = Array.Empty<CompanionRouteMove>();
                 return result;
@@ -397,6 +460,7 @@ namespace JueMingR.TerrariaHost.Companions
                 for (int i = blocked.Count - 1; i >= 0; i--)
                 {
                     var entry = blocked[i];
+                    if (entry.OwnerKey != grid.OwnerKey) continue;
                     if (entry.Terrain != grid.TerrainHash || grid.CapturedAt >= entry.Until)
                     {
                         blocked.RemoveAt(i);

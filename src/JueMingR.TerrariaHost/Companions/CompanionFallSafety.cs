@@ -58,13 +58,22 @@ namespace JueMingR.TerrariaHost.Companions
             return !SmartFallCapabilities.ProspectiveRisk(body, contact, fromY, impact);
         }
 
+        // Player.Update owns fallStart (top-left tile row), including all
+        // native resets. Replanning in midair must keep the accrued drop without
+        // resurrecting an older launch after a reset. An ascent can extend it.
+        internal static float AirborneOriginY(Player body)
+        {
+            float origin = body.fallStart * 16f;
+            return (body.position.Y - origin) * body.gravDir > 0f ? origin : body.position.Y;
+        }
+
         // 空中：扫不到落点同样按致命处理，否则最深的坠落反而不自救。
         internal static bool FallingIsFatal(Player body)
         {
             var contact = Sweep(body, body.position, body.velocity, false);
             if (!contact.Found) return true;
             float impact = Math.Min(body.maxFallSpeed, body.velocity.Y * body.gravDir + Math.Abs(body.gravity) * contact.Ticks);
-            return SmartFallCapabilities.ProspectiveRisk(body, contact, body.position.Y, impact);
+            return SmartFallCapabilities.ProspectiveRisk(body, contact, AirborneOriginY(body), impact);
         }
 
         // 粗路线层用的落差上限（格）：只做粗筛，真正走不走仍由现选层的扫掠判定。

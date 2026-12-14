@@ -20,68 +20,78 @@ namespace JueMingR.TerrariaHost.Companions
         internal Vector2 RequestGoal;
         internal int TerrainHash;
         internal float Length;
+        internal bool Partial;
+        private float[] along;
+        private int cursor;
+        // Search one local stretch during the many simulated steps. Only real
+        // observations move the cursor, never the order in which candidates run.
+        private const int PreviewSegments = 24;
 
         internal static CompanionRoutePath From(CompanionRouteResult result)
         {
+            if (result.Nodes == null || result.Nodes.Length == 0) return null;
             var cells = new Point[result.Nodes.Length + 1];
             cells[0] = new Point(result.StartX, result.StartY);
             Array.Copy(result.Nodes, 0, cells, 1, result.Nodes.Length);
             var points = new Vector2[cells.Length];
+            var along = new float[cells.Length];
             float length = 0f;
             for (int i = 0; i < cells.Length; i++)
             {
                 points[i] = new Vector2(cells[i].X * 16 + 8, cells[i].Y * 16);
                 if (i > 0) length += Vector2.Distance(points[i - 1], points[i]);
+                along[i] = length;
             }
+            if (length <= 0f) return null;
             return new CompanionRoutePath
             {
                 Cells = cells,
                 Points = points,
                 RequestGoal = result.RequestGoal,
                 TerrainHash = result.TerrainHash,
+                Partial = result.Status == CompanionRouteStatus.Partial,
+                along = along,
                 Length = length,
             };
         }
 
-        // 从 feet 出发沿折线还剩多远；off 是离折线有多偏。
-        // 折线只有几十个点，调用方在推演里逐帧问也负担得起。
-        internal float Remaining(Vector2 feet, out float off) => Remaining(feet, out off, out _);
-
-        internal float Remaining(Vector2 feet, out float off, out int segment)
+        internal float Observe(Vector2 feet, out float off, bool attach = false)
         {
-            off = 0f;
-            segment = 0;
-            if (Points.Length == 0) return 0f;
-            if (Points.Length == 1) { off = Vector2.Distance(feet, Points[0]); return off; }
-            float best = float.MaxValue, bestAlong = 0f, along = 0f;
-            for (int i = 0; i + 1 < Points.Length; i++)
+            float remaining = Project(feet, out off, out int segment, attach);
+            cursor = segment;
+            return remaining;
+        }
+
+        internal float Remaining(Vector2 feet, out float off) => Project(feet, out off, out _, false);
+
+        private float Project(Vector2 feet, out float off, out int segment, bool attach)
+        {
+            float best = float.MaxValue, bestAlong = 0f;
+            int first = attach ? 0 : Math.Max(0, cursor - 3);
+            int end = attach ? Points.Length - 1 : Math.Min(Points.Length - 1, cursor + PreviewSegments);
+            segment = first;
+            for (int i = first; i < end; i++)
             {
                 Vector2 a = Points[i], ab = Points[i + 1] - a;
                 float lengthSquared = ab.LengthSquared();
-                if (lengthSquared > 0f)
-                {
-                    float t = Vector2.Dot(feet - a, ab) / lengthSquared;
-                    t = t < 0f ? 0f : t > 1f ? 1f : t;
-                    float distance = Vector2.Distance(feet, a + ab * t);
-                    if (distance < best)
-                    {
-                        best = distance;
-                        bestAlong = along + (float)Math.Sqrt(lengthSquared) * t;
-                        segment = i;
-                    }
-                }
-                along += (float)Math.Sqrt(lengthSquared);
+                if (lengthSquared <= 0f) continue;
+                float t = MathHelper.Clamp(Vector2.Dot(feet - a, ab) / lengthSquared, 0f, 1f);
+                float distance = Vector2.DistanceSquared(feet, a + ab * t);
+                if (distance >= best) continue;
+                best = distance;
+                bestAlong = along[i] + (along[i + 1] - along[i]) * t;
+                segment = i;
             }
-            off = best == float.MaxValue ? 0f : best;
-            return Math.Max(0f, along - bestAlong);
+            off = (float)Math.Sqrt(best);
+            return Math.Max(0f, Length - bestAlong);
         }
 
         // 身体卡住时，把离它最近的那一段记成"走不通"，下次搜索不再选它。
-        internal void BlockNearestSegment(Vector2 feet, uint now)
+        internal void BlockNearestSegment(int ownerKey, Vector2 feet, uint now)
         {
             if (Cells.Length < 2) return;
-            Remaining(feet, out _, out int segment);
-            CompanionRoutePlanner.Block(Cells[segment], Cells[segment + 1], TerrainHash, now);
+            Project(feet, out _, out int segment, false);
+            CompanionRoutePlanner.Block(ownerKey, Cells[segment], Cells[segment + 1], TerrainHash, now);
         }
     }
 }
