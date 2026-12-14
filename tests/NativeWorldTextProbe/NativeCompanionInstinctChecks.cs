@@ -6,6 +6,7 @@ using JueMingR.Testing;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using RescueCase = NativeWorldTextProbe.NativeCompanionVerticalFollowChecks.RescueCase;
 using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
@@ -34,6 +35,14 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => NativeCompanionVerticalFollowChecks.PathLine(context, h, p, owner),
                     NativeCompanionVerticalFollowChecks.LateJumpRoute,
                     NativeCompanionVerticalFollowChecks.ReplanDuringDrop,
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.RescueFollow(h, p, owner, RescueCase.Side),
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.RescueFollow(h, p, owner, RescueCase.Wall),
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.RescueFollow(h, p, owner, RescueCase.Alternate),
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.RescueFollow(h, p, owner, RescueCase.Deferred),
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.RescueFollow(h, p, owner, RescueCase.Unsafe),
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.RescueFollow(h, p, owner, RescueCase.Recall),
+                    NativeCompanionVerticalFollowChecks.TacticalFollow,
+                    NativeCompanionVerticalFollowChecks.HoldTacticalStand,
                     (h, p, owner) => NativeCompanionVerticalFollowChecks.SectionBoundary(context, h, p, owner, wet: false, ahead: false),
                     (h, p, owner) => NativeCompanionVerticalFollowChecks.SectionBoundary(context, h, p, owner, wet: false, ahead: true),
                     (h, p, owner) => NativeCompanionVerticalFollowChecks.SectionBoundary(context, h, p, owner, wet: true, ahead: true),

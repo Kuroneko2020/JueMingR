@@ -12,7 +12,7 @@ namespace JueMingR.TerrariaHost.Companions
     //
     // 为什么这样拆：之前本能层和路线接管各有一套"能不能走/够不够得着"，互相否决，
     // 结果是简单的事也变得犹豫。现在只有一套打分，路线只给方向。
-    internal sealed class CompanionNavigator
+    internal sealed partial class CompanionNavigator
     {
         private const int RouteCooldown = 45;
         private const int RouteAbandonFrames = 90;
@@ -32,6 +32,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal const float TaskArrivedHorizontal = 8f;
         private const float FollowBandHorizontal = 96f, FollowBandVertical = 64f;
 
+        private static readonly Func<Player, Vector2, int, float, bool> acceptsHook =
+            (body, point, type, range) => CompanionMobilityGeometry.HookAnchor(body, point, type, range, swept: true);
         private readonly SmartFallGrapple rescueHook = new SmartFallGrapple();
         private readonly CompanionStepSelector selector = new CompanionStepSelector();
         private CompanionStepSelector.Program program;
@@ -79,9 +81,11 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool TemporaryControl { get; private set; }
         internal Point? AwaitingCell => TemporaryControl ? awaitingCell : missingContact ?? awaitingCell;
         internal Point? AwaitingRouteCell => TemporaryControl ? null : routeMissing ?? awaitingCell;
-        internal bool HasBoundedFollowWait => QueryStatus == NavigationQueryStatus.AwaitingWorldData || committed;
+        // The existing auto-return observer owns one finite allowance across
+        // all handoffs. Reissuing a tactical site or hook must not extend it.
+        internal bool HasBoundedFollowWait => QueryStatus == NavigationQueryStatus.AwaitingWorldData || committed ||
+            TemporaryControl && (tacticalGoal.HasValue || hookControl);
 
-        internal bool TemporaryStandpointFailed(Vector2 feet) => false;
         internal CompanionNavigationProgress ReadTaskProgress(Vector2 feetGoal)
         {
             if (!hasGoal || feetGoal != lastGoal) return default;
@@ -89,7 +93,7 @@ namespace JueMingR.TerrariaHost.Companions
                 AwaitingRouteCell.HasValue ? CompanionNavigationWait.WorldData :
                 committed ? CompanionNavigationWait.NativeAction :
                 route == null && routeJobId >= 0 ? CompanionNavigationWait.Planning : CompanionNavigationWait.None;
-            var scope = QueryStatus == NavigationQueryStatus.NoRouteInKnownGraph && NoProgressFrames >= RouteAbandonFrames
+            var scope = !TemporaryControl && QueryStatus == NavigationQueryStatus.NoRouteInKnownGraph && NoProgressFrames >= RouteAbandonFrames
                 ? CompanionNavigationFailureScope.Standpoint : CompanionNavigationFailureScope.None;
             return new CompanionNavigationProgress(QueryStatus, scope, waiting, lastGoal, revision, progressSequence);
         }
@@ -116,12 +120,19 @@ namespace JueMingR.TerrariaHost.Companions
             IntentChanged(native);
             return true;
         }
-        internal void OfferTemporaryControl(Vector2? feet, float spacing) { }
 
         // Proposal, delivery and the post-Update contact are distinct. A frame
         // replaced during hand arbitration must not consume a jump edge or a step.
         internal void RecordDelivery(CompanionMovementDelivery delivery)
         {
+            // A withheld native use edge is not a failed flight. Only the
+            // next frame can retry it, and a retry cannot renew this exception.
+            if (delivery.Activation == CompanionMovementActivation.Hook &&
+                delivery.Generation == generation && delivery.Sequence == sequence &&
+                delivery.Deferral == CompanionMovementDeferral.ReleaseInput && !delivery.ToolAdmitted &&
+                retryHookAt != Main.GameUpdateCount)
+                retryHookAt = unchecked(Main.GameUpdateCount + 1);
+            else if (retryHookAt.HasValue) retryHookAt = null;
             delivered = pendingAction != 0 && delivery.ActionId == pendingAction &&
                 delivery.Generation == generation && !delivery.InputsDeferred;
             pendingAction = 0;
@@ -144,16 +155,17 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             delivered = false;
+            if (tacticalGoal.HasValue) ObserveTactical(body);
             if (!supported)
             {
                 // Walk-off, jump and platform drop carry their chosen steering to
                 // first contact. Standing on a release prefix does not commit.
-                if (attempted) committed = true;
+                if (attempted && program.Length > 0) committed = true;
                 return;
             }
             bool landed = committed;
             if (landed) ClearProgram();
-            if (!attempted && !landed) return;
+            if (TemporaryControl || !attempted && !landed) return;
             var feet = CompanionNativeContact.Feet(body);
             if (!hasProgressFeet) { progressFeet = feet; hasProgressFeet = true; return; }
             bool advanced;
@@ -194,6 +206,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             ClearProgram();
             lastRescue = 0;
+            ResetRescue();
             supported = false;
             ResetIntent();
         }
@@ -210,6 +223,9 @@ namespace JueMingR.TerrariaHost.Companions
             hasGoal = hasLastGoalY = hasSupportedFeetY = TemporaryControl = false;
             ownerAirFrames = 0;
             missingContact = awaitingCell = null;
+            offeredGoal = null;
+            if (!committed) tacticalGoal = null;
+            resumeNavigation = false;
             routeOwner = CompanionRoutePlanner.NewOwner();
             ResetRouteTask();
         }
@@ -224,7 +240,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal bool TaskArrived(Player body, Vector2 goal) =>
-            acceptance.Kind == NavigationGoalKind.FixedStand && hasGoal && goal == lastGoal &&
+            !TemporaryControl && acceptance.Kind == NavigationGoalKind.FixedStand && hasGoal && goal == lastGoal &&
             acceptance.ObservesArrival(CompanionNativeContact.Feet(body), goal, body.velocity, supported);
 
         // Safety branches may interrupt normal steering without chopping off
@@ -266,6 +282,9 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var frame = Idle();
             var state = native.Observed;
+            hookControl = false;
+            var offered = offeredGoal;
+            offeredGoal = null;
             awaitingCell = null;
             pendingAction = 0;
             uint now = Main.GameUpdateCount;
@@ -287,6 +306,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (body.CCed || state.Controlled || !body.active || body.dead || !state.Ready)
             {
                 ClearProgram();
+                tacticalGoal = null;
                 frame.Status = "停留";
                 return frame;
             }
@@ -310,21 +330,13 @@ namespace JueMingR.TerrariaHost.Companions
             }
             lastGoal = feetGoal;
             hasGoal = true;
-            float dx = feetGoal.X - feet.X, dy = (feet.Y - feetGoal.Y) * body.gravDir;
-            int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
-
-            if (state.GrappleAttached && supported)
-            {
-                ClearProgram();
-                frame.Activation = CompanionMovementActivation.ReleaseHook;
-                frame.Sequence = ++sequence;
-                return frame;
-            }
+            if (HandleRescue(body, native, now, ref frame)) return frame;
 
             if (emergency)
             {
-                ClearProgram();
-                frame.Move = threatDirection != 0 ? threatDirection : direction;
+                Interrupt();
+                float escapeX = (offered ?? feetGoal).X - feet.X;
+                frame.Move = Math.Abs(escapeX) > 2f ? Math.Sign(escapeX) : threatDirection;
                 frame.Vertical = state.Wet ? -1 : 0;
                 if (supported && jumpClear && CompanionFallSafety.CanJump(body, state, frame.Move)) frame.Jump = true;
                 KeepJumpHold(body, ref frame);
@@ -332,6 +344,18 @@ namespace JueMingR.TerrariaHost.Companions
                 return frame;
             }
 
+            bool tactical = SelectTactical(feet, offered, offeredSpacing, out var local);
+            if (tactical)
+            {
+                // Keep lastGoal and acceptance owned by the long task. Only
+                // this step and its braking envelope use the nearby opening.
+                feetGoal = tacticalGoal.Value;
+                desired = local;
+                following = false;
+            }
+            else ResumeNavigation(feet);
+            float dx = feetGoal.X - feet.X, dy = (feet.Y - feetGoal.Y) * body.gravDir;
+            int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
             bool nearby = supported && following && Math.Abs(dx) <= FollowBandHorizontal && Math.Abs(dy) <= FollowBandVertical;
             bool arrived = supported && desired.ObservesArrival(feet, feetGoal, body.velocity, supported);
             bool hasRoute = route != null || routeJobId >= 0 || routeMissing.HasValue;
@@ -341,13 +365,15 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 frame.Status = "停留";
                 ClearProgram();
-                ResetRouteTask();
+                if (tactical) frame.ActionId = pendingAction = ++actionId;
+                else ResetRouteTask();
                 return frame;
             }
 
             if (state.Wet && !state.Shimmer)
             {
                 ClearProgram();
+                if (tactical) frame.ActionId = pendingAction = ++actionId;
                 frame.Move = direction;
                 frame.Vertical = dy > 8f ? -1 : dy < -8f ? 1 : 0;
                 KeepJumpHold(body, ref frame);
@@ -355,7 +381,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return frame;
             }
 
-            if (routeMissing is Point missing && (Main.netMode != 1 || WorldTileKnowledge.CellKnown(missing.X, missing.Y) ||
+            if (!tactical && routeMissing is Point missing && (Main.netMode != 1 || WorldTileKnowledge.CellKnown(missing.X, missing.Y) ||
                 Vector2.DistanceSquared(feetGoal, requestGoal) > RouteGoalShift * RouteGoalShift))
             {
                 // A newly loaded section changes the available graph. Awaiting
@@ -364,7 +390,7 @@ namespace JueMingR.TerrariaHost.Companions
                 retryDelay = 0;
                 windowRequests = 0;
             }
-            if (supported && !committed)
+            if (!tactical && supported && !committed)
             {
                 if (direct)
                 {
@@ -387,7 +413,7 @@ namespace JueMingR.TerrariaHost.Companions
             // A drop owns Down only through the actual platform. Once clear,
             // re-evaluate safe steering from this body, including a neutral
             // trajectory for narrow shafts. Neither transition polls a new route.
-            bool retreat = supported && route == null && !retreatUsed && NoProgressFrames >= RetreatAfter;
+            bool retreat = !tactical && supported && route == null && !retreatUsed && NoProgressFrames >= RetreatAfter;
             bool deviated = program.Predicted != null && programFrame < program.Length &&
                 Vector2.DistanceSquared(body.position, program.Predicted[programFrame]) > Deviation * Deviation;
             // An unexpected fall past the predicted landing needs fresh air
@@ -397,10 +423,10 @@ namespace JueMingR.TerrariaHost.Companions
                 (body.position.Y - program.Predicted[0].Y) * body.gravDir > 16f && body.velocity.Y * body.gravDir > 0f;
             if (clearedPlatform || missedLanding || !committed && (programFrame >= program.Length || routeChanged || retreat || deviated ||
                 Vector2.DistanceSquared(feetGoal, program.Goal) > GoalShift * GoalShift ||
-                program.Kind == CompanionStepSelector.Kind.Walk && direction != 0 && route == null &&
-                direction != program.Direction && !retreatUsed))
+                program.Kind == CompanionStepSelector.Kind.Walk && direction != 0 && (tactical || route == null) &&
+                direction != program.Direction && (tactical || !retreatUsed)))
             {
-                if (!selector.Choose(body, state, feet, feetGoal, route, supported, desired, retreat, out program) &&
+                if (!selector.Choose(body, state, feet, feetGoal, tactical ? null : route, supported, desired, retreat, out program) &&
                     selector.Missing.HasValue)
                 {
                     awaitingCell = selector.Missing;
@@ -421,17 +447,6 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else KeepJumpHold(body, ref frame);
             if (!awaitingCell.HasValue) frame.ActionId = pendingAction = ++actionId;
-            if (body.velocity.Y * body.gravDir > 0f && now - lastRescue >= RescueCooldown &&
-                CompanionFallSafety.FallingIsFatal(body))
-            {
-                TryRescue(body, state, ref frame);
-                if (frame.EmergencyHand || frame.Jump)
-                {
-                    TemporaryControl = true;
-                    ClearProgram();
-                }
-            }
-
             GuardBoundary(body, ref frame);
 #if DEBUG
             CompanionStepSelector.EndTick();
@@ -666,7 +681,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // 扫不到落点时钩爪规划拿不到可用窗口，改用飞行或二段跳自救。
                 if (contact.Found)
                 {
-                    var plan = rescueHook.Find(body, hook, contact, ref reads);
+                    var plan = rescueHook.FindAdmitted(body, hook, contact, ref reads, acceptsHook);
                     if (plan.Found)
                     {
                         frame.Activation = CompanionMovementActivation.Hook;

@@ -156,6 +156,29 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
+        // GrappleMovement consumes the native scratch list, not the last
+        // Action or item. Verify every listed projectile against this body's
+        // live lease before reading pull or issuing a release edge.
+        internal bool OwnsAttachedHooks(Player body, out bool directional)
+        {
+            directional = false;
+            if (hooks == null || body.grapCount <= 0 || body.grapCount > body.grappling.Length) return false;
+            for (int i = 0; i < body.grapCount; i++)
+            {
+                int index = body.grappling[i];
+                if (index < 0 || index >= Main.maxProjectiles) return false;
+                var hook = Main.projectile[index];
+                if (!hook.active || hook.owner != body.whoAmI || hook.ai[0] != 2f || hook.type == 403) return false;
+                bool owned = false;
+                for (int j = 0; j < hooks.Count; j++)
+                    if (ReferenceEquals(hook, hooks[j].Body) && (int)hook.key == hooks[j].Key) { owned = true; break; }
+                if (!owned) return false;
+                // These native hooks change pull when Down is pressed.
+                directional |= hook.type == 446 || hook.type == 652;
+            }
+            return true;
+        }
+
         internal void Reset(long generation)
         {
             Observed = default(CompanionMobilitySnapshot);

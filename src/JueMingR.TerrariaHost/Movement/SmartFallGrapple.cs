@@ -35,6 +35,13 @@ namespace JueMingR.TerrariaHost.Movement
         { return a != null && b != null && a.shoot == b.shoot && a.shootSpeed == b.shootSpeed; }
 
         internal SmartFallGrapplePlan Find(Player p, Item item, SmartFallContact contact, ref long reads, SmartFallContactBand dependencies = null)
+            => FindAdmitted(p, item, contact, ref reads, null, dependencies);
+
+        // A companion must aim at a specific reachable anchor. A ray that
+        // would latch to a different cell cannot displace an admissible shot.
+        // The local player's original first-protection policy has no such gate.
+        internal SmartFallGrapplePlan FindAdmitted(Player p, Item item, SmartFallContact contact, ref long reads,
+            Func<Player, Vector2, int, float, bool> accepts, SmartFallContactBand dependencies = null)
         {
 #if DEBUG
             Searches++;
@@ -49,17 +56,34 @@ namespace JueMingR.TerrariaHost.Movement
             {
                 int tx = (pass == 0 ? contact.TileX : (int)(p.Center.X / 16)) + ox;
                 int ty = (pass == 0 ? contact.TileY : (int)(p.Center.Y / 16) - 3) + oy;
-                var tile = SmartFallGeometry.Read(tx, ty, ref reads);
-                dependencies?.Observe(tx, ty, tile, 0);
-                if (!Latch(tile, item.shoot) || p.IsBlacklistedForGrappling(new Point(tx, ty))) continue;
-                var target = new Vector2(tx * 16 + 8, ty * 16 + 8);
-                int delay = FirstProtection(p, item, target, ref reads, 0, dependencies);
-                if (delay < 0 || contact.Ticks <= delay) continue;
-                if (!best.Found || delay < best.Delay)
-                    best = new SmartFallGrapplePlan { Found = true, Target = target, Delay = delay, Item = item };
+                Consider(tx, ty, p, item, contact.Ticks, ref reads, dependencies, accepts, ref best);
+            }
+            // Against a continuous wall an upward ray can hit the neighboring
+            // block before its anchor. Only the companion tries these four
+            // level shots, under the same timing and swept-clearance gates.
+            if (!best.Found && accepts != null)
+            {
+                var center = p.Center.ToTileCoordinates();
+                for (int ox = -2; ox <= 2; ox++)
+                    if (ox != 0) Consider(center.X + ox, center.Y, p, item, contact.Ticks,
+                        ref reads, dependencies, accepts, ref best);
             }
             return best;
         }
+
+        private void Consider(int x, int y, Player p, Item item, float ticks, ref long reads,
+            SmartFallContactBand dependencies, Func<Player, Vector2, int, float, bool> accepts, ref SmartFallGrapplePlan best)
+        {
+            var tile = SmartFallGeometry.Read(x, y, ref reads);
+            dependencies?.Observe(x, y, tile, 0);
+            if (!Latch(tile, item.shoot) || p.IsBlacklistedForGrappling(new Point(x, y))) return;
+            var target = new Vector2(x * 16 + 8, y * 16 + 8);
+            int delay = FirstProtection(p, item, target, ref reads, 0, dependencies);
+            if (delay < 0 || ticks <= delay || best.Found && delay >= best.Delay) return;
+            if (accepts == null || accepts(p, target, item.shoot, Range(item.shoot)))
+                best = new SmartFallGrapplePlan { Found = true, Target = target, Delay = delay, Item = item };
+        }
+
         internal int FirstProtection(Player p, Item item, Vector2 target, ref long reads, int lead = 0, SmartFallContactBand dependencies = null)
         {
             int updates = Prepare(item);

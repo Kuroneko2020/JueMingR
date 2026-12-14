@@ -133,7 +133,8 @@ namespace JueMingR.TerrariaHost.Companions
             // A settled fishing pose is ordinary native physics without
             // navigation's small correction inputs. Dangers still get their
             // usual temporary goal, and the fixed anchor remains intact.
-            if (fishing?.Hold == true && !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted)
+            if (fishing?.Hold == true && !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted &&
+                !mobility.Observed.GrappleInFlight && !mobility.Observed.GrappleAttached)
                 return new CompanionMobilityFrame { Status = "停留" };
 
             Vector2 footOffset = new Vector2(0, body.height * .5f * body.gravDir);
@@ -162,7 +163,9 @@ namespace JueMingR.TerrariaHost.Companions
             bool taskFishing = fishing?.OwnerTaskId != null;
             var method = taskFishing ? CompanionTravelMethod.Walk :
                 TaskTravel?.Method ?? CompanionTravelMethod.Automatic;
-            Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
+            if (temporary.HasValue && !emergency && !canAttack)
+                Navigator.ApproachOpening(temporary.Value + footOffset, temporarySpacing);
+            else Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
             var frame = Navigator.Decide(body, mobility, goal, velocity, new NavigationAcceptance(kind, spacing),
                 emergency, escape, jumpClear, followInAir, targetContactKnown, method,
                 TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, taskFishing || TaskTravel != null,

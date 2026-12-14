@@ -152,7 +152,9 @@ namespace JueMingR.TerrariaHost.Companions
             p.controlRight = (p.controlDash ? frame.Dash : frame.Move) > 0;
             p.controlJump = frame.Jump;
             p.controlUp = frame.Vertical < 0;
-            p.controlDown = frame.Drop || frame.Vertical > 0;
+            // Down can suppress the release bounce. Never deliver it alone
+            // when the corresponding native Jump edge is deferred.
+            p.controlDown = frame.Activation != CompanionMovementActivation.ReleaseHook && (frame.Drop || frame.Vertical > 0);
 
             state.Prepared = false;
             if (state.PreviousSelection >= 0)
@@ -263,8 +265,10 @@ namespace JueMingR.TerrariaHost.Companions
                         p.controlJump = false;
                         return false;
                     }
+                    if (!state.OwnsAttachedHooks(p, out _)) return RejectMobility(state);
+                    if (!p.releaseJump) { deferral = CompanionMovementDeferral.ReleaseInput; return false; }
                     p.controlJump = true;
-                    if (!p.releaseJump) { p.controlJump = false; deferral = CompanionMovementDeferral.ReleaseInput; return false; }
+                    p.controlDown = frame.Drop;
                     break;
                 case CompanionMovementActivation.Gravity:
                     if (p.gravDir == state.Target.Y) { state.Result = CompanionMobilityResult.Completed; return false; }

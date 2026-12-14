@@ -92,7 +92,7 @@ namespace NativeWorldTextProbe
                     (GetOptional(host, "AutoTeleportAdmissions") == null || rejectedAdmissions == 2),
                     $"unsafe landing retries after 60 ticks with zero payment visits: first={firstTry} second={secondTry} tries={rejectedAdmissions} slots={inventoryVisits} body={body.Bottom}");
                 Console.WriteLine($"AUTO TELEPORT blocked landing ticks={secondTry + 1} admissions={rejectedAdmissions} paymentVisits={inventoryVisits} " +
-                    $"samples={Counter(Get(actor, "AutoTeleport"), "Samples")} passageComparisons={Counter(Get(actor, "AutoTeleport"), "PassageComparisons")} query={Get(nav, "QueryStatus")}/{Get(nav, "QueryGeneration")} bodyAndHostMs={1000d * observedCpu / Stopwatch.Frequency:F2}");
+                    $"samples={Counter(Get(actor, "AutoTeleport"), "Samples")} passageComparisons={Counter(Get(actor, "AutoTeleport"), "PassageComparisons")} query={Get(nav, "QueryStatus")} revision={Get(nav, "revision")} bodyAndHostMs={1000d * observedCpu / Stopwatch.Frequency:F2}");
 
                 WallTiles(false);
                 for (int x = 63; x < 76; x++) Tile(x, Floor - 3, false);
