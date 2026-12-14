@@ -152,7 +152,9 @@ namespace JueMingR.TerrariaHost.Companions
         private void StopZoneInput(ref CompanionMobilityFrame frame)
         {
             ClearProgram();
-            StopFlight();
+            // Drop any live wing command, but a rejected ground key does
+            // not reopen the ceiling that the real body already struck.
+            if (!FlightBlocked) StopFlight();
             passage = 0;
             frame = Idle();
             frame.Status = "停留";

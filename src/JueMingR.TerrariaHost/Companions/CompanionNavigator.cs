@@ -137,7 +137,7 @@ namespace JueMingR.TerrariaHost.Companions
             else if (retryHookAt.HasValue) retryHookAt = null;
             delivered = pendingAction != 0 && delivery.ActionId == pendingAction &&
                 delivery.Generation == generation && !delivery.InputsDeferred;
-            if (!delivered && pendingAction == FlightId && Flying) StopFlight();
+            if (!delivered && Flying && (pendingAction == FlightId || airExit.Active)) StopFlight();
             pendingAction = 0;
             // Observe consumes 'delivered' before the HUD runs. A replaced or
             // deferred frame must not display an older program as current input.
@@ -240,6 +240,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void ResetIntent()
         {
+            previousExitProbe = default;
             hasGoal = hasLastGoalY = hasSupportedFeetY = TemporaryControl = walkedOff = false;
             StopFlight();
             passage = 0;
@@ -315,6 +316,7 @@ namespace JueMingR.TerrariaHost.Companions
             CompanionStepSelector.BeginTick();
             LiftCells = 0;
 #endif
+            ExitCells = 0;
             if (generation != native.Generation)
             {
                 ResetPosition();

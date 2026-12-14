@@ -53,7 +53,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal Point? Missing { get; private set; }
         private int horizon = MinHorizon;
         private int walkWindow = MinHorizon;
-        private bool walkMeetsZone;
+        private bool walkMeetsZone, blockedUnroutedLift;
 
 #if DEBUG
         private static int stepsThisTick, scoresThisTick, worstStepsPerTick;
@@ -140,6 +140,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             Missing = null;
             walkMeetsZone = false;
+            blockedUnroutedLift = supported && blockedLift && path == null;
             var parameters = CompanionMotionBody.ForNavigator(body, mobility);
             var start = new CompanionMotionState
             {
@@ -430,6 +431,17 @@ namespace JueMingR.TerrariaHost.Companions
                         Array.Copy(coastTrail, trialTrail, frames + 1);
                     }
                 }
+            }
+            if (blockedUnroutedLift)
+            {
+                // A blocked lift has already tried the airborne opening.
+                // Don't let the generic stuck penalty turn a rejected exit
+                // into a blind jump off the ledge. Filter before ranking,
+                // including the walk used by the separate retreat probe.
+                var delta = state.Position - start.Position;
+                if (kind != Kind.Walk && (!grounded || DistanceCost(feet + delta, goal) >= startCost)) return;
+                if (kind == Kind.Walk && direction * (goal.X - feet.X) <= 0f &&
+                    (!grounded || delta.Y * body.gravDir > 16f)) return;
             }
             if (cost >= bestCost) return;
             // 台边的可用脚点允许亚格偏移。平地走和跳能到同一落脚处时，

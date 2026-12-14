@@ -59,6 +59,25 @@ namespace NativeWorldTextProbe
         private static bool holdReply;
         private static bool AllowCollect() => !holdReply;
 
+        // Section fixtures widen the world to 320 columns, and the two-body
+        // pursuit restores 160. Let the real worker bind the changed world
+        // before simulating partial sections or counting pursuit frames.
+        // Pumping the document alone advances neither the actors nor the planner.
+        private static void AwaitSectionWorld(object host)
+        {
+            var zones = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionZones");
+            if (zones == null) return; // Historical hosts before world restrictions.
+            var pump = AccessTools.Method(zones, "Pump");
+            var root = new[] { Get(host, "zoneGameDirectory") };
+            NativeQuickItemChecks.Until(() =>
+            {
+                pump.Invoke(null, root);
+                var map = AccessTools.Property(zones, "Current").GetValue(null);
+                return (bool)AccessTools.Property(zones, "CanEdit").GetValue(null) && (bool)Get(map, "Ready") &&
+                    (int)Get(map, "Width") == Main.maxTilesX && (int)Get(map, "Height") == Main.maxTilesY;
+            });
+        }
+
         // No network client is started. Only the observation and decision run
         // under a partial client section map, never Player.Update or a send.
         internal static void SectionBoundary(object context, object host, object profiles, Player human, bool wet, bool ahead)
@@ -70,6 +89,7 @@ namespace NativeWorldTextProbe
                 () => Fill(170, 245, floor, TileID.Stone), worldWidth: 320))
             {
                 run.Step();
+                AwaitSectionWorld(host);
                 var behavior = Get(run.Actor, "Behavior");
                 var mobility = Get(run.Actor, "Mobility");
                 var nav = Navigator(run.Actor);
@@ -123,6 +143,7 @@ namespace NativeWorldTextProbe
             }, worldWidth: 320))
             {
                 run.Step();
+                AwaitSectionWorld(host);
                 var behavior = Get(run.Actor, "Behavior");
                 var mobility = Get(run.Actor, "Mobility");
                 var nav = Navigator(run.Actor);
@@ -246,6 +267,7 @@ namespace NativeWorldTextProbe
             {
                 run.JoinPeer("team-jump", new Vector2(RoomX(42), floor * 16));
                 run.Peer.armor[3] = new Item(ItemID.FrogLeg);
+                AwaitSectionWorld(host);
                 var assembly = host.GetType().Assembly;
                 var planner = NavigationType(assembly, "CompanionRoutePlanner");
                 var selector = NavigationType(assembly, "CompanionStepSelector");
