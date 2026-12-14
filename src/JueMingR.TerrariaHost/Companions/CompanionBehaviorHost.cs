@@ -29,6 +29,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal HostCompanions.TaskCombat TaskCombat { private get; set; }
         internal bool? EffectiveFollow { private get; set; }
 
+        // A task can retire between movement and the overhead HUD pass.
+        internal bool MatchesMovementTask(Guid control, HostCompanions.TaskTravel travel) =>
+            TaskControlId == control && ReferenceEquals(TaskTravel, travel);
+
         internal void ResumeStandbyAt(Player body) => anchor=body.Center;
 
         internal void PositionChanged(Player body)

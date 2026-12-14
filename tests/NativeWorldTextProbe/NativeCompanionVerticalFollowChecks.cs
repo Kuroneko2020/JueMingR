@@ -22,7 +22,8 @@ namespace NativeWorldTextProbe
         // The normal same-support Follow spacing from CompanionBehaviorHost.
         private const float OrdinaryFollowSpacing = 34f;
 
-        internal static void Run(object context, string comparisonFocus = null, bool historical = false)
+        internal static void Run(object context, string comparisonFocus = null, bool historical = false,
+            Action<object, object, Player> visual = null)
         {
             new Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(AccessTools.Method(typeof(Player), "Spawn"),
                 HarmonyPatchType.Prefix, "JueMingR.Tests.QuickItemOutlets");
@@ -46,6 +47,11 @@ namespace NativeWorldTextProbe
                 Main.maxTilesX = Width; Main.maxTilesY = Height;
                 Main.rightWorld = Width * 16; Main.bottomWorld = Height * 16;
                 Terraria.Initializers.WingStatsInitializer.Load();
+                if (visual != null)
+                {
+                    visual(host, profiles, human);
+                    return;
+                }
                 // One setup owns the native fixture and wing table. An explicit
                 // specialist never claims the later room / equipment scenarios.
                 if (comparisonFocus == null || comparisonFocus == "instinct" || comparisonFocus == "pursuit")

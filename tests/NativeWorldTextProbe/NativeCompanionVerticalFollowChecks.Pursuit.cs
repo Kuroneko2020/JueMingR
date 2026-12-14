@@ -93,9 +93,11 @@ namespace NativeWorldTextProbe
                     {
                         Require((int)Get(frame, "Move") == 0 && !(bool)Get(frame, "Jump") && !(bool)Get(frame, "Drop") &&
                             missing is Point cell && cell.X == 200, "a missing swept footprint halts dry/wet travel and names the unloaded section");
+                        CheckPathDependency(run.Actor, run.Body, frame, (Point)missing);
                         Main.sectionManager.SetSectionLoaded(1, 0);
                         frame = Decide();
                     }
+                    CheckPathDependency(run.Actor, run.Body, frame, null);
                     Require((int)Get(frame, "Move") > 0 && GetOptional(nav, "AwaitingCell") == null,
                         "a loaded forward lane allows movement after section receipt and with missing terrain behind");
                 }
@@ -154,17 +156,19 @@ namespace NativeWorldTextProbe
                     Require((int)requests.GetValue(null) == before + 1, "the fixed destination caused a real search");
                     // Synchronize a single result to isolate its missing-cell receipt.
                     NativeQuickItemChecks.Until(() => !(bool)planner.GetProperty("Busy", ReflectionMembers).GetValue(null));
-                    Decide();
+                    frame = Decide();
                     var missing = GetOptional(nav, "AwaitingRouteCell");
                     Require(missing is Point point && point.X >= 200 && GetOptional(nav, "AwaitingCell") == null &&
                         Get(nav, "QueryStatus").ToString() == "AwaitingWorldData",
                         "a missing distant goal survives the reply even when the next physical stride is clear");
+                    CheckPathDependency(run.Actor, run.Body, frame, (Point)missing);
                     for (int tick = 0; tick < 60; tick++) Decide();
                     Require((int)requests.GetValue(null) == before + 1, "waiting for a section does not burn the replan allowance");
                     Main.sectionManager.SetSectionLoaded(1, 0);
-                    Decide();
+                    frame = Decide();
                     Require(GetOptional(nav, "AwaitingRouteCell") == null && (int)requests.GetValue(null) == before + 2,
                         "the same destination starts a fresh search immediately after the section loads");
+                    CheckPathDependency(run.Actor, run.Body, frame, null);
                     Console.WriteLine($"NAV fixed approach=12 missing={missing} resumed after receipt");
                 }
                 finally

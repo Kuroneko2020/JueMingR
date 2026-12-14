@@ -46,7 +46,7 @@ namespace JueMingR.Platform.Companions
         public FishingOptions Fishing { get; set; } = DefaultFishing;
         public bool TeleportStopsFishing { get; set; } = true;
         public bool AutoTeleportEnabled { get; set; }
-        // 路径线：开启时在世界里画出队友接下来要走的这一小段路（只画线，不加色罩）。
+        // 路径线：按人物显示当前动作、后续路线和受阻提示。
         public bool PathLineEnabled { get; set; } = true;
         public bool AutoTeleportBlockedEnabled { get; set; } = true;
         public int AutoTeleportBlockedSeconds { get; set; } = 5;

@@ -52,6 +52,10 @@ namespace JueMingR.TerrariaHost.Companions
         private int replans, windowRequests, revision, routeLostAt;
         private Vector2 requestGoal;
         private NavigationQueryStatus routeStatus;
+        // A failed search may have a last reachable cell. Keep only that fact,
+        // never the failed candidate as a route for movement.
+        private Point? routeEnd;
+        private uint? movementDeliveredAt;
         private bool supported, hasGoal;
         private Vector2 lastGoal;
         private NavigationAcceptance acceptance;
@@ -121,6 +125,9 @@ namespace JueMingR.TerrariaHost.Companions
             delivered = pendingAction != 0 && delivery.ActionId == pendingAction &&
                 delivery.Generation == generation && !delivery.InputsDeferred;
             pendingAction = 0;
+            // Observe consumes 'delivered' before the HUD runs. A replaced or
+            // deferred frame must not display an older program as current input.
+            movementDeliveredAt = delivered ? Main.GameUpdateCount : (uint?)null;
             if (!delivered) return;
             programFrame++;
             attempted = delivery.Move != 0 || delivery.Jump || delivery.Vertical != 0;
@@ -169,6 +176,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (replans < MaxReplans) routeFailed = false;
                 progressSequence++;
                 retreatUsed = false;
+                routeEnd = null;
                 routeStatus = NavigationQueryStatus.Idle;
             }
             else if (NoProgressFrames < int.MaxValue) NoProgressFrames++;
@@ -454,6 +462,7 @@ namespace JueMingR.TerrariaHost.Companions
             routeJobId = -1;
             route = null;
             routeMissing = null;
+            routeEnd = null;
             renewRoute = false;
             routeStatus = NavigationQueryStatus.Idle;
         }
@@ -492,6 +501,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!CompanionRoutePlanner.TryReserveCapture(now)) return;
             var grid = CompanionRouteGrid.Capture(body, state, feet, goal, now);
             grid.OwnerKey = routeOwner;
+            routeEnd = null;
             routeJobId = CompanionRoutePlanner.Submit(grid);
             requestGoal = goal;
             lastRouteRequest = now;
@@ -534,6 +544,9 @@ namespace JueMingR.TerrariaHost.Companions
                 retryDelay = RouteExhaustedBackoff;
                 routeStatus = result.Status == CompanionRouteStatus.Exhausted && !result.UnknownCell.HasValue
                     ? NavigationQueryStatus.NoRouteInKnownGraph : NavigationQueryStatus.NeedsMoreRegion;
+                if (routeStatus == NavigationQueryStatus.NoRouteInKnownGraph)
+                    routeEnd = result.Nodes != null && result.Nodes.Length != 0
+                        ? result.Nodes[result.Nodes.Length - 1] : new Point(result.StartX, result.StartY);
             }
         }
 
@@ -553,7 +566,83 @@ namespace JueMingR.TerrariaHost.Companions
             routeChanged = true;
         }
 
-        // 路径线第一版：只读当前这一步推演出来的近处轨迹（世界坐标，身体左上角），供绘制层画短线。
+        // HUD access never polls a job, observes a position or advances a step.
+        // The host checks actor ownership and the current activity before use.
+        internal bool PathMatches(long activeGeneration, NavigationGoalKind kind) =>
+            generation == activeGeneration && acceptance.Kind == kind;
+
+        internal bool CopyPathView(Player body, CompanionPathView view)
+        {
+            view.Clear();
+            if (!hasGoal || TemporaryControl || body.CCed || body.dead || !body.active ||
+                body.gravDir != gravityDirection || pendingAction != 0 || delivered) return false;
+            bool waiting = awaitingCell.HasValue || routeMissing.HasValue || missingContact.HasValue;
+            bool accepted = movementDeliveredAt == Main.GameUpdateCount;
+            if (!accepted && !awaitingCell.HasValue) return false;
+            bool current = accepted && program.Length > 0 && programFrame > 0 && programFrame <= program.Length &&
+                (committed || Vector2.DistanceSquared(program.Goal, lastGoal) <= GoalShift * GoalShift);
+            if (!current && !awaitingCell.HasValue && !routeMissing.HasValue && (route == null || !supported)) return false;
+            view.Begin(body, current ? program : default, programFrame);
+
+            bool standing = supported && !committed && Math.Abs(body.velocity.X) <= .25f;
+            // The selector returns a neutral Stand when no safe candidate
+            // exists. It cannot accrue failed movement attempts, even if the
+            // worker still has a direction that the body cannot take.
+            bool noSafeStep = standing && current && program.Kind == CompanionStepSelector.Kind.Stand;
+            bool stalled = standing && NoProgressFrames - (route == null ? 0 : routeLostAt) >= RouteAbandonFrames;
+            bool pending = routeJobId >= 0 && Vector2.DistanceSquared(lastGoal, requestGoal) <= RouteGoalShift * RouteGoalShift;
+            bool validRoute = route != null && !routeChanged && !awaitingCell.HasValue &&
+                Vector2.DistanceSquared(lastGoal, route.RequestGoal) <= RouteGoalShift * RouteGoalShift &&
+                NoProgressFrames - routeLostAt < RouteAbandonFrames;
+            // Small owner movement preserves a real jump even if the distant
+            // destination has already invalidated the old coarse direction.
+            if (validRoute && (!current || program.Landed && (view.ShortCount > 1 || supported)))
+                view.Continue(route, body);
+
+            if (waiting)
+            {
+                Point cell = (awaitingCell ?? routeMissing ?? missingContact).Value;
+                view.Partial = false;
+                view.Marker = new Vector2(cell.X * 16f + 8f, cell.Y * 16f + 8f);
+                view.MarkerText = "地形未加载";
+                view.Status = awaitingCell.HasValue ? "等待地形加载" : "地形未加载";
+            }
+            else if (pending && (!validRoute || noSafeStep) && !committed)
+            {
+                // Do not flash a label for the usual one-frame worker handoff.
+                if (Main.GameUpdateCount - lastRouteRequest >= 10) view.Status = "正在找路";
+            }
+            else if ((!validRoute || noSafeStep) && !committed)
+            {
+                bool relevant = Vector2.DistanceSquared(lastGoal, requestGoal) <= RouteGoalShift * RouteGoalShift;
+                bool exhausted = !validRoute && relevant && routeStatus == NavigationQueryStatus.NoRouteInKnownGraph && routeEnd.HasValue;
+                if (exhausted)
+                {
+                    var end = routeEnd.Value;
+                    view.Marker = new Vector2(end.X * 16 + 8, end.Y * 16);
+                    view.MarkerText = "路线到此";
+                }
+                if (stalled || noSafeStep)
+                {
+                    view.Stop = CompanionNativeContact.Feet(body) + body.netOffset;
+                    view.Status = noSafeStep ? "未找到安全走法" :
+                        exhausted || routeFailed && relevant ? "暂未找到通路" : "前方受阻";
+                }
+            }
+            else if (validRoute && view.RouteStart >= 0)
+            {
+                var feet = CompanionNativeContact.Feet(body);
+                // A jump rises on almost any route. Count a real horizontal
+                // departure, not a lone grid turn or a momentary change in Y.
+                float dx = lastGoal.X - feet.X;
+                float departure = view.Points[view.RouteStart].X - view.Points[0].X;
+                if (Math.Abs(dx) >= 16f && Math.Abs(departure) >= 16f && dx * departure < 0f)
+                    view.Status = "正在绕路";
+            }
+            return view.Count > 1 || view.Marker.HasValue || view.Status.Length != 0;
+        }
+
+        // Raw local forecast for the existing motion checks, in top-left coordinates.
         // 只读不改：绘制与决定在同一个游戏线程上，这里不复制整条路线、也不分配。
         internal int CopyPredictedTrail(Vector2[] destination)
         {

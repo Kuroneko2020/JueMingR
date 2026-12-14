@@ -20,7 +20,7 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly F5RowDescription autoTeleportDescription = new F5RowDescription("auto-warp",
             "到达条件后AI尝试自动传送到玩家");
         private static readonly F5RowDescription pathLineDescription = new F5RowDescription("path-line",
-            "画出队友接下来要走的这一小段路");
+            "实线显示当前动作，虚线显示后续路线");
         private F5Rect configurationViewport, configurationNameRect;
         private string configurationName;
         private CompanionProfile deletionTarget;

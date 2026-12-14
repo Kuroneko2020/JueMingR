@@ -16,6 +16,9 @@ namespace JueMingR.TerrariaHost.Companions
         // 折线经过的落脚格（粗格子）与对应的世界坐标脚点。
         internal Point[] Cells;
         internal Vector2[] Points;
+        // Reuse the immutable worker edges for presentation. Steering and
+        // progress continue to score the original foot-to-foot polyline.
+        internal CompanionRouteMove[] Moves;
         // 这条路线是为哪个目标算的；主人走远了就作废。
         internal Vector2 RequestGoal;
         internal int TerrainHash;
@@ -23,6 +26,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool Partial;
         private float[] along;
         private int cursor;
+        // Presentation reads progress but must not call Observe or move it.
+        internal int Cursor => cursor;
         // Search one local stretch during the many simulated steps. Only real
         // observations move the cursor, never the order in which candidates run.
         private const int PreviewSegments = 24;
@@ -47,6 +52,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Cells = cells,
                 Points = points,
+                Moves = result.Moves,
                 RequestGoal = result.RequestGoal,
                 TerrainHash = result.TerrainHash,
                 Partial = result.Status == CompanionRouteStatus.Partial,

@@ -269,6 +269,23 @@ namespace NativeWorldTextProbe
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 NativeQuickItemChecks.Run(context=>{NativeCompanionSessionChecks.Run(context);NativeScopeDispatch.Enter("companions-session");},processing:true,shortFeedback:true);return 0;
             }
+            if (scope == "CompanionPathLineVisual")
+            {
+                Directory.CreateDirectory(output);
+                Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                NativeQuickItemChecks.Run(context =>
+                {
+                    NativeCombatAimChecks.Initialize();
+                    NativeCombatLiveContextChecks.InitializeMount();
+                    using (var graphics = new ProbeGraphics(content))
+                        NativeCompanionVerticalFollowChecks.Run(context, visual: (host, profiles, human) =>
+                            NativeCompanionVerticalFollowChecks.PathLine(context, host, profiles, human, graphics, output));
+                    NativeScopeDispatch.Enter("companions-path-line");
+                }, processing: true, shortFeedback: true);
+                return 0;
+            }
             if(scope=="CompanionInstinctCpu")
             {
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);

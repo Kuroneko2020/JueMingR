@@ -31,6 +31,7 @@ namespace NativeWorldTextProbe
                     FlatWalk, StepJump, OwnerHopNoMimic, StuckRetreat, DetourDrop, NearWall, StairClimb,
                     PlatformToGround, JumpOutPit, BlockStairs, WorkloadBound, RoofDropBesideLedge,
                     ClimbPlatformLadder, ClimbPlatformLadderMovingOwner, ThreatDodgeJumpsFully, PathLineTrail,
+                    (h, p, owner) => NativeCompanionVerticalFollowChecks.PathLine(context, h, p, owner),
                     NativeCompanionVerticalFollowChecks.LateJumpRoute,
                     NativeCompanionVerticalFollowChecks.ReplanDuringDrop,
                     (h, p, owner) => NativeCompanionVerticalFollowChecks.SectionBoundary(context, h, p, owner, wet: false, ahead: false),
@@ -417,8 +418,7 @@ namespace NativeWorldTextProbe
             }
         }
 
-        // 路径线第一版的数据：队友在走时能取到"接下来这一小段"的轨迹，并且这段轨迹是朝主人去的。
-        // 画出来的线本身要靠实机看；这里只证明画线要用的数据确实存在、方向正确、不会越界。
+        // 保留独立的短轨迹方向和上限断言。整条线的绘制与可见性由 PathLine 专项检查。
         private static void PathLineTrail(object host, object profiles, Player human)
         {
             const float x = 60 * 16 + 8;
