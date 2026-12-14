@@ -37,7 +37,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal int MaxRiseRows, ReachColumns, MaxDropRows;
         internal bool CanDropThrough;
 
-        internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now)
+        internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now, bool walkDoors)
         {
             int startX = (int)Math.Floor(feet.X / 16f);
             int startY = (int)Math.Round(feet.Y / 16f);
@@ -89,14 +89,14 @@ namespace JueMingR.TerrariaHost.Companions
                 CapturedAt = now,
             };
             grid.Cells = new byte[grid.Width * grid.Height];
-            grid.Fill();
+            grid.Fill(walkDoors ? body.height : 0);
             grid.CaptureCapabilities(body, state);
             return grid;
         }
 
         // 主线程逐格分类。斜砖、半砖一律按实心算；家具、植物这类非实心装饰按空算，
         // 到底挡不挡由现选层按真实碰撞推演。
-        private void Fill()
+        private void Fill(int height)
         {
             int hash = 17;
             for (int y = 0; y < Height; y++)
@@ -104,6 +104,17 @@ namespace JueMingR.TerrariaHost.Companions
                 for (int x = 0; x < Width; x++)
                 {
                     byte kind = Classify(Left + x, Top + y);
+                    // A complete, unlocked door may connect two floor spans.
+                    // Only the worker sees that possibility. Actual collision
+                    // stays solid until the actor observes the open structure.
+                    if (height > 0 && kind == Solid)
+                    {
+                        ushort type = Main.tile[Left + x, Top + y].type;
+                        if ((type == Terraria.ID.TileID.ClosedDoor || type == Terraria.ID.TileID.TallGateClosed) &&
+                            CompanionDoor.TryRead(new Point(Left + x, Top + y), out var door) && height <= door.Aperture.Height &&
+                            Math.Abs(door.Aperture.Bottom - RequestGoal.Y) <= 32f &&
+                            (door.SwingClear(1) || door.SwingClear(-1))) kind = Air;
+                    }
                     Cells[y * Width + x] = kind;
                     hash = hash * 31 + kind;
                 }

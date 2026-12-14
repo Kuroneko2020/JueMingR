@@ -25,6 +25,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const int ReplanFailCount = 4;
         private const int RescueCooldown = 12;
         private const float GoalShift = 32f;
+        private const float LiftHeight = 44f;
         private const float Deviation = 6f;
         private const int IgnoreAirborneFrames = 90;
         private const float JumpRiseSpeed = 3f;
@@ -38,7 +39,7 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly CompanionStepSelector selector = new CompanionStepSelector();
         private CompanionStepSelector.Program program;
         private int programFrame;
-        private bool delivered, attempted, committed, retreatUsed;
+        private bool delivered, attempted, committed, walkedOff, retreatUsed;
         private long actionId, pendingAction, generation, progressSequence;
         private Vector2 progressFeet;
         private bool hasProgressFeet;
@@ -84,7 +85,7 @@ namespace JueMingR.TerrariaHost.Companions
         // The existing auto-return observer owns one finite allowance across
         // all handoffs. Reissuing a tactical site or hook must not extend it.
         internal bool HasBoundedFollowWait => QueryStatus == NavigationQueryStatus.AwaitingWorldData || committed ||
-            TemporaryControl && (tacticalGoal.HasValue || hookControl);
+            passage != 0 || TemporaryControl && (tacticalGoal.HasValue || hookControl);
 
         internal CompanionNavigationProgress ReadTaskProgress(Vector2 feetGoal)
         {
@@ -135,17 +136,21 @@ namespace JueMingR.TerrariaHost.Companions
             else if (retryHookAt.HasValue) retryHookAt = null;
             delivered = pendingAction != 0 && delivery.ActionId == pendingAction &&
                 delivery.Generation == generation && !delivery.InputsDeferred;
+            if (!delivered && pendingAction == FlightId && Flying) StopFlight();
             pendingAction = 0;
             // Observe consumes 'delivered' before the HUD runs. A replaced or
             // deferred frame must not display an older program as current input.
             movementDeliveredAt = delivered ? Main.GameUpdateCount : (uint?)null;
             if (!delivered) return;
+            FlightDelivered = Flying && delivery.ActionId >= FlightId;
+            lifting = FlightDelivered && delivery.Jump && delivery.Vertical <= 0 && delivery.Velocity.Y < -.1f;
             programFrame++;
             attempted = delivery.Move != 0 || delivery.Jump || delivery.Vertical != 0;
         }
 
         internal void Observe(Player body, CompanionMobilityState native)
         {
+            bool wasSupported = supported;
             supported = CompanionNativeContact.ObservedSupport(body);
             if (!delivered || native.Generation != generation)
             {
@@ -155,12 +160,19 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             delivered = false;
+            if (FlightDelivered) ObserveFlight(body);
             if (tacticalGoal.HasValue) ObserveTactical(body);
             if (!supported)
             {
-                // Walk-off, jump and platform drop carry their chosen steering to
-                // first contact. Standing on a release prefix does not commit.
-                if (attempted && program.Length > 0) committed = true;
+                // Record the original departure only. Air steering after a
+                // jump or deliberate drop is also called Walk; it cannot
+                // acquire permission to switch to wings just by replanning.
+                if (attempted && program.Length > 0 && !committed)
+                {
+                    walkedOff = wasSupported && !TemporaryControl && acceptance.Kind == NavigationGoalKind.Follow &&
+                        program.Kind == CompanionStepSelector.Kind.Walk;
+                    committed = true;
+                }
                 return;
             }
             bool landed = committed;
@@ -199,7 +211,7 @@ namespace JueMingR.TerrariaHost.Companions
             program = default;
             programFrame = 0;
             pendingAction = 0;
-            delivered = committed = false;
+            delivered = committed = walkedOff = false;
         }
 
         internal void ResetPosition()
@@ -220,7 +232,9 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void ResetIntent()
         {
-            hasGoal = hasLastGoalY = hasSupportedFeetY = TemporaryControl = false;
+            hasGoal = hasLastGoalY = hasSupportedFeetY = TemporaryControl = walkedOff = false;
+            StopFlight();
+            passage = 0;
             ownerAirFrames = 0;
             missingContact = awaitingCell = null;
             offeredGoal = null;
@@ -282,7 +296,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var frame = Idle();
             var state = native.Observed;
-            hookControl = false;
+            hookControl = FlightDelivered = false;
             var offered = offeredGoal;
             offeredGoal = null;
             awaitingCell = null;
@@ -305,6 +319,8 @@ namespace JueMingR.TerrariaHost.Companions
             TemporaryControl = emergency;
             if (body.CCed || state.Controlled || !body.active || body.dead || !state.Ready)
             {
+                StopFlight();
+                passage = 0;
                 ClearProgram();
                 tacticalGoal = null;
                 frame.Status = "停留";
@@ -320,7 +336,11 @@ namespace JueMingR.TerrariaHost.Companions
             ownerAirFrames = following && ownerInAir ? ownerAirFrames + 1 : 0;
             // Only filter a brief rise. A lower floor, a fixed task and a real
             // landing must reach arrival, the selector and the worker unchanged.
+            bool wings = following && CanFly(body, native);
+            // Admit a sustained wing ascent only once the lift can actually
+            // start. Otherwise a speculative short hop takes over first.
             bool chasingHeight = !following || (lastSupportedFeetY - feetGoal.Y) * body.gravDir <= 0f ||
+                wings && (Flying || ownerAirFrames >= 6 && lastSupportedFeetY - feetGoal.Y >= LiftHeight) ||
                 (!ownerJumping && (!ownerInAir || ownerAirFrames >= IgnoreAirborneFrames));
             if (!chasingHeight) feetGoal.Y = lastSupportedFeetY;
             if (!hasGoal || !hasProgressFeet)
@@ -330,10 +350,17 @@ namespace JueMingR.TerrariaHost.Companions
             }
             lastGoal = feetGoal;
             hasGoal = true;
-            if (HandleRescue(body, native, now, ref frame)) return frame;
+            if (HandleRescue(body, native, now, ref frame))
+            {
+                StopFlight();
+                passage = 0;
+                return frame;
+            }
 
             if (emergency)
             {
+                StopFlight();
+                passage = 0;
                 Interrupt();
                 float escapeX = (offered ?? feetGoal).X - feet.X;
                 frame.Move = Math.Abs(escapeX) > 2f ? Math.Sign(escapeX) : threatDirection;
@@ -356,6 +383,14 @@ namespace JueMingR.TerrariaHost.Companions
             else ResumeNavigation(feet);
             float dx = feetGoal.X - feet.X, dy = (feet.Y - feetGoal.Y) * body.gravDir;
             int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
+            if (!following) passage = 0;
+            if (!following || !wings) StopFlight();
+            if (following && CrossDoor(body, native, feetGoal, direction, ref frame))
+            {
+                StopFlight();
+                return frame;
+            }
+            if (following && wings && Fly(body, state, dx, dy, targetVelocity, ownerInAir, ref frame)) return frame;
             bool nearby = supported && following && Math.Abs(dx) <= FollowBandHorizontal && Math.Abs(dy) <= FollowBandVertical;
             bool arrived = supported && desired.ObservesArrival(feet, feetGoal, body.velocity, supported);
             bool hasRoute = route != null || routeJobId >= 0 || routeMissing.HasValue;
@@ -426,7 +461,7 @@ namespace JueMingR.TerrariaHost.Companions
                 program.Kind == CompanionStepSelector.Kind.Walk && direction != 0 && (tactical || route == null) &&
                 direction != program.Direction && (tactical || !retreatUsed)))
             {
-                if (!selector.Choose(body, state, feet, feetGoal, tactical ? null : route, supported, desired, retreat, out program) &&
+                if (!selector.Choose(body, state, feet, feetGoal, tactical ? null : route, supported, desired, retreat, FlightBlocked && dy >= LiftHeight, out program) &&
                     selector.Missing.HasValue)
                 {
                     awaitingCell = selector.Missing;
@@ -514,7 +549,8 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             if (!CompanionRoutePlanner.TryReserveCapture(now)) return;
-            var grid = CompanionRouteGrid.Capture(body, state, feet, goal, now);
+            var grid = CompanionRouteGrid.Capture(body, state, feet, goal, now,
+                acceptance.Kind == NavigationGoalKind.Follow && body.gravDir == 1f && !body.mount.Active && !state.Wet);
             grid.OwnerKey = routeOwner;
             routeEnd = null;
             routeJobId = CompanionRoutePlanner.Submit(grid);

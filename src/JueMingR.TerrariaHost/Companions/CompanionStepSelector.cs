@@ -135,7 +135,7 @@ namespace JueMingR.TerrariaHost.Companions
         // desired 与调用方同一份到达判定：推演里"到了就停"，否则长窗口会把走过头的走法判成更差。
         // allowRetreat：路线已经在给方向时不要"认准退开"——路线自己会放弃，退开只会把身体带离它。
         internal bool Choose(Player body, CompanionMobilitySnapshot mobility, Vector2 feet, Vector2 goal,
-            CompanionRoutePath path, bool supported, NavigationAcceptance desired, bool allowRetreat, out Program program)
+            CompanionRoutePath path, bool supported, NavigationAcceptance desired, bool allowRetreat, bool blockedLift, out Program program)
         {
             Missing = null;
             var parameters = CompanionMotionBody.ForNavigator(body, mobility);
@@ -202,7 +202,9 @@ namespace JueMingR.TerrariaHost.Companions
                 // 跳与穿平台只在需要时推演（省下大量预测）：走没进展、目标在上方，或目标在下方。
                 float rise = (feet.Y - goal.Y) * body.gravDir;
                 bool needExpensive = !any || bestCost >= startCost - ProgressEpsilon || rise > 16f || rise < -16f;
-                if (needExpensive)
+                // A rejected lift leaves the horizontal walk available. Do not
+                // replace useful steps with a jump into the same overhead slab.
+                if (needExpensive && !(blockedLift && any && bestCost < startCost))
                 {
                     // The press sets the counter. Only subsequent held updates
                     // decrement it, so a full jump needs the extra press frame.

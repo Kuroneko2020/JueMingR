@@ -88,7 +88,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal Point? PylonSource;
         internal CompanionDoor DoorOpened;
         internal CompanionDoorFamily DoorFamily;
-        internal int DoorPass, DoorOpenedPass;
+        internal int DoorPass, DoorOpenedPass, DoorStyle, DoorSwing, DoorRevision;
         internal uint DoorOpenedAt;
         internal uint Started, NextSourceScan;
         internal long SourceGestureRevision;

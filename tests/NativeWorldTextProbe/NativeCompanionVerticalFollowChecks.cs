@@ -188,24 +188,40 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => NativeOwnerWarpReturn(context, h, p, owner, attacking: true)
                 };
                 var timing = moving;
+                // Run real door and wing consumers before unrelated legacy
+                // dash/mount contracts can block the rest of the formal suite.
+                // Keep the diagnostic slice and formal delegates identical.
+                var doorFlight = new Action<object, object, Player>[]
+                {
+                    NativeCompanionDoorFollowChecks.HalfBrick,
+                    (h, p, owner) => CloseDoorFollow(context, h, p, owner, missing: false),
+                    (h, p, owner) => CloseDoorFollow(context, h, p, owner, missing: true),
+                    (h, p, owner) => CloseDoorFollow(context, h, p, owner, missing: false, reverse: true),
+                    StarboardFlight, HoverTransitions, ExhaustedWing, UnlimitedWing,
+                    (h, p, owner) => WingWalkOff(h, p, owner, breakFloor: false),
+                    (h, p, owner) => WingWalkOff(h, p, owner, breakFloor: true),
+                    (h, p, owner) => NativeWallFirstLift(context, h, p, owner),
+                    (h, p, owner) => NativeWallFirstLift(context, h, p, owner, waiting: true),
+                    (h, p, owner) => MovingStarboardCeiling(context, h, p, owner),
+                    (h, p, owner) => NativeDirectLiftRecovery(context, h, p, owner, canopy: true),
+                    (h, p, owner) => NativeDirectLiftRecovery(context, h, p, owner)
+                };
+                doorFlight = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Concat(moving, doorFlight));
                 if (!historical)
                 {
                     var partition = new Action<object, object, Player>[]
                     {
                         (h, p, owner) => NativeMovingFall(context, h, p, owner),
-                        (h, p, owner) => NativeWallFirstLift(context, h, p, owner),
-                        (h, p, owner) => NativeDirectLiftRecovery(context, h, p, owner),
                         (h, p, owner) => NativeAirDashSelection(context, h, p, owner),
                         (h, p, owner) => NativeGroundMountSelection(context, h, p, owner),
                         (h, p, owner) => NativePendingRunway(context, h, p, owner),
                         (h, p, owner) => MovingNearPartition(context, h, p, owner),
                         (h, p, owner) => MovingNearPartition(context, h, p, owner, interruptJump: true),
-                        (h, p, owner) => MovingStarboardCeiling(context, h, p, owner),
                         (h, p, owner) => SlicedLongHookProof(context, h, p, owner),
                         (h, p, owner) => NativeMovedActionRetires(context, h, p, owner)
                     };
                     moving = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Concat(pursuit,
-                        System.Linq.Enumerable.Concat(moving, partition)));
+                        System.Linq.Enumerable.Concat(doorFlight, partition)));
                 }
                 bool fixedBudgetAvailable = host.GetType().GetField("NavigationBudgetOverride", ReflectionMembers) != null;
                 bool sharedCapture = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionRoutePlanner")
@@ -227,8 +243,10 @@ namespace NativeWorldTextProbe
                     };
                     moving = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Concat(moving, pressure));
                 }
+                var remaining = System.Linq.Enumerable.Concat(existing, terrain);
+                if (!historical) remaining = System.Linq.Enumerable.Except(remaining, doorFlight);
                 var full = System.Linq.Enumerable.Concat(
-                    System.Linq.Enumerable.Concat(moving, System.Linq.Enumerable.Concat(existing, terrain)),
+                    System.Linq.Enumerable.Concat(moving, remaining),
                     System.Linq.Enumerable.Concat(practicalFollow, System.Linq.Enumerable.Concat(contact,
                         System.Linq.Enumerable.Concat(longerFollow, System.Linq.Enumerable.Concat(hoik, structure)))));
                 if (!historical) full = System.Linq.Enumerable.Concat(full,
@@ -236,6 +254,7 @@ namespace NativeWorldTextProbe
                         System.Linq.Enumerable.Concat(dashSources, System.Linq.Enumerable.Concat(warpReturn,
                             System.Linq.Enumerable.Concat(systemRepair, routeRecovery))))));
                 var scenarios = comparisonFocus == "pursuit" || comparisonFocus == "instinct" ? pursuit :
+                    comparisonFocus == "door-flight" ? doorFlight :
                     comparisonFocus == "flat-profile" ? new Action<object, object, Player>[]
                     { (h, p, owner) => FlatFollowCost(context, h, p, owner) } :
                     comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :
@@ -253,17 +272,21 @@ namespace NativeWorldTextProbe
                         historical ? moving : System.Linq.Enumerable.Concat(moving, new Action<object, object, Player>[] { RouteGraphContracts }) :
                         full;
                 int completed = 0;
+                bool doorFlightFailed = false;
                 foreach (Action<object, object, Player> scenario in scenarios)
                 {
                     try { scenario(host, profiles, human); }
                     catch (BusinessAssertionException failure)
                     {
                         Console.WriteLine("FOLLOW VERTICAL FAILURE " + scenario.Method.Name + ": " + failure);
+                        if (Array.IndexOf(doorFlight, scenario) >= 0) doorFlightFailed = true;
                         if (firstFailure == null) firstFailure = ExceptionDispatchInfo.Capture(failure);
                     }
                     if (++completed == pursuit.Length && firstFailure == null &&
                         (comparisonFocus == null || comparisonFocus == "pursuit" || comparisonFocus == "instinct"))
                         Console.WriteLine("PASS NAV PURSUIT: native owner cold start, two jumps, platform descent, reversals, stone and platform runs.");
+                    if (scenario == doorFlight[doorFlight.Length - 1] && !doorFlightFailed)
+                        Console.WriteLine("PASS NAV DOOR-FLIGHT: moving rooms, doorway clearance, native wings and collision recovery.");
                 }
                 firstFailure?.Throw();
                 Console.WriteLine($"PASS vertical selection={comparisonFocus ?? "formal"} scenarios={completed}. No whole navigation or game qualification.");

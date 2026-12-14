@@ -424,7 +424,15 @@ namespace JueMingR.TerrariaHost.Companions
             if (door.Open) { state.Result = CompanionMobilityResult.Completed; return; }
             if (state.DoorPass == 0 || !door.AtApproach(body, state.DoorPass))
             { state.Result = CompanionMobilityResult.Deferred; return; }
-            if (!door.InReach(body, ActorTileReach(body))) { RejectMobility(state); return; }
+            if (!ActorTileReachReady(body) || !door.InReach(body, ActorTileReach(body))) { RejectMobility(state); return; }
+            // A client's local tiles remain closed until the authoritative
+            // update arrives. Only the actor with the outstanding request
+            // can own that open receipt; a companion can use the same opening.
+            if (Main.netMode == 1)
+                foreach (var other in actors.Values)
+                    if (other != actor && !other.Closing && other.Mobility.Action == CompanionMovementActivation.Door &&
+                        other.Mobility.Result == CompanionMobilityResult.Started && other.Mobility.Target == door.Target)
+                    { state.Result = CompanionMobilityResult.Deferred; return; }
             state.DoorFamily = door.Family;
             state.Target = door.Target;
             int direction = state.DoorPass;
@@ -432,6 +440,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (!door.SwingClear(direction)) { RejectMobility(state); return; }
             if (door.Family == CompanionDoorFamily.Gate && !DoorApertureEmpty(door)) { RejectMobility(state); return; }
 
+            state.DoorStyle = door.Style;
+            state.DoorSwing = direction;
+            state.DoorRevision = state.PositionRevision;
             using (var scope = CompanionHooks.Enter(actor, door.Target))
             {
                 bool sent = scope.TileInteractionReady && CompanionHooks.MobilityDoor(door, direction, close: false);
@@ -455,17 +466,21 @@ namespace JueMingR.TerrariaHost.Companions
             var opened = state.DoorOpened;
             if (Main.GameUpdateCount - state.DoorOpenedAt > 120 || !SupplyActorReady(actor) || body.CCed || body.tongued ||
                 body.shimmering || body.isLockedToATile || Main.netMode == 1 && actor.Connection?.Finished != false ||
-                !CompanionDoor.TryRead(opened.Hinge, out var door) || !door.Open || door.Family != opened.Family || door.Tiles != opened.Tiles)
+                state.DoorRevision != state.PositionRevision || !CompanionDoor.TryRead(opened.Hinge, out var door) || !door.Open ||
+                door.Family != opened.Family || door.Hinge != opened.Hinge || door.Style != opened.Style || door.Tiles != opened.Tiles)
             { state.DoorNeedsClose = false; return; }
 
             // Clear the actual closing footprint and one body step on the
             // far side before releasing this actor's one close opportunity.
+            // A changed owner direction can also withdraw through the original
+            // side; the opening request was necessarily within eight pixels.
             Rectangle aperture = door.Aperture;
             int passage = state.DoorOpenedPass;
             bool crossed = door.Family == CompanionDoorFamily.Trapdoor ?
                 (passage > 0 ? body.Top.Y > aperture.Bottom + 4 : body.Bottom.Y < aperture.Top - 4) :
-                (passage > 0 ? body.Left.X > aperture.Right + 12 : body.Right.X < aperture.Left - 12);
-            if (!crossed || !door.InReach(body, ActorTileReach(body)) || !DoorApertureEmpty(door)) return;
+                body.Left.X > aperture.Right + 12 || body.Right.X < aperture.Left - 12;
+            if (!crossed || actor.Behavior.Navigator.EnteringDoor(door, body) || !ActorTileReachReady(body) ||
+                !door.InReach(body, ActorTileReach(body)) || !DoorApertureEmpty(door)) return;
             state.DoorNeedsClose = false;
             using (var scope = CompanionHooks.Enter(actor, door.Target))
                 if (scope.TileInteractionReady) CompanionHooks.MobilityDoor(door, passage, close: true);
@@ -520,7 +535,9 @@ namespace JueMingR.TerrariaHost.Companions
                 case CompanionMovementActivation.Gravity: done = body.gravDir == state.Target.Y; break;
                 case CompanionMovementActivation.Door:
                     done = CompanionDoor.TryRead(state.Target.ToTileCoordinates(), out var door) && door.Open &&
-                        door.Family == state.DoorFamily && door.Target == state.Target;
+                        door.Family == state.DoorFamily && door.Target == state.Target && state.DoorRevision == state.PositionRevision &&
+                        (door.Family != CompanionDoorFamily.Door || door.Style == state.DoorStyle &&
+                            (door.Hinge.X == door.Tiles.Left ? 1 : -1) == state.DoorSwing);
                     if (done)
                     {
                         state.DoorNeedsClose = true;

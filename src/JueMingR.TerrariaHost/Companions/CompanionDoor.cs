@@ -60,6 +60,9 @@ namespace JueMingR.TerrariaHost.Companions
                         x -= tile.frameX % 36 / 18;
                         frameX -= frameX % 36;
                     }
+                    // WorldGen.OpenDoor packs 36 vertical styles per bank.
+                    // A bank is three closed frames or two open orientations.
+                    door.Style = frameY / 54 + 36 * (frameX / (door.Open ? 72 : 54));
                     door.Hinge = new Point(x + (door.Open ? frameX / 36 % 2 : 0), y);
                     break;
                 case TileID.TallGateClosed:

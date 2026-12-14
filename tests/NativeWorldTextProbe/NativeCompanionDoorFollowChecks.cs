@@ -51,6 +51,10 @@ namespace NativeWorldTextProbe
                 for (int tick = 0; tick < 240; tick++)
                 {
                     run.StepOwner(Vector2.Zero);
+                    if (openAtStart)
+                        Require(Main.tile[door, floor - 2].type == TileID.OpenDoor &&
+                            !(bool)Get(Get(run.Actor, "Mobility"), "DoorNeedsClose"),
+                            "walking through an already open door claims no right to close it");
                     if (opened < 0 && Main.tile[door, floor - 2].type == TileID.OpenDoor) opened = tick;
                     float gap = door * 16 - body.Right.X;
                     if (!sampledWithoutGrant && !openAtStart && !lowHeadroom && opened < 0 && gap > 8 && gap < 16)

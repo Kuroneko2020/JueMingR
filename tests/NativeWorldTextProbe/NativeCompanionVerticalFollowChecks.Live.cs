@@ -442,12 +442,12 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void NativeWallFirstLift(object context, object host, object profiles, Player human)
+        private static void NativeWallFirstLift(object context, object host, object profiles, Player human, bool waiting = false)
         {
             const int wall = 62, lower = 88, upper = 78, ticks = 145;
             float wallX = wall * 16, start = wallX - 13f;
-            using (var run = new NativeFollowWorld(context, host, profiles, human, "offset-wall-lift",
-                new Vector2(start, lower * 16), new Vector2(RoomX(68), upper * 16), () =>
+            using (var run = new NativeFollowWorld(context, host, profiles, human, waiting ? "wall-wait" : "offset-wall-lift",
+                new Vector2(start, lower * 16), new Vector2(waiting ? wallX + 16 : RoomX(68), upper * 16), () =>
                 {
                     PlaceFixtureStrip(43, 115, lower, TileID.Stone);
                     for (int row = upper; row < lower; row++) PlaceFixtureStrip(wall, wall, row, TileID.Stone);
@@ -459,11 +459,15 @@ namespace NativeWorldTextProbe
                 int wings = -1, lift = -1, cleared = -1, movedRight = -1, direction = 1;
                 Require(wallX - body.Right.X <= 4f && body.Right.X < wallX && OnFloor(body, lower) && OnFloor(human, upper),
                     "the original body stands directly beside a high wall with its own vertical shaft open");
-                for (int tick = 0; tick < ticks && movedRight < 0; tick++)
+                int settled = 0;
+                for (int tick = 0; tick < ticks && (waiting || movedRight < 0); tick++)
                 {
                     if (human.Bottom.X >= RoomX(85)) direction = -1;
                     else if (human.Bottom.X <= RoomX(65)) direction = 1;
-                    run.Step(direction);
+                    run.Step(waiting ? 0 : direction);
+                    if (waiting)
+                        settled = body.Bottom.X >= wallX && OnFloor(body, upper) && Math.Abs(body.velocity.X) < .1f &&
+                            Math.Abs(human.Bottom.X - body.Bottom.X) <= OrdinaryFollowSpacing ? settled + 1 : 0;
                     if (wings < 0 && body.wingsLogic > 0 && body.wingTimeMax > 0) wings = tick;
                     if (lift < 0 && body.Bottom.Y < lower * 16 - 8f && body.Right.X <= wallX + .1f && body.velocity.Y < -1f)
                         lift = tick;
@@ -471,26 +475,22 @@ namespace NativeWorldTextProbe
                     if (cleared >= 0 && body.Left.X > wallX + 12f && body.controlRight && body.velocity.X > .5f)
                         movedRight = tick;
                 }
-                Console.WriteLine($"FOLLOW SIDE WALL wings={wings} lift={lift} clears={cleared} right={movedRight} " +
+                Console.WriteLine($"FOLLOW SIDE WALL wings={wings} lift={lift} clears={cleared} right={movedRight} waiting={waiting} settled={settled} " +
                     $"owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} {RouteTrace(Navigator(run.Actor))}");
-                Require(wings >= 0 && lift >= wings && lift <= wings + 12 && cleared > lift && movedRight >= cleared &&
+                Require(wings >= 0 && lift >= wings && lift <= wings + 12 && cleared > lift &&
+                    (waiting ? settled >= 12 : movedRight >= cleared) &&
                     run.NativeRelocations == 0 && !body.dead,
                     "the winged companion lifts through its clear shaft while the wall blocks horizontal travel, then crosses toward its moving owner");
             }
         }
 
-        private static void NativeDirectLiftRecovery(object context, object host, object profiles, Player human)
+        private static void NativeDirectLiftRecovery(object context, object host, object profiles, Player human, bool canopy = false)
         {
-            // The old flight recovery proof reads a persistent Flight action
-            // and its rejection receipt. A jump is not that capability. Leave
-            // this and the remaining legacy cases unqualified until it exists.
-            var type = NavigationType(host.GetType().Assembly, "CompanionNavigator");
-            if (type.GetProperty("ActionId", ReflectionMembers) == null && type.GetField("ActionId", ReflectionMembers) == null)
-                throw new NotSupportedException("BLOCKED NativeDirectLiftRecovery: the flight action/receipt contract is absent. " +
-                    "Earlier business failures are recorded separately. Remaining legacy scenarios were not run.");
-            const int upper = 73, floor = 86, roof = floor - 4, ownerMoves = 42, ticks = 108;
+            const int upper = 73, floor = 86;
+            int roof = floor - (canopy ? 7 : 4), end = canopy ? 61 : 105;
+            int ownerMoves = canopy ? 18 : 42, ticks = canopy ? 200 : 108;
             float start = RoomX(55);
-            using (var run = new NativeFollowWorld(context, host, profiles, human, "offset-lift-retry",
+            using (var run = new NativeFollowWorld(context, host, profiles, human, canopy ? "lift-canopy" : "offset-lift-retry",
                 new Vector2(start, floor * 16), new Vector2(start + 25f, upper * 16), () =>
                 {
                     PlaceFixtureStrip(43, 115, floor, TileID.Stone);
@@ -500,7 +500,11 @@ namespace NativeWorldTextProbe
                 Player body = run.Body;
                 body.armor[3] = new Item(Starboard);
                 var nav = Navigator(run.Actor);
+                // One real delivery starts this flight. The blocked receipt
+                // must belong to it, even after local ground steering resumes.
+                Require(GetOptional(nav, "FlightId") is long, "direct lift needs a real flight and its own collision receipt");
                 int changed = -1, contact = -1, blocked = -1, walked = -1, repeatedLift = -1;
+                int relaunch = -1, emerged = -1;
                 long original = 0;
                 float blockedAt = 0f, blockedOwnerGap = 0f, walkedFrom = 0f, walkOwnerGap = 0f;
                 for (int tick = 0; tick < ticks; tick++)
@@ -508,22 +512,23 @@ namespace NativeWorldTextProbe
                     float before = body.Bottom.X;
                     float previousVertical = body.velocity.Y;
                     bool supported = OnFloor(body, floor);
-                    run.Step(tick < ownerMoves ? 0 : 1);
-                    long id = (long)Get(nav, "ActionId");
-                    string kind = Get(nav, "ActionKind").ToString();
-                    bool direct = id > 0 && (bool)Get(Get(nav, "action"), "Direct");
-                    if (changed < 0 && direct && kind == "Flight" && body.controlJump && body.velocity.Y < -2f)
+                    run.Step(tick < ownerMoves || canopy && tick > 131 ? 0 : 1);
+                    long id = (long)Get(nav, "FlightId");
+                    bool delivered = (bool)Get(nav, "FlightDelivered");
+                    string kind = Get(Get(nav, "program"), "Kind").ToString();
+                    if (changed < 0 && id > 0 && delivered && (bool)Get(nav, "Flying") &&
+                        body.controlJump && body.velocity.Y < -2f)
                     {
                         Require(body.Top.Y >= (roof + 1) * 16, "the arriving roof does not overlap the original flight body");
                         original = id;
                         changed = tick;
-                        PlaceFixtureStrip(44, 105, roof, TileID.Stone);
+                        PlaceFixtureStrip(44, end, roof, TileID.Stone);
                     }
                     if (changed >= 0 && contact < 0 && tick > changed && previousVertical < -.5f && body.velocity.Y >= -.1f &&
                         Math.Abs(body.Top.Y - (roof + 1) * 16) < 1f)
                         contact = tick;
-                    string outcome = Get(nav, "ActionOutcome").ToString();
-                    if (contact >= 0 && blocked < 0 && id == original && (outcome == "Blocked" || outcome == "Rejected"))
+                    bool rejected = (bool)Get(nav, "FlightBlocked");
+                    if (contact >= 0 && blocked < 0 && id == original && rejected && !(bool)Get(nav, "Flying"))
                     {
                         blocked = tick;
                         blockedAt = body.Bottom.X;
@@ -531,17 +536,28 @@ namespace NativeWorldTextProbe
                     }
                     if (blocked >= 0 && walked < 0 && tick > blocked)
                     {
-                        if (kind == "Flight" && body.controlJump && body.velocity.Y < -2f) repeatedLift = tick;
+                        if (delivered && body.controlJump && body.velocity.Y < -2f) repeatedLift = tick;
                         float gap = human.Bottom.X - before;
-                        if (supported && direct && kind == "Walk" && body.controlRight && body.Bottom.X > before + .05f)
+                        if (supported && !delivered && kind == "Walk" && body.controlRight && body.Bottom.X > before + .05f &&
+                            GetOptional(nav, "movementDeliveredAt") is uint sent && sent == Main.GameUpdateCount)
                         { walked = tick; walkedFrom = before; walkOwnerGap = gap; }
                     }
-                    if (tick < 5 || tick == blocked || tick == walked)
-                        Console.WriteLine($"FOLLOW DIRECT LIFT step={tick} action={id}/{direct}/{kind}/{outcome} " +
+                    // The taller canopy permits a fresh takeoff underneath
+                    // it. A second collision there would repeat the same trap.
+                    if (canopy && blocked >= 0 && tick > blocked)
+                    {
+                        if (emerged < 0 && body.Left.X >= (end + 1) * 16) emerged = tick;
+                        if (emerged < 0 && tick > contact && previousVertical < -.5f && body.velocity.Y >= -.1f &&
+                            Math.Abs(body.Top.Y - (roof + 1) * 16) < 1f) repeatedLift = tick;
+                        if (emerged >= 0 && relaunch < 0 && id > original && delivered &&
+                            body.velocity.Y < -2f && body.Bottom.Y < roof * 16) relaunch = tick;
+                    }
+                    if (tick < 9 || tick == blocked || tick == walked || tick == relaunch)
+                        Console.WriteLine($"FOLLOW DIRECT LIFT canopy={canopy} step={tick} flight={id} delivered={delivered} blocked={rejected} local={kind} " +
                             $"owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} " +
                             $"keys={body.controlLeft}/{body.controlRight}/{body.controlJump} {RouteTrace(nav)}");
                 }
-                Console.WriteLine($"FOLLOW DIRECT LIFT roof={changed} contact={contact} blocked={blocked}/{blockedAt:F2}/{blockedOwnerGap:F2} " +
+                Console.WriteLine($"FOLLOW DIRECT LIFT roof={changed} canopy={canopy} emerged={emerged} relaunch={relaunch} contact={contact} blocked={blocked}/{blockedAt:F2}/{blockedOwnerGap:F2} " +
                     $"directWalk={walked}/{walkedFrom:F2}/{walkOwnerGap:F2} repeatedLift={repeatedLift} " +
                     $"owner={human.Bottom} body={body.Bottom}");
                 // The failed lift has the same owner side and same local body position as the next ground request.
@@ -551,6 +567,9 @@ namespace NativeWorldTextProbe
                     Main.tile[55, roof].nactive() &&
                     ReferenceEquals(nav, Navigator(run.Actor)) && run.NativeRelocations == 0,
                     "after a native direct lift hits the roof and fails, the same body immediately takes the clear ground segment while the roof still blocks lift");
+                if (canopy)
+                    Require(emerged > walked && relaunch >= emerged,
+                        "after clearing a higher canopy the same companion starts a new flight and rises above the roof");
             }
         }
 
@@ -756,6 +775,12 @@ namespace NativeWorldTextProbe
 
         private static void NativeGroundMountSelection(object context, object host, object profiles, Player human)
         {
+            // The original two-mount proof must attribute the selected slot
+            // to a real mount transition. A wing delivery cannot supply it.
+            var type = NavigationType(host.GetType().Assembly, "CompanionNavigator");
+            if (type.GetProperty("ActionTransition", ReflectionMembers) == null && type.GetField("ActionTransition", ReflectionMembers) == null)
+                throw new NotSupportedException("BLOCKED NativeGroundMountSelection: the mount transition and source receipt are absent. " +
+                    "Earlier business failures are recorded separately. Remaining legacy scenarios were not run.");
             const int floor = 86, ticks = 300, slowSlot = 27, fastSlot = 31;
             using (var run = new NativeFollowWorld(context, host, profiles, human, "two-owned-mounts",
                 new Vector2(RoomX(49), floor * 16), new Vector2(RoomX(75), floor * 16),

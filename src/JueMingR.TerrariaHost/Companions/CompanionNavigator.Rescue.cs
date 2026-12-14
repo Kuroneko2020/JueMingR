@@ -125,6 +125,11 @@ namespace JueMingR.TerrariaHost.Companions
                 return true;
             }
             if (releaseSequence != 0 || lastReleaseProbe.HasValue) ResetRescue();
+            // Player.Update excludes real wings from ordinary fall damage.
+            // Projecting a fast horizontal hover beyond a ledge can miss
+            // every floor. That alone cannot justify interrupting this lift.
+            // Keep actual hooks, stone and equipment transitions observable.
+            if (Flying && body.hasWings && !body.stoned && CanFly(body, native)) return false;
             bool retry = retryHookAt == now && body.releaseUseItem && !state.HandBusy && !body.noItems && !body.cursed;
             if (supported || native.AwaitingEquipmentObservation || state.Wet && !state.Shimmer ||
                 body.velocity.Y * body.gravDir <= 0f || !retry && now - lastRescue < RescueCooldown ||
