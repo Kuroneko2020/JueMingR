@@ -37,11 +37,32 @@ namespace JueMingR.TerrariaHost.Companions
             if (ValidMountItem(equippedMount) && SupplyAdmitted(actor, p.miscEquips, -1, 3))
                 ObserveMount(p, equippedMount, -1, mountChoices);
             state.Observed.RodSlot = -1;
+            state.Observed.StepSlotPlusOne = state.Observed.StepSourceType = state.Observed.RopeSlotPlusOne = 0;
+            int material = CompanionZones.Current.ForbidBuild ? 4 : 0;
             int discord = -1;
             for (int slot = 0; slot < CompanionBehavior.MainInventorySlots; slot++)
             {
                 Item item = p.inventory[slot];
                 if (item == null || item.IsAir) continue;
+                // Reuse this inventory pass. An actor with no available
+                // material must never suspend movement to request a step.
+                if (material < 4)
+                {
+                    int rank = StepPriority(item);
+                    // A rope has a different contact height and interaction
+                    // gate. Keep the best foothold even when a rope exists.
+                    if (item.type == ItemID.Rope)
+                    {
+                        if (rank > 0 && state.Observed.RopeSlotPlusOne == 0 && SupplyAdmitted(actor, p.inventory, 0, slot))
+                            state.Observed.RopeSlotPlusOne = slot + 1;
+                    }
+                    else if (rank > material && SupplyAdmitted(actor, p.inventory, 0, slot))
+                    {
+                        material = rank;
+                        state.Observed.StepSlotPlusOne = slot + 1;
+                        state.Observed.StepSourceType = item.type;
+                    }
+                }
                 if (ValidMountItem(item) && SupplyAdmitted(actor, p.inventory, 0, slot))
                     ObserveMount(p, item, slot, mountChoices);
                 if (state.Observed.RodSlot < 0 && item.type == ItemID.RodOfHarmony && SupplyAdmitted(actor, p.inventory, 0, slot))
@@ -70,9 +91,7 @@ namespace JueMingR.TerrariaHost.Companions
             // The book uses Hover instead of CanFly. The shark's hover is
             // limited to native swimming frames and isn't dry flight.
             bool hover = data.usesHover && type != MountID.LavaShark;
-            int flyTime = type == MountID.DarkMageBook ? 0 : data.flightTimeMax;
-            int flight = hover && data.fatigueMax == 0 ? CompanionMountChoice.UnboundedFlight :
-                Math.Max(flyTime, hover ? data.fatigueMax : 0);
+            int flight = CompanionMobilityState.FlightBudget(body, type, data);
             var normal = body.DefaultSize;
             var shape = CompanionMobilityState.MountSize(body, normal, data);
             int width = (int)shape.X, height = (int)shape.Y;
@@ -103,7 +122,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool IsMobilityHand(CompanionMovementActivation action) => action == CompanionMovementActivation.Rod ||
             action == CompanionMovementActivation.Hook || action == CompanionMovementActivation.QuickMount ||
-            action == CompanionMovementActivation.Dismount || action == CompanionMovementActivation.QuickCart;
+            action == CompanionMovementActivation.Dismount || action == CompanionMovementActivation.QuickCart ||
+            action == CompanionMovementActivation.PlaceStep;
 
         private static bool HandlessMount(int type) => type == MountID.Rat || type == MountID.Bat || type == MountID.Pixie;
 
@@ -229,11 +249,21 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 case CompanionMovementActivation.Hook:
                     var hook = p.QuickGrapple_GetItemToUse();
-                    if (hook == null || !CompanionMobilityGeometry.HookAnchor(p, state.Target, hook.shoot, SmartFallGrapple.Range(hook.shoot), swept: true) ||
+                    // A wall climb aims along the face; keep the anchor distinct
+                    // from that cursor so a different attachment cannot confirm it.
+                    state.Aim = state.Target;
+                    if (hook == null || !(frame.ClimbWall
+                        ? CompanionNavigator.WallHookAim(p, state.Target, hook.shoot, SmartFallGrapple.Range(hook.shoot), out state.Aim)
+                        : CompanionMobilityGeometry.HookAnchor(p, state.Target, hook.shoot, SmartFallGrapple.Range(hook.shoot), swept: true)) ||
                         !BindMobilitySource(actor, hook, -1)) return RejectMobility(state);
                     break;
+                case CompanionMovementActivation.PlaceStep:
+                    if (attackReady || !BindStep(actor, frame.ItemSlot)) return RejectMobility(state);
+                    break;
                 case CompanionMovementActivation.QuickCart:
-                    if (!CompanionMobilityGeometry.TrackEntry(p, state.Target)) return RejectMobility(state);
+                    if (!CompanionMobilityGeometry.TrackEntry(p, state.Target) ||
+                        (CompanionMobilityGeometry.CartType(p) != MountID.MinecartWood || !p.miscEquips[2].IsAir) &&
+                        !BindMobilitySource(actor, p.miscEquips[2], -1)) return RejectMobility(state);
                     break;
                 case CompanionMovementActivation.QuickMount:
                     if (p.mount.Active || p.gravDir < 0 || p.noItems || p.cursed) return RejectMobility(state);
@@ -279,7 +309,8 @@ namespace JueMingR.TerrariaHost.Companions
                     break;
             }
 
-            if (state.Action == CompanionMovementActivation.Rod || state.Action == CompanionMovementActivation.QuickMount && frame.ItemSlot >= 0)
+            if (state.Action == CompanionMovementActivation.Rod || state.Action == CompanionMovementActivation.PlaceStep ||
+                state.Action == CompanionMovementActivation.QuickMount && frame.ItemSlot >= 0)
             {
                 state.PreviousSelection = p.selectedItem;
                 state.HandPressed = true;
@@ -323,6 +354,12 @@ namespace JueMingR.TerrariaHost.Companions
             body.controlUseItem = state.HandPressed && state.Generation == actor.Generation && SupplyActorReady(actor) &&
                 state.SourceCurrent(body) && body.selectedItem == state.SourceSlot && !body.noItems && !body.cursed && !body.CCed;
             state.HandPressed = false;
+            if (state.Action == CompanionMovementActivation.PlaceStep)
+            {
+                aim = state.Target;
+                body.controlUseItem = body.controlUseItem && state.Result == CompanionMobilityResult.Started &&
+                    state.Started == Main.GameUpdateCount && StepCurrent(actor);
+            }
             if (body.controlUseItem && state.Action == CompanionMovementActivation.Rod)
             {
                 body.controlUseItem = ActiveRod(body, state.Source) &&
@@ -351,7 +388,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 case CompanionMovementActivation.Hook:
                     if (!state.SourceCurrent(body) || !ReferenceEquals(state.Source, body.QuickGrapple_GetItemToUse())) { RejectMobility(state); break; }
-                    using (CompanionHooks.Enter(actor, state.Target)) CompanionHooks.MobilityGrapple(body);
+                    using (CompanionHooks.Enter(actor, state.Aim)) CompanionHooks.MobilityGrapple(body);
                     if (!state.LiveHook(body)) RejectMobility(state);
                     break;
                 case CompanionMovementActivation.QuickCart:
@@ -514,7 +551,8 @@ namespace JueMingR.TerrariaHost.Companions
                 RejectMobility(state);
             }
             state.ObserveBody(body, !FreeHand(body) || ManualHandBusy(actor));
-            state.Observed.CanUseCart = !body.mount.Active && body.gravDir > 0 && !state.Observed.Controlled;
+            state.Observed.CanUseCart = !body.mount.Active && body.gravDir > 0 && !state.Observed.Controlled &&
+                CompanionMobilityGeometry.CartType(body) >= 0;
             state.Observed.CanDismount = CanDismountKnown(body);
             if (state.Result != CompanionMobilityResult.Started) return;
 
@@ -522,6 +560,10 @@ namespace JueMingR.TerrariaHost.Companions
             int allowance = 0;
             switch (state.Action)
             {
+                case CompanionMovementActivation.PlaceStep:
+                    done = StepPlaced(actor);
+                    allowance = Main.netMode == 1 && state.ConstructionSent ? 90 : 0;
+                    break;
                 case CompanionMovementActivation.Hook:
                     done = state.ReachedHookAnchor(body) && ProjectileActor(state.Hook) == actor;
                     allowance = state.LiveHook(body) && state.Hook.ai[0] == 0f ? 120 : 0;
@@ -567,21 +609,11 @@ namespace JueMingR.TerrariaHost.Companions
             using (CompanionCollisionScope.Save()) return body.mount.CanDismount(body);
         }
 
-        private static bool DismountKnown(Player body)
-        {
-            // Terraria tests the whole size increase in both directions
-            // before choosing how much of the extra body fits on each side.
-            var margin = new Vector2(16 + Math.Max(0, 20 - body.width), 16 + Math.Max(0, 42 - body.height));
-            return CompanionMobilityGeometry.KnownBox(body.TopLeft - margin, body.BottomRight + margin);
-        }
+        private static bool DismountKnown(Player body) => CompanionMobilityGeometry.DismountFits(body);
 
         private static bool CanMountKnown(Player body, int type)
         {
-            var data = CompanionMobilityState.MountData(type);
-            if (data == null) return false;
-            var size = CompanionMobilityState.MountSize(body, body.Size, data);
-            var topLeft = body.Bottom - new Vector2(size.X * .5f, size.Y) + body.velocity;
-            if (!CompanionMobilityGeometry.KnownBox(topLeft - new Vector2(16f), topLeft + size + new Vector2(16f))) return false;
+            if (!CompanionMobilityGeometry.MountFits(body, type)) return false;
             using (CompanionCollisionScope.Save()) return body.mount.CanMount(type, body);
         }
     }

@@ -41,7 +41,7 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Player),nameof(Player.AnimatePlayerAndGetItemFrame),postfix:nameof(CompanionSwingFrame));
             InstallAchievements();
             Patch(typeof(Player),"PlaceThing",nameof(PlaceBefore),args:new[]{typeof(bool),typeof(Player.ItemCheckContext).MakeByRefType()});
-            Patch(typeof(Player),"ItemCheck_UseWiringTools",nameof(PlaceBefore));
+            Patch(typeof(Player),"ItemCheck_UseWiringTools",nameof(WiringBefore));
             Patch(typeof(Player),"UpdatePlacementPreview",nameof(PreviewBefore));
             Harmony.Patch(AccessTools.PropertyGetter(typeof(PlayerInput),"ShouldFastUseItem"),postfix:Hook(nameof(FastUse)));
             Patch(typeof(PlayerInput),"TryEndingFastUse",nameof(EndFastUse));
@@ -372,7 +372,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if(use && host.PrepareMobilityItem(a,out Vector2 mobilityAim))
             {
-                __state=new Scope(a,mobilityAim,__instance.controlUseItem,false);
+                __state=new Scope(a,mobilityAim,__instance.controlUseItem,false,
+                    exactWorldUse:a.Mobility.Action==CompanionMovementActivation.PlaceStep);
                 return true;
             }
             if(use && host.PrepareWorldTaskItem(a,out Vector2 taskAim))
@@ -397,6 +398,12 @@ namespace JueMingR.TerrariaHost.Companions
         private static void FastUse(ref bool __result){if(current!=null)__result=false;}
         private static bool EndFastUse(){return current==null;}
         private static bool PendingInventory(ref bool __result){if(current==null)return true;__result=false;return false;}
+        // A step receives permission for PlaceThing only. Keep the existing
+        // wiring gate and avoid repeating the step scan for this earlier call.
+        private static bool WiringBefore(Player __instance) =>
+            current == null || !ReferenceEquals(current.Actor.Body, __instance) ||
+            current.Actor.Mobility.PreviousSelection < 0 && PlaceBefore(__instance);
+
         private static bool PlaceBefore(Player __instance)
         {
             // ItemCheck calls PlaceThing even while idle with a plain weapon;
@@ -406,7 +413,8 @@ namespace JueMingR.TerrariaHost.Companions
             // wire. The independent shoot, self-use and timer paths stay native.
             if(current==null || !ReferenceEquals(current.Actor.Body,__instance))return true;
             var hand=current.Actor.Supplies;
-            return !current.Actor.DrainingActions && current.TileInteractionReady && hand.HeldOnce==null && hand.RestoreSelection<0 && current.Actor.Mobility.PreviousSelection<0;
+            return !current.Actor.DrainingActions && current.TileInteractionReady && hand.HeldOnce==null && hand.RestoreSelection<0 &&
+                (current.Actor.Mobility.PreviousSelection<0 || host.AllowStepPlacement(current.Actor));
         }
         private static bool PreviewBefore(Player __instance)
         {
@@ -554,6 +562,7 @@ namespace JueMingR.TerrariaHost.Companions
             if(current.PacketAccepted)
             {
                 host.ObserveTaskWorldSend(current.Actor,copy);
+                HostCompanions.ObserveStepSend(current.Actor,copy);
                 if (copy[2] == 61) host.ObserveDukeSend(current.Actor,copy);
                 host.RecordActorPacket(current.Actor,copy);
             }
@@ -638,6 +647,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             int tileOffset = messageType == 17 ? 2 : messageType == 48 || messageType == 59 || messageType == 63 ||
                 messageType == 64 || messageType == 79 ? 1 : -1;
+            if (__instance.whoAmI == 256 && (messageType == 17 || messageType == 79))
+                host.ObserveStepEcho(__instance.readBuffer, start, length);
             if (tileOffset >= 0 && length >= tileOffset + 4)
                 host.ObserveTaskWorldTile(BitConverter.ToInt16(__instance.readBuffer,start+tileOffset),
                     BitConverter.ToInt16(__instance.readBuffer,start+tileOffset+2));
@@ -768,7 +779,7 @@ namespace JueMingR.TerrariaHost.Companions
             var a=host?.Owned(p);
             if(a!=null && a.Ready && !a.Closing && !p.dead)
                 using(Enter(a,a.Aim))
-                {p.Update_NPCCollision();if(!p.shimmering){var tile=(Collision.HurtTile)hurtTile.Invoke(p,null);if(tile.type>=0)touchDamage.Invoke(p,new object[]{tile.type,tile.x,tile.y});}shimmer.Invoke(p,null);p.GrappleMovement();}
+                {p.Update_NPCCollision();if(!p.shimmering){var tile=(Collision.HurtTile)hurtTile.Invoke(p,null);if(tile.type>=0)touchDamage.Invoke(p,new object[]{tile.type,tile.x,tile.y});}shimmer.Invoke(p,null);if(!a.Mobility.SkipCancelledCartPull)p.GrappleMovement();}
             else p.GrappleMovement();
         }
         private static Player SpawnLocal(){return Spawning??Main.LocalPlayer;}

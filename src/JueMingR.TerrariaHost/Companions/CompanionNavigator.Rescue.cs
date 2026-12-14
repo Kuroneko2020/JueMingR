@@ -142,7 +142,7 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private bool SafeRelease(Player body, CompanionMobilitySnapshot state, Vector2 pull, bool down)
+        private bool SafeRelease(Player body, CompanionMobilitySnapshot state, Vector2 pull, bool down, bool preferToward = false)
         {
             // GrappleMovement resets fallStart before setting the pull. On
             // Jump it can launch a stationary body, or retain both components
@@ -170,7 +170,7 @@ namespace JueMingR.TerrariaHost.Companions
             int toward = lastGoal.X < body.Center.X ? -1 : 1;
             for (int attempt = 0; attempt < 3; attempt++)
             {
-                int direction = attempt == 0 ? 0 : attempt == 1 ? toward : -toward;
+                int direction = attempt == 2 ? -toward : (attempt == 0) == preferToward ? toward : 0;
                 var input = new CompanionMotionInput(direction < 0, direction > 0, false, false, false);
                 var pose = new CompanionMotionState { Position = first.Position, Velocity = first.Velocity,
                     StairFall = first.StairFall, ReleaseJump = false };

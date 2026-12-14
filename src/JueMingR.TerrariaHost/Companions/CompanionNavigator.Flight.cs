@@ -40,7 +40,7 @@ namespace JueMingR.TerrariaHost.Companions
             var state = native.Observed;
             return state.WingAbilities && state.WingTimeMax > 0 && !native.AwaitingEquipmentObservation &&
                 !state.Wet && !state.Pulley && !state.GrappleAttached && !state.GrappleInFlight &&
-                !body.mount.Active && body.gravDir == 1f && !body.shimmering;
+                (!body.mount.Active || state.MountUseWings && !body.IsRidingTracks) && body.gravDir == 1f && !body.shimmering;
         }
 
         private void ObserveFlight(Player body)
@@ -220,6 +220,12 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 frame.Jump = true;
                 frame.Vertical = level ? 1 : state.WingFastAscent && rise > 100f ? -1 : 0;
+                // JumpMovement consumes a fresh edge before wing flight.
+                // Let the native impulse finish first, then spend the next
+                // observed jump while the goal still warrants a climb.
+                if (!supported && rise >= LiftHeight && !airExit.Active &&
+                    state.ExtraJumps > 0 && body.jump == 0 && !body.releaseJump)
+                    frame.Jump = false;
             }
             GuardBoundary(body, ref frame);
             if (frame.ActionId == 0 && FlightId == actionId) StopFlight();

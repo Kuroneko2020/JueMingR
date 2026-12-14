@@ -54,6 +54,21 @@ namespace NativeWorldTextProbe
                 }
                 // One setup owns the native fixture and wing table. An explicit
                 // specialist never claims the later room / equipment scenarios.
+                if (comparisonFocus == null || comparisonFocus == "agility")
+                {
+                    Agility(host, profiles, human);
+                    if (comparisonFocus == "agility") return;
+                }
+                if (comparisonFocus == null || comparisonFocus == "construction")
+                {
+                    Construction(host, profiles, human);
+                    if (comparisonFocus == "construction") return;
+                }
+                if (comparisonFocus == null || comparisonFocus == "transport")
+                {
+                    Transport(context, host, profiles, human);
+                    if (comparisonFocus == "transport") return;
+                }
                 if (comparisonFocus == null || comparisonFocus == "cliff")
                 {
                     CliffFlights(host, profiles, human);

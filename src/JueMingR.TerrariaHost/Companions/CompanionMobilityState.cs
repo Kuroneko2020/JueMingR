@@ -56,6 +56,7 @@ namespace JueMingR.TerrariaHost.Companions
     internal struct CompanionMobilitySnapshot
     {
         internal CompanionMountChoice[] MountChoices;
+        internal int StepSlotPlusOne, StepSourceType, RopeSlotPlusOne;
         internal bool Ready, ReleaseJump, Sliding, DashReady, DashActive, UnlimitedWings, WingHover, WingHovering, WingHoverRun, WingFastAscent,
             WingAbilities, RocketReady, RocketAvailable,
             Carpet, CarpetAvailable, CarpetReady, MountFly, MountHover, MountUseWings, MountCart, Track, CanChangeGravity,
@@ -94,6 +95,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal long SourceGestureRevision;
         internal bool SourceChaos;
         internal bool DoorNeedsClose, Prepared, HandPressed, ShapeHandExit, AwaitingEquipmentObservation;
+        internal bool ConstructionSent, ConstructionEcho;
+        internal int ConstructionTile;
+        internal int PendingCartType;
+        internal bool SkipCancelledCartPull;
         internal Item Source;
         internal Item[] SourceItems;
         internal int SourceSlot = -1, PreviousSelection = -1, SourceType, SourceStack;
@@ -192,6 +197,10 @@ namespace JueMingR.TerrariaHost.Companions
             SourceItems = null;
             SourceSlot = PreviousSelection = -1;
             DoorNeedsClose = Prepared = HandPressed = ShapeHandExit = false;
+            ConstructionSent = ConstructionEcho = false;
+            ConstructionTile = 0;
+            PendingCartType = -1;
+            SkipCancelledCartPull = false;
             Hook = null;
             hooks?.Clear();
         }
@@ -207,6 +216,29 @@ namespace JueMingR.TerrariaHost.Companions
             var projection = data.delegations.PlayerSize;
             return projection != null && projection(body, out var size) && size.HasValue ?
                 size.Value : baseSize + new Vector2(0, data.heightBoost);
+        }
+
+        // Before mounting there is no live Hover state to query. Match
+        // DoesHoverIgnoresFatigue for dry ascent only. Shark needs swimming
+        // frames, the book has horizontal hover, and raptor borrows wings.
+        internal static int FlightBudget(Player body, int type, Mount.MountData data)
+        {
+            switch (type)
+            {
+                case MountID.LavaShark:
+                case MountID.DarkMageBook: return 0;
+                case MountID.Velociraptor:
+                    return body.wingsLogic <= 0 ? 0 : body.empressBrooch ?
+                        CompanionMountChoice.UnboundedFlight : body.wingTimeMax;
+                case MountID.UFO:
+                case MountID.Drill:
+                case MountID.CuteFishron:
+                case MountID.WitchBroom:
+                case MountID.PirateShip:
+                case MountID.Bat:
+                case MountID.Pixie: return CompanionMountChoice.UnboundedFlight;
+                default: return data.flightTimeMax;
+            }
         }
 
         internal void ObserveWingRunInputs(Player body)
@@ -294,7 +326,7 @@ namespace JueMingR.TerrariaHost.Companions
             Observed.ReleaseJump = body.releaseJump;
             Observed.ExtraJumps = mount.Active && mount.BlockExtraJumps ? 0 : SmartFallCapabilities.UnusedJumps(body);
             Observed.WallSide = body.slideDir;
-            Observed.WallGrip = body.spikedBoots;
+            Observed.WallGrip = mount.Active ? 0 : body.spikedBoots;
             Observed.Sliding = body.sliding;
             Observed.DashType = DashSource(body);
             Observed.DashDelay = body.dashDelay;
@@ -307,7 +339,8 @@ namespace JueMingR.TerrariaHost.Companions
             Observed.RocketDelay = body.rocketDelay;
             Observed.RocketAvailable = body.rocketBoots > 0 && body.CanUseBootFlyingAbilities &&
                 (body.rocketDelay > 0 || body.rocketTime > 0 || body.empressBrooch);
-            Observed.RocketReady = Observed.RocketAvailable && (body.rocketDelay > 0 || body.canRocket && body.rocketRelease);
+            Observed.RocketReady = Observed.RocketAvailable && (body.rocketDelay > 0 ||
+                (body.wingTime == 0 || body.wingsLogic == 0) && body.rocketTime > 0 && body.canRocket && body.rocketRelease);
             ObserveGrapple(body);
             Observed.Carpet = body.carpet;
             Observed.CarpetAvailable = body.carpet && body.canCarpet;
@@ -334,7 +367,7 @@ namespace JueMingR.TerrariaHost.Companions
             Observed.Honey = body.honeyWet;
             Observed.Shimmer = body.shimmerWet || body.shimmering;
             Observed.CanSwim = body.accFlipper || body.merman;
-            Observed.MountSwim = body.wet && Observed.MountHover;
+            Observed.MountSwim = body.wet && (Observed.MountHover || type == MountID.Turtle);
             Observed.BreathProtected = body.gills || body.merman || type == MountID.Turtle;
             Observed.LavaImmune = body.lavaImmune;
             Observed.LavaTime = body.lavaTime;

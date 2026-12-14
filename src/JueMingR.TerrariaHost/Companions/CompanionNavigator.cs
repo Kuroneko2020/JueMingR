@@ -240,6 +240,10 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void ResetIntent()
         {
+            ResetAgility();
+            ResetTransport();
+            stepSequence = 0;
+            nextConstruction = 0;
             previousExitProbe = default;
             hasGoal = hasLastGoalY = hasSupportedFeetY = TemporaryControl = walkedOff = false;
             StopFlight();
@@ -317,6 +321,7 @@ namespace JueMingR.TerrariaHost.Companions
             LiftCells = 0;
 #endif
             ExitCells = 0;
+            AgilityCells = 0;
             if (generation != native.Generation)
             {
                 ResetPosition();
@@ -350,6 +355,7 @@ namespace JueMingR.TerrariaHost.Companions
             TemporaryControl = emergency;
             if (body.CCed || state.Controlled || !body.active || body.dead || !state.Ready || !CompanionZones.Current.Ready)
             {
+                ResetAgility();
                 StopFlight();
                 passage = 0;
                 ClearProgram();
@@ -381,6 +387,10 @@ namespace JueMingR.TerrariaHost.Companions
             }
             lastGoal = feetGoal;
             hasGoal = true;
+            if (!following || leavingZone || emergency || offered.HasValue || body.mount.Active || state.Pulley ||
+                state.Wet || body.gravDir != 1f || native.AwaitingEquipmentObservation)
+                ResetAgility();
+            if (FollowClimb(body, native, now, ref frame)) return frame;
             if (HandleRescue(body, native, now, ref frame))
             {
                 StopFlight();
@@ -433,7 +443,15 @@ namespace JueMingR.TerrariaHost.Companions
                 StopFlight();
                 return frame;
             }
-            if (following && wings && Fly(body, state, dx, dy, targetVelocity, ownerInAir, ref frame)) return frame;
+            if (following && FollowStep(body, native, feetGoal, ref frame)) return frame;
+            if (following && TryEnvironment(body, native, feetGoal, targetVelocity, ownerInAir, ref frame)) return frame;
+            if (following && TryAgility(body, native, dx, dy, wings, ref frame)) return frame;
+            if (following && wings && Fly(body, state, dx, dy, targetVelocity, ownerInAir, ref frame))
+            {
+                if (!shaftTop.HasValue && !airExit.Active && !supported)
+                    OfferDash(body, state, dx, ref frame);
+                return frame;
+            }
             bool nearby = supported && following && Math.Abs(dx) <= FollowBandHorizontal && Math.Abs(dy) <= FollowBandVertical;
             bool prohibitedGoal = CompanionZoneMotion.AtFeet(body, feetGoal);
             bool arrived = !prohibitedGoal && supported && desired.ObservesArrival(feet, feetGoal, body.velocity, supported);
@@ -449,6 +467,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return frame;
             }
 
+            if (following && !prohibitedGoal && TryConstruction(body, native, feetGoal, ref frame)) return frame;
             if (state.Wet && !state.Shimmer)
             {
                 ClearProgram();
@@ -527,6 +546,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else KeepJumpHold(body, ref frame);
             if (!awaitingCell.HasValue) frame.ActionId = pendingAction = ++actionId;
+            if (following && !committed && !prohibitedGoal && !frame.Drop && !frame.Jump)
+                OfferDash(body, state, dx, ref frame);
             GuardBoundary(body, ref frame);
 #if DEBUG
             CompanionStepSelector.EndTick();

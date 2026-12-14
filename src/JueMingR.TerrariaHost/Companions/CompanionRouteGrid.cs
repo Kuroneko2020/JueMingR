@@ -154,16 +154,24 @@ namespace JueMingR.TerrariaHost.Companions
         // Use both phases of the same full jump as the selector. Ignoring
         // ascent after release disconnects otherwise reachable return platforms.
         // One tile of margin remains for takeoff offsets and coarse clearance.
-        private void CaptureCapabilities(Player body, CompanionMobilitySnapshot state)
+        internal static float JumpRise(CompanionMobilitySnapshot state) => JumpRise(state, out _, out _);
+
+        private static float JumpRise(CompanionMobilitySnapshot state, out int ascent, out float gravity)
         {
-            float gravity = Math.Max(0.02f, Math.Abs(state.Gravity));
+            gravity = Math.Max(0.02f, Math.Abs(state.Gravity));
             float speed = Math.Max(0f, state.JumpSpeed - gravity);
             int hold = state.JumpHeight + 1;
             int coast = (int)(speed / gravity);
-            float rise = (hold + coast) * speed - gravity * coast * (coast + 1) * .5f;
+            ascent = hold + coast;
+            return ascent * speed - gravity * coast * (coast + 1) * .5f;
+        }
+
+        private void CaptureCapabilities(Player body, CompanionMobilitySnapshot state)
+        {
+            float rise = JumpRise(state, out int ascent, out float gravity);
             MaxRiseRows = Math.Max(1, (int)(rise / 16f) - 1);
             int fallFrames = (int)Math.Ceiling(Math.Sqrt(2f * rise / gravity));
-            int reach = (int)(Math.Max(0.5f, state.Speed) * (hold + coast + fallFrames) / 16f) - 1;
+            int reach = (int)(Math.Max(0.5f, state.Speed) * (ascent + fallFrames) / 16f) - 1;
             ReachColumns = Math.Min(MaxReach, Math.Max(1, reach));
             MaxDropRows = CompanionFallSafety.MaxSafeDropRows(body);
             // 平台下穿由现选层按真实几何判定；粗路线只在脚下确实是平台时提出这种走法。

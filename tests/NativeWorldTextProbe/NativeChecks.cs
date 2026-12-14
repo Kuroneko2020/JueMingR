@@ -319,6 +319,9 @@ namespace NativeWorldTextProbe
                         else if (!historical && (focus == "vertical-all" || focus == "system-repair" || focus == "r5-navigation" || focus == "pursuit"))
                             NativeCompanionVerticalFollowChecks.Run(context, focus);
                         else if (!historical && (focus == "timing" || focus == "flat-profile" || focus == "door-flight" || focus == "passage" ||
+                            focus == "agility" ||
+                            focus == "construction" ||
+                            focus == "transport" ||
                             focus == "zones" || focus == "roof" || focus == "cliff"))
                             NativeCompanionVerticalFollowChecks.Run(context, focus);
                         else if (!historical && focus == "deep-route")

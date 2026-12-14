@@ -122,14 +122,80 @@ namespace JueMingR.TerrariaHost.Companions
             return travel <= 0 || travel > bodyDistance || ClearBody(point - halfSize, body.width, body.height);
         }
 
+        internal static bool TransportSpace(Vector2 position, int width, int height, int margin = 0)
+        {
+            if (CompanionZoneMotion.Enabled && CompanionZones.Current.Intersects(
+                (int)Math.Floor(position.X / 16f), (int)Math.Floor(position.Y / 16f),
+                (int)Math.Ceiling((position.X + width) / 16f) - 1,
+                (int)Math.Ceiling((position.Y + height) / 16f) - 1, ZoneKind.Move)) return false;
+            return ClearBody(position, width, height, margin);
+        }
+
+        internal static bool MountFits(Player body, int type)
+        {
+            var data = CompanionMobilityState.MountData(type);
+            if (data == null || type == MountID.Bee && body.wet) return false;
+            var size = CompanionMobilityState.MountSize(body, body.Size, data);
+            var start = body.Bottom - new Vector2(size.X * .5f, size.Y);
+            // SetMount anchors at the current feet. CanFitInSpaceWithSize
+            // tests the next pose. Protect both and the corners in between.
+            using (CompanionCollisionScope.Save())
+                return TransportSpace(Vector2.Min(start, start + body.velocity),
+                    (int)size.X + (int)Math.Ceiling(Math.Abs(body.velocity.X)),
+                    (int)size.Y + (int)Math.Ceiling(Math.Abs(body.velocity.Y)), 16);
+        }
+
+        internal static bool DismountFits(Player body)
+        {
+            // Native expansion can shift sideways or down to fit. Check the
+            // full search margin before asking it for the actual normal pose.
+            var margin = new Vector2(16 + Math.Max(0, 20 - body.width), 16 + Math.Max(0, 42 - body.height));
+            if (!KnownBox(body.TopLeft - margin, body.BottomRight + margin)) return false;
+            using (CompanionCollisionScope.Save())
+            {
+                if (!Collision.TryChangingSizeFromBottomCenter(body.Hitbox, 20, 42, out var rect)) return false;
+                var position = new Vector2(rect.X, rect.Y);
+                return TransportSpace(position, rect.Width, rect.Height, 16) &&
+                    !CompanionZoneMotion.Enters(body, body.position, position);
+            }
+        }
+
+        // GrappleMovement uses slot 2, with a built-in wooden cart fallback.
+        // Never substitute a different cart to bypass automatic digging,
+        // track laying or the enabled super-cart's autonomous targeting.
+        internal static int CartType(Player body)
+        {
+            var item = body.miscEquips[2];
+            if (body.UsingSuperCart || item == null || item.mountType >= MountID.Count) return -1;
+            int type = item.stack > 0 && item.mountType >= 0 && MountID.Sets.Cart[item.mountType] &&
+                (!item.expertOnly || Main.expertMode) ? item.mountType : MountID.MinecartWood;
+            return type == MountID.DiggingMoleMinecart ? -1 : type;
+        }
+
         internal static bool TrackEntry(Player body, Vector2 target)
         {
             Point tile = target.ToTileCoordinates();
-            return body.gravDir > 0 && !body.mount.Active && Known(tile.X, tile.Y) &&
-                Main.tile[tile.X, tile.Y].nactive() && Main.tile[tile.X, tile.Y].type == TileID.MinecartTrack &&
-                body.IsInTileInteractionRange(tile.X, tile.Y, TileReachCheckSettings.Simple) &&
-                KnownBox(Vector2.Min(body.Center, target) - new Vector2(16), Vector2.Max(body.Center, target) + new Vector2(16)) &&
-                Collision.CanHitLine(body.Center, 0, 0, target, 0, 0);
+            int type = CartType(body);
+            if (type < 0 || body.gravDir <= 0 || body.mount.Active || !Known(tile.X, tile.Y) ||
+                !Rail(tile.X, tile.Y) || !body.IsInTileInteractionRange(tile.X, tile.Y, TileReachCheckSettings.Simple)) return false;
+            var snap = target - body.Size * .5f;
+            int height = body.height + Mount.GetHeightBoost(type);
+            if (!Minecart.GetOnTrack(tile.X, tile.Y, ref snap, body.width, height, body.MinecartSettings)) return false;
+            // The magnet first snaps the ordinary body, then SetMount adds
+            // height above its feet. Check the pull and both poses together.
+            var top = Vector2.Min(body.position, snap - new Vector2(0, height - body.height));
+            var end = Vector2.Max(body.BottomRight, snap + body.Size);
+            using (CompanionCollisionScope.Save())
+                return TransportSpace(top, (int)Math.Ceiling(end.X - top.X), (int)Math.Ceiling(end.Y - top.Y), 16) &&
+                    Collision.CanHitLine(body.Center, 0, 0, target, 0, 0);
+        }
+
+        internal static bool Rail(int x, int y)
+        {
+            if (!Known(x, y)) return false;
+            var cell = Main.tile[x, y];
+            return cell.nactive() && cell.type == TileID.MinecartTrack && cell.frameX >= 0 && cell.frameX < 36 &&
+                !CompanionZones.Current.Intersects(x, y, x, y, ZoneKind.Interact);
         }
 
         internal static bool PylonAt(Player body, Vector2 target, out TeleportPylonInfo destination, Point? source)
