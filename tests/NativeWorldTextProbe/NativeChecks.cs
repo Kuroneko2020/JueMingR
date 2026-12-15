@@ -296,17 +296,22 @@ namespace NativeWorldTextProbe
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 NativeQuickItemChecks.Run(context=>{NativeCombatAimChecks.Initialize();NativeCombatLiveContextChecks.InitializeMount();NativeCompanionMotionForecastChecks.Run(context);NativeScopeDispatch.Enter("companions-predict");},processing:true,shortFeedback:true);return 0;
             }
-            if(scope=="CompanionNavigationCpu" || scope=="CompanionNavigationDiagnostic")
+            if(scope=="CompanionNavigationCpu" || scope=="CompanionNavigationDiagnostic" || scope=="CompanionNavigationSafetyCpu")
             {
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 string comparison = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_NAV_COMPARISON");
-                if (scope == "CompanionNavigationCpu" && comparison != null ||
-                    scope == "CompanionNavigationDiagnostic" &&
+                if (scope != "CompanionNavigationDiagnostic" && comparison != null ||
+                    scope != "CompanionNavigationCpu" &&
                     Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") != null)
                     throw new InvalidOperationException("Explicit navigation comparisons have no formal scope qualification.");
                 NativeQuickItemChecks.Run(context=>{
                     NativeCombatAimChecks.Initialize();
                     NativeCombatLiveContextChecks.InitializeMount();
+                    if (scope == "CompanionNavigationSafetyCpu")
+                    {
+                        NativeCompanionVerticalFollowChecks.Run(context, "nav-safety");
+                        return;
+                    }
                     if (scope == "CompanionNavigationDiagnostic")
                     {
                         var host = NativeInformationChecks.Get(context, "Companions");
@@ -318,7 +323,7 @@ namespace NativeWorldTextProbe
                             NativeCompanionNavigationChecks.Run(context, plannedOnly: focus == "planned", facilityOnly: focus == "tail");
                         else if (!historical && (focus == "vertical-all" || focus == "system-repair" || focus == "r5-navigation" || focus == "pursuit"))
                             NativeCompanionVerticalFollowChecks.Run(context, focus);
-                        else if (!historical && (focus == "timing" || focus == "flat-profile" || focus == "door-flight" || focus == "passage" ||
+                        else if (!historical && (focus == "nav-safety" || focus == "timing" || focus == "flat-profile" || focus == "door-flight" || focus == "passage" ||
                             focus == "agility" ||
                             focus == "construction" ||
                             focus == "transport" ||

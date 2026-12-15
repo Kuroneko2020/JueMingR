@@ -1,5 +1,4 @@
 using System;
-using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
 
@@ -9,7 +8,7 @@ namespace JueMingR.TerrariaHost.Companions
     //
     // 顺序与原版 Player.Update 一致（1.4.6.2 反编译源码逐行核对）：
     //   HorizontalMovement → JumpMovement → 重力与下落钳制 → SlopeDownMovement
-    //   → StepDown/StepUp → DryCollision(TileCollision) → SlopingCollision → Collision.up 时 velocity.Y=0.01f。
+    //   → StepDown/StepUp → DryCollision(TileCollision) → SlopingCollision → 反向顶碰时按重力方向校正速度。
     // 碰撞全部调用原版 Collision 静态函数，所以只覆盖原版"单次扫掠"那一档；
     // 速度超过 val 时原版会分片扫掠，Step 返回 false，调用方必须放弃这条推演而不是当成走不通。
     //
@@ -33,7 +32,7 @@ namespace JueMingR.TerrariaHost.Companions
     {
         internal Vector2 Position, Velocity;
         internal bool StairFall, ReleaseJump;
-        internal int Jump;
+        internal int Jump, FallStart;
     }
 
     // 身体与装备参数：预演期间视为不变。重力与下落上限不在这里——它们每帧都要按位置重算。
@@ -135,6 +134,11 @@ namespace JueMingR.TerrariaHost.Companions
             else if ((double)altitude < 0.25) altitude = 0.25f;
             if (altitude > 1f) altitude = 1f;
             gravity *= altitude;
+            // Player.Update resets the top-left tile row before movement.
+            // Passing out of low gravity resumes accumulation from the last
+            // reset, without clearing the entire flight or restarting at replan.
+            if (vel.Y == 0f || state.Jump > 0 || (double)altitude < .8)
+                state.FallStart = (int)(pos.Y / 16f);
 
             // HorizontalMovement：朴素情形（无坐骑、无风、无矿车、无冲刺）。
             if (input.Left && vel.X > -body.MaxRun)
@@ -202,14 +206,13 @@ namespace JueMingR.TerrariaHost.Companions
 
             // 重力与下落钳制。
             vel.Y += gravity * gravDir;
-            if (gravDir == 1 && vel.Y > maxFall) vel.Y = maxFall;
+            if (vel.Y * gravDir > maxFall) vel.Y = maxFall * gravDir;
 
             // Check the actual sweep, including StepUp / StepDown neighbors,
             // before touching vanilla collision. Allocated tiles can lack an ACK.
             if (Main.netMode == 1)
             {
-                missing = WorldTileKnowledge.FirstUnknownSection(
-                    CompanionNativeContact.FootprintBounds(body.Width, body.Height, pos, vel));
+                missing = CompanionNativeContact.FirstUnknownFootprint(body.Width, body.Height, pos, vel);
                 if (missing.HasValue) return false;
             }
 
@@ -247,7 +250,7 @@ namespace JueMingR.TerrariaHost.Companions
                     return false;
                 }
                 float requested = vel.Y;
-                Vector2 actual = TileCollision(pos, vel, body.Width, body.Height, input.Down, false, gravDir, body.OnTrack);
+                Vector2 actual = TileCollision(pos, vel, body.Width, body.Height, input.Down || gravDir < 0, gravDir < 0, gravDir, body.OnTrack);
                 if (Collision.up && gravDir == 1) state.Jump = 0;
                 // 落地判定（与 CompanionNativeContact.Move 同一套）：请求的下落被地形挡住。
                 bool clipped = requested * gravDir > 0f && actual.Y * gravDir < requested * gravDir;
@@ -259,21 +262,21 @@ namespace JueMingR.TerrariaHost.Companions
                 if (input.Down || body.Grapple >= 0 || gravDir == -1) state.StairFall = true;
                 Vector4 slope = Collision.SlopeCollision(pos, vel, body.Width, body.Height, gravity, state.StairFall);
                 if (Collision.stairFall) state.StairFall = true;
-                else if (!input.Down) state.StairFall = false;
+                else if (!input.Down && gravDir > 0) state.StairFall = false;
                 pos = new Vector2(slope.X, slope.Y);
                 vel = new Vector2(slope.Z, slope.W);
+                if (gravDir < 0 && vel.Y == .0101f) vel.Y = 0f;
 
                 // 斜坡上被抬起来、且剩余速度很小，同样算落地。
                 bool slopeGround = requested * gravDir >= 0f && (pos.Y - advanced.Y) * gravDir < -0.001f &&
                     slope.W * gravDir <= 0.0101f;
                 grounded = clipped || slopeGround;
 
-                // Update 收尾：站在地上时把下落速度钉成 0.01f。
-                if (gravDir == 1 && Collision.up)
+                // Opposite-side collision ends the jump, not the fall.
+                if (gravDir == 1 ? Collision.up : Collision.down)
                 {
-                    vel.Y = 0.01f;
-                    state.Jump = 0;
-                    grounded = true;
+                    vel.Y = 0.01f * gravDir;
+                    if (!body.Merman) state.Jump = 0;
                 }
             }
 

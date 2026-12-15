@@ -58,35 +58,27 @@ namespace JueMingR.TerrariaHost.Companions
             witnessStart = witnessCount = 0;
         }
 
-        internal bool TryConnection(Vector2 from, Vector2 goal, float gravity, long after,
-            bool departureOnly, uint now, Predicate<Sample> eligible, out Sample witness, bool recentDeparture = false,
-            bool approachBand = false)
+        // Copy only supported landmarks into an admitted snapshot. The worker
+        // may use them only if its own search reached the corresponding cell.
+        // The live ring, current target and native owner never leave this thread.
+        internal void CopyEntrances(CompanionRouteGrid grid, Vector2 from, long after)
         {
-            const Contact usableContact = Contact.Supported | Contact.Wet | Contact.Rope | Contact.Rail | Contact.Door;
-            const Contact departure = Contact.Ledge | Contact.Rope | Contact.Rail | Contact.Door;
-            witness = default;
-            float closest = float.MaxValue;
-            for (int i = 0; i < witnessCount; i++)
+            // A loop can leave old and new entrances on opposite sides. The
+            // newest reachable contact leads into the most recent owner path.
+            for (int i = witnessCount - 1; i >= 0; i--)
             {
                 var point = witnesses[(witnessStart + i) % WitnessCapacity];
-                float ownerDistance = Vector2.DistanceSquared(point.Feet, goal);
-                if (point.Sequence <= after || point.Gravity != gravity ||
-                    (point.Mode & usableContact) == 0 ||
-                    !approachBand && !point.Landmark ||
-                    approachBand && after == 0 && Math.Abs(from.Y - point.Feet.Y) > 20f ||
-                    departureOnly && ((point.Mode & departure) == 0 || Math.Abs(from.Y - point.Feet.Y) > 22f ||
-                        (recentDeparture ? unchecked(now - point.Tick) > 120u :
-                            unchecked(now - point.Tick) < 150u || ownerDistance <= 256f * 256f)) ||
-                    ownerDistance <= 28f * 28f || !eligible(point)) continue;
-                float distance = Vector2.DistanceSquared(from, point.Feet);
-                // After the first attachment, preserve the witnessed
-                // order through corners. Local queries still prove passage.
-                if (distance > closest || (after == 0 && distance <= 14f * 14f)) continue;
-                witness = point;
-                closest = distance;
-                if (after != 0) break;
+                if (point.Sequence <= after || !point.Landmark || !point.SupportKnown ||
+                    (point.Gravity < 0) != grid.Inverted || (point.Mode & Contact.Supported) == 0 ||
+                    Vector2.DistanceSquared(from, point.Feet) <= 16 * 16 ||
+                    Vector2.DistanceSquared(grid.RequestGoal, point.Feet) <= 28 * 28) continue;
+                int x = (int)Math.Floor(point.Feet.X / 16f);
+                int row = (int)Math.Round(point.Feet.Y / 16f);
+                int y = grid.Inverted ? grid.WorldHeight - row : row;
+                if (!grid.Inside(x, y)) continue;
+                if (grid.Entrances == null) grid.Entrances = new System.Collections.Generic.List<CompanionRouteGrid.Entrance>();
+                grid.Entrances.Add(new CompanionRouteGrid.Entrance { Cell = new Point(x, y), Sequence = point.Sequence });
             }
-            return witness.Sequence != 0;
         }
 
         internal void Observe(Player owner, uint tick)

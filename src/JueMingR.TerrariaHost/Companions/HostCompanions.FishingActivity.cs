@@ -419,7 +419,12 @@ namespace JueMingR.TerrariaHost.Companions
                     RegisterFishingTerrain(actor, seat, activity);
                     activity.Status = "等待钓位地形";
                 }
+                // A reachable chair never enters the navigator's no-route
+                // fallback. Retire only its interaction, retaining the same
+                // bank and the ordinary standing/entry checks. Unknown rules
+                // cannot establish that the chair must be abandoned.
                 else if (!tile.active() || tile.type != activity.SeatType || tile.frameX != activity.SeatFrameX || tile.frameY != activity.SeatFrameY ||
+                    CompanionZones.Current.Ready && !SameFishingSeat(body, seat) && !ObjectPermitted(seat.X, seat.Y, ZoneKind.Interact) ||
                     !PlayerSittingHelper.GetSittingTargetInfo(body, seat.X, seat.Y, out _, out Vector2 sitting, out _, out _))
                     DropFishingSeat(actor);
                 else
@@ -431,7 +436,7 @@ namespace JueMingR.TerrariaHost.Companions
                         hold = true;
                         activity.AnnouncedSeat = false;
                     }
-                    else if (ObjectPermitted(seat.X, seat.Y, ZoneKind.Interact) &&
+                    else if (CompanionZones.Current.Ready &&
                         !CompanionZoneMotion.Enters(body, body.position, sitting - new Vector2(body.width * .5f, body.height)) &&
                         body.gravDir > 0 && body.IsWithinSnappngRangeToTile(seat.X, seat.Y, PlayerSittingHelper.ChairSittingMaxDistance) &&
                         body.CanSnapToPosition(sitting - body.Bottom))

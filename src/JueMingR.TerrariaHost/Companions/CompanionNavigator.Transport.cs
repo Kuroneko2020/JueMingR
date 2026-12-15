@@ -23,6 +23,18 @@ namespace JueMingR.TerrariaHost.Companions
             TransportCells = 0;
         }
 
+        // Low breath preempts follow (including TryEnvironment). Up alone
+        // cannot start another flipper stroke. Keep the real release frame
+        // even on the bottom when another threat also suggests jumping.
+        private static bool AirStroke(Player body, CompanionMobilitySnapshot state, ref CompanionMobilityFrame frame)
+        {
+            if (!body.wet || body.breath >= body.breathMax / 3 || body.gills || state.BreathProtected ||
+                !state.Wet || !state.CanSwim || body.gravDir != 1 || state.Lava || state.Shimmer ||
+                body.mount.Active || state.Pulley || state.GrappleAttached || state.GrappleInFlight) return false;
+            frame.Jump = body.jump > 0 || state.ReleaseJump;
+            return true;
+        }
+
         private bool TryEnvironment(Player body, CompanionMobilityState native, Vector2 feetGoal,
             Vector2 targetVelocity, bool ownerInAir, ref CompanionMobilityFrame frame)
         {

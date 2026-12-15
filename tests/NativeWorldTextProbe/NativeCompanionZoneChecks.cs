@@ -116,6 +116,26 @@ namespace NativeWorldTextProbe
                 Require(!(bool)Get(Current(), "ForbidBuild") && Convert.ToInt32(Get(Current(), "Visible")) == 7,
                     "multiplayer visibility never overwrites single-player permission");
 
+                // Feed the worker's two distinct failure results at its game
+                // thread boundary. The actual conflict and re-open below use
+                // the real lease. No fault injection touches a live world.
+                var apply = AccessTools.Method(zones, "ApplyReceipt");
+                var receipt = apply.GetParameters()[0].ParameterType;
+                void Reject(bool ambiguous) => apply.Invoke(null, new[] {
+                    Activator.CreateInstance(receipt, BindingFlags.Instance | BindingFlags.NonPublic, null,
+                        new object[] { (long)Read("AcceptedCommand"), false, null, "probe", ambiguous, false, null }, null) });
+                d = Draft();
+                var published = Current();
+                Reject(false);
+                Require(ReferenceEquals(Current(), published) && (bool)Read("CanEdit") && (bool)Get(d, "Valid"),
+                    "retryable precommit failure preserves the published map and draft");
+                Reject(true);
+                Require(!(bool)Get(Current(), "Ready") && (bool)Get(Current(), "ForbidBuild") &&
+                    (bool)Call(Current(), "Has", 1, 1, Kind(2)) && (bool)Call(Current(), "Has", 1, 1, Kind(4)) &&
+                    Draft() == null && !(bool)Get(d, "Valid"), "unknown commit withdraws all stale permissions");
+                Invoke("End"); Wait();
+                Require(!(bool)Get(Current(), "ForbidBuild") && At(Current(), 8, 2) == 4, "reopen restores verified rules");
+
                 var empty = AccessTools.Method(initial.GetType(), "Empty").Invoke(null, new object[] { 8400, 2400 });
                 var large = Activator.CreateInstance(d.GetType(), BindingFlags.Instance | BindingFlags.NonPublic,
                     null, new[] { empty }, null);
@@ -130,8 +150,10 @@ namespace NativeWorldTextProbe
                 File.WriteAllBytes(file, bytes);
                 d = Draft(); Require(Paint(d, 1, 1, 2, 2, 7) && (bool)Invoke("Confirm", d), "conflict submission");
                 NativeQuickItemChecks.Until(() => { Invoke("Pump", root); return !(bool)Read("Saving"); });
-                Require((bool)Get(d, "Valid") && At(Current(), 1, 1) == 0 && File.ReadAllBytes(file).SequenceEqual(bytes),
-                    "write conflict retains active state and draft");
+                Require(!(bool)Get(d, "Valid") && At(Get(d, "Map"), 1, 1) == 7 && !(bool)Get(Current(), "Ready") &&
+                    (bool)Get(Current(), "ForbidBuild") && (bool)Call(Current(), "Has", 1, 1, Kind(4)) &&
+                    Draft() == null && File.ReadAllBytes(file).SequenceEqual(bytes),
+                    "external conflict preserves bytes and unpublished edits but retires the old authority");
                 Invoke("End");
                 NativeQuickItemChecks.Until(() => { Invoke("Pump", root); return (bool)AccessTools.Field(zones, "locked").GetValue(null); });
                 Require(!(bool)Get(Current(), "Ready") && Draft() == null && File.ReadAllBytes(file).SequenceEqual(bytes),

@@ -52,8 +52,29 @@ namespace NativeWorldTextProbe
                     visual(host, profiles, human);
                     return;
                 }
-                // One setup owns the native fixture and wing table. An explicit
-                // specialist never claims the later room / equipment scenarios.
+                // Retiring an actor doesn't remove its saved profile. The
+                // specialist borrows existing cases, but the formal run keeps
+                // them in their original groups and creates each profile once.
+                if (comparisonFocus == null || comparisonFocus == "nav-safety")
+                {
+                    bool standalone = comparisonFocus == "nav-safety";
+                    ExceptionDispatchInfo safetyFailure = null;
+                    void Group(string name, Action run)
+                    {
+                        try { run(); }
+                        catch (BusinessAssertionException failure)
+                        {
+                            Console.WriteLine("NAV SAFETY FAILURE " + name + ": " + failure);
+                            if (safetyFailure == null) safetyFailure = ExceptionDispatchInfo.Capture(failure);
+                        }
+                    }
+                    Group(nameof(FallSafetyRegression), () => FallSafetyRegression(context, host, profiles, human, standalone));
+                    Group(nameof(HandoffRegression), () => HandoffRegression(context, host, profiles, human));
+                    if (standalone) Group(nameof(RoutingRegression), () => RoutingRegression(context, host, profiles, human));
+                    else Group(nameof(NearbyWallReturn), () => NearbyWallReturn(host, profiles, human));
+                    safetyFailure?.Throw();
+                    if (standalone) return;
+                }
                 if (comparisonFocus == null || comparisonFocus == "agility")
                 {
                     Agility(host, profiles, human);
@@ -413,8 +434,9 @@ namespace NativeWorldTextProbe
 
             using (var changed = new Scenario(host, profiles, human, "remove-horseshoe", x, high, terrain, ItemID.LuckyHorseshoe))
             {
-                human.Bottom = destination;
-                for (int tick = 0; tick < down; tick++) changed.StepOwner(Vector2.Zero);
+                // Each actor owns its own route request and input timing.
+                // Expose the lower target in the same Update as removal,
+                // before this actor can take even one step towards it.
                 Require(changed.Body.noFallDmg && OnFloor(changed.Body, high) && !changed.Body.controlDown,
                     "the matching Follow step still stands above the protected shaft before an equipment commit");
                 var id = ((CompanionProfile)Get(changed.Actor, "Profile")).Id;
@@ -425,13 +447,15 @@ namespace NativeWorldTextProbe
                     changed.Body.armor[3].IsAir && changed.Body.inventory[storeSlot].type == ItemID.LuckyHorseshoe &&
                     changed.Body.noFallDmg && (bool)Get(changed.Actor, "TileReachPending"),
                     "the real equipment gesture commits before the native effect can refresh");
+                human.Bottom = destination;
                 changed.StepOwner(Vector2.Zero);
                 Require(!changed.Body.controlDown && !changed.Body.noFallDmg && OnFloor(changed.Body, high),
-                    "Follow waits for native equipment observation on the exact former start step");
-                for (int tick = down + 1; tick < 245; tick++)
+                    "Follow waits for native observation when first offered the unprotected descent");
+                for (int tick = 1; tick < 245; tick++)
                 {
                     changed.StepOwner(Vector2.Zero);
-                    Require(!changed.Body.controlDown && OnFloor(changed.Body, high), "the now-ordinary body refuses the deep drop");
+                    Require(!changed.Body.controlDown && OnFloor(changed.Body, high),
+                        $"the now-ordinary body refuses the deep drop (tick={tick}, feet={changed.Body.Bottom}, route={RouteStep(changed.Actor)})");
                 }
                 Console.WriteLine($"FOLLOW equipment drop={(low - high) * 16} protectedDown={down} protectedLanding={landed} removedDown=False remainingOnPlatform=True");
             }
@@ -474,7 +498,7 @@ namespace NativeWorldTextProbe
                 var body = run.Body;
                 var nav = Navigator(run.Actor);
                 var destination = new Vector2(x, low * 16);
-                long action = 0;
+                long activation = 0;
                 int release = -1, refreshed = -1, contact = -1, landed = -1;
                 int life = body.statLife;
                 for (int tick = 0; tick < 120 && landed < 0; tick++)
@@ -484,8 +508,8 @@ namespace NativeWorldTextProbe
                         body.Bottom.Y < high * 16 + 6 && body.velocity.Y > 0)
                     {
                         release = tick;
-                        action = (long)Get(nav, "ActionId");
-                        Require(action > 0 && body.stairFall && body.noFallDmg,
+                        activation = (long)Get(nav, "generation");
+                        Require((bool)Get(nav, "ActionCommitted") && body.stairFall && body.noFallDmg,
                             "the real native Down and stairFall have released the protected body before the six-pixel marker");
                         var id = ((CompanionProfile)Get(run.Actor, "Profile")).Id;
                         object left = Enum.Parse(NavigationType(host.GetType().Assembly, "CompanionItemGesture"), "Left");
@@ -499,13 +523,15 @@ namespace NativeWorldTextProbe
                         if (refreshed < 0 && !body.noFallDmg) refreshed = tick;
                         if (contact < 0 && (bool)Get(nav, "Supported") && Math.Abs(body.Bottom.Y - low * 16) < .25f) contact = tick;
                         if (OnFloor(body, low)) landed = tick;
-                        // A real support contact can complete the old action in this same update.
-                        Require((contact >= 0 || (long)Get(nav, "ActionId") == action) && Get(nav, "ActionOutcome").ToString() != "Superseded",
-                            $"the released body preserves the viable landing after equipment changes (release={release}/{action} tick={tick} " +
-                            $"current={Get(nav, "ActionId")}/{Get(nav, "ActionOutcome")} feet={body.Bottom} actualNoFall={body.noFallDmg})");
+                        // A delivery ID now changes each frame. The same physical descent
+                        // must remain committed until contact, including the air-steering handoff.
+                        Require((long)Get(nav, "generation") == activation && (contact >= 0 ||
+                            (bool)Get(nav, "ActionCommitted") && body.velocity.Y >= 0 && !body.controlJump),
+                            $"the released body preserves the viable landing after equipment changes (release={release}/{activation} tick={tick} " +
+                            $"current={PlanStatus(nav)} feet={body.Bottom} actualNoFall={body.noFallDmg})");
                     }
                 }
-                Console.WriteLine($"FOLLOW release gear change down={release}/{action} nativeRefresh={refreshed} contact={contact} settled={landed} life={life}->{body.statLife}");
+                Console.WriteLine($"FOLLOW release gear change down={release}/{activation} nativeRefresh={refreshed} contact={contact} settled={landed} life={life}->{body.statLife}");
                 Require(release >= 0 && refreshed > release && contact > refreshed && landed >= contact && body.statLife == life && !body.dead &&
                     ReferenceEquals(body, Get(run.Actor, "Body")), "the original committed drop finishes on native support with unchanged life");
             }
@@ -519,8 +545,9 @@ namespace NativeWorldTextProbe
             var approach = new Vector2(0, 4);
             using (var edited = new Scenario(host, profiles, human, name, x, high, terrain, accessory))
             {
-                if (ownerOnLanding) human.Bottom = destination;
-                for (int tick = 0; tick < down; tick++) Step();
+                // Edit the occupied release column before the first lower
+                // target observation. A previous actor's first Down tick is
+                // not a barrier for this actor's asynchronous route result.
                 Require(OnFloor(edited.Body, high) && !edited.Body.controlDown, "the second body is still at the same platform release pose");
                 for (int tileX = column - 1; tileX <= column + 1; tileX++)
                 {
@@ -528,11 +555,12 @@ namespace NativeWorldTextProbe
                     hazard.liquid = byte.MaxValue;
                     hazard.lava(true);
                 }
+                if (ownerOnLanding) human.Bottom = destination;
                 for (int tick = 0; tick < 24; tick++)
                 {
                     Step();
                     Require(!edited.Body.controlDown && OnFloor(edited.Body, high),
-                        $"new lava between unchanged release and landing blocks the exact old Down and its retries (tick={tick}, feet={edited.Body.Bottom}, velocity={edited.Body.velocity}, down={edited.Body.controlDown}, route={RouteStep(edited.Actor)})");
+                        $"new lava between unchanged release and landing blocks Down and its retries (tick={tick}, feet={edited.Body.Bottom}, velocity={edited.Body.velocity}, down={edited.Body.controlDown}, route={RouteStep(edited.Actor)})");
                 }
                 for (int tileX = column - 1; tileX <= column + 1; tileX++) Main.tile[tileX, hazardRow].liquid = 0;
                 int resumed = 0, clearDown = -1;

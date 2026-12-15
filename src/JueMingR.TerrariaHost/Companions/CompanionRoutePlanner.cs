@@ -41,6 +41,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal int TerrainHash;
         internal Point? UnknownCell;
         internal int Expanded;
+        internal long EntranceSequence;
     }
 
     // 长期路线层：在粗格子上找一条通向目标的落脚格序列，在后台线程里算。
@@ -232,6 +233,20 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static CompanionRouteResult Search(CompanionRouteGrid grid)
         {
+            var result = SearchAlongGravity(grid);
+            if (!grid.Inverted) return result;
+            // The worker's support cells are internal. Consumers, the missing
+            // section request and failed-edge memory all use real world tiles.
+            result.StartY = grid.WorldCell(new Point(result.StartX, result.StartY)).Y;
+            result.Goal = grid.WorldCell(result.Goal);
+            if (result.UnknownCell.HasValue) result.UnknownCell = grid.WorldCell(result.UnknownCell.Value);
+            if (result.Nodes != null)
+                for (int i = 0; i < result.Nodes.Length; i++) result.Nodes[i] = grid.WorldCell(result.Nodes[i]);
+            return result;
+        }
+
+        private static CompanionRouteResult SearchAlongGravity(CompanionRouteGrid grid)
+        {
             var result = new CompanionRouteResult
             {
                 JobId = grid.JobId,
@@ -254,7 +269,8 @@ namespace JueMingR.TerrariaHost.Companions
             Point goal = default;
             bool goalInRegion = !grid.RestrictedGoal && grid.TryGoal(out goal);
             var missingGoal = !grid.RestrictedGoal && grid.Inside(grid.GoalX, grid.GoalY) ? grid.MissingStand(grid.GoalX, grid.GoalY) : null;
-            if (missingGoal.HasValue || !grid.RestrictedGoal && !goalInRegion && grid.Inside(grid.GoalX, grid.GoalY))
+            bool noGoal = !grid.RestrictedGoal && !goalInRegion && grid.Inside(grid.GoalX, grid.GoalY);
+            if (missingGoal.HasValue || noGoal && grid.Entrances == null)
             {
                 result.UnknownCell = missingGoal;
                 result.Status = CompanionRouteStatus.NoGoal;
@@ -302,7 +318,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (count >= MaxNodes) return;
                 int cell = (y - grid.Top) * grid.Width + (x - grid.Left);
                 if (first[cell] >= 0) return;
-                if (blockedEdges != null && blockedEdges.Contains(EdgeKey(new Point(nodeX[from], nodeY[from]), new Point(x, y)))) return;
+                if (blockedEdges != null && blockedEdges.Contains(EdgeKey(grid.WorldCell(new Point(nodeX[from], nodeY[from])),
+                    grid.WorldCell(new Point(x, y))))) return;
                 nodeX[count] = x;
                 nodeY[count] = y;
                 parent[count] = from;
@@ -432,8 +449,29 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             result.Expanded = count;
+            // Do not replace a successful detour, a useful region prefix or
+            // an unloaded section with history. Select only among nodes this
+            // body actually reached, never a new search or an owner teleport.
+            if (!reached && (goalInRegion || noGoal || best == 0) && !frontier.HasValue && grid.Entrances != null)
+            {
+                foreach (var entrance in grid.Entrances)
+                {
+                    int candidate = first[(entrance.Cell.Y - grid.Top) * grid.Width + entrance.Cell.X - grid.Left];
+                    if (candidate <= 0) continue;
+                    best = candidate;
+                    result.EntranceSequence = entrance.Sequence;
+                    break;
+                }
+            }
+            if (noGoal && result.EntranceSequence == 0)
+            {
+                result.Status = CompanionRouteStatus.NoGoal;
+                result.UnknownCell = frontier;
+                return result;
+            }
             result.Goal = goalInRegion ? goal : new Point(nodeX[best], nodeY[best]);
-            result.Status = reached ? CompanionRouteStatus.Reached
+            result.Status = result.EntranceSequence != 0 ? CompanionRouteStatus.Partial :
+                reached ? CompanionRouteStatus.Reached
                 : goalInRegion ? (truncated ? CompanionRouteStatus.RegionLimited : CompanionRouteStatus.Exhausted)
                 : CompanionRouteStatus.Partial;
             if (!reached && (goalInRegion || best == 0)) result.UnknownCell = frontier;

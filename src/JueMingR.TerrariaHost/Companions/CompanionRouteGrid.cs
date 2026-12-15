@@ -33,6 +33,18 @@ namespace JueMingR.TerrariaHost.Companions
         internal int StartX, StartY, GoalX, GoalY;
         private float startCenter;
         internal int WorldWidth, WorldHeight;
+        private bool inverted;
+        // Internal rows always increase along gravity. Tile rows and the
+        // contact planes between them differ by one when reflected.
+        internal Point WorldCell(Point cell) =>
+            inverted ? new Point(cell.X, WorldHeight - 1 - cell.Y) : cell;
+        internal bool Inverted => inverted;
+        internal struct Entrance
+        {
+            internal Point Cell;
+            internal long Sequence;
+        }
+        internal System.Collections.Generic.List<Entrance> Entrances;
         internal Vector2 RequestGoal;
         internal uint CapturedAt;
         // 身体能力（与地形同一时刻抄下来）：能跳多高、能横跨多远、能落多深。
@@ -42,9 +54,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now, bool walkDoors)
         {
             int startX = (int)Math.Floor(feet.X / 16f);
-            int startY = (int)Math.Floor((feet.Y + .05f) / 16f);
+            bool inverted = body.gravDir < 0;
+            int startY = (int)Math.Floor(((inverted ? Main.maxTilesY * 16f - feet.Y : feet.Y) + .05f) / 16f);
             int goalX = (int)Math.Floor(goal.X / 16f);
-            int goalY = (int)Math.Round(goal.Y / 16f);
+            int goalY = (int)Math.Round((inverted ? Main.maxTilesY * 16f - goal.Y : goal.Y) / 16f);
 
             // 区域：起点到目标的跨度放得下时，以跨度中点为中心铺满上限（96×64）。
             // 绕路常常要往回走，只包住起点和目标的那一小块会把真正的路切掉
@@ -90,6 +103,7 @@ namespace JueMingR.TerrariaHost.Companions
                 GoalY = goalY,
                 WorldWidth = Main.maxTilesX,
                 WorldHeight = Main.maxTilesY,
+                inverted = inverted,
                 RequestGoal = goal,
                 RestrictedGoal = CompanionZoneMotion.AtFeet(body, goal),
                 CapturedAt = now,
@@ -105,27 +119,29 @@ namespace JueMingR.TerrariaHost.Companions
         private void Fill(bool walkDoors)
         {
             var zones = CompanionZones.Current;
+            int worldTop = inverted ? WorldHeight - Top - Height : Top;
             bool restrict = (zones.Kinds & ZoneKind.Move) != 0 &&
-                zones.Intersects(Left, Top, Left + Width - 1, Top + Height - 1, ZoneKind.Move);
-            int hash = (BodyWidth * 31 + BodyHeight) * 2 + (walkDoors ? 1 : 0);
+                zones.Intersects(Left, worldTop, Left + Width - 1, worldTop + Height - 1, ZoneKind.Move);
+            int hash = (BodyWidth * 31 + BodyHeight) * 4 + (walkDoors ? 1 : 0) + (inverted ? 2 : 0);
             for (int y = 0; y < Height; y++)
             {
+                int worldY = inverted ? WorldHeight - 1 - Top - y : Top + y;
                 for (int x = 0; x < Width; x++)
                 {
-                    byte kind = Classify(Left + x, Top + y);
+                    byte kind = MovementCell(Left + x, worldY, inverted);
                     // A complete, unlocked door may connect two floor spans.
                     // Only the worker sees that possibility. Actual collision
                     // stays solid until the actor observes the open structure.
                     if (walkDoors && kind == Solid)
                     {
-                        ushort type = Main.tile[Left + x, Top + y].type;
+                        ushort type = Main.tile[Left + x, worldY].type;
                         if ((type == Terraria.ID.TileID.ClosedDoor || type == Terraria.ID.TileID.TallGateClosed) &&
-                            CompanionDoor.TryRead(new Point(Left + x, Top + y), out var door) && BodyHeight <= door.Aperture.Height &&
+                            CompanionDoor.TryRead(new Point(Left + x, worldY), out var door) && BodyHeight <= door.Aperture.Height &&
                             (door.SwingClear(1) || door.SwingClear(-1))) kind = Door;
                     }
                     // A restricted air cell cannot support a foot. Preserve
                     // real floors/platforms and block body clearance separately.
-                    if (restrict && zones.Has(Left + x, Top + y, ZoneKind.Move)) kind |= Restricted;
+                    if (restrict && zones.Has(Left + x, worldY, ZoneKind.Move)) kind |= Restricted;
                     Cells[y * Width + x] = kind;
                     hash = hash * 31 + kind;
                 }
@@ -133,12 +149,20 @@ namespace JueMingR.TerrariaHost.Companions
             TerrainHash = hash;
         }
 
+        // Use the same gravity projection at capture and when checking the lip
+        // against the live world. Only one-way platforms pass an inverted body.
+        internal static byte MovementCell(int x, int y, bool inverted)
+        {
+            byte kind = Classify(x, y);
+            return inverted && kind == Platform ? Air : kind;
+        }
+
         // 游戏线程按原版格子分类；导航器判断"整只脚是否都踩在平台上"也用这一份。
         internal static byte Classify(int x, int y)
         {
             if (Main.tile == null || x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY) return Unknown;
             // 客机未加载的节区按未知处理：路线不把身体带进没核对过的地形。
-            if (!WorldTileKnowledge.CellKnown(x, y)) return Unknown;
+            if (!WorldTileKnowledge.CellKnown(x, y) || CompanionPendingSteps.Contains(x, y)) return Unknown;
             Tile tile = Main.tile[x, y];
             if (tile == null) return Unknown;
             if (!tile.active() || tile.inActive()) return Air;
@@ -175,7 +199,7 @@ namespace JueMingR.TerrariaHost.Companions
             ReachColumns = Math.Min(MaxReach, Math.Max(1, reach));
             MaxDropRows = CompanionFallSafety.MaxSafeDropRows(body);
             // 平台下穿由现选层按真实几何判定；粗路线只在脚下确实是平台时提出这种走法。
-            CanDropThrough = true;
+            CanDropThrough = !inverted;
         }
 
         internal byte Cell(int x, int y)
@@ -283,7 +307,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal Vector2 FootPoint(int x, int y, int from, int to, bool walking, int fallingFrom)
         {
             Fit(x, from - BodyRows, to - 1, walking, fallingFrom, out float center, out _, centerOpening: fallingFrom != int.MaxValue);
-            return new Vector2(center, y * 16);
+            return new Vector2(center, (inverted ? WorldHeight - y : y) * 16);
         }
 
         // 从 y 行往下第一个能托住身体的行；没有返回 -1。

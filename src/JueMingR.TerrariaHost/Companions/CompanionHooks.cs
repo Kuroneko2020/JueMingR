@@ -549,6 +549,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (teleport) host.ObserveWormholeSend(current.Actor, copy, null);
             if (copy.Length == 4 && copy[2] == 73) host.PrepareChatItemTeleportRequest(current.Actor, copy[3]);
             if (copy[2] == 21) host.PrepareTaskShimmerDrop(current.Actor);
+            // Tile placement precedes the transport call. A rejected or
+            // throwing send must not make the local prediction authoritative.
+            if (copy[2] == MessageID.TileManipulation || copy[2] == MessageID.PlaceObject)
+                HostCompanions.ObserveStepPrediction(current.Actor, copy);
             try { current.PacketAccepted = connection.TrySend(copy); }
             catch (CompanionConnection.SendQueueFullException) when ((teleport || fishDeposit) && !connection.IsRelay)
             {
@@ -647,8 +651,18 @@ namespace JueMingR.TerrariaHost.Companions
             }
             int tileOffset = messageType == 17 ? 2 : messageType == 48 || messageType == 59 || messageType == 63 ||
                 messageType == 64 || messageType == 79 ? 1 : -1;
-            if (__instance.whoAmI == 256 && (messageType == 17 || messageType == 79))
-                host.ObserveStepEcho(__instance.readBuffer, start, length);
+            if (__instance.whoAmI == 256 && ReferenceEquals(__instance, NetMessage.buffer[256]))
+            {
+                if (messageType == MessageID.TileManipulation || messageType == MessageID.PlaceObject)
+                    host.ObserveStepEcho(__instance.readBuffer, start, length);
+                else if (messageType == MessageID.AreaTileChange && length >= 8)
+                {
+                    var bytes = __instance.readBuffer;
+                    int x = BitConverter.ToInt16(bytes, start + 1), y = BitConverter.ToInt16(bytes, start + 3);
+                    if (WorldGen.InWorld(x, y, 3))
+                        CompanionPendingSteps.ReconcileArea(new Rectangle(x, y, bytes[start + 5], bytes[start + 6]));
+                }
+            }
             if (tileOffset >= 0 && length >= tileOffset + 4)
                 host.ObserveTaskWorldTile(BitConverter.ToInt16(__instance.readBuffer,start+tileOffset),
                     BitConverter.ToInt16(__instance.readBuffer,start+tileOffset+2));

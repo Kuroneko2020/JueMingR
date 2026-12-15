@@ -126,6 +126,11 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.BeginWorldStep();
                 body.Update(body.whoAmI);
                 other.Update(other.whoAmI);
+                object firstClock = Get(actor, "AutoTeleport"), secondClock = Get(otherActor, "AutoTeleport");
+                bool BlockedForOneSecond(object clock) => (long)Get(clock, "blockedUpdates") == 60 &&
+                    Counter(clock, "distantUpdates") == 60 && Counter(clock, "waitingUpdates") == 0;
+                Require(!ReferenceEquals(firstClock, secondClock) && BlockedForOneSecond(firstClock) && BlockedForOneSecond(secondClock),
+                    "low ceiling bumps cannot pause either follower's independent blocked clock");
                 Require((bool)Get(Get(actor, "AutoTeleport"), "HasCandidate") &&
                     (bool)Get(Get(otherActor, "AutoTeleport"), "HasCandidate") && body.Bottom != human.Bottom && other.Bottom != human.Bottom,
                     "both bodies hand off a candidate when the shorter blocked branch of OR reaches 60 updates");

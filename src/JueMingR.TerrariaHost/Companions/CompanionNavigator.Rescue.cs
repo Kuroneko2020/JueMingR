@@ -133,8 +133,8 @@ namespace JueMingR.TerrariaHost.Companions
             bool retry = retryHookAt == now && body.releaseUseItem && !state.HandBusy && !body.noItems && !body.cursed;
             if (supported || native.AwaitingEquipmentObservation || state.Wet && !state.Shimmer ||
                 body.velocity.Y * body.gravDir <= 0f || !retry && now - lastRescue < RescueCooldown ||
-                !CompanionFallSafety.FallingIsFatal(body)) return false;
-            TryRescue(body, state, ref frame);
+                !CompanionFallSafety.NeedsRescue(body, state, out bool fatal)) return false;
+            TryRescue(body, state, ref frame, fatal);
             if (!frame.EmergencyHand && !frame.Jump) return false;
             hookControl = frame.EmergencyHand;
             Interrupt();

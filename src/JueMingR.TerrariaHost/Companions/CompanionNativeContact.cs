@@ -120,11 +120,18 @@ namespace JueMingR.TerrariaHost.Companions
             reads++;
 #endif
             return Main.tile != null && x>=1 && y>=1 && x<Main.maxTilesX-1 && y<Main.maxTilesY-42 && Main.tile[x,y]!=null &&
-                (Main.netMode!=1 || Main.sectionManager!=null && Main.sectionManager.TileLoaded(x,y));
+                (Main.netMode!=1 || Main.sectionManager!=null && Main.sectionManager.TileLoaded(x,y)) &&
+                !CompanionPendingSteps.Contains(x, y);
         }
 
         internal static Point? FirstUnknownFootprint(Player body, Vector2 from, Vector2 velocity) =>
-            WorldTileKnowledge.FirstUnknownSection(FootprintBounds(body.width, body.height, from, velocity));
+            FirstUnknownFootprint(body.width, body.height, from, velocity);
+
+        internal static Point? FirstUnknownFootprint(int width, int height, Vector2 from, Vector2 velocity)
+        {
+            var bounds = FootprintBounds(width, height, from, velocity);
+            return WorldTileKnowledge.FirstUnknownSection(bounds) ?? CompanionPendingSteps.FirstIn(bounds);
+        }
 
         private static bool Footprint(int width,int height,Vector2 from,Vector2 velocity)
         {
@@ -173,7 +180,7 @@ namespace JueMingR.TerrariaHost.Companions
             result = default;
             if (!Footprint(width, height, position, velocity))
             {
-                result.MissingCell = WorldTileKnowledge.FirstUnknownSection(FootprintBounds(width, height, position, velocity));
+                result.MissingCell = FirstUnknownFootprint(width, height, position, velocity);
                 return false;
             }
             int direction = body.gravDir < 0 ? -1 : 1;
@@ -196,7 +203,7 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (!Footprint(width, height, position, velocity))
                 {
-                    result.MissingCell = WorldTileKnowledge.FirstUnknownSection(FootprintBounds(width, height, position, velocity));
+                    result.MissingCell = FirstUnknownFootprint(width, height, position, velocity);
                     return false;
                 }
             }
@@ -212,7 +219,7 @@ namespace JueMingR.TerrariaHost.Companions
                 slope.W * direction <= NativeSlopeRestSpeed;
             result=new Step{Position=position,Velocity=new Vector2(slope.Z,slope.W),Ground=ground,Wall=wall,
                 Known=Footprint(width, height, position,Vector2.Zero),WaterSurface=waterSurface && position.Y == advanced.Y,StairFall=stairFall};
-            if (!result.Known) result.MissingCell = WorldTileKnowledge.FirstUnknownSection(FootprintBounds(width, height, position, Vector2.Zero));
+            if (!result.Known) result.MissingCell = FirstUnknownFootprint(width, height, position, Vector2.Zero);
             return result.Known && ClearBody(body,width,height,position,throughDoor);
         }
         internal static bool Supported(Player body,Vector2 position,bool platforms=true)

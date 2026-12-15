@@ -8,11 +8,12 @@ namespace JueMingR.TerrariaHost.Companions
     // 用同一套打分挑一个，然后按的就是预演的那串键。
     //
     // Compare predicted landings locally. Arrival bonuses and penalties never enter
-    // the navigator's history of actual progress. Only an all-rejected set may stand.
+    // the navigator's history of actual progress. Do not turn a refused
+    // descent into a jump in place just to outrank the idle penalty.
     internal sealed class CompanionStepSelector
     {
         private const int MinHorizon = 36;
-        private const int MaxHorizon = 120;
+        internal const int MaxHorizon = 120;
         private const float VerticalWeight = 1.5f;
         // 沿路线走时，离路线越偏越差：偏出去的代价要盖过"抄近路"省下的那点路程。
         private const float LateralWeight = 1.5f;
@@ -115,8 +116,8 @@ namespace JueMingR.TerrariaHost.Companions
                 case Kind.Walk:
                     return new CompanionMotionInput(left, right, false, false, false);
                 case Kind.Drop:
-                    // Forecast the straight descent. At the real platform exit
-                    // the navigator can hand steering to the airborne selector.
+                    // Only until clear of the source platform. Consider and
+                    // Decide both hand off after the same one-tile descent.
                     return new CompanionMotionInput(false, false, false, true, false);
                 case Kind.JumpSettled:
                     // 先松手等地面摩擦把水平速度停掉，再原地起跳：带着速度起跳会漂走，
@@ -149,6 +150,7 @@ namespace JueMingR.TerrariaHost.Companions
                 StairFall = body.stairFall,
                 ReleaseJump = body.releaseJump,
                 Jump = body.jump,
+                FallStart = supported ? (int)(body.position.Y / 16f) : body.fallStart,
             };
             // 起跳要求上一帧没按跳：原版 releaseJump 就是上一帧的判定结果。
             int release = start.ReleaseJump ? 0 : 1;
@@ -176,6 +178,7 @@ namespace JueMingR.TerrariaHost.Companions
             Program away = default;
             float awayCost = float.MaxValue;
             bool awayAny = false;
+            bool blockedDrop = false;
 
             if (!supported)
             {
@@ -218,20 +221,23 @@ namespace JueMingR.TerrariaHost.Companions
                     // 不手写"该往哪边跳"——目标在正上方时原地起跳自然就在里面。
                     for (int jumpDirection = -1; jumpDirection <= 1; jumpDirection++)
                     {
-                        if (!CompanionFallSafety.CanJump(body, mobility, jumpDirection)) continue;
                         Consider(Kind.JumpFull, jumpDirection, fullHold, release, false, body, mobility, parameters, start, feet, goal, path, desired, startCost, ref best, ref bestCost, ref any, ownTrail);
                         Consider(Kind.JumpShort, jumpDirection, 1, release, false, body, mobility, parameters, start, feet, goal, path, desired, startCost, ref best, ref bestCost, ref any, ownTrail);
                     }
-                    if (CompanionTerrain.TryDropThrough(body, out _) && CompanionFallSafety.CanDropThrough(body, mobility))
+                    if (CompanionTerrain.TryDropThrough(body, out _))
+                    {
                         Consider(Kind.Drop, 0, 0, release, false, body, mobility, parameters, start, feet, goal, path, desired, startCost, ref best, ref bestCost, ref any, ownTrail);
+                        blockedDrop = rise < -desired.Vertical && Math.Abs(feet.X - goal.X) <= desired.Horizontal &&
+                            best.Kind != Kind.Drop && bestCost >= startCost;
+                    }
                     // 带着水平速度时"原地跳"并不原地：先松手停稳再跳，才踩得上头顶那块窄平台。
                     // 已经停稳时它与"原地满跳"是同一串键，不重复推演。
-                    if (Math.Abs(body.velocity.X) > SettleSpeed && CompanionFallSafety.CanJump(body, mobility, 0))
+                    if (Math.Abs(body.velocity.X) > SettleSpeed)
                         Consider(Kind.JumpSettled, 0, fullHold, release, false, body, mobility, parameters, start, feet, goal, path, desired, startCost, ref best, ref bestCost, ref any, ownTrail);
                 }
             }
 
-            if (!any)
+            if (!any || blockedDrop && bestCost >= startCost)
             {
                 // No safe forecast (fall risk, missing section or native substep).
                 // 这时站着比送死好；路线层会另外给方向。
@@ -241,7 +247,9 @@ namespace JueMingR.TerrariaHost.Companions
                     Direction = 0,
                     JumpHold = 0,
                     ReleasePrefix = release,
-                    Length = horizon,
+                    // A local hazard can clear or a potion can change the
+                    // threshold without a route change or a moving target.
+                    Length = blockedDrop ? 6 : horizon,
                     Goal = goal,
                     Predicted = null,
                     Landed = false,
@@ -275,11 +283,8 @@ namespace JueMingR.TerrariaHost.Companions
             // An air handoff may land on its very first step. Qualify that
             // touchdown too, before scoring any post-landing movement.
             bool leftSupport = airborne, rejected = false, grounded = true, arrived = false, coastOnly = false;
-            Vector2 leftAt = state.Position;
             trialTrail[0] = state.Position;
-            // 落地前一帧的状态与这一趟到过的最高点：空中候选的落点按这条候选自己的轨迹判定防摔。
             CompanionMotionState previous = start;
-            float apexY = airborne ? CompanionFallSafety.AirborneOriginY(body) : start.Position.Y;
             // 动作做到"站着的、评分最好的那一刻"为止：再多按只会走过头。
             // 目标在上方时，走是走不上去的，最好的位置就是它的正下方——在那里停下，下一步才谈得上起跳。
             // 一步都没改善时不截断：那种动作本来就是用来脱困的（退开），截成零长度就等于站着不动。
@@ -295,11 +300,15 @@ namespace JueMingR.TerrariaHost.Companions
             int settleFrames = 0;
             bool settled = kind != Kind.JumpSettled;
             int window = kind == Kind.Walk ? walkWindow : horizon;
-            while (frames < window)
+            // Extend only an unfinished airborne segment up to the existing
+            // trail limit. A 44-tile protected drop exceeds a normal jump window.
+            while (frames < window || leftSupport && !grounded && frames < MaxHorizon)
             {
                 if (!settled && (Math.Abs(state.Velocity.X) <= SettleSpeed || settleFrames >= MaxSettleFrames)) settled = true;
                 if (!settled) settleFrames++;
                 var input = InputFor(kind, direction, jumpHold, release, settled ? settleFrames : int.MaxValue, frames);
+                if (input.Down && (state.Position.Y - start.Position.Y) * parameters.GravDir > 16f)
+                    input = Released;
                 previous = state;
                 if (!CompanionMotionForecast.TryStep(parameters, input, ref state, out _, out grounded, out var missing))
                 {
@@ -321,7 +330,8 @@ namespace JueMingR.TerrariaHost.Companions
 #if DEBUG
                 stepsThisTick++;
 #endif
-                if (CompanionZoneMotion.Enters(body, previous.Position, state.Position))
+                if (CompanionZoneMotion.Enters(body, previous.Position, state.Position) ||
+                    CompanionFallSafety.DangerousLiquid(body, state.Position))
                 {
                     if (kind == Kind.Walk && !airborne) walkMeetsZone = true;
                     // Holding the direction after walking off can overshoot
@@ -340,14 +350,13 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 frames++;
                 trialTrail[frames] = state.Position;
-                if ((state.Position.Y - apexY) * parameters.GravDir < 0f) apexY = state.Position.Y;
-                if (!grounded && !leftSupport) { leftSupport = true; leftAt = state.Position; }
+                if (!grounded) leftSupport = true;
                 if (grounded)
                 {
                     Vector2 hereFeet = feet + (state.Position - start.Position);
                     float here = Score(path, goal, hereFeet);
                     if (here < closestCost) { closestCost = here; closestFrame = frames; closestState = state; }
-                    if (kind == Kind.Walk)
+                    if (kind == Kind.Walk && !leftSupport)
                     {
                         var drift = new Vector2(RestDrift(state.Velocity.X, parameters.RunSlow), 0f);
                         float rest = CompanionZoneMotion.Enters(body, state.Position, state.Position + drift) ?
@@ -368,30 +377,32 @@ namespace JueMingR.TerrariaHost.Companions
                 if (leftSupport && grounded) break;
             }
             if (rejected) return;
-            bool rescue = CompanionFallSafety.HasAerialRescue(body, mobility);
+            int loss = 0;
             if (leftSupport && !coastOnly)
             {
-                if (airborne)
+                // Judge the landing reached by this exact hold/release and
+                // horizontal velocity, including jump, Down and air handoff.
+                // A failed held walk can still have a safe earlier release.
+                loss = grounded ? CompanionFallSafety.LandingLoss(body, state.Position, state.FallStart) :
+                    CompanionFallSafety.CanContinueFlight(body, mobility) ||
+                    CompanionFallSafety.CanFinishDescent(body, parameters, state) ? 0 : body.statLife;
+                if (loss >= body.statLife)
                 {
-                    // 空中重新决定：落点按这条候选自己的轨迹扫，从落地前一帧接着往下扫。
-                    // 不能从当前位置直直往下扫——身体正往窄平台飘的时候，直直往下是扫不到落点的，
-                    // 会把好端端的落点判成"未知落差"而全部否掉。
-                    if (!rescue && (!grounded || !CompanionFallSafety.LandingIsSafe(body,
-                        CompanionFallSafety.Sweep(body, previous.Position, previous.Velocity, false), apexY))) return;
+                    if (kind != Kind.Walk || restFrame < 0) return;
+                    coastOnly = true;
                 }
-                // 起跳的落点已由 CanJump 判定过；这里只管走出边缘与穿平台之后的落点。
-                else if ((kind == Kind.Walk || kind == Kind.Stand) && !rescue &&
-                    !CompanionFallSafety.CanWalkOff(body, mobility, leftAt)) return;
             }
             if (!arrived && closestFrame > 0 && closestFrame < frames)
             {
                 frames = closestFrame;
                 state = closestState;
                 grounded = true;
+                loss = 0;
             }
 
             Vector2 endFeet = feet + (state.Position - start.Position);
-            float cost = coastOnly ? float.MaxValue : Adjust(Score(path, goal, endFeet), state, start, grounded, arrived, startCost);
+            float cost = coastOnly ? float.MaxValue : Adjust(Score(path, goal, endFeet), state, start, grounded, arrived, startCost)
+                + InjuryPenalty(loss, airborne, startCost);
             int hold = frames;
             // 走：按住到"松手后停得最好"的那一帧，再松手滑到停稳。滑行途中滑出边缘按同样的防摔判定处理。
             if (kind == Kind.Walk && restFrame >= 0 && !arrived)
@@ -400,27 +411,31 @@ namespace JueMingR.TerrariaHost.Companions
                 var coast = restState;
                 int coastFrames = restFrame;
                 bool coastLeft = false, coastGrounded = true, coastRejected = false;
-                Vector2 coastLeftAt = coast.Position;
-                while (coastFrames < horizon)
+                while (coastFrames < horizon || coastLeft && !coastGrounded && coastFrames < MaxHorizon)
                 {
                     if (coastGrounded && Math.Abs(coast.Velocity.X) <= parameters.RunSlow) break;
                     if (!CompanionMotionForecast.Step(parameters, Released, ref coast, out _, out bool coastStep)) { coastRejected = true; break; }
 #if DEBUG
                     stepsThisTick++;
 #endif
-                    if (CompanionZoneMotion.Enters(body, coastTrail[coastFrames], coast.Position)) { coastRejected = true; break; }
+                    if (CompanionZoneMotion.Enters(body, coastTrail[coastFrames], coast.Position) ||
+                        CompanionFallSafety.DangerousLiquid(body, coast.Position)) { coastRejected = true; break; }
                     coastFrames++;
                     coastTrail[coastFrames] = coast.Position;
-                    if (!coastStep && !coastLeft) { coastLeft = true; coastLeftAt = coast.Position; }
+                    if (!coastStep) coastLeft = true;
                     coastGrounded = coastStep;
                     if (coastLeft && coastStep) break;
                 }
+                int coastLoss = !coastLeft ? 0 : !coastGrounded ? body.statLife :
+                    CompanionFallSafety.LandingLoss(body, coast.Position, coast.FallStart);
                 if (!coastRejected && (!coastOnly || coastGrounded) &&
-                    !(coastLeft && !rescue && !CompanionFallSafety.CanWalkOff(body, mobility, coastLeftAt)))
+                    (coastLoss < body.statLife || !coastGrounded && (CompanionFallSafety.CanContinueFlight(body, mobility) ||
+                        CompanionFallSafety.CanFinishDescent(body, parameters, coast))))
                 {
                     Vector2 stop = feet + (coast.Position - start.Position);
                     bool received = coastGrounded && desired.ObservesArrival(stop, goal, coast.Velocity, true);
-                    float coastCost = Adjust(Score(path, goal, stop), coast, start, coastGrounded, received, startCost);
+                    float coastCost = Adjust(Score(path, goal, stop), coast, start, coastGrounded, received, startCost)
+                        + InjuryPenalty(coastLoss, airborne, startCost);
                     if (coastCost < cost)
                     {
                         cost = coastCost;
@@ -468,6 +483,11 @@ namespace JueMingR.TerrariaHost.Companions
                 Landed = grounded,
             };
         }
+
+        // In flight prefer an uninjured touchdown over a closer harmful one.
+        // On the ground an idle step upstairs must not defeat a viable descent.
+        private static float InjuryPenalty(int loss, bool airborne, float startCost) =>
+            loss <= 0 ? 0 : (airborne ? startCost : 0) + StuckPenalty + Math.Min(loss, 100);
 
         private static float DistanceCost(Vector2 feet, Vector2 goal) =>
             Math.Abs(goal.X - feet.X) + VerticalWeight * Math.Abs(goal.Y - feet.Y);

@@ -20,84 +20,128 @@ namespace JueMingR.TerrariaHost.Companions
                 body.maxFallSpeed, body.gravDir, down, ref reads, null, SweepHorizon);
         }
 
-        // 走出边缘：落点必须摔不死。
-        internal static bool CanWalkOff(Player body, CompanionMobilitySnapshot state, Vector2 from)
+        // Fall injury is allowed when this body will survive. Player smart
+        // fall and the separate hook-release contract still avoid all injury.
+        // Player.Update 1.4.6.2 settles before the next movement, calling Hurt
+        // directly. Never credit future potions, consumable shields or dodges.
+        private static int Loss(Player body, int rows)
         {
-            if (HasAerialRescue(body, state)) return true;
-            return LandingIsSafe(body, Sweep(body, from, Vector2.Zero, false), from.Y);
-        }
-
-        // 穿平台：按着"下"扫掠，平台视为可穿过，落点才是真正的下方。
-        internal static bool CanDropThrough(Player body, CompanionMobilitySnapshot state)
-        {
-            if (HasAerialRescue(body, state)) return true;
-            return LandingIsSafe(body, Sweep(body, body.position, Vector2.Zero, true), body.position.Y);
-        }
-
-        // 起跳：先按原版起跳速度与重力算出最高点，再从最高点带水平速度向下扫。
-        // 直接从地面扫整条弧线时，低重力下弧线会超出扫掠视野而被误判成危险。
-        internal static bool CanJump(Player body, CompanionMobilitySnapshot state, int direction)
-        {
-            if (HasAerialRescue(body, state)) return true;
-            float rise = 0f, speed = state.JumpSpeed, gravity = Math.Abs(body.gravity);
-            for (int tick = 0; tick < 120 && speed > 0f; tick++)
+            if (body.mount.CanFly(body) || body.mount.Type == 1 || body.isPerformingJump_DownDash) return 0;
+            int damage;
+            if (body.stoned) damage = (rows - 2) * 20;
+            else
             {
-                rise += speed;
-                speed -= gravity;
+                if (SmartFallCapabilities.FallImmune(body)) return 0;
+                damage = (rows - 25 - body.extraFall - (body.mount.Active ? body.mount.ExtraFall : 0)) * 10;
+                if (body.mount.Active) damage = (int)(damage * body.mount.FallDamage);
             }
-            var apex = body.position - new Vector2(0f, rise * body.gravDir);
-            var velocity = new Vector2(direction * Math.Max(Math.Abs(body.velocity.X), 3f), 0f);
-            return LandingIsSafe(body, Sweep(body, apex, velocity, false), apex.Y);
+            if (damage <= 0) return 0;
+            return Math.Max(1, (int)((double)(1f - body.endurance) * Main.CalculateDamagePlayersTake(damage, body.statDefense)));
         }
 
-        // 扫不到落点说明落差远超致命阈值，按危险处理。
-        internal static bool LandingIsSafe(Player body, SmartFallContact contact, float fromY)
+        internal static int LandingLoss(Player body, Vector2 landing, int start)
         {
-            if (!contact.Found) return false;
-            float impact = Math.Min(body.maxFallSpeed, Math.Abs(body.gravity) * contact.Ticks);
-            return !SmartFallCapabilities.ProspectiveRisk(body, contact, fromY, impact);
+            if (body.slowFall) return 0;
+            int loss = Loss(body, ((int)(landing.Y / 16f) - start) * (body.gravDir < 0 ? -1 : 1));
+            if (loss == 0) return 0;
+            // The original landing includes both foot edges, even when only
+            // part of the body reaches a cloud or a soft platform.
+            int row = (int)((landing.Y + (body.gravDir < 0 ? -1 : body.height + 1)) / 16f);
+            int right = (int)((landing.X + body.width) / 16f);
+            for (int x = (int)(landing.X / 16f); x <= right; x++)
+            {
+                if (!CompanionNativeContact.Loaded(x, row)) continue;
+                Tile tile = Main.tile[x, row];
+                if (tile.active() && (Terraria.ID.TileID.Sets.Clouds[tile.type] || tile.type == 666 ||
+                    tile.type == Terraria.ID.TileID.Platforms && tile.frameY / 18 == 49)) return 0;
+            }
+            return loss;
         }
 
-        // Player.Update owns fallStart (top-left tile row), including all
-        // native resets. Replanning in midair must keep the accrued drop without
-        // resurrecting an older launch after a reset. An ascent can extend it.
-        internal static float AirborneOriginY(Player body)
+        // The airborne rescue uses the current native fallStart. In low
+        // gravity Player.Update is still resetting it every tick. The dry
+        // candidate forecast separately tracks the last actual reset row.
+        internal static bool NeedsRescue(Player body, CompanionMobilitySnapshot state, out bool fatal)
         {
-            float origin = body.fallStart * 16f;
-            return (body.position.Y - origin) * body.gravDir > 0f ? origin : body.position.Y;
-        }
-
-        // 空中：扫不到落点同样按致命处理，否则最深的坠落反而不自救。
-        internal static bool FallingIsFatal(Player body)
-        {
+            fatal = false;
+            if (state.HookRange <= 0f && !CanRise(state) || body.slowFall || body.rocketDelay > 0 || body.tongued) return false;
+            float size = Main.maxTilesX / 4200f;
+            if ((float)((body.position.Y / 16f - (60f + 10f * (size * size))) /
+                (Main.worldSurface / (Main.remixWorld ? 1.0 : 6.0))) < .8) return false;
             var contact = Sweep(body, body.position, body.velocity, false);
-            if (!contact.Found) return true;
-            float impact = Math.Min(body.maxFallSpeed, body.velocity.Y * body.gravDir + Math.Abs(body.gravity) * contact.Ticks);
-            return SmartFallCapabilities.ProspectiveRisk(body, contact, AirborneOriginY(body), impact);
+            int loss = contact.Found ? LandingLoss(body, new Vector2(contact.X, contact.Y), body.fallStart) : body.statLife;
+            fatal = loss >= body.statLife;
+            // A hook may still prevent survivable injury. The outlet must
+            // find a real anchor within its own flight and contact window.
+            return fatal || loss > 0 && state.HookRange > 0f;
         }
 
-        // 粗路线层用的落差上限（格）：只做粗筛，真正走不走仍由现选层的扫掠判定。
-        // 原版结算坠落伤害的阈值是 25 格加额外抗摔（SmartFallDecision.Risk），
-        // 这里再留三格余量给起跳、斜坡和半格误差带来的额外落差。
-        private const int DropMargin = 3;
+        // Route search only needs a bounded estimate for ordinary floors.
+        // Actual surfaces, resets, life and equipment are checked at departure.
         internal const int UnboundedDrop = 48;
         internal static int MaxSafeDropRows(Player body)
         {
-            if (SmartFallCapabilities.FallImmune(body)) return UnboundedDrop;
-            if (body.stoned) return 2;
-            if (body.mount.Active && body.mount.FallDamage <= .001f) return UnboundedDrop;
-            int extra = body.extraFall + (body.mount.Active ? body.mount.ExtraFall : 0);
-            return Math.Max(2, 25 + extra - DropMargin);
+            int low = 0, high = UnboundedDrop;
+            while (low < high)
+            {
+                int middle = (low + high + 1) / 2;
+                if (Loss(body, middle) < body.statLife) low = middle;
+                else high = middle - 1;
+            }
+            return low;
         }
 
-        // 钩爪必须真的能用：被诅咒、禁用物品或被控制时手里有钩爪也放不出去。
-        internal static bool HasAerialRescue(Player body, CompanionMobilitySnapshot state)
+        // Only examine cells touched by a dry forecast. Most steps have no
+        // liquid, so avoid a second full collision query in the ordinary case.
+        // An ordinary water entry hands control to native wet movement. Lava
+        // and shimmer require separate handling even on an immune fall.
+        internal static bool DangerousLiquid(Player body, Vector2 position)
         {
-            if (CanRise(state)) return true;
-            if (body.noItems || body.cursed || body.CCed || state.HandBusy) return false;
-            var hook = body.QuickGrapple_GetItemToUse();
-            return hook != null && !hook.IsAir && state.HookRange > 0f;
+            int left = (int)(position.X / 16f), right = (int)((position.X + body.width - .001f) / 16f);
+            int top = (int)(position.Y / 16f), bottom = (int)((position.Y + body.height - .001f) / 16f);
+            if (left < 0 || top < 0 || right >= Main.maxTilesX || bottom >= Main.maxTilesY) return true;
+            for (int x = left; x <= right; x++)
+                for (int y = top; y <= bottom; y++)
+                {
+                    Tile tile = Main.tile[x, y];
+                    if (tile == null || tile.liquid == 0) continue;
+                    if (tile.shimmer()) return true;
+                    // A finite lava timer is not immunity. Dry forecasts
+                    // cannot bound the time to leave a submerged landing.
+                    if (tile.lava() && !body.lavaImmune &&
+                        CompanionMobilityGeometry.TouchesLava(position, body.width, body.height)) return true;
+                }
+            return false;
         }
+
+        // A ground selector cannot promise an unplanned hook or a spare jump.
+        // Actual lift can take over a winged walk-off even beyond the trail.
+        internal static bool CanContinueFlight(Player body, CompanionMobilitySnapshot state) =>
+            !body.stoned && SmartFallCapabilities.FallImmune(body) && CanFly(state);
+
+        // A protected long shaft can exceed the displayed trail. Continue
+        // only an unfinished descent with a neutral input and no second
+        // buffer. The normal air handoff will reselect from the real body.
+        internal static bool CanFinishDescent(Player body, in CompanionMotionBody parameters, CompanionMotionState pose)
+        {
+            if (pose.Velocity.Y * body.gravDir <= 0f || !SmartFallCapabilities.FallImmune(body) || body.stoned)
+                return false;
+            for (int tick = CompanionStepSelector.MaxHorizon; tick < SweepHorizon; tick++)
+            {
+                var from = pose.Position;
+#if DEBUG
+                ContinuationSteps++;
+#endif
+                if (!CompanionMotionForecast.Step(parameters, default, ref pose, out _, out bool grounded) ||
+                    DangerousLiquid(body, pose.Position) || CompanionZoneMotion.Enters(body, from, pose.Position)) return false;
+                if (grounded) return true;
+            }
+            return false;
+        }
+
+#if DEBUG
+        internal static long ContinuationSteps { get; private set; }
+#endif
 
         internal static bool CanFly(CompanionMobilitySnapshot state) =>
             state.UnlimitedWings || state.Wings > 0 && state.WingTime > 0f || state.RocketAvailable ||

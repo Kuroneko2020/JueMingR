@@ -36,7 +36,8 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal static bool Known(int x, int y) => Main.tile != null && x >= 0 && y >= 0 && x < Main.maxTilesX && y < Main.maxTilesY &&
-            (Main.netMode != 1 || Main.sectionManager != null && Main.sectionManager.TileLoaded(x, y)) && Main.tile[x, y] != null;
+            (Main.netMode != 1 || Main.sectionManager != null && Main.sectionManager.TileLoaded(x, y)) &&
+            Main.tile[x, y] != null && !CompanionPendingSteps.Contains(x, y);
 
         internal static bool KnownBox(Vector2 start, Vector2 end)
             => !FirstUnknownTile(start, end).HasValue;

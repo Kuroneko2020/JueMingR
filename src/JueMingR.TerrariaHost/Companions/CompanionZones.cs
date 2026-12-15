@@ -33,6 +33,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal static void End()
         {
+            CompanionPendingSteps.End();
             command++;
             CompletedCommand = 0;
             if (worker != null)
@@ -86,11 +87,21 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             if (current.Ready && !Saving || locked || !worker.TryTake(out var result)) return;
+            ApplyReceipt(result);
+        }
+
+        private static void ApplyReceipt(DocumentResult<CompanionZoneMap> result)
+        {
             Saving = false;
             CompletedCommand = result.CommandId;
             if (!result.Success)
             {
                 locked = result.CommandId == 0 || result.IsProtected || result.CommitUnconfirmed;
+                // A replace may have committed before its verification failed.
+                // Invalidate the route, draft and every consumer of permissions
+                // until a fresh world lease reads the authoritative document.
+                // A retryable pre-commit failure keeps the last published map.
+                if (locked) current = unavailable;
                 Error = result.CommandId == 0 ? "无法读取禁区，请检查文件后重新进入世界。" :
                     locked ? "禁区保存未确认，请重新进入世界核对。" : "保存失败，仍按原规则行动。请重试。";
                 return;

@@ -77,6 +77,13 @@ namespace JueMingR.TerrariaHost.Companions
                 BitConverter.ToInt16(bytes, start + offset + 4) == state.ConstructionTile;
         }
 
+        internal static void ObserveStepPrediction(Actor actor, byte[] packet)
+        {
+            var state = actor.Mobility;
+            if (state.Started == Main.GameUpdateCount && StepMessage(state, packet, 2, packet.Length - 2))
+                CompanionPendingSteps.Predict(state.Target.ToTileCoordinates());
+        }
+
         internal static void ObserveStepSend(Actor actor, byte[] packet)
         {
             var state = actor.Mobility;
@@ -85,6 +92,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal void ObserveStepEcho(byte[] packet, int start, int length)
         {
+            CompanionPendingSteps.ReconcileEdit(packet, start, length);
             foreach (var actor in actors.Values)
             {
                 var state = actor.Mobility;

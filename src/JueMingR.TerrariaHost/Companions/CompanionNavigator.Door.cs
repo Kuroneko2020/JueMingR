@@ -37,7 +37,7 @@ namespace JueMingR.TerrariaHost.Companions
                 int end = (int)Math.Ceiling((x + bodyWidth * .5f) / 16f);
                 for (int col = first; col < end; col++)
                 {
-                    var cell = CompanionRouteGrid.Classify(col, row);
+                    var cell = CompanionRouteGrid.MovementCell(col, row, gravityDirection < 0);
                     if (cell == CompanionRouteGrid.Air ||
                         cell == CompanionRouteGrid.Platform && move == CompanionRouteMove.PlatformDrop) continue;
                     DiscardRoute();
