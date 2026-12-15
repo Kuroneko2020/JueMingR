@@ -85,7 +85,12 @@ namespace JueMingR.TerrariaHost.Companions
                     direction = Math.Sign(end - body.Center.X);
                 }
             }
-            else if (!sameFloor) return false;
+            // A nearby doorway can lead under the owner's floor. Require
+            // the actual leaf on the way and an obstructed upward approach
+            // before taking that shortcut away from the owner's level.
+            else if (!sameFloor && (!hovering || goal.Y >= body.Bottom.Y ||
+                previous == 0 && CompanionMobilityGeometry.TransportSpace(
+                    body.position - new Vector2(0, 64), body.width, body.height + 64))) return false;
 
             CompanionDoor door = default;
             // The owner's stopping radius may extend through the door. Carry
@@ -124,10 +129,9 @@ namespace JueMingR.TerrariaHost.Companions
                 (goal.X - door.Target.X) * direction <= 0) return false;
             var aperture = door.Aperture;
             float distance = direction > 0 ? aperture.Left - body.Right.X : body.Left.X - aperture.Right;
-            if (distance > 80f || Math.Abs(body.Bottom.Y - aperture.Bottom) > 9f || body.height > aperture.Height ||
-                distance > 8f && !(hovering ?
-                    Corridor(body, body.width, body.height, direction, (int)(distance - 6f)) :
-                    DirectApproach(body, (distance - 6f) * direction))) return false;
+            if (distance > 80f || Math.Abs(body.Bottom.Y - aperture.Bottom) > (hovering ? 20f : 9f) ||
+                body.height > aperture.Height || !hovering && distance > 8f &&
+                !DirectApproach(body, (distance - 6f) * direction)) return false;
 
             // Qualify the exit separately, with actual collision and support
             // including a half-block step down. No tile is cleared to predict
@@ -143,18 +147,24 @@ namespace JueMingR.TerrariaHost.Companions
                 if (high) aligned.Y = aperture.Top + (aperture.Height - body.height) * .5f;
                 var exit = new Vector2(direction > 0 ? aperture.Right : aperture.Left - body.width * 2, aligned.Y);
                 var farExit = direction > 0 ? exit + new Vector2(body.width, 0f) : exit;
+                // The red strip above the opening may extend past the
+                // lintel. Check descent and crossing as two orthogonal
+                // legs. The upper corner of their union is never visited.
                 if (!CompanionMobilityGeometry.ClearBody(exit, body.width * 2, body.height) ||
-                    CompanionZoneMotion.Swept(body, body.position, farExit)) return true;
+                    CompanionZoneMotion.Swept(body, aligned, farExit)) return true;
+                if (distance > 8f && !CompanionMobilityGeometry.TransportSpace(
+                    aligned + new Vector2(direction < 0 ? 6f - distance : 0f, 0f),
+                    body.width + (int)Math.Ceiling(distance - 6f), body.height)) return false;
                 if (high)
                 {
                     // A hovering body can stay just above the lintel forever.
                     // Lower it on the near side before requesting a swing,
                     // then re-read both clearances at the actual new height.
-                    if (!CompanionMobilityGeometry.ClearBody(aligned, body.width, body.height)) return false;
+                    if (!CompanionMobilityGeometry.TransportSpace(body.position, body.width,
+                        body.height + (int)Math.Ceiling(aligned.Y - body.position.Y))) return false;
                     ClearProgram();
                     frame.ActionId = pendingAction = ++actionId;
-                    if (CompanionNativeContact.DropDown(body, false, 0, aligned.Y - body.position.Y,
-                        Math.Max(0f, body.velocity.Y))) frame.Vertical = 1;
+                    if (HoverDown(body, aligned.Y - body.position.Y)) frame.Vertical = 1;
                     GuardBoundary(body, ref frame);
                     return true;
                 }
@@ -208,6 +218,14 @@ namespace JueMingR.TerrariaHost.Companions
             }
             GuardBoundary(body, ref frame);
             return true;
+        }
+
+        // A three-tile opening leaves only a few pixels to coast. Release
+        // Down before the next impulse would carry us onto the floor.
+        private static bool HoverDown(Player body, float remaining)
+        {
+            float speed = Math.Max(0f, body.velocity.Y);
+            return remaining > speed + CompanionStepSelector.RestDrift(speed, body.mount.Acceleration);
         }
     }
 }

@@ -25,9 +25,9 @@ namespace NativeWorldTextProbe
                 holdReply = true;
             }
 
-            internal void Before(int tick)
+            internal void Before(int tick, int releaseAt = 9)
             {
-                if (tick == 9) Release();
+                if (tick == releaseAt) Release();
             }
 
             internal void Release()
@@ -38,9 +38,9 @@ namespace NativeWorldTextProbe
                 holdReply = false;
             }
 
-            internal void After(int tick)
+            internal void After(int tick, int releaseAt = 9)
             {
-                if (tick == 9) Require(GetOptional(nav, "route") != null, "the real edge direction arrives on update 9");
+                if (tick == releaseAt) Require(GetOptional(nav, "route") != null, "the real edge direction arrives on update " + releaseAt);
             }
 
             // Observe the first real response on the game's consuming thread.
@@ -309,10 +309,11 @@ namespace NativeWorldTextProbe
 
         // The owner's X is to the right. The only physical route first leads
         // left through a doorway, not down the one-tile rope hole in the roof.
-        private static void LowerRoom(object context, object host, object profiles, Player human, bool platform, bool open, bool narrow = false, bool late = false)
+        private static void LowerRoom(object context, object host, object profiles, Player human, bool platform, bool open,
+            bool narrow = false, bool late = false, int releaseAt = 9)
         {
             const int floor = 60, lower = 69, roof = 55, door = 63, gap = 55;
-            string name = late ? "lower-late" : narrow ? "lower-change" : open ? "lower-open" : platform ? "lower-plat" : "lower-hole";
+            string name = late ? (narrow ? "lower-turn" : "lower-late") : narrow ? "lower-change" : open ? "lower-open" : platform ? "lower-plat" : "lower-hole";
             using (var run = new NativeFollowWorld(context, host, profiles, human, name,
                 new Vector2(RoomX(80), floor * 16), new Vector2(RoomX(86), lower * 16), () =>
                 {
@@ -355,9 +356,9 @@ namespace NativeWorldTextProbe
                     // and turn away before reaching the middle of the gap.
                     if (changed >= 0 && nearDecision < 0 && Math.Abs(previous.X - dropX) <= 48 &&
                         OnFloor(body, floor) && !(bool)Get(nav, "ActionCommitted")) nearDecision = tick;
-                    reply?.Before(tick);
+                    reply?.Before(tick, releaseAt);
                     run.Step();
-                    reply?.After(tick);
+                    reply?.After(tick, releaseAt);
                     int copied = (int)cells.GetValue(null);
                     peak = Math.Max(peak, copied);
                     if (copied > 0) captures++;

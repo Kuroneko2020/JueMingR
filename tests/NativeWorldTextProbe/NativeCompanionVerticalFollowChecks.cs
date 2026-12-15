@@ -379,7 +379,20 @@ namespace NativeWorldTextProbe
                     System.Linq.Enumerable.Concat(edgeTrials, System.Linq.Enumerable.Concat(shaped,
                         System.Linq.Enumerable.Concat(dashSources, System.Linq.Enumerable.Concat(warpReturn,
                             System.Linq.Enumerable.Concat(systemRepair, routeRecovery))))));
+                // Use the same delegates for the full run and focused replays.
+                // A combined selection must not create the same saved actor twice.
+                Action<object, object, Player> flightObstacles = (h, p, owner) => FlightObstacles(context, h, p, owner);
+                Action<object, object, Player> followDetours = (h, p, owner) => FollowDetours(context, h, p, owner);
+                Action<object, object, Player> followJourney = (h, p, owner) => FollowJourney(context, h, p, owner, BaseRoute.Wide);
+                Action<object, object, Player> followOffset = (h, p, owner) => FollowJourney(context, h, p, owner, BaseRoute.Offset);
+                Action<object, object, Player> followReturn = (h, p, owner) => FollowJourney(context, h, p, owner, BaseRoute.Return);
+                if (!historical) full = System.Linq.Enumerable.Concat(full, new[] { flightObstacles, followDetours, followJourney, followOffset, followReturn });
                 System.Collections.Generic.IEnumerable<Action<object, object, Player>> SelectGroup(string focus) =>
+                    focus == "flight-obstacles" ? new[] { flightObstacles } :
+                    focus == "follow-detours" ? new[] { followDetours } :
+                    focus == "follow-journey" ? new[] { followJourney } :
+                    focus == "follow-offset" ? new[] { followOffset } :
+                    focus == "follow-return" ? new[] { followReturn } :
                     focus == "pursuit" || focus == "instinct" ? pursuit :
                     focus == "edge" ? edgeTrials : focus == "dash" ? dashSources :
                     focus == "shaped" ? shaped : focus == "partition" ? partition :

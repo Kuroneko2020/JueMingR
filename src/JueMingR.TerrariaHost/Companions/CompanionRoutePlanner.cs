@@ -23,8 +23,8 @@ namespace JueMingR.TerrariaHost.Companions
         NoGoal,
     }
 
-    // Edge metadata describes the coarse path. Only the local selector emits keys.
-    internal enum CompanionRouteMove { Walk, Jump, EdgeDrop, PlatformDrop }
+    // Edge metadata describes the coarse path. Only the live controller emits keys.
+    internal enum CompanionRouteMove { Walk, Jump, EdgeDrop, PlatformDrop, PlatformRise }
 
     internal sealed class CompanionRouteResult
     {
@@ -41,6 +41,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal int TerrainHash;
         internal Point? UnknownCell;
         internal int Expanded;
+        internal int NextSide;
         internal long EntranceSequence;
     }
 
@@ -382,6 +383,7 @@ namespace JueMingR.TerrariaHost.Companions
             count = 1;
 
             int best = 0;
+            int sides = 0;
             int wingExit = -1;
             float bestValue = value[0];
             bool reached = false;
@@ -389,6 +391,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 int current = Pop();
                 int x = nodeX[current], y = nodeY[current];
+                if (x <= grid.Left + 1 && grid.Left > 0) sides |= CompanionRouteGrid.West;
+                if (x >= grid.Left + grid.Width - 2 && grid.Left + grid.Width < grid.WorldWidth) sides |= CompanionRouteGrid.East;
                 if (goalInRegion && x == goal.X && y == goal.Y) { best = current; reached = true; break; }
                 if (value[current] - cost[current] < bestValue)
                 {
@@ -403,6 +407,26 @@ namespace JueMingR.TerrariaHost.Companions
                 if (grid.VerticalRows > grid.MaxRiseRows && grid.Cell(x, above) == CompanionRouteGrid.Platform &&
                     grid.Standable(x, above) && grid.Corridor(x, x, above - rows, y - 1))
                     Add(current, x, above, g + 2 + grid.VerticalRows, CompanionRouteMove.Jump);
+                // Stop at the first deck, which also limits the hook ray.
+                // The actor rechecks the live source, clearance and mount
+                // fit at the entrance. Never assume a future jump refresh.
+                // A two-tile slot can have two graph columns for the same
+                // launch centre. Skip both, retaining every other entrance.
+                if ((grid.CanHover || grid.HookRows > grid.VerticalRows) &&
+                    !(grid.BlockedLaunch is Vector2 wet && Math.Abs(wet.X - (x * 16 + 8)) <= 8f &&
+                      Math.Abs(wet.Y - y * 16) <= 2f))
+                {
+                    int limit = grid.CanHover ? grid.Top + rows : y - grid.HookRows;
+                    for (int target = y - 1; target >= limit; target--)
+                    {
+                        byte cell = grid.Cell(x, target);
+                        if (cell == CompanionRouteGrid.Air) continue;
+                        if (cell == CompanionRouteGrid.Platform && target < above && grid.Standable(x, target) &&
+                            grid.PlatformLane(x, target, y))
+                            Add(current, x, target, g + 12 + y - target, CompanionRouteMove.PlatformRise);
+                        break;
+                    }
+                }
                 // Keep ordinary complete routes first. On failure, a nearby
                 // supported launch point is a partial route, not a receipt
                 // for a flight that hasn't happened yet.
@@ -446,6 +470,15 @@ namespace JueMingR.TerrariaHost.Companions
                         if (Outside(x, y - rise - rows)) break;
                         if (!grid.Corridor(x, x, y - rise - rows, y - 1)) break;
                         int ny = y - rise;
+                        // Through a platform, rise before turning. A single
+                        // diagonal would project a walk below the ceiling
+                        // onto the upper return corridor without ever rising.
+                        if (rise > 1 && grid.Cell(x, ny) == CompanionRouteGrid.Platform)
+                        {
+                            if (direction < 0 && grid.Standable(x, ny) && grid.PlatformLane(x, ny, y))
+                                Add(current, x, ny, g + 2 + rise, CompanionRouteMove.Jump);
+                            continue;
+                        }
                         for (int reach = 0; reach <= grid.ReachColumns; reach++)
                         {
                             if (reach == 0 && rise == 0) continue;
@@ -480,6 +513,15 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             result.Expanded = count;
+            // A missed entrance beyond either end can require travelling
+            // away from the goal. Never steer toward a speculative border.
+            // Ask for a shifted window only after reaching that side on foot.
+            if (!reached && goalInRegion && !frontier.HasValue)
+            {
+                sides &= ~grid.TriedSides;
+                int preferred = goal.X >= start.X ? CompanionRouteGrid.East : CompanionRouteGrid.West;
+                result.NextSide = (sides & preferred) != 0 ? preferred : sides;
+            }
             // Do not replace a successful detour, a useful region prefix or
             // an unloaded section with history. Select only among nodes this
             // body actually reached, never a new search or an owner teleport.
@@ -527,17 +569,20 @@ namespace JueMingR.TerrariaHost.Companions
                 bool descending = fall || index > 0 && move == CompanionRouteMove.Walk && nodeY[parent[index]] < at.Y;
                 int top = descending ? nodeY[parent[index]] : at.Y;
                 int fallingFrom = !fall ? int.MaxValue : move == CompanionRouteMove.PlatformDrop ? top + 1 : top;
-                var landing = grid.FootPoint(at.X, at.Y, top, at.Y, move == CompanionRouteMove.Walk, fallingFrom);
+                bool lifting = move == CompanionRouteMove.PlatformRise;
+                var landing = grid.FootPoint(at.X, at.Y, top, lifting ? nodeY[parent[index]] : at.Y,
+                    move == CompanionRouteMove.Walk, fallingFrom, lifting);
                 var takeoff = landing;
                 if (next >= 0 && nodeMove[next] == CompanionRouteMove.PlatformDrop)
                     takeoff.X = feet[feet.Count - 1].X;
-                if (next >= 0 && nodeMove[next] == CompanionRouteMove.Jump)
-                    takeoff = grid.FootPoint(at.X, at.Y, nodeY[next], at.Y, false, int.MaxValue);
+                if (next >= 0 && (nodeMove[next] == CompanionRouteMove.Jump || nodeMove[next] == CompanionRouteMove.PlatformRise))
+                    takeoff = grid.FootPoint(at.X, at.Y, nodeY[next], at.Y, false, int.MaxValue,
+                        nodeMove[next] == CompanionRouteMove.PlatformRise);
 
                 // The next takeoff can use a different offset on the same
                 // footing. Keep the fall aligned all the way down and put
                 // that small adjustment after landing, never inside the shaft.
-                if (descending && landing != takeoff)
+                if ((descending || lifting) && landing != takeoff)
                 {
                     path.Add(at);
                     moves.Add(CompanionRouteMove.Walk);
@@ -548,7 +593,7 @@ namespace JueMingR.TerrariaHost.Companions
                     path.Add(at);
                     moves.Add(move);
                 }
-                feet.Add(descending ? landing : takeoff);
+                feet.Add(descending || lifting ? landing : takeoff);
                 next = index;
             }
             path.Reverse();

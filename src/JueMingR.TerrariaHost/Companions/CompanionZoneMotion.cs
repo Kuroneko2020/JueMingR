@@ -56,6 +56,26 @@ namespace JueMingR.TerrariaHost.Companions
         private float exitStart;
         private uint exitSince;
 
+        // Native momentum (or a newly painted zone) can leave just the
+        // rider's head inside a roof mark. A vertical exit no more than
+        // one tile below overlaps the old footprint, so every newly
+        // occupied cell belongs to the checked, clear final footprint.
+        private bool TryHoverZoneDescent(Player body, CompanionMobilitySnapshot state, ref CompanionMobilityFrame frame)
+        {
+            if (!body.mount.Active || !state.UnlimitedMountHover || body.gravDir != 1f || state.Wet ||
+                Math.Abs(body.velocity.X) > .01f || !CompanionNativeContact.TryMove(body, body.position,
+                    new Vector2(0, 16), CompanionNativeContact.PlatformContact.Native(body, false, false), false, out var descent) ||
+                descent.Position.Y <= body.position.Y ||
+                !CompanionMobilityGeometry.TransportSpace(descent.Position, body.width, body.height)) return false;
+            // Only descend far enough to clear the last marked row.
+            float clearance = ((float)Math.Floor(body.position.Y / 16f) + 1f) * 16f - body.position.Y;
+            frame.Vertical = HoverDown(body, clearance + 1f) ? 1 : 0;
+            frame.ActionId = pendingAction = ++actionId;
+            TemporaryControl = true;
+            GuardBoundary(body, ref frame);
+            return true;
+        }
+
         private void ObserveZones(Player body, Vector2 feet, Vector2 goal, uint now)
         {
             var zones = CompanionZones.Current;
@@ -129,7 +149,14 @@ namespace JueMingR.TerrariaHost.Companions
                 // a perfectly clear jump. Only accept the already checked
                 // airborne arc when the actual body and this exact input
                 // still reproduce the next native step of that arc.
-                if (!MatchesZoneJump(body, state, frame)) StopZoneInput(ref frame);
+                if (!MatchesZoneJump(body, state, frame))
+                {
+                    // This is evidence of a blocked approach only. The
+                    // rejected key earns no delivery or movement credit.
+                    if (body.mount.Active && state.MountHover && !TemporaryControl && frame.ActionId == pendingAction)
+                        refusedRide = Main.GameUpdateCount;
+                    StopZoneInput(ref frame);
+                }
             }
         }
 

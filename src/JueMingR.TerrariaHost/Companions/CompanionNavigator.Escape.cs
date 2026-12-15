@@ -20,6 +20,8 @@ namespace JueMingR.TerrariaHost.Companions
         private FailedStep[] failures;
         private int failureCount, failureCursor;
         private int attemptInput, attemptFrames, capability, deliveredInput;
+        private CompanionMountChoice[] observedMounts;
+        private int observedHook, observedWings;
         private Vector2 attemptFeet, attemptGoal;
         private bool leftFloor, recoverHover;
         private uint lastAttempt;
@@ -44,6 +46,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void ResetEscape()
         {
+            shaftLiquid = null;
             failureCount = failureCursor = 0;
             blockedInput = 0;
             changingStep = false;
@@ -77,9 +80,40 @@ namespace JueMingR.TerrariaHost.Companions
                 key = key * 31 + state.WallGrip;
                 key = key * 31 + (state.Carpet ? 1 : 0);
             }
-            if (key == capability) return;
+            // The host retains this immutable array until the available
+            // mount sources actually change. MountType only sees a rider.
+            if (key == capability && ReferenceEquals(observedMounts, state.MountChoices)) return;
+            // Only source changes retire an active detour. Jump charges,
+            // riding and dismounting may change the ordinary failure key
+            // without introducing a new way through the current obstacle.
+            bool changedMount = observedMounts != null && !ReferenceEquals(observedMounts, state.MountChoices);
+            bool replacement = observedMounts != null &&
+                (changedMount || observedHook != state.HookType || observedWings != state.Wings);
+            observedMounts = state.MountChoices;
+            observedHook = state.HookType;
+            observedWings = state.Wings;
             capability = key;
             ForgetAttempt();
+            if (replacement && acceptance.Kind == NavigationGoalKind.Follow && !committed)
+            {
+                // No old worker reply or failed handoff may survive a new
+                // mobility choice. Keep the ordinary shared capture cadence.
+                ResetEscape();
+                ResetAgility();
+                failedRidge = liftProbe = null;
+                if (changedMount)
+                {
+                    transportBackoff = null;
+                    transportSequence = 0;
+                }
+                DiscardRoute();
+                ClearProgram();
+                retryDelay = RouteCooldown;
+                routeFailed = false;
+                replans = windowRequests = 0;
+                routeOwner = CompanionRoutePlanner.NewOwner();
+                return;
+            }
             if (failureCount == 0 && routeStatus == NavigationQueryStatus.Idle && !routeFailed) return;
             ResetEscape();
             if (route != null || routeJobId >= 0 || committed || routeMissing.HasValue) return;

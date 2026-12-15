@@ -14,6 +14,12 @@ namespace JueMingR.TerrariaHost.Companions
         private uint overheadAt;
         private float overheadOrigin;
 
+        private static bool CanClimbPlatform(Player body, in CompanionMobilitySnapshot state) =>
+            HookPull.At != null && state.HookRange > 0 && !body.noItems && !body.cursed && !body.mount.Active &&
+            body.gravDir == 1f && !state.Wet && !state.Pulley && !state.GrappleAttached && !state.GrappleInFlight &&
+            state.HookType != 935 && state.HookType != 446 && state.HookType != 652 && state.HookType != 865 &&
+            state.HookType != ProjectileID.TrackHook;
+
         // A real overhead ledge can be the only contact inside a narrow
         // shaft. Probe the target row and its lip, never fire at the owner
         // or manufacture an anchor. The host still owns hand arbitration,
@@ -103,8 +109,8 @@ namespace JueMingR.TerrariaHost.Companions
                 state.GrappleAttached || state.GrappleInFlight || Math.Abs(body.velocity.X) > .1f || HookPull.At == null) return false;
             if (traverse == Traverse.Platform)
             {
-                var target = new Vector2(body.Center.X, (float)Math.Round(lastGoal.Y / 16f) * 16 + 8);
-                if (state.HookType == 935 || state.HookType == 446 || state.HookType == 652 || state.HookType == 865 ||
+                var target = new Vector2(landing.X * 16 + 8, landing.Y * 16 + 8);
+                if (!CanClimbPlatform(body, state) ||
                     !CompanionMobilityGeometry.HookAnchor(body, target, state.HookType, state.HookRange, swept: true)) return false;
                 RequestClimb(body, target, now, ref frame);
                 return true;
@@ -188,7 +194,11 @@ namespace JueMingR.TerrariaHost.Companions
             }
             // Keep the genuine upward impulse for the last ledge; the first
             // contact alone proves neither a height gain nor safe release.
-            if (hookOrigin - body.Center.Y < 24f || body.Center.Y - native.Hook.Center.Y > 48f || !body.releaseJump) return true;
+            // Keep room to coast before the head reaches a platform. Its
+            // tile-centred pull can otherwise pin a 20px body against the
+            // solid side of a two-tile opening. Wall climbs keep their lip.
+            float releaseGap = traverse == Traverse.Platform ? 80f : 48f;
+            if (hookOrigin - body.Center.Y < 24f || body.Center.Y - native.Hook.Center.Y > releaseGap || !body.releaseJump) return true;
             HookPull.At(body, body.Center, out _, out float vx, out float vy);
             if (!SafeRelease(body, native.Observed, new Vector2(vx, vy), false, preferToward: true))
             {

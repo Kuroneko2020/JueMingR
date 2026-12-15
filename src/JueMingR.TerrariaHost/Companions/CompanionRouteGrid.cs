@@ -31,7 +31,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal byte[] Cells;
         internal int TerrainHash;
         internal int StartX, StartY, GoalX, GoalY;
-        private float startCenter;
+        private float startCenter, minCenter, maxCenter;
         internal int WorldWidth, WorldHeight;
         private bool inverted;
         // Internal rows always increase along gravity. Tile rows and the
@@ -50,8 +50,16 @@ namespace JueMingR.TerrariaHost.Companions
         // 身体能力（与地形同一时刻抄下来）：能跳多高、能横跨多远、能落多深。
         internal int MaxRiseRows, ReachColumns, MaxDropRows;
         internal bool CanDropThrough, AllowWingExit;
+        internal int HookRows, TriedSides;
+        internal bool CanHover;
+        internal Vector2? BlockedLaunch;
+        internal const int West = 1, East = 2;
 
-        internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now, bool walkDoors)
+        internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now, bool walkDoors) =>
+            CaptureWindow(body, state, feet, goal, now, walkDoors, 0);
+
+        internal static CompanionRouteGrid CaptureWindow(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal,
+            uint now, bool walkDoors, int side)
         {
             int startX = (int)Math.Floor(feet.X / 16f);
             bool inverted = body.gravDir < 0;
@@ -69,6 +77,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (spanRight - spanLeft + 1 <= MaxWidth)
             {
                 left = (spanLeft + spanRight) / 2 - MaxWidth / 2;
+                // Retry only a frontier reached in the preceding snapshot.
+                // Keep both endpoints and stance clearance in the same search.
+                if (side == East) left = Math.Max(left, spanLeft - 2);
+                if (side == West) left = Math.Min(left, spanRight + 3 - MaxWidth);
                 right = left + MaxWidth - 1;
             }
             else if (goalX >= startX) { left = startX - MarginX; right = left + MaxWidth - 1; }
@@ -97,6 +109,10 @@ namespace JueMingR.TerrariaHost.Companions
                 BodyWidth = body.width,
                 BodyHeight = body.height,
                 startCenter = feet.X,
+                // Player.BordersMovement clamps the left edge, including
+                // the whole body width on the right side of the world.
+                minCenter = Main.leftWorld + 640f + body.width * .5f,
+                maxCenter = Main.rightWorld - 640f - body.width * .5f,
                 StartX = startX,
                 StartY = startY,
                 GoalX = goalX,
@@ -206,6 +222,18 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal int VerticalRows;
 
+        // Prefer a centred pull when the deck is wide enough. In a
+        // two-tile opening the centre of either block clips a lip, but
+        // the actor can rise between them and release before contact.
+        internal bool PlatformLane(int x, int target, int from)
+        {
+            if (!Fit(x, target - BodyRows, from - 1, false, int.MaxValue, out float center, out _)) return false;
+            int side = Math.Sign(center - (x * 16 + 8));
+            if (side == 0 || Cell(x + side, target) != Platform) return true;
+            return !Fit(x + side, target - BodyRows, from - 1, false, int.MaxValue, out float adjacent, out _) ||
+                adjacent != (x + side) * 16 + 8;
+        }
+
         internal byte Cell(int x, int y)
         {
             int cx = x - Left, cy = y - Top;
@@ -254,8 +282,13 @@ namespace JueMingR.TerrariaHost.Companions
             float left = x * 16, right = left + 16, half = BodyWidth * .5f;
             center = left + 8;
             missing = null;
+            if (right <= minCenter || left > maxCenter) return false;
             if (!ClearColumn(x, top, bottom, walking, fallingFrom, ref missing)) return false;
-            if (BodyWidth <= 16) return true;
+            if (BodyWidth <= 16)
+            {
+                center = MathHelper.Clamp(center, minCenter, maxCenter);
+                return true;
+            }
             for (int col = x - 1; (col + 1) * 16 > left - half; col--)
                 if (!ClearColumn(col, top, bottom, walking, fallingFrom, ref missing))
                 {
@@ -268,6 +301,8 @@ namespace JueMingR.TerrariaHost.Companions
                     right = col * 16 - half;
                     break;
                 }
+            left = Math.Max(left, minCenter);
+            right = Math.Min(right, maxCenter);
             if (left > right) return false;
             // 穿平台或走下边缘都要整只脚离开实体。瞄准刚好贴边的位置，
             // 步行预演即使只停偏不足一像素也会被托住。用本列共同可行区间
@@ -308,9 +343,11 @@ namespace JueMingR.TerrariaHost.Companions
 
         // Give scoring and presentation the same usable centre as the
         // worker. An edge drop uses the landing column from the very lip.
-        internal Vector2 FootPoint(int x, int y, int from, int to, bool walking, int fallingFrom)
+        internal Vector2 FootPoint(int x, int y, int from, int to, bool walking, int fallingFrom, bool lifting = false)
         {
             Fit(x, from - BodyRows, to - 1, walking, fallingFrom, out float center, out _, centerOpening: fallingFrom != int.MaxValue);
+            if (lifting && center != x * 16 + 8)
+                center = x * 16 + 8 + Math.Sign(center - (x * 16 + 8)) * 8;
             return new Vector2(center, (inverted ? WorldHeight - y : y) * 16);
         }
 

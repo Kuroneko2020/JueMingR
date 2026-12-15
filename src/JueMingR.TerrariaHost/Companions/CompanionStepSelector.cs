@@ -304,7 +304,11 @@ namespace JueMingR.TerrariaHost.Companions
 
             // A failed real approach may probe a short distance for another
             // takeoff. Never repeat an entire forecast window backwards.
-            if (supported && allowRetreat && awayAny && !Missing.HasValue && bestCost >= startCost - ProgressEpsilon)
+            if (supported && allowRetreat && awayAny && !Missing.HasValue && bestCost >= startCost - ProgressEpsilon &&
+                // A run-up for an ascent cannot spend the present shelf.
+                // A real descent remains available via ordinary scoring.
+                ((feet.Y - goal.Y) * body.gravDir <= desired.Vertical || away.Landed &&
+                    (away.Predicted[away.Length].Y - start.Position.Y) * body.gravDir <= 16f))
             {
                 best = away;
                 best.RetreatProbe = true;
@@ -390,18 +394,11 @@ namespace JueMingR.TerrariaHost.Companions
                     CompanionFallSafety.DangerousLiquid(body, state.Position))
                 {
                     if (kind == Kind.Walk && !airborne) walkMeetsZone = true;
-                    // Holding the direction after walking off can overshoot
-                    // the exit. Reject that whole fall, but still simulate
-                    // the single earlier grounded release saved below.
-                    if (kind != Kind.Walk || airborne || frames == 0) return;
-                    if (leftSupport)
-                    {
-                        if (restFrame < 0) return;
-                        coastOnly = true;
-                        break;
-                    }
-                    state = previous;
-                    grounded = true;
+                    // The last dry step can carry enough speed to coast
+                    // into lava or a zone, including on a retreat probe.
+                    // Admit only a forecast that actually brakes in time.
+                    if (kind != Kind.Walk || airborne || restFrame < 0) return;
+                    coastOnly = true;
                     break;
                 }
                 frames++;
@@ -534,6 +531,20 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!airborne && jumpHold > 0 && !blockedUnroutedLift)
             {
+                // A long jump onto the roof above a routed descent can
+                // project past the doorway below it. Prefer the advancing
+                // ground approach while the inlet is on this same floor.
+                if (!arrived && grounded && path != null && best.Kind == Kind.Walk && best.Landed &&
+                    bestCost < startCost - ProgressEpsilon && (start.Position.Y - state.Position.Y) * body.gravDir > 16f &&
+                    path.ApproachingDrop(feet, out _)) return;
+                // A higher goal beyond a ceiling cannot be reached by
+                // repeating the same hop. Compare real forecast landings,
+                // before the generic stall penalty makes waiting costlier.
+                if (!arrived && grounded && path == null && desired.Kind == NavigationGoalKind.Follow &&
+                    (feet.Y - goal.Y) * body.gravDir > desired.Vertical &&
+                    Math.Abs(state.Position.Y - start.Position.Y) < 2f &&
+                    DistanceCost(feet + (state.Position - start.Position), goal) >= startCost - ProgressEpsilon)
+                    return;
                 // A same-level hop that lands with its final toe on a
                 // cliff still carries speed. Count it only if it has room
                 // to coast on that support or a real flight handoff.

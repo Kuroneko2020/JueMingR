@@ -15,6 +15,8 @@ namespace JueMingR.TerrariaHost.Companions
         private uint lastGain, lastFailure, dashChecked;
         private int dashBrake;
         private bool cooling;
+        private Point? shaftLiquid;
+        private Vector2 blockedLaunch, blockedShaftGoal;
         // Sum of probe rectangles (including border cells) and individual
         // candidate cells. Native collision internals are not tile probes.
         internal int AgilityCells { get; private set; }
@@ -34,6 +36,30 @@ namespace JueMingR.TerrariaHost.Companions
             lastFailure = now;
         }
 
+        // A failed braking sweep alone cannot condemn a lift. Remember
+        // only known liquid inside the actual launch footprint, never an
+        // unknown tile, the end of a probe budget or an excessive run-up.
+        private bool WetLaunch(Player body, float x)
+        {
+            int left = (int)Math.Floor((x - body.width * .5f) / 16f);
+            int right = (int)Math.Ceiling((x + body.width * .5f) / 16f);
+            int top = (int)Math.Floor(body.position.Y / 16f);
+            int bottom = (int)Math.Ceiling(body.Bottom.Y / 16f);
+            for (int row = bottom - 1; row >= top; row--)
+                for (int col = left; col < right; col++)
+                {
+                    if (AgilityCells >= 1024) return false;
+                    AgilityCells++;
+                    if (!CompanionMobilityGeometry.Known(col, row) || Main.tile[col, row].liquid == 0) continue;
+                    shaftLiquid = new Point(col, row);
+                    blockedLaunch = new Vector2(x, body.Bottom.Y);
+                    blockedShaftGoal = lastGoal;
+                    DiscardRoute();
+                    return true;
+                }
+            return false;
+        }
+
         // Only a real, local opening can supersede the ground selector.
         // Preserve the route and its cursor during an approach. A reversal,
         // failed real ascent or blocked edge returns control to it.
@@ -48,7 +74,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!LandingPresent() || Vector2.DistanceSquared(lastGoal, traverseGoal) > RouteGoalShift * RouteGoalShift ||
                     dx * traverseDirection < -16f || supported && (traverse == Traverse.Gap && (body.Center.X - landingX) * traverseDirection >= 0 ||
-                    traverse != Traverse.Gap && rise < 24f))
+                    traverse != Traverse.Gap && body.Bottom.Y - landing.Y * 16 < 24f))
                     ResetAgility();
                 else if (traverse != Traverse.Gap ? body.Bottom.Y < traverseBest - 5f :
                     (body.Center.X - traverseBest) * traverseDirection > 5f)
@@ -62,13 +88,83 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (traverse == Traverse.None)
             {
-                if (cooling && now - lastFailure < RouteAbandonFrames || committed || route != null || routeJobId >= 0) return false;
+                if (cooling && now - lastFailure < RouteAbandonFrames || committed) return false;
                 int side = Math.Sign(dx);
                 bool boost = state.ExtraJumps > 0 || state.RocketAvailable;
-                if (rise >= LiftHeight && (!wings || !supported && state.WingTime <= 0f) &&
-                    (boost || state.WallGrip > 0 || state.HookRange > 0) && (supported || body.velocity.Y >= -1f))
+                if (shaftLiquid is Point tile)
                 {
-                    if (supported && (boost || state.HookRange > 0) && PlatformAbove(body, rise) && ReachableHeight(state, rise))
+                    // Leave alternative routes and new abilities in charge.
+                    // At the blocked mouth, recheck only the observed cell
+                    // and use the ordinary capture cadence for alternatives.
+                    AgilityCells++;
+                    if (Vector2.DistanceSquared(lastGoal, blockedShaftGoal) > GoalShift * GoalShift ||
+                        Vector2.DistanceSquared(body.Bottom, blockedLaunch) > 24f * 24f ||
+                        !CompanionMobilityGeometry.Known(tile.X, tile.Y) || Main.tile[tile.X, tile.Y].liquid == 0)
+                    {
+                        shaftLiquid = null;
+                        if (route == null)
+                        {
+                            DiscardRoute();
+                            retryDelay = RouteCooldown;
+                            routeFailed = false;
+                            windowRequests = replans = 0;
+                        }
+                    }
+                    else if (route == null && supported && !wings && !boost)
+                    {
+                        RequestRoute(body, state, body.Bottom, lastGoal, now);
+                        ClearProgram();
+                        frame.ActionId = pendingAction = ++actionId;
+                        GuardBoundary(body, ref frame);
+                        return true;
+                    }
+                }
+                if (route != null)
+                {
+                    if (!supported || !CanClimbPlatform(body, state) ||
+                        Vector2.DistanceSquared(lastGoal, route.RequestGoal) > RouteGoalShift * RouteGoalShift ||
+                        !route.TryPlatformRise(body.Bottom, out var deck)) return false;
+                    // The pull converges on a tile centre. Leave space for
+                    // that drift on both sides before firing up a narrow slot,
+                    // even if we have just landed from another pull.
+                    float gap = deck.X - body.Center.X;
+                    if (Math.Abs(gap) > .6f || Math.Abs(body.velocity.X) > .01f)
+                    {
+                        float correction = gap - CompanionStepSelector.RestDrift(body.velocity.X, state.RunSlowdown);
+                        int move = Math.Abs(correction) > .6f ? Math.Sign(correction) : 0;
+                        // The real stop can lie beyond the shaft or on the
+                        // opposite side when reversing. Authorize only a
+                        // supported, known, dry strip through both points.
+                        if (state.RunSlowdown <= 0f) return false;
+                        float next = body.velocity.X + move * state.RunAcceleration;
+                        float stop = next + CompanionStepSelector.RestDrift(next, state.RunSlowdown);
+                        float left = Math.Min(0f, Math.Min(gap, stop)), right = Math.Max(0f, Math.Max(gap, stop));
+                        if (right - left > 64f || !DirectApproach(body, left) || !DirectApproach(body, right)) return false;
+                        if (!ExitStrip(body, body.position + new Vector2(left, 0), body.position + new Vector2(right, 0), true))
+                        {
+                            if (wings || boost || !WetLaunch(body, deck.X)) return false;
+                            move = 0;
+                        }
+                        StopFlight();
+                        ClearProgram();
+                        frame.Move = move;
+                        frame.ActionId = pendingAction = ++actionId;
+                        GuardBoundary(body, ref frame);
+                        return true;
+                    }
+                    if (!PlatformAbove(body, deck.Y)) return false;
+                    traverse = Traverse.Platform;
+                    side = 0;
+                    traverseBest = body.Bottom.Y;
+                }
+                else if (routeJobId >= 0) return false;
+                else if ((!wings || !supported && state.WingTime <= 0f) &&
+                    (boost || state.WallGrip > 0 || state.HookRange > 0) && (supported || body.velocity.Y >= -1f) &&
+                    (rise >= LiftHeight || supported && Math.Abs(dx) > body.width + 16f &&
+                    CompanionTerrain.TryStride(body, side, 16, out var face) && face.Wall))
+                {
+                    if (supported && rise >= LiftHeight && (boost || state.HookRange > 0) &&
+                        PlatformAbove(body, lastGoal.Y) && ReachableHeight(state, rise))
                         traverse = Traverse.Platform;
                     else if (side != 0 && CompanionTerrain.TryStride(body, side, 16, out var step) && step.Wall && Headroom(body))
                     {
@@ -138,14 +234,14 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private bool PlatformAbove(Player body, float rise)
+        private bool PlatformAbove(Player body, float deckY)
         {
-            if (rise > 48 * 16) return false;
-            int x = (int)(body.Center.X / 16f), y = (int)Math.Round(lastGoal.Y / 16f);
+            if (body.Bottom.Y - deckY > 48 * 16) return false;
+            int x = (int)(body.Center.X / 16f), y = (int)Math.Round(deckY / 16f);
             AgilityCells++;
             if (CompanionRouteGrid.Classify(x, y) != CompanionRouteGrid.Platform) return false;
             landing = new Point(x, y);
-            return ClearLane(body, new Vector2(body.position.X, y * 16 - body.height - 16));
+            return ClearLane(body, new Vector2(body.position.X, y * 16 - body.height));
         }
 
         private bool LandingPresent()

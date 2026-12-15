@@ -294,6 +294,9 @@ namespace JueMingR.TerrariaHost.Companions
 #endif
                     byte cell = CompanionRouteGrid.Classify(x, y);
                     if (cell == CompanionRouteGrid.Solid || cell == CompanionRouteGrid.Unknown) return false;
+                    // A dry escape cannot assume lift or protection after
+                    // entering a liquid pool, even if this tile is air.
+                    if (exitProbe && Main.tile[x, y].liquid != 0) return false;
                 }
             return true;
         }

@@ -91,6 +91,27 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal float Remaining(Vector2 feet, out float off) => Project(feet, out off, out _, false);
 
+        // The cursor can still be on the final approach segment at its
+        // endpoint. Do not skip a different level to take a later lift.
+        internal bool TryPlatformRise(Vector2 feet, out Vector2 landing)
+        {
+            landing = default;
+            for (int i = cursor; i < Moves.Length && i <= cursor + 2; i++)
+            {
+                // At a shared endpoint projection deliberately keeps the
+                // preceding segment. Its landing can be the next takeoff.
+                if (Math.Abs(Points[i].Y - feet.Y) > 2f)
+                {
+                    if (i == cursor && Math.Abs(Points[i + 1].Y - feet.Y) <= 2f) continue;
+                    break;
+                }
+                if (Moves[i] != CompanionRouteMove.PlatformRise) continue;
+                landing = Points[i + 1];
+                return Math.Abs(Points[i].X - feet.X) <= 16f;
+            }
+            return false;
+        }
+
         // A platform can be continuous across a sealed pit. Projection
         // alone can credit the far side of the wall while falling inside it.
         internal bool ApproachingDrop(Vector2 feet, out float inlet)

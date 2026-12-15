@@ -52,6 +52,7 @@ namespace JueMingR.TerrariaHost.Companions
         private int routeOwner = CompanionRoutePlanner.NewOwner();
         private CompanionRoutePath route;
         private int routeJobId = -1;
+        private int routeSide, triedSides;
         private bool routeChanged, renewRoute, routeFailed;
         private float routeBestRemaining;
         private uint lastRouteRequest, retryDelay, windowStart;
@@ -436,6 +437,7 @@ namespace JueMingR.TerrariaHost.Companions
             // start. Otherwise a speculative short hop takes over first.
             bool chasingHeight = !following || (lastSupportedFeetY - feetGoal.Y) * body.gravDir <= 0f ||
                 wings && (Flying || ownerAirFrames >= 6 && lastSupportedFeetY - feetGoal.Y >= LiftHeight) ||
+                body.mount.Active && state.UnlimitedMountHover && ownerAirFrames >= 6 ||
                 (!ownerJumping && (!ownerInAir || ownerAirFrames >= IgnoreAirborneFrames));
             // A submerged wing ascent can already be under way when the
             // owner leaves the pool. Restoring the pool floor as target then
@@ -478,6 +480,7 @@ namespace JueMingR.TerrariaHost.Companions
                 TryWedge(body, feetGoal, emergency, jumpClear, ref frame)) return frame;
             if (leavingZone)
             {
+                if (TryHoverZoneDescent(body, state, ref frame)) return frame;
                 offered = zoneExit;
                 offeredSpacing = 0;
             }
@@ -536,6 +539,15 @@ namespace JueMingR.TerrariaHost.Companions
             // An arriving route can point to a doorway behind us. Consume
             // it before choosing a new ground action at that same entrance.
             if (!tactical && (supported && !committed || state.MountHover)) CheckCapabilities(state);
+            // Doors, mounts and wing takeoffs run before the ground selector.
+            // Retire a stale direction before it can veto this frame's turn,
+            // even when the actor remains airborne for the entire pursuit.
+            if (following && (route != null && Vector2.DistanceSquared(feetGoal, route.RequestGoal) > RouteGoalShift * RouteGoalShift ||
+                route == null && routeJobId >= 0 && Vector2.DistanceSquared(feetGoal, requestGoal) > RouteGoalShift * RouteGoalShift))
+            {
+                DiscardRoute();
+                routeChanged = true;
+            }
             if (supported && !committed && !tactical)
             {
                 PollRoute(feet, feetGoal);
@@ -551,6 +563,7 @@ namespace JueMingR.TerrariaHost.Companions
                 (TryFixedStand(body, native, feetGoal, ref frame) ||
                  recoverHover && LandStalledHover(body, native, ref frame))) return frame;
             if (following && FollowStep(body, native, feetGoal, ref frame)) return frame;
+            if (following && TryObstacleFlight(body, native, feetGoal, wings, ref frame)) return frame;
             if (following && TryEnvironment(body, native, feetGoal, targetVelocity, ownerInAir, ref frame)) return frame;
             if (following && TryOverheadHook(body, native, dx, dy, wings, ref frame)) return frame;
             if (following && TryAgility(body, native, dx, dy, wings, ref frame)) return frame;
@@ -719,6 +732,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             CompanionRoutePlanner.Cancel(routeJobId);
             routeJobId = -1;
+            routeSide = triedSides = 0;
             route = null;
             routeMissing = null;
             routeEnd = null;
@@ -731,6 +745,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool moved = Vector2.DistanceSquared(goal, requestGoal) > RouteGoalShift * RouteGoalShift;
             if (moved)
             {
+                routeSide = triedSides = 0;
                 if (routeFailed || replans >= MaxReplans)
                 {
                     windowRequests = replans = 0;
@@ -766,7 +781,27 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             if (!CompanionRoutePlanner.TryReserveCapture(now)) return;
-            var grid = CompanionRouteGrid.Capture(body, state, feet, goal, now, walkDoors);
+            var grid = CompanionRouteGrid.CaptureWindow(body, state, feet, goal, now, walkDoors, routeSide);
+            if (routeSide == 0) triedSides = 0;
+            triedSides |= routeSide;
+            grid.TriedSides = triedSides;
+            if (shaftLiquid.HasValue) grid.BlockedLaunch = blockedLaunch;
+            routeSide = 0;
+            if (acceptance.Kind == NavigationGoalKind.Follow && !grid.RestrictedGoal && !state.Wet &&
+                !body.mount.Active && !body.noItems && !body.cursed && !state.Pulley && body.gravDir == 1)
+            {
+                if (CanClimbPlatform(body, state))
+                    grid.HookRows = (int)((state.HookRange + body.height * .5f + 8f) / 16f);
+                if (state.MountChoices != null)
+                    foreach (var choice in state.MountChoices)
+                        if (choice.Hover && choice.FlightTicks == CompanionMountChoice.UnboundedFlight &&
+                            choice.Type != Terraria.ID.MountID.Drill && !(choice.Type == Terraria.ID.MountID.Bat && body.dripping) &&
+                            choice.Width <= body.width && choice.Height <= body.height && choice.SourceCurrent(body))
+                        {
+                            grid.CanHover = true;
+                            break;
+                        }
+            }
             // A ground detour may end at an open launch column below
             // the goal. The worker can suggest that column only, and Fly
             // revalidates clearance and current fuel from the actual body.
@@ -823,6 +858,12 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (result.Status == CompanionRouteStatus.Exhausted || result.Status == CompanionRouteStatus.RegionLimited)
             {
+                if (acceptance.Kind == NavigationGoalKind.Follow && result.NextSide != 0)
+                {
+                    routeSide = result.NextSide;
+                    routeStatus = NavigationQueryStatus.NeedsMoreRegion;
+                    return;
+                }
                 retryDelay = RouteExhaustedBackoff;
                 routeStatus = result.Status == CompanionRouteStatus.Exhausted && !result.UnknownCell.HasValue
                     ? NavigationQueryStatus.NoRouteInKnownGraph : NavigationQueryStatus.NeedsMoreRegion;
