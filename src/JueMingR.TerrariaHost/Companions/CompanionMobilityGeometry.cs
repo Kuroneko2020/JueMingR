@@ -9,6 +9,32 @@ using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
+    // Projectiles are mutable and their slots can be reused before contact.
+    // Keep only the identities and transforms of the chosen pair. Actual
+    // collision and exit coordinates must follow the live body and velocity.
+    internal sealed class CompanionPortalPair
+    {
+        internal readonly int Owner, Side;
+        private readonly ProjectileKey entryId, exitId;
+        private readonly Vector2 entry, exit;
+        private readonly float entryAngle, exitAngle;
+
+        internal CompanionPortalPair(Projectile from, Projectile to)
+        {
+            Owner = from.owner;
+            Side = (int)from.ai[1];
+            entryId = from.key;
+            exitId = to.key;
+            entry = from.Center;
+            exit = to.Center;
+            entryAngle = from.ai[0];
+            exitAngle = to.ai[0];
+        }
+
+        internal bool Matches(Projectile from, Projectile to) => entryId.Equals(from.key) && exitId.Equals(to.key) &&
+            entry == from.Center && exit == to.Center && entryAngle == from.ai[0] && exitAngle == to.ai[0];
+    }
+
     internal static class CompanionMobilityGeometry
     {
         private enum RodPosition { Clear, FootprintBlocked, Unknown, Unreachable }
@@ -220,44 +246,76 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private static Vector2 PylonTopLeft(Player body, TeleportPylonInfo info) => info.PositionInTiles.ToWorldCoordinates() - new Vector2(0, body.HeightOffsetBoost);
+        internal static Vector2 PylonTopLeft(Player body, TeleportPylonInfo info) => info.PositionInTiles.ToWorldCoordinates() - new Vector2(0, body.HeightOffsetBoost);
         private static bool PylonExit(Player body, TeleportPylonInfo info) => PylonPresent(info) &&
             !CompanionZoneMotion.Occupied(body, PylonTopLeft(body, info)) &&
             ClearBody(PylonTopLeft(body, info), body.width, body.height);
-        private static bool PylonPresent(TeleportPylonInfo info)
+        internal static bool PylonPresent(TeleportPylonInfo info)
         {
             int x = info.PositionInTiles.X, y = info.PositionInTiles.Y;
             return Known(x, y) && Main.tile[x, y].nactive() && Main.tile[x, y].type == TileID.TeleportationPylon &&
                 !CompanionZones.Current.Intersects(x, y, x + 2, y + 3, ZoneKind.Interact);
         }
 
-        private static bool PortalPair(int[,] known, int owner, int side, out Projectile from, out Projectile to)
+        internal static int[,] PortalIndex => portals();
+
+        internal static Vector2 PortalExit(Player body, Projectile to) =>
+            portalOut(body.Size, to.Center, to.ai[0], out _, out _);
+
+        internal static bool PortalAllowed(Player body, Projectile from, Projectile to, Vector2 exit, int margin)
+        {
+            Point startTile = from.Center.ToTileCoordinates(), endTile = to.Center.ToTileCoordinates();
+            return !float.IsNaN(exit.X) && !float.IsNaN(exit.Y) &&
+                Known(startTile.X, startTile.Y) && Known(endTile.X, endTile.Y) &&
+                !CompanionZones.Current.Has(startTile.X, startTile.Y, ZoneKind.Interact | ZoneKind.Move) &&
+                !CompanionZones.Current.Has(endTile.X, endTile.Y, ZoneKind.Interact | ZoneKind.Move) &&
+                TransportSpace(exit, body.width, body.height, margin) &&
+                CompanionFacilityLanding.Safe(body, exit, PortalMomentum(body, to), portal: true);
+        }
+
+        // PortalHelper redirects speed along the exit normal and supplies
+        // a small lift even for an almost horizontal/stationary crossing.
+        private static Vector2 PortalMomentum(Player body, Projectile to)
+        {
+            portalOut(body.Size, to.Center, to.ai[0], out int dx, out int dy);
+            Vector2 velocity = Vector2.Normalize(new Vector2(dx, dy)) * Math.Max(.1f, body.velocity.Length());
+            if (dy == -body.gravDir && Math.Sign(velocity.Y) != -body.gravDir || Math.Abs(velocity.Y) < .1f)
+                velocity.Y = -.1f * body.gravDir;
+            return velocity;
+        }
+
+        internal static bool PortalPair(int[,] known, int owner, int side, out Projectile from, out Projectile to)
         {
             from = to = null;
             int first = known[owner, side], second = known[owner, 1 - side];
-            if (first < 0 || second < 0 || portalCooldown()[owner] > 0) return false;
+            if (first < 0 || second < 0 || owner >= portalCooldown().Length || portalCooldown()[owner] > 0) return false;
             from = Main.projectile[first];
             to = Main.projectile[second];
             return from.active && to.active && from.owner == owner && to.owner == owner && from.ai[1] == side && to.ai[1] == 1 - side &&
                 from.type == ProjectileID.PortalGunGate && to.type == ProjectileID.PortalGunGate;
         }
 
-        internal static bool PortalEntry(Player body, Vector2 target, out Vector2 start, out Vector2 end)
+        internal static bool PortalEntry(Player body, Vector2 target, CompanionPortalPair selected,
+            out Vector2 start, out Vector2 end, out Vector2 exit)
         {
-            start = end = default(Vector2);
+            start = end = exit = default(Vector2);
             if (!anyPortal() || body.mount.Active || Vector2.DistanceSquared(body.Center, target) > 96f * 96f) return false;
             var known = portals();
-            for (int owner = 0; owner < known.GetLength(0); owner++)
-                for (int side = 0; side < 2; side++)
+            // Only a direct, target-only action needs a lookup at dispatch.
+            // A routed action never switches to another owner's paired gate.
+            int owners = selected == null ? known.GetLength(0) : selected.Owner + 1;
+            int sides = selected == null ? 2 : selected.Side + 1;
+            for (int owner = selected?.Owner ?? 0; owner < owners; owner++)
+                for (int side = selected?.Side ?? 0; side < sides; side++)
                 {
                     if (!PortalPair(known, owner, side, out var from, out var to) || from.Center != target) continue;
+                    if (selected != null && !selected.Matches(from, to)) return false;
                     portalEdges(from.Center, from.ai[0], out start, out end);
                     float collision = 0f;
                     if (!Collision.CheckAABBvLineCollision(body.position + body.velocity, body.Size, start, end, 2f, ref collision)) continue;
-                    var exit = portalOut(body.Size, to.Center, to.ai[0], out int dx, out int dy) +
+                    exit = portalOut(body.Size, to.Center, to.ai[0], out int dx, out int dy) +
                         Vector2.Normalize(new Vector2(dx, dy)) * body.Hitbox.Distance(from.Center);
-                    return !float.IsNaN(exit.X) && !float.IsNaN(exit.Y) && !CompanionZoneMotion.Occupied(body, exit) &&
-                        ClearBody(exit, body.width, body.height, 18);
+                    return PortalAllowed(body, from, to, exit, 18);
                 }
             return false;
         }

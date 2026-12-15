@@ -260,10 +260,13 @@ namespace JueMingR.Platform.Companions
 
     public enum CompanionRenameResult { Saved, SavedProtected, Protected, Unconfirmed }
 
-    // Called only by the single document worker. The host captures native bytes
-    // on the game thread; infrastructure never receives a live Player or Item.
+    // Document operations belong to the single worker. The host captures native
+    // bytes on the game thread; infrastructure never receives a live Player or Item.
     public interface ICompanionArchive : IDisposable
     {
+        // Only this in-memory receipt may also be read from the game thread.
+        // A cosmetic failure cannot invalidate an inventory commit or cause it to replay.
+        bool PathLineUnconfirmed(Guid profileId);
         CompanionOwnerArchive LoadShared();
         void LinkExistingOwner(string oldCharacterKey, string newCharacterKey);
         // The installation lease begins before the complete name snapshot and

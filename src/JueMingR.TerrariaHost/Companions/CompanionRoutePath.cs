@@ -91,6 +91,32 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal float Remaining(Vector2 feet, out float off) => Project(feet, out off, out _, false);
 
+        // A platform can be continuous across a sealed pit. Projection
+        // alone can credit the far side of the wall while falling inside it.
+        internal bool ApproachingDrop(Vector2 feet, out float inlet)
+        {
+            inlet = feet.X;
+            int end = Math.Min(Moves.Length, cursor + PreviewSegments);
+            for (int i = cursor; i < end; i++)
+            {
+                if (Math.Abs(Points[i].Y - feet.Y) > 17f) break;
+                if (Moves[i] == CompanionRouteMove.PlatformDrop)
+                {
+                    inlet = Points[i].X;
+                    return true;
+                }
+                if (Moves[i] == CompanionRouteMove.EdgeDrop)
+                {
+                    inlet = Points[i + 1].X;
+                    // The body must clear the wall underneath, not just
+                    // overlap the outermost pixel of the upper platform.
+                    inlet += Math.Sign(inlet - Points[i].X) * 12f;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private float Project(Vector2 feet, out float off, out int segment, bool attach)
         {
             float best = float.MaxValue, bestAlong = 0f;

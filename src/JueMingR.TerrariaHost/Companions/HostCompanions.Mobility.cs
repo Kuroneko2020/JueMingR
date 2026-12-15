@@ -5,6 +5,7 @@ using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.Movement;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.GameContent.NetModules;
 using Terraria.ID;
@@ -215,10 +216,13 @@ namespace JueMingR.TerrariaHost.Companions
                 (state.Result == CompanionMobilityResult.Completed || state.Result == CompanionMobilityResult.Rejected)) return false;
 
             state.Sequence = frame.Sequence;
+            state.FacilitySent = state.PylonRequested = false;
             state.Action = frame.Activation;
             state.ShapeHandExit = shapeExit;
             state.Target = shapeExit ? p.position : new Vector2(frame.WorldX, frame.WorldY);
             state.PylonSource = frame.PylonSource;
+            state.Portal = frame.Portal;
+            state.PadOffset = frame.PadOffset;
             if (state.Action == CompanionMovementActivation.Door)
             {
                 state.DoorFamily = frame.DoorFamily;
@@ -284,7 +288,7 @@ namespace JueMingR.TerrariaHost.Companions
                     int slot = frame.ItemSlot;
                     if (slot < 0 || slot >= CompanionBehavior.MainInventorySlots || !ActiveRod(p, p.inventory[slot]) ||
                         !BindMobilitySource(actor, p.inventory[slot], slot) ||
-                        !CompanionMobilityGeometry.RodAim(p, state.Target, correct: true, out state.Aim)) return RejectMobility(state);
+                        !CompanionMobilityGeometry.RodAim(p, state.Target, correct: false, out state.Aim)) return RejectMobility(state);
                     break;
                 case CompanionMovementActivation.ReleaseHook:
                     if (p.grappling[0] < 0)
@@ -362,8 +366,12 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (body.controlUseItem && state.Action == CompanionMovementActivation.Rod)
             {
-                body.controlUseItem = ActiveRod(body, state.Source) &&
-                    CompanionMobilityGeometry.RodAim(body, state.Target, correct: true, out aim);
+                // Never turn a late obstruction into a different, unplanned
+                // teleport. Recheck at the native hand, after movement.
+                body.controlUseItem = ActiveRod(body, state.Source) && body.gravDir == 1f &&
+                    CompanionMobilityGeometry.RodAim(body, state.Target, correct: false, out aim);
+                state.ExpectedExit = aim - new Vector2(body.width / 2, body.height);
+                body.controlUseItem = body.controlUseItem && CompanionFacilityLanding.Safe(body, state.ExpectedExit, body.velocity);
                 state.Aim = aim;
             }
             if (body.controlUseItem && state.Action == CompanionMovementActivation.QuickMount)
@@ -421,22 +429,32 @@ namespace JueMingR.TerrariaHost.Companions
                     OpenRouteDoor(actor, tile);
                     break;
                 case CompanionMovementActivation.Pylon:
-                    if (!CompanionMobilityGeometry.PylonAt(body, state.Target, out var info, state.PylonSource)) { RejectMobility(state); break; }
+                    if (state.AmbiguousPylonExit(state.Target.ToTileCoordinates()) ||
+                        !CompanionMobilityGeometry.PylonAt(body, state.Target, out var info, state.PylonSource) ||
+                        !PylonSourceAdmitted(body, state.PylonSource)) { RejectMobility(state); break; }
+                    state.ExpectedExit = CompanionMobilityGeometry.PylonTopLeft(body, info);
+                    if (!CompanionFacilityLanding.Safe(body, state.ExpectedExit, Vector2.Zero)) { RejectMobility(state); break; }
                     if (Main.netMode == 0)
                     {
+                        state.PylonRequested = true;
                         using (CompanionHooks.Enter(actor, state.Target)) Main.PylonSystem.RequestTeleportation(info, body);
                         if (state.Result != CompanionMobilityResult.Completed) RejectMobility(state);
                     }
-                    else if (!SendPylon(actor, info)) RejectMobility(state);
+                    else if (!PublishFacilityPosition(actor) || !SendPylon(actor, info)) RejectMobility(state);
+                    else { state.PylonRequested = true; state.FacilityQueued(); }
                     break;
                 case CompanionMovementActivation.Portal:
-                    if (!CompanionMobilityGeometry.PortalEntry(body, state.Target, out var start, out var end))
+                    if (!CompanionMobilityGeometry.PortalEntry(body, state.Target, state.Portal, out var start, out var end, out state.ExpectedExit))
                     { state.Result = CompanionMobilityResult.Deferred; break; }
                     using (CompanionHooks.Enter(actor, state.Target)) CompanionHooks.MobilityPortal(body, start, end);
                     if (state.Result != CompanionMobilityResult.Completed) RejectMobility(state);
                     break;
                 case CompanionMovementActivation.Teleporter:
-                    if (!CompanionTeleporter.TryDestination(body, tile, out state.ExpectedExit)) { RejectMobility(state); break; }
+                    if (!CompanionTeleporter.TryDestination(body, tile, out state.ExpectedExit) ||
+                        state.AmbiguousPadExit(state.ExpectedExit) ||
+                        state.PadOffset.HasValue && Vector2.DistanceSquared(state.ExpectedExit - body.position, state.PadOffset.Value) > 1f ||
+                        Main.netMode == 1 && !PublishFacilityPosition(actor))
+                    { RejectMobility(state); break; }
                     using (var scope = CompanionHooks.Enter(actor, state.Target))
                     {
                         if (Main.netMode == 0) CompanionHooks.MobilitySwitch(tile);
@@ -447,6 +465,7 @@ namespace JueMingR.TerrariaHost.Companions
                             // would toggle the shared switch frame twice.
                             NetMessage.SendData(59, -1, -1, null, tile.X, tile.Y);
                             if (!scope.PacketAccepted) RejectMobility(state);
+                            else state.FacilityQueued();
                         }
                     }
                     break;
@@ -522,6 +541,83 @@ namespace JueMingR.TerrariaHost.Companions
             state.DoorNeedsClose = false;
             using (var scope = CompanionHooks.Enter(actor, door.Target))
                 if (scope.TileInteractionReady) CompanionHooks.MobilityDoor(door, passage, close: true);
+        }
+
+        // HandleTeleportRequest accepts ANY eligible source in range. In
+        // overlapping ranges a successful destination alone cannot witness
+        // the specified source. Never rely on the local tower order or let
+        // an interaction-excluded tower authorize a transfer.
+        private static bool PylonSourceAdmitted(Player body, Point? source)
+        {
+            if (!PylonOverlap(body, source, out var from)) return false;
+            if (!from.HasValue) return true;
+            return !MissingPylonBiome(from.Value).HasValue && PylonAdmission.Accepts(from.Value, body);
+        }
+
+        private static bool PylonOverlap(Player body, Point? source, out TeleportPylonInfo? from)
+        {
+            int inReach = 0;
+            from = null;
+            foreach (var info in Main.PylonSystem.Pylons)
+            {
+                int x = info.PositionInTiles.X, y = info.PositionInTiles.Y;
+                if (!body.InTileEntityInteractionRange(x, y, 3, 4, TileReachCheckSettings.Pylons)) continue;
+                if (CompanionZones.Current.Intersects(x, y, x + 2, y + 3, ZoneKind.Interact)) return false;
+                ++inReach;
+                if (source == new Point(x, y)) from = info;
+            }
+            if (inReach < 2) from = null;
+            return true;
+        }
+
+        internal static Point? MissingPylonBiome(Player body, Point source) =>
+            Main.netMode == 1 && PylonOverlap(body, source, out var from) && from.HasValue ? MissingPylonBiome(from.Value) : null;
+
+        private static Point? MissingPylonBiome(TeleportPylonInfo info) =>
+            RequiresPylonScan(info.TypeOfPylon) ? MissingEnvironmentSection(new Point(info.PositionInTiles.X, info.PositionInTiles.Y)) : null;
+
+        private static bool RequiresPylonScan(TeleportPylonType type) =>
+            type != TeleportPylonType.Victory && type != TeleportPylonType.Underground &&
+            type != TeleportPylonType.Underworld && type != TeleportPylonType.Beach;
+
+        private static class PylonAdmission
+        {
+            // Only a real ambiguous dispatch pays for the original admission
+            // checks. Keep their biome scan off the human's SceneMetrics and
+            // the live pylon system's scratch. Never scan a missing section.
+            private static readonly TeleportPylonsSystem probe = new TeleportPylonsSystem();
+            private static readonly SceneMetrics scene = AccessTools.FieldRefAccess<TeleportPylonsSystem, SceneMetrics>("_sceneMetrics")(probe);
+            private static readonly Func<TeleportPylonInfo, Player, int> count =
+                AccessTools.MethodDelegate<Func<TeleportPylonInfo, Player, int>>(AccessTools.Method(typeof(TeleportPylonsSystem), "HowManyNPCsDoesPylonNeed"), probe);
+            private static readonly Func<TeleportPylonInfo, int, bool> enough =
+                AccessTools.MethodDelegate<Func<TeleportPylonInfo, int, bool>>(AccessTools.Method(typeof(TeleportPylonsSystem), "DoesPylonHaveEnoughNPCsAroundIt"), probe);
+            private static readonly Func<TeleportPylonInfo, Player, bool> biome =
+                AccessTools.MethodDelegate<Func<TeleportPylonInfo, Player, bool>>(AccessTools.Method(typeof(TeleportPylonsSystem), "DoesPylonAcceptTeleportation"), probe);
+
+            internal static bool Accepts(TeleportPylonInfo info, Player player)
+            {
+                if (!enough(info, count(info, player))) return false;
+                if (RequiresPylonScan(info.TypeOfPylon))
+                    scene.Scan(new SceneMetricsScanSettings { BiomeScanCenterPositionInWorld = info.PositionInTiles.ToWorldCoordinates() });
+                return biome(info, player);
+            }
+        }
+
+        // A module identifies only the destination. A 59 identifies the
+        // switch, not the occupant. Publish this actor's actual position in
+        // the same FIFO first. Acceptance here is never a server receipt.
+        private static bool PublishFacilityPosition(Actor actor)
+        {
+            var connection = actor.Connection;
+            var body = actor.Body;
+            var position = body.position;
+            if (connection == null || connection.Finished) return false;
+            using (var scope = CompanionHooks.Enter(actor, actor.Aim))
+            {
+                NetMessage.SendData(MessageID.PlayerControls, -1, -1, null, body.whoAmI);
+                return scope.PacketAccepted && ReferenceEquals(actor.Connection, connection) && !connection.Finished &&
+                    ReferenceEquals(body, actor.Body) && body.position == position && actor.Generation == actor.Mobility.Generation;
+            }
         }
 
         private static bool SendPylon(Actor actor, TeleportPylonInfo info)

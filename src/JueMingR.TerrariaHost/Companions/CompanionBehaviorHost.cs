@@ -171,6 +171,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (temporary.HasValue && !emergency && !canAttack)
                 Navigator.ApproachOpening(temporary.Value + footOffset, temporarySpacing);
             else Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
+            Navigator.FixedOwnerProjectionAt = TaskTravel?.Destination?.OwnerProjectionAt;
             var frame = Navigator.Decide(body, mobility, goal, velocity, new NavigationAcceptance(kind, spacing),
                 emergency, escape, jumpClear, followInAir, targetContactKnown, method,
                 TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, taskFishing || TaskTravel != null,

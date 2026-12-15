@@ -251,6 +251,10 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 float requested = vel.Y;
                 Vector2 actual = TileCollision(pos, vel, body.Width, body.Height, input.Down || gravDir < 0, gravDir < 0, gravDir, body.OnTrack);
+                // Down releases the platform. The dry body can catch a water
+                // surface only after that release, using the same contact as observation.
+                if (body.WaterWalk && !body.Wet && gravDir > 0 && actual.Y > 0)
+                    actual = CompanionNativeContact.WaterStep(pos, actual, body.Width, body.Height, input.Down, out _);
                 if (Collision.up && gravDir == 1) state.Jump = 0;
                 // 落地判定（与 CompanionNativeContact.Move 同一套）：请求的下落被地形挡住。
                 bool clipped = requested * gravDir > 0f && actual.Y * gravDir < requested * gravDir;

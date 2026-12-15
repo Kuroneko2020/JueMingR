@@ -29,16 +29,17 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool AirStroke(Player body, CompanionMobilitySnapshot state, ref CompanionMobilityFrame frame)
         {
             if (!body.wet || body.breath >= body.breathMax / 3 || body.gills || state.BreathProtected ||
-                !state.Wet || !state.CanSwim || body.gravDir != 1 || state.Lava || state.Shimmer ||
+                !state.Wet || body.gravDir != 1 || state.Lava || state.Shimmer ||
                 body.mount.Active || state.Pulley || state.GrappleAttached || state.GrappleInFlight) return false;
-            frame.Jump = body.jump > 0 || state.ReleaseJump;
+            // Ordinary swimmers can push off only from a real floor. Release
+            // Jump during descent to make the first legal edge available.
+            frame.Jump = body.jump > 0 || state.ReleaseJump && (state.CanSwim || CompanionNativeContact.ObservedSupport(body));
             return true;
         }
 
         private bool TryEnvironment(Player body, CompanionMobilityState native, Vector2 feetGoal,
             Vector2 targetVelocity, bool ownerInAir, ref CompanionMobilityFrame frame)
         {
-            TransportCells = 0;
             var state = native.Observed;
             if (!body.IsRidingTracks) ForgetRailExit();
             if (body.gravDir != 1f || state.Shimmer || native.AwaitingEquipmentObservation) return false;
@@ -247,7 +248,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (landing && !ground)
             {
-                if (state.MountHover) frame.Vertical = 1;
+                if (state.MountHover && (delta.Y <= 0 || CompanionNativeContact.DropDown(body, false, 0,
+                    delta.Y, Math.Max(0f, body.velocity.Y)))) frame.Vertical = 1;
                 return true;
             }
             if (!state.MountHover && !state.MountFly && !(state.Wet && waterOnly)) return false;
@@ -262,8 +264,16 @@ namespace JueMingR.TerrariaHost.Companions
             if (frame.Move != 0 && !Corridor(body, body.width, body.height, side, 32)) frame.Move = 0;
             if (state.MountHover && type != MountID.DarkMageBook)
             {
+                // Unlike a landing on a tile, an airborne rendezvous has no
+                // collision to stop vertical inertia. Release the held axis
+                // before an unlimited hover mount would coast past its owner.
+                bool coast = !ground && ownerInAir && state.UnlimitedMountHover && Math.Abs(dx) < 48f &&
+                    body.velocity.Y * delta.Y > 0 && Math.Abs(CompanionStepSelector.RestDrift(
+                        body.velocity.Y - targetVelocity.Y, body.mount.Acceleration)) >= Math.Abs(delta.Y);
+                if (coast) return true;
                 if (delta.Y < -8 || delta.Y < 8 && Math.Abs(dx) > 24) frame.Vertical = -1;
-                else if (delta.Y > 24 || near && !ground) frame.Vertical = 1;
+                else if ((delta.Y > 24 || near && !ground) && CompanionNativeContact.DropDown(body, false, 0,
+                    delta.Y, Math.Max(0f, body.velocity.Y))) frame.Vertical = 1;
                 if (ground && frame.Vertical < 0 && !body.releaseUp) frame.Jump = state.ReleaseJump;
             }
             else if (state.Wet && waterOnly)

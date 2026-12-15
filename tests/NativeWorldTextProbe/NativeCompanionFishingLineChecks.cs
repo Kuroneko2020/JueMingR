@@ -330,6 +330,10 @@ namespace NativeWorldTextProbe
             }
             Require(waited && moved && !Live() && ReferenceEquals(first.inventory[12], earring) &&
                 ReferenceEquals(first.armor[4], originalWear), "busy stop waits, native selection retires exact float and gear returns before ordinary follow");
+            bool active = (bool)Call(host, "IsFishing", profile.OwnerId, profile.Id);
+            bool following = ((CompanionProfile)Get(actor, "Profile")).Behavior.Follow;
+            Console.WriteLine($"ORDINARY FISH STOP fishing={active} follow={following} moved={moved} bobber={Live()}");
+            Require(!active && following, "public fishing stop leaves the same actor following with no active fishing session");
             human.position.X += 112f;
             first.Bottom = human.Bottom;
             first.velocity = Vector2.Zero;
@@ -505,7 +509,15 @@ namespace NativeWorldTextProbe
             settings.BuffEnabled = false;
             settings.Fishing = options;
             Require((bool)Call(host, "SetBehavior", profile.Id, settings), "persist per-profile fishing policy");
+            // Completion is applied by the main-thread pump, even if the
+            // worker finishes immediately. Exercise the real pre-pump gap.
+            var presence = AccessTools.Method(host.GetType(), "CanChangeCompanionPresence");
+            object[] args = { profile.Id, false, null };
+            Require(!(bool)presence.Invoke(host, args) && (string)args[2] == "正在保存，完成后可加入。" &&
+                !(bool)Call(host, "Join", profile.Id) && Equals(Get(host, "Feedback"), args[2]),
+                "an offline edit blocks the button and direct Join with the same explanation");
             NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Call(Get(host, "profiles"), "IsSaved", profile.Id); });
+            Require((bool)presence.Invoke(host, args) && args[2] == null, "the saved revision restores Join");
             Require((bool)Call(host, "Join", profile.Id), "join isolated actor " + name);
             return profile;
         }
@@ -661,6 +673,13 @@ namespace NativeWorldTextProbe
             CompanionProfile ActorRevision() => (CompanionProfile)Get(actor, "Profile");
             var hostType = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection", true);
             var wire = new List<byte[]>();
+            bool rejectPosition = false;
+            void Relay(byte[] packet)
+            {
+                wire.Add(packet);
+                if (rejectPosition && packet[2] == MessageID.PlayerControls)
+                    throw new InvalidOperationException("isolated position send failed");
+            }
             var snapshot = Main.clientPlayer;
             int mode = Main.netMode;
             var priorFailure = GetOptional(actor, "TerminalFailure");
@@ -672,7 +691,7 @@ namespace NativeWorldTextProbe
             var outlets = new Harmony("JueMingR.Tests.QuickItemOutlets");
             outlets.Unpatch(AccessTools.Method(typeof(NetMessage), "SendPacket"), HarmonyPatchType.Prefix, outlets.Id);
             using (var connection = (IDisposable)Activator.CreateInstance(hostType, BindingFlags.Instance | BindingFlags.NonPublic,
-                null, new object[] { (Action<byte[]>)wire.Add, (Action)(() => { }) }, null))
+                null, new object[] { (Action<byte[]>)Relay, (Action)(() => { }) }, null))
             {
                 try
                 {
@@ -730,6 +749,36 @@ namespace NativeWorldTextProbe
                         foreach (var source in offered) sources.Add(source);
                         Call(host, "AdvanceFishStorage", actor);
                         Require(wire.Count == 0 && GetOptional(state, "Pending") == null, "protected destination prevents staging");
+                        // The old periodic position still reaches this chest.
+                        // At 601px the current body no longer does. Only the
+                        // position may be attempted if its relay throws.
+                        var originalPosition = first.position;
+                        try
+                        {
+                            var center = new Vector2(37 * 16, 42 * 16);
+                            first.position = center + new Vector2(599, 0);
+                            foreach (var source in offered) sources.Add(source);
+                            Call(host, "AdvanceFishStorage", actor);
+                            Require(GetOptional(state, "Pending") == null, "the protected chest is still in range at 599px");
+                            first.position = center + new Vector2(601, 0);
+                            foreach (var source in offered) sources.Add(source);
+                            Call(host, "AdvanceFishStorage", actor);
+                            var allowed = ActorRevision();
+                            Require(allowed.FishingDepositUnconfirmedSlots == mask, "at 601px the protected chest is out of range");
+                            NativeCompanionCraftWireChecks.WaitForArchive(profiles, allowed);
+                            rejectPosition = true;
+                            Call(host, "AdvanceFishStorage", actor);
+                            Call(host, "PumpConnection", actor);
+                            Require(wire.Count == 1 && wire[0][2] == MessageID.PlayerControls && wire[0][3] == first.whoAmI &&
+                                BitConverter.ToSingle(wire[0], 9) == first.position.X && BitConverter.ToSingle(wire[0], 13) == first.position.Y &&
+                                GetOptional(state, "Pending") == null && ActorRevision().FishingDepositUnconfirmedSlots == 0 &&
+                                !first.inventoryChestStack[slot] && !first.inventoryChestStack[otherSlot] &&
+                                original.stack == originalStack && otherOriginal.stack == otherStack,
+                                "a failed current-position publish cannot release a source or 85 onto the old server position: " +
+                                String.Join(",", wire.Select(frame => frame[2])) + " mask=" + ActorRevision().FishingDepositUnconfirmedSlots);
+                            wire.Clear();
+                        }
+                        finally { rejectPosition = false; first.position = originalPosition; }
                         Console.WriteLine("ZONE STORAGE WIRE PASS no send and both slots unlocked after a staged edit");
                     }
                     finally { zoneField.SetValue(null, oldRules); }
@@ -739,8 +788,15 @@ namespace NativeWorldTextProbe
                     Call(host, "AdvanceFishStorage", actor);
                     var prepared = ActorRevision();
                     NativeCompanionCraftWireChecks.WaitForArchive(profiles, prepared);
-                    Call(host, "AdvanceFishStorage", actor);
-                    Require(wire.Select(x => x[2]).SequenceEqual(new byte[] { 5, 5, 85 }) && first.inventoryChestStack[slot] &&
+                    try
+                    {
+                        NativeCompanionVerticalFollowChecks.PublishZone(host, 90, 42, 90, 42, "Interact");
+                        Call(host, "AdvanceFishStorage", actor);
+                    }
+                    finally { zoneField.SetValue(null, oldRules); }
+                    Require(wire.Select(x => x[2]).SequenceEqual(new byte[] { 13, 5, 5, 85 }) &&
+                        wire[0][3] == first.whoAmI && BitConverter.ToSingle(wire[0], 9) == first.position.X &&
+                        BitConverter.ToSingle(wire[0], 13) == first.position.Y && first.inventoryChestStack[slot] &&
                         first.inventoryChestStack[otherSlot] && primary.Packets.Count == 0 &&
                         (ulong)Call(host, "FishingDepositEvidence", actor) == mask,
                         "native quick-stack sends two exact source frames then 85 on the actor relay only after durable isolation");
@@ -781,7 +837,7 @@ namespace NativeWorldTextProbe
                     Require(confirmed.stack == originalStack - 1 && ReferenceEquals(first.inventory[slot], confirmed) &&
                         ReferenceEquals(first.inventory[otherSlot], otherOriginal) && !first.inventoryChestStack[slot] && first.inventoryChestStack[otherSlot] &&
                         partial.FishingDepositUnconfirmedSlots == 1UL << otherSlot &&
-                        (ulong)Call(host, "FishingDepositEvidence", actor) == 1UL << otherSlot && wire.Count == 3,
+                        (ulong)Call(host, "FishingDepositEvidence", actor) == 1UL << otherSlot && wire.Count == 4,
                         "a partial native reply clears only its slot, including after a duplicate and another update");
                     NativeCompanionCraftWireChecks.WaitForArchive(profiles, partial);
                     NativeCompanionCraftWireChecks.VerifyArchiveReopen(profiles, partial, reopened => Require(

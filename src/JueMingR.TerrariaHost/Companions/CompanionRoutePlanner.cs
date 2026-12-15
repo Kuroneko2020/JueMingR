@@ -65,6 +65,17 @@ namespace JueMingR.TerrariaHost.Companions
         // 节点上限不小于区域格数（96×64），所以"预算用尽"不会先于"区域走完"发生：
         // 拿不到路线就等于区域内确实无路，不会出现"给一条其实不通的路线"。
         private const int MaxNodes = CompanionRouteGrid.MaxWidth * CompanionRouteGrid.MaxHeight;
+        // The worker executes one search at a time. Keep its value-only
+        // scratch private to that thread, including when isolated checks
+        // run their own synchronous searches. Results never alias these arrays.
+        [ThreadStatic] private static Scratch scratch;
+        private sealed class Scratch
+        {
+            internal readonly int[] First = new int[MaxNodes], X = new int[MaxNodes],
+                Y = new int[MaxNodes], Parent = new int[MaxNodes], Heap = new int[MaxNodes];
+            internal readonly float[] Cost = new float[MaxNodes], Value = new float[MaxNodes];
+            internal readonly CompanionRouteMove[] Move = new CompanionRouteMove[MaxNodes];
+        }
         // One possible request per native player slot, including queued work.
         private const int MaxPublished = 256;
         private const int MaxBlocked = 16;
@@ -287,15 +298,18 @@ namespace JueMingR.TerrariaHost.Companions
 
             int rows = grid.BodyRows;
             int capacity = grid.Width * grid.Height;
-            var first = new int[capacity];
+            // Only First is read before insertion. The heap and node count
+            // start at zero, and Add overwrites every field before publishing.
+            var work = scratch ?? (scratch = new Scratch());
+            var first = work.First;
             for (int i = 0; i < capacity; i++) first[i] = -1;
-            var nodeX = new int[MaxNodes];
-            var nodeY = new int[MaxNodes];
-            var parent = new int[MaxNodes];
-            var cost = new float[MaxNodes];
-            var value = new float[MaxNodes];
-            var nodeMove = new CompanionRouteMove[MaxNodes];
-            var heap = new int[MaxNodes];
+            var nodeX = work.X;
+            var nodeY = work.Y;
+            var parent = work.Parent;
+            var cost = work.Cost;
+            var value = work.Value;
+            var nodeMove = work.Move;
+            var heap = work.Heap;
             int heapCount = 0, count = 0;
 
             HashSet<long> blockedEdges = SnapshotBlocked(grid);
@@ -359,6 +373,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             nodeX[0] = start.X;
             nodeY[0] = start.Y;
+            nodeMove[0] = CompanionRouteMove.Walk;
             parent[0] = -1;
             cost[0] = 0f;
             value[0] = heuristic(start.X, start.Y);
@@ -367,6 +382,7 @@ namespace JueMingR.TerrariaHost.Companions
             count = 1;
 
             int best = 0;
+            int wingExit = -1;
             float bestValue = value[0];
             bool reached = false;
             while (heapCount > 0)
@@ -380,6 +396,21 @@ namespace JueMingR.TerrariaHost.Companions
                     best = current;
                 }
                 float g = cost[current];
+                // A genuine full jump clears a six-tile platform by only a
+                // few pixels. No horizontal clearance margin is needed when
+                // the whole vertical column is open and launch can settle.
+                int above = y - grid.VerticalRows;
+                if (grid.VerticalRows > grid.MaxRiseRows && grid.Cell(x, above) == CompanionRouteGrid.Platform &&
+                    grid.Standable(x, above) && grid.Corridor(x, x, above - rows, y - 1))
+                    Add(current, x, above, g + 2 + grid.VerticalRows, CompanionRouteMove.Jump);
+                // Keep ordinary complete routes first. On failure, a nearby
+                // supported launch point is a partial route, not a receipt
+                // for a flight that hasn't happened yet.
+                if (grid.AllowWingExit && wingExit < 0 && goalInRegion && current > 0 &&
+                    y - goal.Y > grid.MaxRiseRows && Math.Abs(x - goal.X) <= grid.ReachColumns &&
+                    grid.Corridor(x, x, goal.Y - rows, y - 1) &&
+                    grid.Corridor(x, goal.X, goal.Y - rows, goal.Y - 1))
+                    wingExit = current;
                 for (int direction = -1; direction <= 1; direction += 2)
                 {
                     int nx = x + direction;
@@ -452,7 +483,8 @@ namespace JueMingR.TerrariaHost.Companions
             // Do not replace a successful detour, a useful region prefix or
             // an unloaded section with history. Select only among nodes this
             // body actually reached, never a new search or an owner teleport.
-            if (!reached && (goalInRegion || noGoal || best == 0) && !frontier.HasValue && grid.Entrances != null)
+            if (!reached && wingExit >= 0) best = wingExit;
+            if (!reached && wingExit < 0 && (goalInRegion || noGoal || best == 0) && !frontier.HasValue && grid.Entrances != null)
             {
                 foreach (var entrance in grid.Entrances)
                 {
@@ -470,11 +502,11 @@ namespace JueMingR.TerrariaHost.Companions
                 return result;
             }
             result.Goal = goalInRegion ? goal : new Point(nodeX[best], nodeY[best]);
-            result.Status = result.EntranceSequence != 0 ? CompanionRouteStatus.Partial :
+            result.Status = result.EntranceSequence != 0 || !reached && wingExit >= 0 ? CompanionRouteStatus.Partial :
                 reached ? CompanionRouteStatus.Reached
                 : goalInRegion ? (truncated ? CompanionRouteStatus.RegionLimited : CompanionRouteStatus.Exhausted)
                 : CompanionRouteStatus.Partial;
-            if (!reached && (goalInRegion || best == 0)) result.UnknownCell = frontier;
+            if (!reached && wingExit < 0 && (goalInRegion || best == 0)) result.UnknownCell = frontier;
             if (!reached && best == 0)
             {
                 // 连一步进展都没有：不交路线。

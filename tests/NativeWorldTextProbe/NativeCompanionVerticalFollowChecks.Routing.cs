@@ -66,10 +66,18 @@ namespace NativeWorldTextProbe
         // is injected into an actor. Native steering is covered by the live cases.
         private static object SearchRun(Scenario run, Vector2 feet, Vector2 goal, object trail = null)
         {
-            var assembly = run.Actor.GetType().Assembly;
-            var observed = Get(Get(run.Actor, "Mobility"), "Observed");
+            return SearchNative(run.Actor, run.Body, feet, goal, trail);
+        }
+
+        internal static int CapturedCells(object actor) =>
+            (int)NavigationType(actor.GetType().Assembly, "CompanionRoutePlanner").GetProperty("CellsThisTick", ReflectionMembers).GetValue(null);
+
+        private static object SearchNative(object actor, Player body, Vector2 feet, Vector2 goal, object trail = null)
+        {
+            var assembly = actor.GetType().Assembly;
+            var observed = Get(Get(actor, "Mobility"), "Observed");
             var grid = NavigationType(assembly, "CompanionRouteGrid").GetMethod("Capture", ReflectionMembers)
-                .Invoke(null, new object[] { run.Body, observed, feet, goal, Main.GameUpdateCount, false });
+                .Invoke(null, new object[] { body, observed, feet, goal, Main.GameUpdateCount, false });
             if (trail != null) Call(trail, "CopyEntrances", grid, feet, 0L);
             var result = NavigationType(assembly, "CompanionRoutePlanner").GetMethod("Search", ReflectionMembers)
                 .Invoke(null, new[] { grid });
@@ -79,9 +87,8 @@ namespace NativeWorldTextProbe
             return result;
         }
 
-        private static void CurrentGraphContracts(object host, object profiles, Player human)
+        private static void EnsureNavigationWorld(object host)
         {
-            const int floor = 80, ceiling = 58;
             // Run() changed the world's dimensions. Wait for the replacement
             // lease, as ordinary navigation does before authorizing a capture.
             var zones = NavigationType(host.GetType().Assembly, "CompanionZones").GetProperty("Current", ReflectionMembers);
@@ -90,6 +97,12 @@ namespace NativeWorldTextProbe
                 Call(host, "Update", (ulong)Main.GameUpdateCount);
                 return (bool)Get(zones.GetValue(null), "Ready");
             });
+        }
+
+        private static void CurrentGraphContracts(object host, object profiles, Player human)
+        {
+            const int floor = 80, ceiling = 58;
+            EnsureNavigationWorld(host);
             using (var run = new Scenario(host, profiles, human, "route-cells", RoomX(60), floor, () =>
             {
                 Fill(23, 107, floor, TileID.Stone);

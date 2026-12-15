@@ -49,7 +49,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal uint CapturedAt;
         // 身体能力（与地形同一时刻抄下来）：能跳多高、能横跨多远、能落多深。
         internal int MaxRiseRows, ReachColumns, MaxDropRows;
-        internal bool CanDropThrough;
+        internal bool CanDropThrough, AllowWingExit;
 
         internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now, bool walkDoors)
         {
@@ -177,7 +177,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         // Use both phases of the same full jump as the selector. Ignoring
         // ascent after release disconnects otherwise reachable return platforms.
-        // One tile of margin remains for takeoff offsets and coarse clearance.
+        // Use the measured full height for a vertical platform jump. Offset
+        // jumps keep their takeoff margin in the worker.
         internal static float JumpRise(CompanionMobilitySnapshot state) => JumpRise(state, out _, out _);
 
         private static float JumpRise(CompanionMobilitySnapshot state, out int ascent, out float gravity)
@@ -194,6 +195,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             float rise = JumpRise(state, out int ascent, out float gravity);
             MaxRiseRows = Math.Max(1, (int)(rise / 16f) - 1);
+            VerticalRows = Math.Max(MaxRiseRows, (int)(rise / 16f));
             int fallFrames = (int)Math.Ceiling(Math.Sqrt(2f * rise / gravity));
             int reach = (int)(Math.Max(0.5f, state.Speed) * (ascent + fallFrames) / 16f) - 1;
             ReachColumns = Math.Min(MaxReach, Math.Max(1, reach));
@@ -201,6 +203,8 @@ namespace JueMingR.TerrariaHost.Companions
             // 平台下穿由现选层按真实几何判定；粗路线只在脚下确实是平台时提出这种走法。
             CanDropThrough = !inverted;
         }
+
+        internal int VerticalRows;
 
         internal byte Cell(int x, int y)
         {

@@ -60,9 +60,15 @@ namespace JueMingR.TerrariaHost.Companions
             }
             reason = recall ? "人物已收回。" : profile.FishingDepositUnconfirmedSlots != 0 ? FishingDepositUnconfirmedMessage :
                 profile.PermanentlyDead ? "永久死亡人物无法加入。" :
-                profiles.SaveFailed(id) ? Status(id) : null;
+                JoinSaveBlock(profile);
             return reason == null;
         }
+
+        // A fresh Join needs the exact offline revision, including an edit
+        // still in the worker queue. Recall of a live body remains available.
+        private string JoinSaveBlock(CompanionProfile profile) =>
+            profiles.SaveFailed(profile.Id) ? Status(profile.Id) :
+            profiles.IsRevisionSaved(profile) ? null : "正在保存，完成后可加入。";
 
         internal void ToggleCompanionSetting(Guid ownerId, Guid id, CompanionSetting setting)
         {

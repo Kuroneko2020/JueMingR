@@ -33,9 +33,9 @@ namespace JueMingR.TerrariaHost.Companions
                 ObjectPermitted(point.X, point.Y, ZoneKind.Build);
         }
 
-        // The native 1.4.6.2 Projectile.Kill_ExplodeTiles families and
-        // terrain-producing shots have no fixed impact site at admission.
-        // Don't blanket-ban ranged attacks or change live projectile physics.
+        // A terrain-changing shot has no fixed footprint at admission. Check
+        // the actual ammo first: e.g. a Musket's base shoot is also 10.
+        // Never alter shots already handed to vanilla.
         private static bool TerrainShotRestricted(Item item, Item ammo)
         {
             var zones = CompanionZones.Current;
@@ -52,6 +52,16 @@ namespace JueMingR.TerrariaHost.Companions
             }
             switch (shot)
             {
+                // 1.4.6.2 calls WorldGen.Convert on impact for thrown water
+                // and along the flight for powders. Only the outbound
+                // Axearang extends CutTilesAt beyond normal cuts to trunks.
+                case ProjectileID.HolyWater: case ProjectileID.UnholyWater: case ProjectileID.BloodWater:
+                case ProjectileID.PurificationPowder: case ProjectileID.VilePowder: case ProjectileID.ViciousPowder:
+                case ProjectileID.Axearang: return true;
+                // SpreadDry clears liquid rather than placing it. The same
+                // ammo in Celebration Mk2 becomes a non-draining shot (717).
+                case ProjectileID.DryBomb: case ProjectileID.DryRocket: case ProjectileID.DryGrenade:
+                case ProjectileID.DryMine: case ProjectileID.DrySnowmanRocket: return true;
                 // ScarabBomb breaks a directed strip separately. The grenade
                 // variants invoke ExplodeCrackedTiles even on ordinary worlds.
                 case ProjectileID.ScarabBomb:

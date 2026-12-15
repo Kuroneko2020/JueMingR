@@ -20,7 +20,12 @@ namespace NativeWorldTextProbe
                 var actor = run.Actor;
                 var state = Get(actor, "Mobility");
                 var nav = Navigator(actor);
-                var peer = Make(nav.GetType());
+                Require((bool)Call(host, "Create", "step-observer"), "create another roster member for the delayed placement");
+                var peerId = (Guid)Get(host, "LastCreatedId");
+                NativeQuickItemChecks.Until(() => { Call(profiles, "Pump"); return (bool)Call(profiles, "IsSaved", peerId); });
+                Require((bool)Call(host, "Join", peerId), "a second real companion joins the same terrain");
+                var peerBody = (Player)Call(host, "GetBody", peerId);
+                var peer = Navigator(Call(host, "Owned", peerBody));
                 var assembly = host.GetType().Assembly;
                 var pending = NavigationType(assembly, "CompanionPendingSteps");
                 var classify = NavigationType(assembly, "CompanionRouteGrid").GetMethod("Classify", ReflectionMembers);
@@ -37,6 +42,7 @@ namespace NativeWorldTextProbe
                     Main.tile[x, y].type = (ushort)type;
                     packet[8] = (byte)type;
                     Status("Started");
+                    Set(state, "Started", Main.GameUpdateCount);
                     Set(state, "ConstructionTile", type);
                     Set(state, "ConstructionSent", false);
                     Set(state, "ConstructionEcho", false);
@@ -47,7 +53,6 @@ namespace NativeWorldTextProbe
                     new object[] { new Rectangle(left, y, 2, 1) });
                 try
                 {
-                    Set(state, "Started", Main.GameUpdateCount);
                     Set(state, "Action", Enum.Parse(Get(state, "Action").GetType(), "PlaceStep"));
                     Set(state, "Target", target);
                     Set(state, "Sequence", 47);
@@ -60,6 +65,13 @@ namespace NativeWorldTextProbe
                     Require(!(bool)Call(nav, "FollowStep", run.Body, state, target + new Vector2(48, 0), frame) &&
                         (int)Get(nav, "stepSequence") == 0 && !Rope(nav), "moving the owner retires the plan but not the shared prediction");
                     Status("Rejected");
+                    for (int tick = 0; tick < 120; tick++)
+                    {
+                        NativeQuickItemChecks.BeginWorldStep();
+                        peerBody.Update(peerBody.whoAmI);
+                        Require(peerBody.active && !Rope(peer) && !Known(),
+                            "another joined body cannot use unconfirmed terrain while the primary echo is delayed");
+                    }
                     packet[4]++;
                     Echo();
                     packet[4]--;
@@ -84,6 +96,8 @@ namespace NativeWorldTextProbe
                 {
                     pending.GetMethod("End", ReflectionMembers).Invoke(null, null);
                     Status("Idle");
+                    Require((bool)Call(host, "Recall", peerId), "retire the second observer");
+                    NativeQuickItemChecks.Until(() => { Call(host, "Update", 0UL); return !(bool)Call(host, "IsJoined", peerId); });
                 }
                 Require(Known() && Kind() == 2, "world retirement cannot leave stale reservations");
             }

@@ -10,6 +10,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal CompanionMovementActivation Activation;
         internal float WorldX, WorldY;
         internal Point? PylonSource;
+        internal CompanionPortalPair Portal;
+        internal Vector2? PadOffset;
         internal int ItemSlot, Sequence, MountTypePlusOne, DoorPass;
         internal CompanionDoorFamily DoorFamily;
         internal string Status;

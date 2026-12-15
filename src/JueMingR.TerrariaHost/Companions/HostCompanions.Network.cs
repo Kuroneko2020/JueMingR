@@ -511,6 +511,9 @@ namespace JueMingR.TerrariaHost.Companions
             RefreshActorEnvironment(a);
             // Native Spawn chooses the real position for joins and revivals.
             // The deserialized body's pre-spawn center is not a world cursor.
+            // A mirror also spawns, without renewing this actor. Reset
+            // retires an in-flight request before replacing the navigator
+            // and retains only ambiguous exits for that same generation.
             a.Mobility.Reset(a.Generation);
             a.Behavior=new CompanionBehaviorHost();a.Combat.Reset();SetAttackTarget(a,null);IdleAim(a);
         }

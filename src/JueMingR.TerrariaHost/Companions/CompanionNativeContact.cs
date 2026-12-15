@@ -114,12 +114,16 @@ namespace JueMingR.TerrariaHost.Companions
                     body.grappling[0] >= 0);
             }
         }
-        internal static bool Loaded(int x,int y)
+        internal static bool Loaded(int x,int y) => y < Main.maxTilesY - 42 && CollisionTile(x, y);
+
+        // Collision can inspect neighbors beyond the playable area. Keep
+        // that read separate from ordinary terrain/interaction candidates.
+        internal static bool CollisionTile(int x, int y)
         {
 #if DEBUG
             reads++;
 #endif
-            return Main.tile != null && x>=1 && y>=1 && x<Main.maxTilesX-1 && y<Main.maxTilesY-42 && Main.tile[x,y]!=null &&
+            return Main.tile != null && x>=1 && y>=1 && x<Main.maxTilesX-1 && y<Main.maxTilesY-1 && Main.tile[x,y]!=null &&
                 (Main.netMode!=1 || Main.sectionManager!=null && Main.sectionManager.TileLoaded(x,y)) &&
                 !CompanionPendingSteps.Contains(x, y);
         }
@@ -133,12 +137,16 @@ namespace JueMingR.TerrariaHost.Companions
             return WorldTileKnowledge.FirstUnknownSection(bounds) ?? CompanionPendingSteps.FirstIn(bounds);
         }
 
-        private static bool Footprint(int width,int height,Vector2 from,Vector2 velocity)
+        internal static bool Footprint(int width,int height,Vector2 from,Vector2 velocity)
         {
+            // Player.BordersMovement limits the body (in skyblock its
+            // top), not the two extra rows used by StepDown. Test the
+            // actual pose, never an unclipped velocity into a solid floor.
+            if (from.Y + (Main.skyblockWorld ? 0 : height) > Main.bottomWorld - 640f) return false;
             var bounds = FootprintBounds(width, height, from, velocity);
             if (hasReadScope && hasLoadedBounds && loadedBounds.Contains(bounds)) return true;
             for(int x=bounds.Left;x<bounds.Right;x++) for(int y=bounds.Top;y<bounds.Bottom;y++)
-                if (!Loaded(x, y)) return false;
+                if (!CollisionTile(x, y)) return false;
             if (hasReadScope)
             {
                 loadedBounds = bounds;
@@ -288,9 +296,16 @@ namespace JueMingR.TerrariaHost.Companions
                 Collision.TileCollision(from, velocity, width, height, contact.FallThrough, contact.IgnorePlatforms,
                     direction, hoik: hoik);
             if (direction < 0 || actual.Y <= 0 || body.wet || !(body.waterWalk || body.waterWalk2)) return actual;
+            return WaterStep(from, actual, width, height, contact.FallThrough, out waterSurface);
+        }
+
+        internal static Vector2 WaterStep(Vector2 from, Vector2 actual, int width, int height, bool fallThrough,
+            out bool waterSurface)
+        {
+            waterSurface = false;
             // DryCollision checks the liquid surface after solid collision.
             // Limit shared support to the confirmed ordinary-water contact.
-            var liquid = Collision.WaterCollision(from, actual, width, height, contact.FallThrough, lavaWalk: false);
+            var liquid = Collision.WaterCollision(from, actual, width, height, fallThrough, lavaWalk: false);
             if (liquid.Y == actual.Y) return actual;
             float bottom = from.Y + liquid.Y + height;
             int row = (int)Math.Floor((bottom + .01f) / 16);

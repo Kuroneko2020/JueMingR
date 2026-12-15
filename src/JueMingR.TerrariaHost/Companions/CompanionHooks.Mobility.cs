@@ -357,12 +357,21 @@ namespace JueMingR.TerrariaHost.Companions
             // Movement has truly occurred here. Merely animating a rod or
             // submitting a packet does not retire any route as successful.
             if (state.Result != CompanionMobilityResult.Started || state.Generation != actor.Generation) return;
-            if (Style == 1 && state.Action == CompanionMovementActivation.Rod && state.PreviousSelection >= 0 ||
-                Style == 9 && state.Action == CompanionMovementActivation.Pylon && Vector2.DistanceSquared(state.Target, newPos) <= 96f * 96f ||
+            // Pylons send the height-adjusted top left as floats. Only the
+            // rod rounds a mouse coordinate. Pads can use the server's last
+            // shared position; keep the existing local tolerance for those.
+            if (Style == 1 && state.Action == CompanionMovementActivation.Rod && state.PreviousSelection >= 0 &&
+                    Vector2.DistanceSquared(state.ExpectedExit, newPos) <= 2f ||
+                Style == 9 && state.Action == CompanionMovementActivation.Pylon &&
+                    Vector2.DistanceSquared(state.ExpectedExit, newPos) <= 1f ||
                 Style == 0 && state.Action == CompanionMovementActivation.Teleporter && Vector2.DistanceSquared(state.ExpectedExit, newPos) <= 24f * 24f ||
-                Style == 4 && state.Action == CompanionMovementActivation.Portal && mobilityPortal ||
+                Style == 4 && state.Action == CompanionMovementActivation.Portal && mobilityPortal &&
+                    Vector2.DistanceSquared(state.ExpectedExit, newPos) <= 1f ||
                 Style == 10 && state.Action == CompanionMovementActivation.Hook && state.ReachedHookAnchor(__instance) && state.Hook.type == 935)
+            {
+                state.FacilityArrived();
                 state.Result = CompanionMobilityResult.Completed;
+            }
         }
 
         internal static void MobilitySwitch(Point tile)

@@ -20,7 +20,13 @@ namespace JueMingR.Infrastructure.Companions
         private readonly string root;
         private readonly Dictionary<string, Document> documents = new Dictionary<string, Document>(StringComparer.OrdinalIgnoreCase);
         private sealed class Document
-        { internal AtomicFileDocument Storage; internal string Path, Identity, BackupIdentity; internal byte[] Contents; }
+        {
+            internal AtomicFileDocument Storage;
+            internal string Path, Identity, BackupIdentity;
+            internal byte[] Contents;
+            internal Document Display;
+            internal bool PathLine = true, DisplayProtected;
+        }
 
         public FileCompanionArchive(string gameDirectory)
         {
@@ -53,6 +59,7 @@ namespace JueMingR.Infrastructure.Companions
                 throw new IOException("该队友档案已存在，未覆盖原档。");
             }
             Write(document, Encode(profile), ValidateBackup(document, null));
+            SaveDisplay(document, profile);
         }
 
         public void SaveExisting(CompanionProfile profile)
@@ -72,13 +79,19 @@ namespace JueMingR.Infrastructure.Companions
             {
                 // A retry of an identical old encoding is not a migration. Check
                 // actual bytes as well; a cached revision is not a disk receipt.
-                if (!EqualBytes(candidate, Encode(previous))) throw new InvalidDataException("同一队友修订包含不同资源。");
+                if (!EqualBytes(candidate, Encode(previous)) || document.PathLine != profile.Behavior.PathLineEnabled)
+                    throw new InvalidDataException("同一队友修订包含不同资源。");
                 using (var source = new FileStream(document.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
                     if (!EqualBytes(ReadExact(source, MaximumBytes), document.Contents))
                         throw new IOException("队友档案内容已变化，未确认保存。");
+                if (PathLineUnconfirmed(profile.Id) && !HasEmbeddedDisplay(document.Contents)) SaveDisplay(document, profile);
                 return;
             }
+            PrepareRollback(document, previous);
             Write(document, candidate, ValidateBackup(document, previous));
+            // Reset and a subsequent toggle can be coalesced. Equal values
+            // across data epochs still refer to different bodies on reload.
+            SaveDisplay(document, profile, rebind: previous.DataEpoch != profile.DataEpoch);
         }
 
         // The old name can survive a restart in .bak. Reproduce the *only*
@@ -99,9 +112,11 @@ namespace JueMingR.Infrastructure.Companions
             CheckCharacterPaths(document.Path);
             if (HasOrdinaryFile(document.Path + ".delete")) throw new IOException("这名队友正在删除。");
             var previous = Decode(document.Contents);
-            if (!EqualBytes(Encode(expected), Encode(previous)) || !IsRename(previous, candidate))
+            if (!EqualBytes(Encode(expected), Encode(previous)) || !IsRename(previous, candidate) ||
+                document.PathLine != expected.Behavior.PathLineEnabled || document.PathLine != candidate.Behavior.PathLineEnabled)
                 throw new InvalidDataException("队友档案已变化，未改名。");
 
+            PrepareRollback(document, previous);
             var bytes = Encode(candidate);
             var result = document.Storage.WriteWithVerifiedBackup(document.Identity, bytes, ValidateBackup(document, previous));
             if (result.Status == PreferenceWriteStatus.Saved)
@@ -140,7 +155,9 @@ namespace JueMingR.Infrastructure.Companions
             {
                 var body = Decode(backup.Contents);
                 if (previous == null || body.Id != previous.Id || body.OwnerId != previous.OwnerId ||
-                    (body.Name != previous.Name && !IsRename(body, previous)) ||
+                    (body.Name != previous.Name && (!IsRename(body, previous) ||
+                        HasEmbeddedDisplay(backup.Contents) && HasEmbeddedDisplay(document.Contents) &&
+                        body.Behavior.PathLineEnabled != previous.Behavior.PathLineEnabled)) ||
                     body.Revision > previous.Revision || body.DataEpoch > previous.DataEpoch ||
                     (body.Revision == previous.Revision && !EqualBytes(backup.Contents, document.Contents)))
                     throw new InvalidDataException("无法确认队友档案的备份，已保留原件和备份。");
@@ -247,20 +264,18 @@ namespace JueMingR.Infrastructure.Companions
         }
 
         private void Release(Document document)
-        { document.Storage.Dispose(); documents.Remove(document.Path); }
+        { document.Display?.Storage.Dispose(); document.Storage.Dispose(); documents.Remove(document.Path); }
 
         private static byte[] Encode(CompanionProfile profile)
         {
             using (var stream = new MemoryStream())
             using (var writer = new BinaryWriter(stream, new UTF8Encoding(false, true)))
             {
-                // Keep ordinary saves readable by the previous version.
-                // A reader must understand the extra evidence to open a v9 body,
-                // and the path-line choice to open a v10 body.
+                // Only unresolved crafting needs v9. Cosmetic changes must
+                // never raise the minimum reader for the character or backup.
                 writer.Write("JueMingR.Companion");
                 int version = OrdinaryVersion;
                 if (profile.CraftResultUnconfirmed) version = CraftEvidenceVersion;
-                if (!profile.Behavior.PathLineEnabled) version = PathLineVersion;
                 writer.Write(version);
                 writer.Write(profile.Id.ToByteArray()); writer.Write(profile.OwnerId.ToByteArray());
                 writer.Write(profile.Name); writer.Write(profile.Revision); writer.Write(profile.DataEpoch);
@@ -290,7 +305,6 @@ namespace JueMingR.Infrastructure.Companions
                 writer.Write(behavior.AutoTeleportBlockedSeconds);
                 writer.Write(behavior.AutoTeleportDistanceEnabled);
                 writer.Write(behavior.AutoTeleportDistanceTiles);
-                if (version >= PathLineVersion) writer.Write(behavior.PathLineEnabled);
                 if (version >= CraftEvidenceVersion) writer.Write(profile.CraftResultUnconfirmed);
                 byte[] data = profile.NativeData; writer.Write(data.Length); writer.Write(data); writer.Flush();
                 using (var sha = SHA256.Create()) writer.Write(sha.ComputeHash(stream.ToArray()));
@@ -420,7 +434,8 @@ namespace JueMingR.Infrastructure.Companions
         { byte value = reader.ReadByte(); if (value > 1) throw new InvalidDataException("无效的队友设置。"); return value == 1; }
         public void Dispose()
         {
-            foreach (var document in documents.Values) document.Storage.Dispose();
+            foreach (var document in documents.Values)
+            { document.Display?.Storage.Dispose(); document.Storage.Dispose(); }
             documents.Clear();
             creationRosterComplete = false;
             defaultOwnerDocument?.Storage.Dispose();

@@ -38,6 +38,12 @@ namespace JueMingR.TerrariaHost.Companions
             previousExitReserve = state.WingTime;
             exitProbedAt = Main.GameUpdateCount;
             int first = dx >= 0 ? 1 : -1;
+            // Keep a real high exit when dropping would forfeit more than
+            // one ordinary jump. A low overhang above a continuous floor
+            // can instead be crossed by walking without burning wing time.
+            float jumpRise = state.JumpHeight * state.JumpSpeed +
+                state.JumpSpeed * state.JumpSpeed / (2 * Math.Max(.02f, Math.Abs(state.Gravity)));
+            bool keepHeight = FlightBlocked && !supported && lastSupportedFeetY - body.Bottom.Y > jumpRise;
             float climb = Math.Min(rise, ExitRows * 16f);
             if (ExitStrip(body, body.position - new Vector2(0, climb), body.position, false)) return;
             // Share the same read budget in increasing distance order. A
@@ -66,7 +72,8 @@ namespace JueMingR.TerrariaHost.Companions
                     // A continuous floor usually favours walking, but need
                     // not provide a route up. If real ground attempts have
                     // stalled, the same shaft can start with a reverse walk.
-                    if (cell != CompanionRouteGrid.Air && (!supported || NoProgressFrames < RetreatAfter)) continue;
+                    if (cell != CompanionRouteGrid.Air && !keepHeight &&
+                        (!supported || NoProgressFrames < RetreatAfter)) continue;
                     var top = next - new Vector2(0, climb);
                     if (!ExitStrip(body, top, next, false)) continue;
                     // A second overhang may block this column higher up.

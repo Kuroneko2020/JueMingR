@@ -13,6 +13,7 @@ namespace JueMingR.TerrariaHost.Companions
         private float traverseBest, landingX;
         private int traverseDirection;
         private uint lastGain, lastFailure, dashChecked;
+        private int dashBrake;
         private bool cooling;
         // Sum of probe rectangles (including border cells) and individual
         // candidate cells. Native collision internals are not tile probes.
@@ -20,6 +21,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void ResetAgility()
         {
+            dashBrake = 0;
             traverse = Traverse.None;
             climbShot = climbRelease = 0;
             cooling = false;
@@ -209,7 +211,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (gap == 0) gap = offset;
                     continue;
                 }
-                if (gap == 0) { if (offset >= 3) return false; continue; }
+                if (gap == 0) { if (offset >= (state.CarpetAvailable ? 4 : 3)) return false; continue; }
                 if (offset - gap < 4) return false;
                 AgilityCells++;
                 var next = CompanionRouteGrid.Classify(column + side, y);
@@ -237,6 +239,9 @@ namespace JueMingR.TerrariaHost.Companions
             var delta = Vector2.Max(body.position, end) - min;
             int width = body.width + (int)Math.Ceiling(delta.X);
             int height = body.height + (int)Math.Ceiling(delta.Y);
+            // Rounding a falling body's fractional height outward from
+            // the top would put the sweep inside its solid landing floor.
+            if (end.Y > body.position.Y) min.Y = end.Y + body.height - height;
             int cells = (width / 16 + 2) * (height / 16 + 2);
             if (cells > 1024 - AgilityCells) return false;
             AgilityCells += cells;
@@ -248,12 +253,19 @@ namespace JueMingR.TerrariaHost.Companions
         // the native fast/slow decay phases and the weaker airborne brake
         // when falling, then reserve a final ordinary stopping distance.
         // Very slippery or unusual modes can exceed the local lane budget.
-        private static int DashSpan(Player body, CompanionMobilitySnapshot state, bool ground)
+        private static int DashSpan(Player body, CompanionMobilitySnapshot state, bool ground, float speed = 0f)
         {
             int type = state.DashType;
             float velocity = type == 2 ? 14.5f : type == 3 ? 21.9f : type == 6 ? 16f : 16.9f;
+            if (speed > 0) velocity = speed;
             float distance = velocity;
             float brake = state.RunSlowdown * (ground ? 1f : .5f);
+            // Skates clamp slowdown to zero below running speed. Once
+            // above it the native dash restores ordinary ground friction.
+            if (ground && body.mount.Active && Terraria.ID.MountID.Sets.IsRollerSkates[body.mount.Type] && brake == 0f)
+                brake = .2f;
+            // Sand boots may lose the extra friction one tile into a dash.
+            if (ground && body.runningOnSand) brake = Math.Min(.2f, brake);
             if (!ground && state.Wings > 0) brake = Math.Min(brake, state.WingBaseSlowdown * .5f);
             if (brake <= 0f || body.PortalPhysicsEnabled) return 0;
             bool shield = type == 2 || type == 3;
@@ -265,25 +277,26 @@ namespace JueMingR.TerrariaHost.Companions
                 distance += velocity;
             }
             distance += velocity * velocity / (2f * brake);
-            return distance > 47 * 16 ? 0 : 1 + (int)Math.Ceiling(distance / 16);
+            return distance > 47 * 16 ? 0 : (int)Math.Ceiling(distance / 16);
         }
 
         private void OfferDash(Player body, CompanionMobilitySnapshot state, float dx, ref CompanionMobilityFrame frame)
         {
-            if (!state.DashReady || frame.ActionId == 0 || frame.Move == 0 || frame.Move * dx < 300f ||
+            if (!state.DashReady || frame.ActionId == 0 || frame.Move == 0 || frame.Move * dx < (state.DashType == 2 ? 224f : 300f) ||
                 frame.Move * body.velocity.X < -.5f || body.gravDir != 1f || state.Wet || state.Pulley ||
                 missingContact.HasValue || routeMissing.HasValue || frame.Activation != CompanionMovementActivation.None ||
                 Main.GameUpdateCount - dashChecked < 10 || !supported && !Flying && body.velocity.Y <= 0f) return;
             dashChecked = Main.GameUpdateCount;
             int side = frame.Move;
             int span = DashSpan(body, state, supported);
-            if (span == 0 || Math.Abs(dx) < span * 16f - 40f) return;
+            if (span == 0 || Math.Abs(dx) < span * 8f) return;
             var end = body.position + new Vector2(side * span * 16, Flying ? -32 : 0);
             if (!ClearLane(body, end)) return;
             if (!Flying)
             {
                 int x = (int)(body.Center.X / 16f), floor = (int)Math.Ceiling(body.Bottom.Y / 16f);
                 int depth = supported ? 0 : 12;
+                if (span + depth + 1 > 1024 - AgilityCells) return;
                 for (int n = 0; n <= depth; n++)
                 {
                     AgilityCells++;
@@ -302,6 +315,42 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!supported && !ClearLane(body, new Vector2(end.X, floor * 16 - body.height))) return;
             }
             frame.Dash = side;
+        }
+
+        private void BrakeDash(Player body, CompanionMobilitySnapshot state, float dx, ref CompanionMobilityFrame frame)
+        {
+            int side = Math.Sign(body.velocity.X);
+            if (side != dashBrake || Math.Abs(body.velocity.X) <= state.RunSlowdown + state.RunAcceleration)
+                dashBrake = 0;
+            if (dashBrake != 0)
+            {
+                frame.Move = -side;
+                frame.Jump = false;
+                return;
+            }
+            if (!state.DashActive || Math.Abs(body.velocity.X) <= body.maxRunSpeed) return;
+            int span = DashSpan(body, state, true, Math.Abs(body.velocity.X));
+            if (span == 0 || span > 1024 - AgilityCells)
+            {
+                frame.Move = -side;
+                frame.Jump = false;
+                return;
+            }
+            int x = (int)(body.Center.X / 16f), floor = (int)Math.Ceiling(body.Bottom.Y / 16f);
+            // Reverse input brakes the real forward sweep. A wall behind the
+            // body does not prevent slowing before a newly missing floor.
+            for (int i = 1; i <= span; i++)
+            {
+                AgilityCells++;
+                byte cell = CompanionRouteGrid.Classify(x + i * side, floor);
+                if (cell != CompanionRouteGrid.Air && cell != CompanionRouteGrid.Unknown && dx * side >= span * 16f - 32f) continue;
+                // A real gap needs the full braking tail, including the
+                // first ordinary steps after dashDelay changes sign.
+                if (cell == CompanionRouteGrid.Air || cell == CompanionRouteGrid.Unknown) dashBrake = side;
+                frame.Move = -side;
+                frame.Jump = false;
+                return;
+            }
         }
     }
 }

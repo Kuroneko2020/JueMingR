@@ -371,6 +371,21 @@ namespace JueMingR.TerrariaHost.Companions
             state.RequestedAt = Main.GameUpdateCount;
             try
             {
+                // 85 carries no destination. With interaction zones the
+                // server must not select around the previous periodic 13.
+                // Use an isolated scope so a source mirror cannot stand in
+                // for this position. FIFO acceptance is not a server ACK.
+                if ((CompanionZones.Current.Kinds & ZoneKind.Interact) != 0)
+                {
+                    using (var position = CompanionHooks.Enter(actor, actor.Aim))
+                    {
+                        position.FishStorageConnection = state.Connection;
+                        NetMessage.SendData(MessageID.PlayerControls, -1, -1, null, p.whoAmI);
+                        if (!position.PacketAccepted || p.position != state.RequestPosition ||
+                            !FishDepositContextCurrent(actor, state))
+                        { CancelUnsentFishStorage(actor); return; }
+                    }
+                }
                 using (var scope = CompanionHooks.Enter(actor, actor.Aim))
                 {
                     scope.FishStorageConnection = state.Connection;

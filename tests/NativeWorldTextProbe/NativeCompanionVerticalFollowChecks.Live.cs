@@ -160,16 +160,13 @@ namespace NativeWorldTextProbe
                 run.Step();
                 Require(OnFloor(body, row) && body.accRunSpeed > 4.2f,
                     "the fixed control section starts on actual platform support with legal Hermes speed");
-                object observed = Get(Get(run.Actor, "Mobility"), "Observed");
-                Type actionType = Get(Navigator(run.Actor), "action").GetType();
                 bool allForward = true;
-                // Static control inputs isolate the old 48px gate. The paired live
-                // fixture separately earns these speeds through original updates.
+                // Drive the same speeds through the normal follow decision and native input delivery.
                 foreach (float speed in new[] { 4.10f, 4.12f, 5.25f })
                 {
-                    var testAction = Activator.CreateInstance(actionType, nonPublic: true);
                     body.velocity = new Vector2(speed, 0f);
-                    int move = (int)Call(testAction, "GroundInput", body, observed, human.Bottom.X, 3f, 34f, true, true);
+                    run.Step();
+                    int move = (body.controlRight ? 1 : 0) - (body.controlLeft ? 1 : 0);
                     allForward &= move == 1;
                     Console.WriteLine($"FOLLOW FIXED PLATFORM speed={speed:F2} move={move} left={body.Left.X:F2} " +
                         $"acceleration={body.runAcceleration:F2} slowdown={body.runSlowdown:F2} owner={human.Bottom}");
@@ -278,7 +275,7 @@ namespace NativeWorldTextProbe
                         if (wait >= 3 && wait <= 19)
                             Console.WriteLine($"FOLLOW STEADY DASH wait={tick}/{wait} gap={gap:F2} speed={speed:F2}->{body.velocity.X:F2} " +
                                 $"prepared={GetOptional(navigation, "dashPreparedUntil")} check={GetOptional(navigation, "nextDashCheck")} " +
-                                $"offer={GetOptional(navigation, "hasOffer")} direct={GetOptional(Get(navigation, "action"), "Direct")} " +
+                                $"{PlanStatus(navigation)} " +
                                 $"keys={body.controlLeft}/{body.controlRight}/{body.controlDash} {PlanStatus(navigation)} {RouteTrace(navigation)}");
                     }
                     Console.WriteLine($"FOLLOW STEADY DASH launches=[{string.Join(",", launches)}] hotkeyPulses={pulses} " +
@@ -696,10 +693,10 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void NativeAirDashSelection(object context, object host, object profiles, Player human)
+        private static void NativeAirDashSelection(object context, object host, object profiles, Player human, bool removeWings = false)
         {
             const int floor = 97, shieldSlot = 4, packSlot = 45, wall = 61, ticks = 325;
-            using (var run = new NativeFollowWorld(context, host, profiles, human, "air-dash-live",
+            using (var run = new NativeFollowWorld(context, host, profiles, human, removeWings ? "air-dash-no-wing" : "air-dash-live",
                 new Vector2(RoomX(58), floor * 16), new Vector2(RoomX(82), floor * 16), () =>
                 {
                     PlaceFixtureStrip(44, 130, floor, TileID.Stone);
@@ -720,6 +717,7 @@ namespace NativeWorldTextProbe
                     body.armor[shieldSlot] = new Item(ItemID.EoCShield);
                     int dash = -1, wingAndDash = -1, unequipped = -1, wingAfter = -1, wallCross = -1;
                     int direction = 1, turns = 0, ownerMoving = 0, nearby = 0, longestNear = 0;
+                    bool ownerFlew = false;
                     long dashAction = 0;
                     float maxDashSpeed = 0;
                     for (int tick = 0; tick < ticks; tick++)
@@ -727,18 +725,22 @@ namespace NativeWorldTextProbe
                         if (direction > 0 && human.Center.X >= RoomX(106) || direction < 0 && human.Center.X <= RoomX(74))
                         { direction = -direction; turns++; }
                         Vector2 previousOwner = human.Bottom, before = body.Bottom;
-                        float wingBefore = body.wingTime;
+                        float wingBefore = body.wingTime, ownerFuel = human.wingTime;
                         int delayBefore = body.dashDelay;
-                        // The owner continues its original climb while the follower clears the obstruction.
-                        run.Step(direction, jump: tick < 218, down: tick >= 61 && tick < 165);
-                        if (tick < 130 && tick % 8 == 0)
+                        // Equip on a grounded Update first. Launching on the
+                        // equipment tick can start a jump with zero wing fuel.
+                        run.Step(direction, jump: tick > 0 && tick < 218, down: tick >= 61 && tick < 165);
+                        ownerFlew |= human.wingTime < ownerFuel && human.velocity.Y < 0;
+                        if (tick % 16 == 0 || unequipped >= 0 && tick <= unequipped + 2)
                             Console.WriteLine($"FOLLOW LIVE ABILITY tick={tick} dashType={body.dashType}/{body.dashDelay} " +
-                                $"prepared={GetOptional(navigation, "dashPreparedUntil")} wing={wingBefore}->{body.wingTime} " +
+                                $"ownerWing={human.wingTime} wing={wingBefore}->{body.wingTime} " +
                                 RoomTrace(run, human, navigation, tick, turns));
                         if (dash < 0 && delayBefore >= 0 && body.dashDelay < 0 && before.Y < floor * 16 - 12)
                         {
                             dash = tick;
-                            dashAction = (long)Get(navigation, "ActionId");
+                            Require(body.controlDash && (bool)Get(navigation, "FlightDelivered"),
+                                "the native dash starts on a delivered flight input");
+                            dashAction = (long)Get(navigation, "FlightId");
                             maxDashSpeed = Math.Abs(body.velocity.X);
                             Console.WriteLine($"FOLLOW LIVE ABILITY dash tick={tick} id={dashAction} route={RouteStep(run.Actor)} " +
                                 $"feet={body.Bottom} speed={body.velocity} wing={wingBefore}->{body.wingTime} controls={body.controlJump}/{body.controlDown}");
@@ -747,24 +749,46 @@ namespace NativeWorldTextProbe
                             wingAndDash = tick;
                         if (dash >= 0 && wingAndDash >= dash && unequipped < 0 && body.dashDelay >= 0)
                         {
-                            Require((bool)Call(host, "ItemGesture", profile.Id, false, CompanionInventoryArea.Armor, shieldSlot, leftClick) &&
+                            int slot = removeWings ? 3 : shieldSlot;
+                            Require((bool)Call(host, "ItemGesture", profile.Id, false, CompanionInventoryArea.Armor, slot, leftClick) &&
                                 (bool)Call(host, "ItemGesture", profile.Id, false, CompanionInventoryArea.Inventory, packSlot, leftClick) &&
-                                body.armor[shieldSlot].IsAir && body.inventory[packSlot].type == ItemID.EoCShield,
-                                "the ordinary item transaction actually transfers the equipped shield to the same body's backpack");
+                                body.armor[slot].IsAir && body.inventory[packSlot].type == (removeWings ? ItemID.AngelWings : ItemID.EoCShield),
+                                "the ordinary item transaction transfers the selected accessory to the same body's backpack");
                             unequipped = tick;
+                        }
+                        if (unequipped >= 0 && tick > unequipped)
+                        {
+                            if (removeWings)
+                            {
+                                Require(!(bool)Get(navigation, "FlightDelivered") && !body.controlJump && body.wingsLogic == 0,
+                                    "neither the equipment update nor a later follow step can borrow the transferred wings");
+                                if (tick == unequipped + 2)
+                                {
+                                    Require(body.dashType == 2 && dashAction > 0 && !body.dead && run.NativeRelocations == 0,
+                                        "the original shield remains equipped while the wing observation is retired");
+                                    Console.WriteLine($"FOLLOW LIVE WING REMOVAL transfer={unequipped} rechecked={tick} shield={body.dashType}");
+                                    return;
+                                }
+                            }
+                            else Require(!body.controlDash && body.dashDelay >= 0, "no new dash after shield removal");
                         }
                         if (unequipped >= 0 && tick > unequipped && body.controlJump && body.dashType == 0 && body.wingTime < wingBefore &&
                             Math.Abs(body.Bottom.X - before.X) > 1f && wingAfter < 0) wingAfter = tick;
-                        if (wallCross < 0 && body.Left.X >= (wall + 1) * 16 && body.Bottom.Y <= (floor - 5) * 16) wallCross = tick;
+                        // The last horizontal step can also begin a descent.
+                        // Observe clearance at the lip, not a later climb
+                        // anywhere on the far side of the wall.
+                        float edge = (wall + 1) * 16;
+                        if (wallCross < 0 && before.X - body.width * .5f < edge && body.Left.X >= edge &&
+                            Math.Min(before.Y, body.Bottom.Y) <= (floor - 5) * 16) wallCross = tick;
                         bool moving = Vector2.DistanceSquared(previousOwner, human.Bottom) > .75f;
                         if (moving) ownerMoving++;
                         nearby = moving && unequipped >= 0 && Vector2.DistanceSquared(body.Bottom, human.Bottom) <= 96 * 96 ? nearby + 1 : 0;
                         longestNear = Math.Max(longestNear, nearby);
                     }
-                    Console.WriteLine($"FOLLOW LIVE ABILITY ownerMoving={ownerMoving} turns={turns} airDash={dash}/{dashAction} speed={maxDashSpeed:F2} " +
+                    Console.WriteLine($"FOLLOW LIVE ABILITY ownerMoving={ownerMoving} ownerFlew={ownerFlew} turns={turns} airDash={dash}/{dashAction} speed={maxDashSpeed:F2} " +
                         $"wingsWithDash={wingAndDash} clearedWall={wallCross} unequipped={unequipped} wingOnly={wingAfter} close={longestNear} " +
                         $"nativeTeleports={run.NativeRelocations} body={body.Bottom}/{body.velocity} owner={human.Bottom}/{human.velocity}");
-                    Require(dash >= 0 && dashAction > 0 && maxDashSpeed > 10 && wingAndDash >= dash && wallCross >= 0 &&
+                    Require(!removeWings && ownerFlew && dash >= 0 && dashAction > 0 && maxDashSpeed > 10 && wingAndDash >= dash && wallCross >= 0 &&
                         unequipped > wingAndDash && wingAfter > unequipped && longestNear >= 12 && turns >= 2 && ownerMoving > 220 &&
                         run.NativeRelocations == 0 && !body.dead,
                         "the original body combines real airborne wing use and dash, then continues following with wings after the shield is transferred");
@@ -775,12 +799,6 @@ namespace NativeWorldTextProbe
 
         private static void NativeGroundMountSelection(object context, object host, object profiles, Player human)
         {
-            // The original two-mount proof must attribute the selected slot
-            // to a real mount transition. A wing delivery cannot supply it.
-            var type = NavigationType(host.GetType().Assembly, "CompanionNavigator");
-            if (type.GetProperty("ActionTransition", ReflectionMembers) == null && type.GetField("ActionTransition", ReflectionMembers) == null)
-                throw new NotSupportedException("BLOCKED NativeGroundMountSelection: the mount transition and source receipt are absent. " +
-                    "Earlier business failures are recorded separately. Remaining legacy scenarios were not run.");
             const int floor = 86, ticks = 300, slowSlot = 27, fastSlot = 31;
             using (var run = new NativeFollowWorld(context, host, profiles, human, "two-owned-mounts",
                 new Vector2(RoomX(49), floor * 16), new Vector2(RoomX(75), floor * 16),
@@ -792,7 +810,6 @@ namespace NativeWorldTextProbe
                 body.inventory[fastSlot] = new Item(ItemID.BlessedApple);
                 var fast = body.inventory[fastSlot];
                 var mobility = Get(run.Actor, "Mobility");
-                var navigation = Navigator(run.Actor);
                 try
                 {
                     human.armor[3] = new Item();
@@ -804,13 +821,23 @@ namespace NativeWorldTextProbe
                         if (direction > 0 && human.Center.X >= RoomX(108) || direction < 0 && human.Center.X <= RoomX(81))
                         { direction = -direction; turns++; }
                         float ownerBefore = human.Center.X;
+                        bool previouslyMounted = body.mount.Active;
                         run.Step(direction);
                         if (ownSources == 0 && Get(Get(mobility,"Observed"), "MountChoices") is Array choices)
                             ownSources = choices.Length;
-                        var edge = Get(navigation, "ActionTransition");
-                        var choice = Get(edge, "MountChoice");
-                        if (Get(edge, "Kind").ToString() == "Mount" && (int)Get(choice, "Type") == fast.mountType)
-                            source = (int)Get(choice, "ItemSlot");
+                        // The host binds the inventory item before ItemCheck.
+                        // Match its completion to the actual native transition,
+                        // never to a retained result from an earlier update.
+                        if (!previouslyMounted && body.mount.Active && body.mount.Type == fast.mountType)
+                        {
+                            Require(Get(mobility, "Action").ToString() == "QuickMount" &&
+                                Get(mobility, "Result").ToString() == "Completed" &&
+                                ReferenceEquals(Get(mobility, "SourceItems"), body.inventory) &&
+                                ReferenceEquals(Get(mobility, "Source"), fast),
+                                "the native mount transition completes the same body's selected inventory item");
+                            source = (int)Get(mobility, "SourceSlot");
+                            Require(source == fastSlot, "the completed fast mount uses the selected slot");
+                        }
                         if (body.mount.Active)
                         {
                             neverUsedSlime &= body.mount.Type != body.inventory[slowSlot].mountType;
@@ -824,7 +851,7 @@ namespace NativeWorldTextProbe
                             Math.Abs(body.Center.X - human.Center.X) < 86 ? movingNear + 1 : 0;
                         longestNear = Math.Max(longestNear, movingNear);
                     }
-                    Console.WriteLine($"FOLLOW LIVE MOUNTS count={ownSources} plannedSlot={source} actualMount={mounted}/{fast.mountType} " +
+                    Console.WriteLine($"FOLLOW LIVE MOUNTS count={ownSources} completedSlot={source} actualMount={mounted}/{fast.mountType} " +
                         $"peak={peak:F2} unrelatedSlowUnused={neverUsedSlime} ownerTurns={turns} nearMoving={longestNear} nativeTeleports={run.NativeRelocations}");
                     Require(ownSources == 2 && source == fastSlot && mounted >= 0 && peak > 4.5f && neverUsedSlime &&
                         turns >= 1 && longestNear >= 18 && ReferenceEquals(fast, body.inventory[fastSlot]) && run.NativeRelocations == 0 && !body.dead,

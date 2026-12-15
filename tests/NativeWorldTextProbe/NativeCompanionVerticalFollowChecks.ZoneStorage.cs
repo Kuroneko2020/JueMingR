@@ -47,22 +47,58 @@ namespace NativeWorldTextProbe
                 var actor = run.Actor;
                 var body = run.Body;
                 var id = ((CompanionProfile)Get(actor, "Profile")).Id;
-                foreach (int mode in new[] { 0, 1, 2 })
+                foreach (int mode in new[] { 0, 1, 2, 3 })
                 {
-                    PublishZone(host, 10, 10, 10, 10, mode == 1 ? "Build" : "None", mode == 0);
-                    foreach (int type in new[] { ItemID.ScarabBomb, ItemID.Grenade, ItemID.StickyGrenade,
-                        ItemID.BouncyGrenade, ItemID.PartyGirlGrenade, ItemID.WoodenSword })
+                    // Even a distant build reservation matters for shots with
+                    // unknown impact. An interaction-only mark must not.
+                    PublishZone(host, 10, 10, 10, 10, mode == 1 ? "Build" : mode == 3 ? "Interact" : "None", mode == 0);
+                    void CheckUse(int type, bool allowed, bool weapon)
                     {
                         var item = body.inventory[slot] = new Item(type);
-                        bool allowed = mode == 2 || type == ItemID.WoodenSword;
                         object[] query = { id, CompanionInventoryArea.Inventory, slot, null };
                         bool manual = (bool)Call(host, "CanUseItemOnce", query);
                         Require(manual == allowed, $"manual terrain admission type={type} mode={mode} detail={query[3]}");
-                        if (type == ItemID.Grenade || type == ItemID.WoodenSword)
+                        if (weapon)
                             Require((bool)Call(host, "LegalResources", actor, slot, item, 0, false) == allowed,
                                 $"combat terrain admission type={type} mode={mode}");
                     }
+                    foreach (int type in new[] { ItemID.WoodenSword, ItemID.WoodenBoomerang, ItemID.WaterBolt })
+                        CheckUse(type, true, true);
+                    foreach (int type in new[] { ItemID.Grenade, ItemID.HolyWater, ItemID.UnholyWater,
+                        ItemID.BloodWater, ItemID.Axearang })
+                        CheckUse(type, mode >= 2, true);
+                    foreach (int type in new[] { ItemID.DryBomb, ItemID.ScarabBomb, ItemID.StickyGrenade, ItemID.BouncyGrenade,
+                        ItemID.PartyGirlGrenade, ItemID.PurificationPowder, ItemID.VilePowder, ItemID.ViciousPowder })
+                        CheckUse(type, mode >= 2, false);
+                    // A musket and purification powder share the base shoot
+                    // value. Only the real bullet should allow this attack.
+                    var oldAmmo = body.inventory[54];
+                    body.inventory[54] = new Item();
+                    CheckUse(ItemID.Musket, false, true);
+                    body.inventory[54] = new Item(ItemID.MusketBall);
+                    CheckUse(ItemID.Musket, true, true);
+                    body.inventory[54] = new Item(ItemID.GreenSolution);
+                    CheckUse(ItemID.Clentaminator, false, true);
+                    CheckUse(ItemID.Clentaminator2, false, true);
+                    // The first four launchers produce the native SpreadDry
+                    // family. Celebration Mk2 converts this same stack to 717.
+                    body.inventory[54] = new Item(ItemID.DryRocket);
+                    foreach (int type in new[] { ItemID.RocketLauncher, ItemID.GrenadeLauncher,
+                        ItemID.ProximityMineLauncher, ItemID.SnowmanCannon })
+                        CheckUse(type, mode >= 2, true);
+                    CheckUse(ItemID.Celeb2, true, true);
+                    body.inventory[54] = oldAmmo;
                 }
+                var water = body.inventory[slot] = new Item(ItemID.HolyWater) { stack = 3 };
+                Require((bool)Call(host, "UseItemOnce", id, CompanionInventoryArea.Inventory, slot),
+                    "queue a permitted conversion before adding a build zone");
+                PublishZone(host, 10, 10, 10, 10, "Build", false);
+                Require(!(bool)Call(host, "RunCompanionItemOnce", actor) &&
+                    GetOptional(Get(actor, "Supplies"), "Once") == null && ReferenceEquals(water, body.inventory[slot]) &&
+                    water.stack == 3 && ((string)Get(host, "Feedback")).Contains("拆建"),
+                    "a hidden build zone cancels queued water before use without consuming it");
+                PublishZone(host, 0, 0, 0, 0, "None", false);
+                Console.WriteLine("ZONE TERRAIN PASS manual and combat admission, conversion, tree cutting, liquid removal, ammo, queued permit change");
                 Require((bool)Call(host, "SetBehavior", id, new CompanionBehavior
                     { AttackEnabled = false, Fishing = new FishingOptions(storeMode: 1) }), "enable catch storage");
                 var line = Get(actor, "FishingLine");

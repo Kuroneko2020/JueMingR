@@ -87,6 +87,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal CompanionMovementActivation Action;
         internal Vector2 Target, Aim, ExpectedExit;
         internal Point? PylonSource;
+        internal CompanionPortalPair Portal;
+        internal Vector2? PadOffset;
         internal CompanionDoor DoorOpened;
         internal CompanionDoorFamily DoorFamily;
         internal int DoorPass, DoorOpenedPass, DoorStyle, DoorSwing, DoorRevision;
@@ -96,6 +98,9 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool SourceChaos;
         internal bool DoorNeedsClose, Prepared, HandPressed, ShapeHandExit, AwaitingEquipmentObservation;
         internal bool ConstructionSent, ConstructionEcho;
+        // Queued server requests have no retry token. A timeout is not a
+        // server refusal and must not automatically trigger a second pulse.
+        internal bool FacilitySent, PylonRequested;
         internal int ConstructionTile;
         internal int PendingCartType;
         internal bool SkipCancelledCartPull;
@@ -184,8 +189,56 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
+        // A delayed vanilla teleport identifies a player, style and position
+        // but not the request. The body outlives a mirror's new navigator.
+        // Keep only uncertain exits, never an old job or success receipt.
+        private HashSet<Point> unconfirmedPylons, unconfirmedPadExits;
+        private int facilitySequence, facilityRevision;
+
+        // Record at FIFO acceptance. An interrupt can retire the current
+        // action without a rejection, timeout or another navigation update.
+        internal void FacilityQueued()
+        {
+            if (Result != CompanionMobilityResult.Started) return;
+            FacilitySent = true;
+            facilitySequence = Sequence;
+            facilityRevision = PositionRevision;
+            if (Action == CompanionMovementActivation.Pylon)
+                (unconfirmedPylons ?? (unconfirmedPylons = new HashSet<Point>())).Add(Target.ToTileCoordinates());
+            if (Action == CompanionMovementActivation.Teleporter)
+                (unconfirmedPadExits ?? (unconfirmedPadExits = new HashSet<Point>())).Add(ExpectedExit.ToTileCoordinates());
+        }
+
+        // Called only by the native displacement hook after it matched this
+        // body's activation, style and expected position. Never release an
+        // older reservation on a coincidental movement or after a reset.
+        internal void FacilityArrived()
+        {
+            if (!FacilitySent || Sequence != facilitySequence || PositionRevision != unchecked(facilityRevision + 1)) return;
+            if (Action == CompanionMovementActivation.Pylon)
+                unconfirmedPylons?.Remove(Target.ToTileCoordinates());
+            if (Action == CompanionMovementActivation.Teleporter)
+                unconfirmedPadExits?.Remove(ExpectedExit.ToTileCoordinates());
+            FacilitySent = false;
+        }
+
+        internal bool AmbiguousPylonExit(Point tile) => unconfirmedPylons?.Contains(tile) == true;
+
+        internal bool AmbiguousPadExit(Vector2 destination)
+        {
+            if (unconfirmedPadExits == null) return false;
+            Point tile = destination.ToTileCoordinates();
+            // Two 24-pixel wire tolerances overlap at up to 48 pixels,
+            // including pulses from other switches wired to the same pad.
+            for (int y = tile.Y - 3; y <= tile.Y + 3; ++y)
+                for (int x = tile.X - 3; x <= tile.X + 3; ++x)
+                    if (unconfirmedPadExits.Contains(new Point(x, y))) return true;
+            return false;
+        }
+
         internal void Reset(long generation)
         {
+            if (Generation != generation) unconfirmedPylons = unconfirmedPadExits = null;
             Observed = default(CompanionMobilitySnapshot);
             Result = CompanionMobilityResult.Idle;
             Action = CompanionMovementActivation.None;
@@ -198,6 +251,9 @@ namespace JueMingR.TerrariaHost.Companions
             SourceSlot = PreviousSelection = -1;
             DoorNeedsClose = Prepared = HandPressed = ShapeHandExit = false;
             ConstructionSent = ConstructionEcho = false;
+            FacilitySent = PylonRequested = false;
+            Portal = null;
+            PadOffset = null;
             ConstructionTile = 0;
             PendingCartType = -1;
             SkipCancelledCartPull = false;

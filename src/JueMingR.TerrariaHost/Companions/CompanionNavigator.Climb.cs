@@ -10,6 +10,48 @@ namespace JueMingR.TerrariaHost.Companions
         private int climbShot, climbRelease;
         private float hookOrigin;
         private uint hookFired;
+        private int overheadShot;
+        private uint overheadAt;
+        private float overheadOrigin;
+
+        // A real overhead ledge can be the only contact inside a narrow
+        // shaft. Probe the target row and its lip, never fire at the owner
+        // or manufacture an anchor. The host still owns hand arbitration,
+        // source validation and the native projectile.
+        private bool TryOverheadHook(Player body, CompanionMobilityState native, float dx, float rise,
+            bool wings, ref CompanionMobilityFrame frame)
+        {
+            var state = native.Observed;
+            uint now = Main.GameUpdateCount;
+            if (!supported || committed || wings || state.HookRange <= 0 || body.mount.Active || state.Wet ||
+                state.Pulley || body.gravDir != 1 || state.GrappleAttached || state.GrappleInFlight ||
+                body.noItems || body.cursed || native.AwaitingEquipmentObservation || HookPull.At == null ||
+                route != null || routeMissing.HasValue || missingContact.HasValue || native.Result == CompanionMobilityResult.Started ||
+                Math.Abs(body.velocity.X) > .1f || Math.Abs(dx) > 32f ||
+                rise < LiftHeight || rise < CompanionRouteGrid.JumpRise(state) ||
+                rise > state.HookRange + body.height || CompanionZoneMotion.AtFeet(body, lastGoal) ||
+                overheadShot != 0 && now - overheadAt < RouteAbandonFrames && retryHookAt != now) return false;
+            int x = (int)(lastGoal.X / 16f), y = (int)Math.Round(lastGoal.Y / 16f);
+            for (int row = y; row <= y + 1; row++)
+            {
+                AgilityCells++;
+                if (!CompanionMobilityGeometry.Known(x, row)) return false;
+                if (!Main.tile[x, row].nactive() || !Main.tileSolid[Main.tile[x, row].type] ||
+                    Main.tileSolidTop[Main.tile[x, row].type]) continue;
+                var anchor = new Vector2(x * 16 + 8, row * 16 + 8);
+                if (!CompanionMobilityGeometry.HookAnchor(body, anchor, state.HookType, state.HookRange, swept: true)) return false;
+                ClearProgram();
+                frame.Activation = CompanionMovementActivation.Hook;
+                frame.ActionId = pendingAction = ++actionId;
+                frame.Sequence = overheadShot = ++sequence;
+                frame.WorldX = anchor.X;
+                frame.WorldY = anchor.Y;
+                overheadAt = now;
+                overheadOrigin = body.Center.Y;
+                return true;
+            }
+            return false;
+        }
 
         // A ray to the tile centre strikes a much lower brick on a vertical
         // wall. AI_007 latches when the leading edge of its 10px square

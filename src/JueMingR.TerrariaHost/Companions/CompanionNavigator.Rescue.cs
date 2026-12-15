@@ -68,6 +68,13 @@ namespace JueMingR.TerrariaHost.Companions
                     native.AwaitingEquipmentObservation || !body.releaseJump ||
                     !native.OwnsAttachedHooks(body, out bool directional)) return true;
 
+                // An intentional pull is useful only after the body moves.
+                // Owner changes do not revoke a projectile already in the
+                // air. The normal safe-release check still owns the exit.
+                if (overheadShot != 0 && native.Sequence == overheadShot && native.ReachedHookAnchor(body) &&
+                    now - overheadAt < 60 && lastGoal.Y < body.Top.Y &&
+                    overheadOrigin - body.Center.Y < 36f && body.Center.Y - native.Hook.Center.Y > 32f) return true;
+
                 // A dangerous shaft is not an invitation to let go. Recheck
                 // on section receipt or at a bounded cadence for terrain edits.
                 if (lastReleaseProbe.HasValue && now - lastReleaseProbe.Value < 8 &&

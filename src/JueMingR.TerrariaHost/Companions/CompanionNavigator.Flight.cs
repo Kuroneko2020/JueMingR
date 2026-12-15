@@ -16,6 +16,8 @@ namespace JueMingR.TerrariaHost.Companions
         private bool lifting;
         private float ceilingY;
         private float? shaftTop;
+        private int recheckWings;
+        private uint recheckAt;
 #if DEBUG
         internal int LiftCells { get; private set; }
 #endif
@@ -30,6 +32,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void StopFlight()
         {
             FlightId = 0;
+            recheckWings = 0;
             FlightBlocked = FlightDelivered = false;
             shaftTop = null;
             airExit = default;
@@ -89,7 +92,12 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!supported && state.WingTime <= 0f) return false;
                 if (committed && (!walkedOff || body.jump > 0 || body.velocity.Y <= 0f || missingContact.HasValue ||
                     targetVelocity.Y > .1f || lastGoalY > lastSupportedFeetY + 1f)) return false;
-                if (rise < LiftHeight)
+                // An unchanged wing can resume a climb after another
+                // accessory was removed. Do not wait for another full
+                // takeoff gap while the owner continues to rise.
+                bool resume = !supported && ownerInAir && targetVelocity.Y <= .1f && rise >= 0f &&
+                    recheckWings != 0 && state.Wings == recheckWings;
+                if (rise < LiftHeight && !resume)
                 {
                     // When the owner is already flying across a gap, the
                     // first useful lift is at the last supported stride.
@@ -210,7 +218,29 @@ namespace JueMingR.TerrariaHost.Companions
                 CompanionNativeContact.TryMove(body, body.position, new Vector2(Math.Sign(dx) * 6f, 0f),
                     CompanionNativeContact.PlatformContact.Geometry(false), false, out var side) && side.Wall;
             bool crossing = !ownerInAir && (Math.Abs(dx) > 52f || lip);
+            // Landing removes the fast wing brake. At the end of a hover
+            // crossing, spend the excess speed in air while the original
+            // wing is still active, before switching to ground friction.
+            if (!ownerInAir && state.WingHovering && !crossing && !shaftTop.HasValue &&
+                Math.Abs(rise) < 16f && Math.Abs(relative) > Math.Max(1f, body.maxRunSpeed) &&
+                relative * relative > 2f * Math.Max(.05f, state.WingBaseSlowdown) *
+                    (Math.Abs(dx) + acceptance.Horizontal))
+            {
+                frame.Move = -Math.Sign(relative);
+                crossing = true;
+            }
             float altitude = lip || shaftTop.HasValue ? rise + 8f : rise;
+            // Ordinary wings need several updates to arrest a fall. Waiting
+            // until below a hovering owner loses height even under full lift.
+            // Estimate stopping distance with WingMovement's ordinary
+            // 0.6 px/tick² brake and project the owner's ascent over the
+            // same four updates as our own. Leave landings and turns alone.
+            if (!supported && ownerInAir && ownerAirFrames >= 6 && targetVelocity.Y <= .1f &&
+                !state.WingHover && !shaftTop.HasValue && !airExit.Active)
+            {
+                if (vy > 0f) altitude += vy * vy / (2f * .6f);
+                altitude -= targetVelocity.Y * 4f;
+            }
             bool ascending = supported || altitude > Math.Max(4f, -vy * 4f);
             // Down+Jump is the real hover chord. Only use it while airborne
             // and still pursuing. Over a grounded owner release to land.

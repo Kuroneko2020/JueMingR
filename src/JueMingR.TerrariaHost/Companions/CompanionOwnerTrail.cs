@@ -32,6 +32,8 @@ namespace JueMingR.TerrariaHost.Companions
         private bool hasObservation;
         private long write;
         private int witnessStart, witnessCount;
+        private int supportDirection;
+        private float supportStart;
         internal int Segment { get; private set; }
         internal long Latest => hasObservation ? write : 0;
         internal bool TryGetCurrent(out Sample pose)
@@ -55,6 +57,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!hasObservation) return;
             Segment++;
             hasObservation = false;
+            supportDirection = 0;
             witnessStart = witnessCount = 0;
         }
 
@@ -123,6 +126,23 @@ namespace JueMingR.TerrariaHost.Companions
                 if (leftLedge) previous.Mode |= Contact.Ledge;
                 Append(previous);
             }
+            // Native braking crosses zero in several small steps. No pair
+            // of adjacent fast velocities sees that turn, so retain the
+            // first opposite step of a real supported run. A short shuffle,
+            // lost contact or a different segment cannot create a chain.
+            if (newSegment || !supportKnown || !supported || (previous.Mode & Contact.Supported) == 0)
+                supportDirection = 0;
+            else
+            {
+                float dx = sample.Feet.X - previous.Feet.X;
+                if (Math.Abs(dx) > .01f && Math.Sign(dx) != supportDirection)
+                {
+                    if (supportDirection != 0 && Math.Abs(previous.Feet.X - supportStart) >= 16f)
+                        sample.Landmark = true;
+                    supportDirection = Math.Sign(dx);
+                    supportStart = previous.Feet.X;
+                }
+            }
             if (sample.Landmark || Vector2.DistanceSquared(latest.Feet, sample.Feet) >= 16 * 16) Append(sample);
             previous = sample;
             observedOwner = owner;
@@ -183,7 +203,8 @@ namespace JueMingR.TerrariaHost.Companions
             // Open leaves are still a useful landmark at a narrow door.
             Point at = player.Center.ToTileCoordinates();
             var tile = CompanionMobilityGeometry.Known(at.X, at.Y) ? Main.tile[at.X, at.Y] : null;
-            if (tile != null && tile.nactive() && (tile.type == TileID.OpenDoor || tile.type == TileID.ClosedDoor))
+            if (tile != null && tile.nactive() && (tile.type == TileID.OpenDoor || tile.type == TileID.ClosedDoor ||
+                tile.type == TileID.TallGateOpen || tile.type == TileID.TrapdoorOpen))
                 result |= Contact.Door;
             return result;
         }

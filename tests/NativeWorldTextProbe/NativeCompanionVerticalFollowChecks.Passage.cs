@@ -27,7 +27,11 @@ namespace NativeWorldTextProbe
 
             internal void Before(int tick)
             {
-                if (tick != 9) return;
+                if (tick == 9) Release();
+            }
+
+            internal void Release()
+            {
                 Require((int)Get(nav, "routeJobId") > 0 && GetOptional(nav, "route") == null, "first edge reply is pending");
                 var busy = NavigationType(nav.GetType().Assembly, "CompanionRoutePlanner").GetProperty("Busy", ReflectionMembers);
                 NativeQuickItemChecks.Until(() => !(bool)busy.GetValue(null));
@@ -39,7 +43,24 @@ namespace NativeWorldTextProbe
                 if (tick == 9) Require(GetOptional(nav, "route") != null, "the real edge direction arrives on update 9");
             }
 
-            public void Dispose() { holdReply = false; patch.UnpatchAll(patch.Id); }
+            // Observe the first real response on the game's consuming thread.
+            // No search result, movement input or native contact is injected.
+            internal void WatchFirstResult()
+            {
+                collectedReply = null;
+                var planner = NavigationType(nav.GetType().Assembly, "CompanionRoutePlanner");
+                patch.Patch(AccessTools.Method(planner, "TryTake"),
+                    postfix: new HarmonyMethod(typeof(LateEdgeReply), nameof(RecordFirst)));
+            }
+
+            private static object collectedReply;
+            private static void RecordFirst(bool __result, object __1)
+            {
+                if (__result && collectedReply == null) collectedReply = __1;
+            }
+            internal object Collected => collectedReply;
+
+            public void Dispose() { holdReply = false; collectedReply = null; patch.UnpatchAll(patch.Id); }
         }
 
         // The native StepUp can lift through this staggered corner in one
@@ -383,7 +404,7 @@ namespace NativeWorldTextProbe
                         var moves = (Array)Get(route, "Moves");
                         for (int i = 0; i < moves.Length; i++)
                         {
-                            Require(points[i].Y >= floor * 16, "a full-size route never climbs to the false rope entrance");
+                            Require(points[i].Y >= floor * 16, $"a full-size route never climbs to the false rope entrance: {name} t={tick} body={body.Bottom} {RouteTrace(nav)}");
                             if (points[i].Y != floor * 16 || points[i + 1].Y != lower * 16) continue;
                             float x = points[i + 1].X;
                             dropX = x;

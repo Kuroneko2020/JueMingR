@@ -120,17 +120,20 @@ namespace JueMingR.Features.Companions
             succeeded = receipt?.Succeeded == true;
             return receipt?.Completed ?? 0;
         }
-        private static void CompleteSettings(Entry entry, long writtenRevision, bool succeeded)
+        public bool PathLineUnconfirmed(Guid id) => archive.PathLineUnconfirmed(id);
+
+        private static void CompleteSettings(Entry entry, long writtenRevision, bool succeeded, bool displayFailed = false)
         {
             if (entry.Settings == null) return;
-            foreach (var receipt in entry.Settings)
+            for (int i = 0; i < entry.Settings.Length; i++)
             {
+                var receipt = entry.Settings[i];
                 // A coalesced inventory/other-setting write also contains this
                 // value. A newer change to this same setting supersedes it.
                 // Keep its first outcome so a later retry cannot replay a failure.
                 if (receipt == null || receipt.Revision > writtenRevision || receipt.Completed == receipt.Revision) continue;
                 receipt.Completed = receipt.Revision;
-                receipt.Succeeded = succeeded;
+                receipt.Succeeded = succeeded && (!displayFailed || i != (int)CompanionSetting.PathLine);
             }
         }
         public bool SaveFailed(Guid id)
@@ -177,11 +180,12 @@ namespace JueMingR.Features.Companions
                     expected.NeedsFirstCommit = false;
                 }
                 else archive.SaveExisting(candidate);
+                bool displayFailed = PathLineUnconfirmed(id);
                 Complete(() =>
                 {
                     if (IsDeleting(id) || !entries.TryGetValue(id, out var entry) || !ReferenceEquals(entry, expected)) return;
                     entry.SavedRevision = Math.Max(entry.SavedRevision, candidate.Revision);
-                    CompleteSettings(entry, candidate.Revision, true);
+                    CompleteSettings(entry, candidate.Revision, true, displayFailed);
                     entry.Published = true; entry.SaveError = null;
                     RefreshError(); Refresh();
                 });

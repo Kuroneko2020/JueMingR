@@ -182,6 +182,20 @@ namespace NativeWorldTextProbe
                 Require(ReferenceEquals(body.inventory[Slot], bodyPotion) && bodyPotion.stack == 2 &&
                     Counter(host, "WormholePaymentInventoryVisits") == visits && body.Bottom == manualArrival && !(bool)Get(actor, "LastRecallWasAutomatic"),
                     "an earlier manual submission prevents a second automatic teleport in the same update");
+                // Only the first follower has received motion observations;
+                // the second joins immediately before the blocked trial.
+                Require((bool)Call(host, "Create", "虫洞验证丙"), "prepare a newly activated follower");
+                var cold = (Guid)Get(host, "LastCreatedId");
+                var profiles = Get(host, "profiles");
+                NativeQuickItemChecks.Until(() => { Call(profiles, "Pump"); return (bool)Call(profiles, "IsSaved", cold); });
+                Require((bool)Call(host, "Join", cold), "admit the new body without pre-driving it");
+                try
+                {
+                    SetBehavior(host, second, Preferences(enabled: false));
+                    var newBody = (Player)Call(host, "GetBody", cold);
+                    TwoSecondReturn(host, first, cold, human, body, newBody, actor, Call(host, "Owned", newBody));
+                }
+                finally { Call(host, "Recall", cold); }
                 Console.WriteLine("PASS automatic original movement and Host: total off, no conditions, unsafe landing retry, restored travel, pause, OR, two actors, both same-update orders, and distance-only follow after fishing.");
             }
             finally
@@ -195,6 +209,55 @@ namespace NativeWorldTextProbe
                 Main.gamePaused = previousPause;
                 NativeQuickItemChecks.BeginWorldStep();
             }
+        }
+
+        // A one-second deadline can expire during the retreat itself. At
+        // two seconds the same bodies can already have walked back into the
+        // very same wall. Distance is off so it cannot hide a clock reset.
+        private static void TwoSecondReturn(object host, Guid first, Guid second, Player human,
+            Player body, Player other, object actor, object otherActor)
+        {
+            SetBehavior(host, first, Preferences(enabled: false));
+            SetBehavior(host, second, Preferences(enabled: false));
+            for (int i = 0; i < 901; ++i) NativeQuickItemChecks.BeginWorldStep();
+            WallTiles(true);
+            human.Center = new Vector2(68 * 16, Floor * 16 - human.height / 2);
+            Place(body, actor, Wall * 16 - 11);
+            Place(other, otherActor, Wall * 16 - 11);
+            foreach (var id in new[] { first, second })
+            {
+                var settings = Preferences();
+                settings.AutoTeleportBlockedSeconds = 2;
+                SetBehavior(host, id, settings);
+            }
+            int admissions = Counter(host, "AutoTeleportAdmissions");
+            int visits = Counter(host, "WormholePaymentInventoryVisits");
+            float low = body.Right.X, lowOther = other.Right.X;
+            bool returned = false, otherReturned = false;
+            for (int tick = 0; tick < 119; ++tick)
+            {
+                Step(host, human, body, tick, other);
+                low = Math.Min(low, body.Right.X);
+                lowOther = Math.Min(lowOther, other.Right.X);
+                returned |= low < Wall * 16 - 8 && body.controlRight && body.Right.X >= Wall * 16 - 1;
+                otherReturned |= lowOther < Wall * 16 - 8 && other.controlRight && other.Right.X >= Wall * 16 - 1;
+                Require(body.Right.X <= Wall * 16 + 1 && other.Right.X <= Wall * 16 + 1 &&
+                    Counter(host, "AutoTeleportAdmissions") == admissions, "no blocked-only recall before the configured 120th update");
+            }
+            NativeQuickItemChecks.BeginWorldStep();
+            body.Update(body.whoAmI);
+            other.Update(other.whoAmI);
+            object one = Get(actor, "AutoTeleport"), two = Get(otherActor, "AutoTeleport");
+            bool Ready(object clock) => (long)Get(clock, "blockedUpdates") == 120 &&
+                Counter(clock, "distantUpdates") == 0 && Counter(clock, "waitingUpdates") == 0 &&
+                (bool)Get(clock, "HasCandidate");
+            Console.WriteLine($"AUTO TELEPORT return wall clocks={Get(one, "blockedUpdates")}/{Get(two, "blockedUpdates")} " +
+                $"retreat={Wall * 16 - low}/{Wall * 16 - lowOther} returned={returned}/{otherReturned}");
+            Require(returned && otherReturned && !ReferenceEquals(one, two) && Ready(one) && Ready(two),
+                "returning to the same wall is not progress for either independent blocked-only timer");
+            Call(host, "Update", (ulong)Main.GameUpdateCount);
+            Require(body.Bottom == human.Bottom && other.Bottom == human.Bottom && body.teleportStyle == 3 && other.teleportStyle == 3 &&
+                Counter(host, "WormholePaymentInventoryVisits") == visits, "both original actors arrive without a potion visit at two seconds");
         }
 
         private static void LocalPassages(object host)

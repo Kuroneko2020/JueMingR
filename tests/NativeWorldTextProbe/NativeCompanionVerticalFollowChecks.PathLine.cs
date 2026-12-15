@@ -19,10 +19,26 @@ namespace NativeWorldTextProbe
         internal static void PathLine(object context, object host, object profiles, Player human,
             ProbeGraphics graphics = null, string output = null)
         {
+            // A flat approach may now be walked. Keep it and repeat with a
+            // raised shelf forcing a genuine airborne forecast.
+            PathDetour(host, profiles, human, false, graphics, output);
+            PathDetour(host, profiles, human, true, null, null);
+            BlockedPath(host, profiles, human, graphics, output);
+            if (graphics == null)
+            {
+                PathTeam(context, host, profiles, human);
+                LongPath(host, profiles, human);
+            }
+            Console.WriteLine("PASS PATH LINE " + (graphics == null ? "CPU view" : "XNA overlay"));
+        }
+
+        private static void PathDetour(object host, object profiles, Player human, bool jumpRequired, ProbeGraphics graphics, string output)
+        {
             const int upper = 60, lower = 70;
-            using (var run = new Scenario(host, profiles, human, "队友", RoomX(60), upper, () =>
+            using (var run = new Scenario(host, profiles, human, jumpRequired ? "越障队友" : "队友", RoomX(60), upper, () =>
             {
                 Fill(45, 69, upper, TileID.Stone);
+                if (jumpRequired) for (int y = upper - 3; y < upper; y++) Fill(45, 55, y, TileID.Stone);
                 Fill(30, 95, lower, TileID.Stone);
                 for (int y = upper - 20; y < upper; y++) Fill(70, 70, y, TileID.Stone);
             }))
@@ -34,7 +50,25 @@ namespace NativeWorldTextProbe
                 // One completed search provides a deterministic, unconsumed bend.
                 // Regular movement checks continue to run without this barrier.
                 NativeQuickItemChecks.Until(() => !(bool)planner.GetProperty("Busy", ReflectionMembers).GetValue(null));
-                for (int i = 0; i < 25; i++) run.StepOwner(Vector2.Zero);
+                if (!jumpRequired)
+                {
+                    for (int i = 0; i < 25; i++) run.StepOwner(Vector2.Zero);
+                }
+                else
+                {
+                    bool launched = false;
+                    for (int tick = 0; tick < 120; tick++)
+                    {
+                        run.StepOwner(Vector2.Zero);
+                        if (tick % 15 == 0)
+                            Console.WriteLine($"PATH takeoff t={tick} body={run.Body.Bottom}/{run.Body.velocity} {PlanStatus(nav)} {RouteTrace(nav)}");
+                        if (run.Body.velocity.X >= 0 || run.Body.velocity.Y >= -1f ||
+                            !(bool)Get(nav, "ActionCommitted") || GetOptional(nav, "route") == null) continue;
+                        launched = true;
+                        break;
+                    }
+                    Require(launched, "the raised shelf forces a genuine detour jump");
+                }
                 var route = Get(nav, "route");
                 Require(!(bool)Get(route, "Partial") && run.Body.velocity.X < 0, "a real detour begins away from the lower owner");
                 var view = PrepareLine(host, run.Actor);
@@ -45,10 +79,10 @@ namespace NativeWorldTextProbe
                 int future = (int)Call(nav, "CopyPredictedTrail", forecast);
                 var center = run.Body.Center + run.Body.netOffset;
                 Vector2 end = forecast[Math.Max(0, future - 1)] + (center - run.Body.position);
-                Console.WriteLine($"PATH detour local={local}/{future} total={count} cursor={cursor} join={Get(view, "RouteStart")} status={Get(view, "Status")}");
+                Console.WriteLine($"PATH detour local={local}/{future} total={count} cursor={cursor} join={Get(view, "RouteStart")} status={Get(view, "Status")} jumpRequired={jumpRequired} action={Get(Get(nav, "program"), "Kind")}");
                 Require(future > 2 && local > 2 && points[0] == center && Vector2.Distance(points[local - 1], end) < 1f &&
-                    points[local - 1].X < center.X && points.Take(local).Min(p => p.Y) < center.Y - 10f,
-                    "the actual airborne forecast starts at this body, bends and ends on its predicted landing");
+                    points[local - 1].X < center.X && (!jumpRequired || points.Take(local).Min(p => p.Y) < center.Y - 10f),
+                    "the forecast starts at this body, bends over a raised shelf and ends on its predicted landing");
                 var vertices = (Vector2[])Get(route, "Points");
                 var offset = center - run.Body.Bottom;
                 Require((int)Get(view, "RouteStart") == local - 1 && count > local &&
@@ -58,7 +92,8 @@ namespace NativeWorldTextProbe
                 // Keep the original vertex order. A real edge drop must
                 // first clear the upper support, then descend in the free column.
                 var moves = (Array)Get(route, "Moves");
-                int drop = Enumerable.Range(cursor, moves.Length - cursor).Single(i => moves.GetValue(i).ToString() == "EdgeDrop");
+                int drop = Enumerable.Range(cursor, moves.Length - cursor).Single(i =>
+                    moves.GetValue(i).ToString() == "EdgeDrop" && vertices[i + 1].Y == lower * 16);
                 var corner = new Vector2(vertices[drop + 1].X, vertices[drop].Y) + offset;
                 int bend = Array.FindIndex(points, local, count - local, p => Vector2.DistanceSquared(p, corner) < .01f);
                 Require(bend >= local && bend < count - 1 && points[bend + 1] == vertices[drop + 1] + offset &&
@@ -104,18 +139,11 @@ namespace NativeWorldTextProbe
                     ReferenceEquals(route, Get(nav, "route")), "reading and drawing never advance the worker path or local motion");
                 human.Bottom -= new Vector2(160, 0);
                 run.StepOwner(Vector2.Zero);
-                Require((bool)Get(nav, "ActionCommitted") && (int)Get(PrepareLine(host, run.Actor), "RouteStart") == -1,
+                Require((!jumpRequired || (bool)Get(nav, "ActionCommitted")) && (int)Get(PrepareLine(host, run.Actor), "RouteStart") == -1,
                     "a moved goal retires the long line even during the retained jump");
                 Call(nav, "ResetPosition");
                 Require(!(bool)Call(host, "TryPreparePathLine", run.Actor), "reset has no leftover path to display");
             }
-            BlockedPath(host, profiles, human, graphics, output);
-            if (graphics == null)
-            {
-                PathTeam(context, host, profiles, human);
-                LongPath(host, profiles, human);
-            }
-            Console.WriteLine("PASS PATH LINE " + (graphics == null ? "CPU view" : "XNA overlay"));
         }
 
         private static object PrepareLine(object host, object actor)

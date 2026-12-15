@@ -198,9 +198,7 @@ namespace NativeWorldTextProbe
                         crossed |= direction > 0 ? body.Top.Y > (ty + 1) * 16 + 4 : body.Bottom.Y < ty * 16 - 4;
                         if (tick % 35 == 0)
                         {
-                            var refine = Get(navigator, "refine");
-                            var candidate = Get(refine, "Edge");
-                            Console.WriteLine($"DOOR FOLLOW hatch kind={kind} tick={tick} feet={body.Bottom}/{body.velocity} jump={body.controlJump}/{body.releaseJump}/{body.jump} wing={body.wingTime} query={Get(navigator, "QueryStatus")}/{Get(navigator, "QueryGeneration")} action={Get(navigator, "ActionId")}/{Get(navigator, "ActionKind")}/{Get(navigator, "ActionOutcome")} proof={Get(refine, "Active")}/{Get(candidate, "From")}->{Get(candidate, "To")} steps={Get(refine, "ticks")} opened={opened} crossed={crossed}");
+                            Console.WriteLine($"DOOR FOLLOW hatch kind={kind} tick={tick} feet={body.Bottom}/{body.velocity} jump={body.controlJump}/{body.releaseJump}/{body.jump} wing={body.wingTime} {NativeCompanionVerticalFollowChecks.PlanStatus(navigator)} opened={opened} crossed={crossed}");
                         }
                     }
                     Require(opened && crossed && !wrongShape && Main.tile[tx, ty].type == TileID.TrapdoorClosed && !(bool)Get(actor, "Faulted"),
@@ -262,7 +260,7 @@ namespace NativeWorldTextProbe
             {
                 foreach (int direction in new[] { 1, -1 })
                     foreach (bool companion in new[] { false, true })
-                        foreach (int scene in new[] { 0, 1, 2 })
+                        foreach (int scene in companion ? new[] { 0, 1, 2, 3, 4, 5 } : new[] { 0, 1, 2 })
                             try { BroomDoorPassage(context, host, profiles, human, direction, companion, scene); }
                             catch (Exception error) { failures.Add(error); }
             }
@@ -281,16 +279,17 @@ namespace NativeWorldTextProbe
             const int door = 96, floor = 76;
             int center = door * 16 + 8;
             float height = floor * 16 - 3f;
-            Vector2 start = new Vector2(center - direction * 96, height);
+            bool offset = scene >= 3;
+            Vector2 start = new Vector2(center - direction * (offset ? 56 : 96), offset ? floor * 16 - 8f : height);
             Vector2 goal = new Vector2(center + direction * 150, height);
-            bool openAtStart = scene == 1, blocked = scene == 2;
+            bool openAtStart = scene == 1, blocked = scene == 2 || scene == 4, zone = scene == 5;
             using (var run = new NativeFollowWorld(context, host, profiles, human, $"r6-broom-{direction}-{companion}-{scene}",
                 start, companion ? goal : start, () =>
                 {
                     for (int x = 76; x <= 116; x++)
                     {
                         BroomDoorTile(x, floor, TileID.Stone);
-                        BroomDoorTile(x, floor - 4, TileID.Stone);
+                        if (!offset || (x - door) * direction >= 0) BroomDoorTile(x, floor - 4, TileID.Stone);
                     }
                     for (int row = 0; row < 3; row++) BroomDoorTile(door, floor - 3 + row, TileID.ClosedDoor, row * 18);
                     for (int i = 2; blocked && i <= 6; i++) BroomDoorTile(door + direction * i, floor - 3, TileID.Stone);
@@ -307,15 +306,20 @@ namespace NativeWorldTextProbe
                     body.mount.SetMount(MountID.WitchBroom, body);
                     body.Bottom = start;
                 }
+                var zones = zone ? NavigationType(host.GetType().Assembly, "CompanionZones").GetField("current", ReflectionMembers) : null;
+                var savedZones = zones?.GetValue(null);
                 try
                 {
+                    if (zone) PublishZone(host, door + direction, floor - 3, door + direction, floor - 1, "Move");
                     Require(body.width == 20 && body.height == 42 && body.Size == human.Size,
                         "both players use the same actual broom collision box");
-                    int opened = -1, crossed = -1, closed = -1, resumed = -1;
+                    int opened = -1, crossed = -1, closed = -1, resumed = -1, lowered = -1, peak = 0;
                     bool mountedInAir = true;
                     for (int frame = 0; frame < 320; frame++)
                     {
                         run.Step(companion ? 0 : direction);
+                        if (companion) peak = Math.Max(peak, (int)Get(Navigator(run.Actor), "TransportCells"));
+                        if (offset && lowered < 0 && body.controlDown && body.Bottom.Y > start.Y) lowered = frame;
                         mountedInAir &= body.mount.Active && body.mount.Type == MountID.WitchBroom && body.Bottom.Y < floor * 16 - .25f;
                         bool open = Main.tile[door, floor - 2].type == TileID.OpenDoor;
                         if (opened < 0 && open) opened = frame;
@@ -326,13 +330,18 @@ namespace NativeWorldTextProbe
                         if (resumed >= 0 && (openAtStart || closed >= 0)) break;
                     }
                     Console.WriteLine($"R6 broom door dir={direction} companion={companion} openStart={openAtStart} blocked={blocked} " +
-                        $"open={opened} crossed={crossed} close={closed} continue={resumed} stillHovering={mountedInAir} " +
+                        $"offset={offset} zone={zone} lowered={lowered} peak={peak} open={opened} crossed={crossed} close={closed} continue={resumed} stillHovering={mountedInAir} " +
                         $"feet={body.Bottom}/{body.velocity} action={(companion ? RouteStep(run.Actor) : "native")} relocations={run.NativeRelocations}");
-                    Require(mountedInAir && run.NativeRelocations == 0 && (blocked ? crossed < 0 && resumed < 0 :
+                    Require(mountedInAir && run.NativeRelocations == 0 && peak <= 128 && (blocked || zone ? crossed < 0 && resumed < 0 :
+                        (!offset || lowered >= 0 && lowered < opened) &&
                         opened >= 0 && crossed > opened && resumed > crossed && (openAtStart || closed > crossed)),
                         $"the actual broom body follows native clearance through the doorway, remains mounted and resumes on the other side: direction={direction} companion={companion} scene={scene}");
                 }
-                finally { human.mount.Dismount(human); }
+                finally
+                {
+                    zones?.SetValue(null, savedZones);
+                    human.mount.Dismount(human);
+                }
             }
         }
 

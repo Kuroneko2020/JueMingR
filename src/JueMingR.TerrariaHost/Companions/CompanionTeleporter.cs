@@ -48,10 +48,10 @@ namespace JueMingR.TerrariaHost.Companions
             var delta = new Vector2((second.X - first.X) * 16, (second.Y - first.Y) * 16);
             destination = body.position + (fromFirst ? delta : -delta);
             return !CompanionZoneMotion.Occupied(body, destination) &&
-                CompanionMobilityGeometry.ClearBody(destination, body.width, body.height);
+                CompanionFacilityLanding.Safe(body, destination, body.velocity);
         }
 
-        private static bool TryPads(Point trigger, out Point first, out Point second)
+        internal static bool TryPads(Point trigger, out Point first, out Point second)
         {
             first = second = default;
             if (!CompanionMobilityGeometry.Known(trigger.X, trigger.Y)) return false;

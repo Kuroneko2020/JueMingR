@@ -22,6 +22,18 @@ namespace NativeWorldTextProbe
         // The normal same-support Follow spacing from CompanionBehaviorHost.
         private const float OrdinaryFollowSpacing = 34f;
 
+        // Some independent cases still bind legacy types by reflection.
+        // Report these failures separately and rethrow after the other
+        // cases. Host faults and setup/teardown errors are not recoverable.
+        internal static bool CaseFailure(Exception error)
+        {
+            if (error is AggregateException group)
+                return group.InnerExceptions.Count > 0 && System.Linq.Enumerable.All(group.InnerExceptions, CaseFailure);
+            return error is BusinessAssertionException ||
+                error is TypeLoadException missing && missing.TypeName?.StartsWith("JueMingR.TerrariaHost.Companions.", StringComparison.Ordinal) == true ||
+                error is InvalidOperationException && error.Message.StartsWith("Required consumer missing: ", StringComparison.Ordinal);
+        }
+
         internal static void Run(object context, string comparisonFocus = null, bool historical = false,
             Action<object, object, Player> visual = null)
         {
@@ -42,11 +54,21 @@ namespace NativeWorldTextProbe
             var ownerSpeed = human.velocity;
             var wingStats = ArmorIDs.Wing.Sets.Stats;
             ExceptionDispatchInfo firstFailure = null;
+            void Group(string name, Action run)
+            {
+                try { run(); }
+                catch (Exception failure) when (CaseFailure(failure))
+                {
+                    Console.WriteLine("NAV GROUP FAILURE " + name + ": " + failure);
+                    if (firstFailure == null) firstFailure = ExceptionDispatchInfo.Capture(failure);
+                }
+            }
             try
             {
                 Main.maxTilesX = Width; Main.maxTilesY = Height;
                 Main.rightWorld = Width * 16; Main.bottomWorld = Height * 16;
                 Terraria.Initializers.WingStatsInitializer.Load();
+                if (!historical) EnsureNavigationWorld(host);
                 if (visual != null)
                 {
                     visual(host, profiles, human);
@@ -58,59 +80,46 @@ namespace NativeWorldTextProbe
                 if (comparisonFocus == null || comparisonFocus == "nav-safety")
                 {
                     bool standalone = comparisonFocus == "nav-safety";
-                    ExceptionDispatchInfo safetyFailure = null;
-                    void Group(string name, Action run)
-                    {
-                        try { run(); }
-                        catch (BusinessAssertionException failure)
-                        {
-                            Console.WriteLine("NAV SAFETY FAILURE " + name + ": " + failure);
-                            if (safetyFailure == null) safetyFailure = ExceptionDispatchInfo.Capture(failure);
-                        }
-                    }
                     Group(nameof(FallSafetyRegression), () => FallSafetyRegression(context, host, profiles, human, standalone));
                     Group(nameof(HandoffRegression), () => HandoffRegression(context, host, profiles, human));
                     if (standalone) Group(nameof(RoutingRegression), () => RoutingRegression(context, host, profiles, human));
                     else Group(nameof(NearbyWallReturn), () => NearbyWallReturn(host, profiles, human));
-                    safetyFailure?.Throw();
-                    if (standalone) return;
+                    if (standalone) { firstFailure?.Throw(); return; }
+                }
+                if (comparisonFocus == "abilities")
+                {
+                    Group(nameof(NativeAirDashSelection), () => NativeAirDashSelection(context, host, profiles, human));
+                    Group("RemoveWings", () => NativeAirDashSelection(context, host, profiles, human, removeWings: true));
+                    Group(nameof(NativeGroundMountSelection), () => NativeGroundMountSelection(context, host, profiles, human));
+                    firstFailure?.Throw();
+                    Console.WriteLine("PASS NAV ABILITIES: airborne dash, shield and wing transfer, native ground mount source.");
+                    return;
                 }
                 if (comparisonFocus == null || comparisonFocus == "agility")
-                {
-                    Agility(host, profiles, human);
-                    if (comparisonFocus == "agility") return;
-                }
+                    Group(nameof(Agility), () => Agility(host, profiles, human));
                 if (comparisonFocus == null || comparisonFocus == "construction")
-                {
-                    Construction(host, profiles, human);
-                    if (comparisonFocus == "construction") return;
-                }
+                    Group(nameof(Construction), () => Construction(host, profiles, human));
                 if (comparisonFocus == null || comparisonFocus == "transport")
-                {
-                    Transport(context, host, profiles, human);
-                    if (comparisonFocus == "transport") return;
-                }
+                    Group(nameof(Transport), () => Transport(context, host, profiles, human));
                 if (comparisonFocus == null || comparisonFocus == "cliff")
-                {
-                    CliffFlights(host, profiles, human);
-                    if (comparisonFocus == "cliff") return;
-                }
+                    Group(nameof(CliffFlights), () => CliffFlights(host, profiles, human));
                 if (comparisonFocus == null || comparisonFocus == "roof")
-                {
-                    RoofDetours(host, profiles, human);
-                    if (comparisonFocus == "roof") return;
-                }
+                    Group(nameof(RoofDetours), () => RoofDetours(host, profiles, human));
                 if (comparisonFocus == null || comparisonFocus == "zones")
+                    Group(nameof(RunZoneChecks), () =>
+                    {
+                        NativeCompanionZoneChecks.Run(host);
+                        NativeCompanionZoneUiChecks.Run(context, host, profiles, human);
+                        RunZoneChecks(context, host, profiles, human);
+                    });
+                if (comparisonFocus == "agility" || comparisonFocus == "construction" || comparisonFocus == "transport" ||
+                    comparisonFocus == "cliff" || comparisonFocus == "roof" || comparisonFocus == "zones")
                 {
-                    NativeCompanionZoneChecks.Run(host);
-                    NativeCompanionZoneUiChecks.Run(context, host, profiles, human);
-                    RunZoneChecks(context, host, profiles, human);
-                    if (comparisonFocus == "zones") return;
+                    firstFailure?.Throw();
+                    return;
                 }
                 if (comparisonFocus == null || comparisonFocus == "instinct" || comparisonFocus == "pursuit")
-                {
-                    NativeCompanionInstinctChecks.RunBase(context, host, profiles, human);
-                }
+                    Group(nameof(NativeCompanionInstinctChecks), () => NativeCompanionInstinctChecks.RunBase(context, host, profiles, human));
                 var existing = new Action<object, object, Player>[]
                     { Platform, Ledge, UnsafeLedge, StarboardFlight, Sequence, HoverTransitions, ChangedFallEquipment, ChangedShaftLiquid, ChangedLedgeWall };
                 var terrain = new Action<object, object, Player>[]
@@ -120,9 +129,38 @@ namespace NativeWorldTextProbe
                 var practicalFollow = new Action<object, object, Player>[]
                     { AdjacentPlatforms, ControlledDrop, TolerableFalls, TrailFollow, DelayedTrailFollow };
                 var longerFollow = new Action<object, object, Player>[] { (h, p, owner) => LongAutonomousDetour(context, h, p, owner), RouteGraphContracts };
-                var systemRepair = new Action<object, object, Player>[]
+                Action<object, object, Player> attachment = (h, p, owner) => CausalAttachmentRecovery(context, h, p, owner);
+                var fixedDoors = new Action<object, object, Player>[]
                 {
-                    (h, p, owner) => CausalNarrowDescent(context, h, p, owner),
+                    (h, p, owner) => FixedDoor(context, h, p, owner, 1, 3),
+                    (h, p, owner) => FixedDoor(context, h, p, owner, -1, 3),
+                    (h, p, owner) => FixedDoor(context, h, p, owner, 1, 5),
+                    (h, p, owner) => FixedDoor(context, h, p, owner, -1, 5),
+                    (h, p, owner) => FixedDoor(context, h, p, owner, 1, 3, borrowed: true),
+                    (h, p, owner) => FixedDoor(context, h, p, owner, -1, 3, borrowed: true),
+                    (h, p, owner) => FixedDoor(context, h, p, owner, 1, 0),
+                    (h, p, owner) => FixedDoor(context, h, p, owner, -1, 0)
+                };
+                Action<object, object, Player> emptyRoad = (h, p, owner) => EmptyFacilityRoad(context, h, p, owner);
+                var hatchSafety = new Action<object, object, Player>[]
+                {
+                    (h, p, owner) => OpenedHatch(context, h, p, owner, "safe"),
+                    (h, p, owner) => OpenedHatch(context, h, p, owner, "zone"),
+                    (h, p, owner) => OpenedHatch(context, h, p, owner, "lava"),
+                    (h, p, owner) => OpenedHatch(context, h, p, owner, "changed")
+                };
+                var portals = new Action<object, object, Player>[]
+                {
+                    (h, p, owner) => PortalFollow(context, h, p, owner, "paired"),
+                    (h, p, owner) => PortalFollow(context, h, p, owner, "raised"),
+                    (h, p, owner) => PortalFollow(context, h, p, owner, "flooded"),
+                    (h, p, owner) => PortalFollow(context, h, p, owner, "missing"),
+                    (h, p, owner) => PortalFollow(context, h, p, owner, "blocked"),
+                    (h, p, owner) => PortalFollow(context, h, p, owner, "entry-zone"),
+                    (h, p, owner) => PortalFollow(context, h, p, owner, "exit-zone")
+                };
+                var escapeR4 = new Action<object, object, Player>[]
+                {
                     (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Outbound),
                     (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Inbound),
                     (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Walking),
@@ -131,17 +169,33 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Fixed),
                     (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Fixed, BaseEquipment.Wings),
                     (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Fixed, BaseEquipment.FlyingMount),
+                };
+                var escapeMemory = new Action<object, object, Player>[] { (h, p, owner) => EscapeMemory(context, h, p, owner) };
+                var systemRepair = new System.Collections.Generic.List<Action<object, object, Player>>
+                {
+                    (h, p, owner) => CausalNarrowDescent(context, h, p, owner)
+                };
+                systemRepair.AddRange(escapeR4);
+                systemRepair.AddRange(escapeMemory);
+                systemRepair.AddRange(fixedDoors);
+                systemRepair.Add(emptyRoad);
+                systemRepair.AddRange(portals);
+                systemRepair.AddRange(hatchSafety);
+                systemRepair.Add((h, p, owner) => OwnerPassages(context, h, p, owner));
+                systemRepair.AddRange(new Action<object, object, Player>[]
+                {
                     (h, p, owner) => CausalActualBase(context, h, p, owner),
                     CausalEvictedPassage,
                     (h, p, owner) => CausalEvictedRoute(context, h, p, owner),
-                    (h, p, owner) => CausalAttachmentRecovery(context, h, p, owner),
+                    attachment,
                     (h, p, owner) => MountedPlatformLanding(context, h, p, owner),
                     (h, p, owner) => FollowWaterToWingFlight(context, h, p, owner),
                     (h, p, owner) => FollowCentralOutlet(context, h, p, owner),
                     (h, p, owner) => HardCappedDetour(context, h, p, owner),
                     AcceptanceFollowsGoalKind,
-                    RetainRealOpenAcrossPages
-                };
+                    RetainRealOpenAcrossPages,
+                    (h, p, owner) => TeleportSafety(context, h, p, owner)
+                });
                 var routeRecovery = new Action<object, object, Player>[]
                 {
                     (h, p, owner) => MarkerFloorAndUfoDoorway(context, h, p, owner, mounted: false, markerDepth: 4f),
@@ -169,6 +223,7 @@ namespace NativeWorldTextProbe
                     (h, p, owner) => R5ReverseWall(context, h, p, owner, fixedGoal: true, sealedPassage: true),
                     (h, p, owner) => R5OwnerContactSection(context, h, p, owner),
                     NativeCompanionFacilityFollowChecks.DelayedPylonDuringEscape,
+                    NativeCompanionFacilityFollowChecks.DelayedPad,
                     (h, p, owner) => SimpleOriginalDescent(context, h, p, owner),
                     (h, p, owner) => SimpleOriginalDescent(context, h, p, owner, bent: true),
                     (h, p, owner) => R5OriginalBase(context, h, p, owner),
@@ -276,12 +331,14 @@ namespace NativeWorldTextProbe
                 };
                 doorFlight = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Concat(moving,
                     System.Linq.Enumerable.Concat(passages, doorFlight)));
+                Action<object, object, Player>[] partition = null;
                 if (!historical)
                 {
-                    var partition = new Action<object, object, Player>[]
+                    partition = new Action<object, object, Player>[]
                     {
                         (h, p, owner) => NativeMovingFall(context, h, p, owner),
                         (h, p, owner) => NativeAirDashSelection(context, h, p, owner),
+                        (h, p, owner) => NativeAirDashSelection(context, h, p, owner, removeWings: true),
                         (h, p, owner) => NativeGroundMountSelection(context, h, p, owner),
                         (h, p, owner) => NativePendingRunway(context, h, p, owner),
                         (h, p, owner) => MovingNearPartition(context, h, p, owner),
@@ -322,32 +379,64 @@ namespace NativeWorldTextProbe
                     System.Linq.Enumerable.Concat(edgeTrials, System.Linq.Enumerable.Concat(shaped,
                         System.Linq.Enumerable.Concat(dashSources, System.Linq.Enumerable.Concat(warpReturn,
                             System.Linq.Enumerable.Concat(systemRepair, routeRecovery))))));
-                var scenarios = comparisonFocus == "pursuit" || comparisonFocus == "instinct" ? pursuit :
-                    comparisonFocus == "door-flight" ? doorFlight :
-                    comparisonFocus == "passage" ? passages :
-                    comparisonFocus == "flat-profile" ? new Action<object, object, Player>[]
+                System.Collections.Generic.IEnumerable<Action<object, object, Player>> SelectGroup(string focus) =>
+                    focus == "pursuit" || focus == "instinct" ? pursuit :
+                    focus == "edge" ? edgeTrials : focus == "dash" ? dashSources :
+                    focus == "shaped" ? shaped : focus == "partition" ? partition :
+                    focus == "starboard" ? new Action<object, object, Player>[] { StarboardFlight } :
+                    focus == "door-flight" ? doorFlight :
+                    focus == "passage" ? passages :
+                    focus == "flat-profile" ? new Action<object, object, Player>[]
                     { (h, p, owner) => FlatFollowCost(context, h, p, owner) } :
-                    comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :
-                    comparisonFocus == "system-repair" ? System.Linq.Enumerable.Concat(systemRepair, repairAdjacent) :
-                    comparisonFocus == "r5-navigation" ? routeRecovery :
-                    comparisonFocus == "wormhole-follow" ? practicalFollow :
-                    comparisonFocus == "detour-descent" ? longerFollow : comparisonFocus == "contact-descent" ? contact :
-                    comparisonFocus == "hoik-baseline" ? hoik : comparisonFocus == "movement-structure" ? structure :
-                    comparisonFocus == "graph" ? new Action<object, object, Player>[] { RouteGraphContracts } :
-                    comparisonFocus == "deep-route" ? new Action<object, object, Player>[]
+                    focus == "terrain" ? terrain : focus == "vertical" ? existing :
+                    focus == "fixed-doors" ? fixedDoors :
+                    focus == "facility-work" ? new[] { emptyRoad } :
+                    focus == "portals" ? portals :
+                    focus == "hatch-safety" ? hatchSafety :
+                    focus == "owner-passages" ? new Action<object, object, Player>[]
+                        { (h, p, owner) => OwnerPassages(context, h, p, owner) } :
+                    focus == "escape-attachment" ? new[] { attachment } :
+                    focus == "escape-r4" ? escapeR4 : focus == "escape-memory" ? escapeMemory :
+                    focus == "system-repair" ? System.Linq.Enumerable.Concat(systemRepair, repairAdjacent) :
+                    focus == "r5-navigation" ? routeRecovery :
+                    focus == "terrain-changes" ? new Action<object, object, Player>[]
+                        { ChangedLedgeWall, LowCeiling, FailedMovingRoot, (h, p, owner) => NearHalfBrickOutlet(context, h, p, owner) } :
+                    focus == "terrain-receipts" ? new[] { routeRecovery[routeRecovery.Length - 1] } :
+                    focus == "wormhole-follow" ? practicalFollow :
+                    focus == "detour-descent" ? longerFollow : focus == "contact-descent" ? contact :
+                    focus == "hoik-follow" ? new Action<object, object, Player>[]
+                        { (h, p, owner) => HoikFollow(context, h, p, owner) } :
+                    focus == "hook-return" ? new Action<object, object, Player>[]
+                        { (h, p, owner) => NativeOwnerWarpDuringHook(context, h, p, owner) } :
+                    focus == "hoik-baseline" ? hoik : focus == "movement-structure" ? structure :
+                    focus == "graph" ? new Action<object, object, Player>[] { RouteGraphContracts } :
+                    focus == "teleport-safety" ? new Action<object, object, Player>[]
+                        { (h, p, owner) => TeleportSafety(context, h, p, owner) } :
+                    focus == "wire-relay" ? new Action<object, object, Player>[] { NativeCompanionFacilityFollowChecks.DelayedPad } :
+                    focus == "pylons" ? new Action<object, object, Player>[]
+                        { NativeCompanionFacilityFollowChecks.PylonFollow, NativeCompanionFacilityFollowChecks.RequiredPylonTask,
+                            NativeCompanionFacilityFollowChecks.TallMountPylonTask, NativeCompanionFacilityFollowChecks.DelayedPylonDuringEscape } :
+                    focus == "deep-route" ? new Action<object, object, Player>[]
                         { NativeCompanionFacilityFollowChecks.PylonFollow, NativeCompanionFacilityFollowChecks.RequiredPylonTask, DelayedTrailFollow } :
-                    comparisonFocus == "timing" ? timing :
-                    comparisonFocus == "warp-return" ? warpReturn :
-                    comparisonFocus == "moving-room" ?
+                    focus == "timing" ? timing :
+                    focus == "warp-return" ? warpReturn :
+                    focus == "moving-room" ?
                         historical ? moving : System.Linq.Enumerable.Concat(moving, new Action<object, object, Player>[] { RouteGraphContracts }) :
-                        full;
-                int completed = 0;
+                    focus == null || focus == "vertical-all" ? full :
+                    throw new ArgumentException("Unknown navigation diagnostic group: " + focus);
+                // The diagnostic may combine disjoint arrays on one initialized
+                // fixture. Deduplicate delegates so saved profiles are unique.
+                var scenarios = comparisonFocus != null && comparisonFocus.Contains(",")
+                    ? System.Linq.Enumerable.Distinct(System.Linq.Enumerable.SelectMany(comparisonFocus.Split(','), SelectGroup))
+                    : SelectGroup(comparisonFocus);
+                int completed = 0, failed = 0;
                 bool doorFlightFailed = false;
                 foreach (Action<object, object, Player> scenario in scenarios)
                 {
                     try { scenario(host, profiles, human); }
-                    catch (BusinessAssertionException failure)
+                    catch (Exception failure) when (CaseFailure(failure))
                     {
+                        failed++;
                         Console.WriteLine("FOLLOW VERTICAL FAILURE " + scenario.Method.Name + ": " + failure);
                         if (Array.IndexOf(doorFlight, scenario) >= 0) doorFlightFailed = true;
                         if (firstFailure == null) firstFailure = ExceptionDispatchInfo.Capture(failure);
@@ -358,6 +447,7 @@ namespace NativeWorldTextProbe
                     if (scenario == doorFlight[doorFlight.Length - 1] && !doorFlightFailed)
                         Console.WriteLine("PASS NAV DOOR-FLIGHT: moving rooms, doorway clearance, native wings and collision recovery.");
                 }
+                Console.WriteLine($"FOLLOW VERTICAL selection={comparisonFocus ?? "formal"} attempted={completed} failed={failed}");
                 firstFailure?.Throw();
                 Console.WriteLine($"PASS vertical selection={comparisonFocus ?? "formal"} scenarios={completed}. No whole navigation or game qualification.");
             }
@@ -602,19 +692,14 @@ namespace NativeWorldTextProbe
                 for (int tick = 0; tick < updates; tick++)
                 {
                     step(dry);
-                    if (release < 0 && OnFloor(dry.Body, high) && dry.Body.velocity.X > 1 &&
-                        edge - dry.Body.Left.X > OriginalBrakeRoom(dry.Body) + 3 &&
-                        RouteStep(dry.Actor).StartsWith("Drop:", StringComparison.Ordinal)) editAt = tick + 1;
+                    if (release < 0 && editAt < 0 && BrakeableDescent(dry)) editAt = tick + 1;
                     if (release < 0 && dry.Body.Left.X >= edge && dry.Body.Bottom.Y > high * 16 + .1f) release = tick;
-                    long action = (long)Get(navigator, "ActionId");
+                    long action = (long)Get(navigator, "actionId");
                     if (tick % 20 == 0 || action != priorAction || tick == editAt || tick == release)
                     {
-                        var refinement = Get(navigator, "refine");
-                        var candidate = Get(refinement, "Edge");
                         Console.WriteLine($"FOLLOW side wall dry tick={tick} owner={human.Bottom}/{human.velocity} body={dry.Body.Bottom}/{dry.Body.velocity} " +
                             $"inputs={dry.Body.controlLeft}/{dry.Body.controlRight}/{dry.Body.controlJump} edit={editAt} release={release} " +
-                            $"route={RouteStep(dry.Actor)} refinement={Get(refinement, "Active")}/{Get(Get(refinement, "Witness"), "Valid")} " +
-                            $"candidate={Get(candidate, "Kind")}:{Get(candidate, "From")}→{Get(candidate, "To")} {PlanStatus(navigator)} {RouteTrace(navigator)}");
+                            $"route={RouteStep(dry.Actor)} {PlanStatus(navigator)} {RouteTrace(navigator)}");
                     }
                     priorAction = action;
                     if (release >= 0 && OnFloor(dry.Body, lower)) { landing = tick; dryLeft = dry.Body.Left.X; break; }
@@ -623,15 +708,20 @@ namespace NativeWorldTextProbe
                     $"the moving body commits from a still-brakeable ledge and lands on the narrow dry shelf (edit={editAt}, release={release}, landing={landing}, left={dryLeft})");
             }
 
+            // A worker can return on different updates in the three runs.
+            // Trigger the edit from the same supported, brakeable flight
+            // prediction within one body width, once the owner has reached the lower goal.
+            bool BrakeableDescent(Scenario run) =>
+                human.Bottom.Y == lower * 16 && OnFloor(run.Body, high) && run.Body.velocity.X > 1 &&
+                edge - run.Body.Left.X <= run.Body.width && edge - run.Body.Left.X > OriginalBrakeRoom(run.Body) + 3 &&
+                PredictsLedgeLanding(run.Actor, run.Body, lower, wallColumn);
+
             void AddWall(Scenario run, int lastRow)
             {
-                for (int tick = 0; tick < editAt; tick++) step(run);
-                Vector2 before = run.Body.Bottom;
-                float speed = run.Body.velocity.X;
-                string route = RouteStep(run.Actor);
-                Require(OnFloor(run.Body, high) && edge - run.Body.Left.X > OriginalBrakeRoom(run.Body) + 3 &&
-                    speed > 1 && route.StartsWith("Drop:", StringComparison.Ordinal),
-                    $"the published ledge route still has enough original braking room (body={before}, speed={speed}, route={route})");
+                int tick = 0;
+                do { step(run); tick++; } while (!BrakeableDescent(run) && tick < updates);
+                Require(BrakeableDescent(run),
+                    $"the predicted ledge descent still has enough original braking room (body={run.Body.Bottom}, speed={run.Body.velocity.X}, route={RouteStep(run.Actor)})");
                 for (int row = high - 4; row <= lastRow; row++) Fill(wallColumn, wallColumn, row, TileID.Stone);
             }
 
@@ -669,11 +759,40 @@ namespace NativeWorldTextProbe
                     shortWall.Body.statLife == life && !shortWall.Body.dead;
             }
 
-            using (var edited = new Scenario(host, profiles, human, "ledge-side-wall", start, high, terrain))
+            using (var jumpable = new Scenario(host, profiles, human, "ledge-side-wall", start, high, terrain))
+            {
+                // Four rows above the source are within the original jump.
+                // Keep the real wall and follow any launch through touchdown.
+                AddWall(jumpable, high + 3);
+                int life = jumpable.Body.statLife;
+                bool airborne = false, braked = false;
+                int settled = 0;
+                var body = jumpable.Body;
+                for (int tick = 0; tick < updates && (tick < 32 || settled < 12); tick++)
+                {
+                    float speed = body.velocity.X;
+                    step(jumpable);
+                    airborne |= body.controlJump && body.velocity.Y < -.1f;
+                    braked |= body.controlLeft || (!body.controlRight && speed > .2f && body.velocity.X < speed - .05f);
+                    bool supported = OnFloor(body, high) && body.Left.X < edge ||
+                        OnFloor(body, lower) && body.Right.X > wallColumn * 16 && body.Left.X < (wallColumn + 3) * 16 ||
+                        OnFloor(body, high - 4) && body.Right.X > wallColumn * 16 && body.Left.X < (wallColumn + 1) * 16;
+                    settled = supported ? settled + 1 : 0;
+                    Require(body.Bottom.Y <= lower * 16 + .1f && body.statLife == life && !body.dead,
+                        "the four-row wall cannot steer a native jump into the deep pit");
+                }
+                Console.WriteLine($"FOLLOW side wall jumpable jump={airborne} brake={braked} supported={settled} body={body.Bottom}");
+                Require(settled >= 12 && (airborne || braked), "the real four-row wall requires braking or a supported jump");
+            }
+
+            using (var edited = new Scenario(host, profiles, human, "ledge-tall-wall", start, high, terrain))
             {
                 // Extending the wall by one tile removes the space to turn
                 // beneath it before the body could contact the same shelf.
                 AddWall(edited, high + 3);
+                // Also rule out a valid jump over the obstacle. Now only
+                // genuine braking can preserve support above the pit.
+                for (int row = high - 12; row < high - 4; row++) Fill(wallColumn, wallColumn, row, TileID.Stone);
                 Vector2 before = edited.Body.Bottom;
                 float speed = edited.Body.velocity.X;
                 string route = RouteStep(edited.Actor);
@@ -696,7 +815,7 @@ namespace NativeWorldTextProbe
                 Require(maxDrop < 3 && supportedThroughout && (braked || coastBraked),
                     "a wall added beside the fall cannot steer the companion past its verified narrow landing");
 
-                for (int row = high - 4; row <= high + 3; row++) Main.tile[wallColumn, row].active(false);
+                for (int row = high - 12; row <= high + 3; row++) Main.tile[wallColumn, row].active(false);
                 int resumed = 0;
                 for (; resumed < updates && !OnFloor(edited.Body, lower); resumed++) step(edited);
                 Console.WriteLine($"FOLLOW side wall clearLanding={resumed} body={edited.Body.Bottom}/{edited.Body.velocity} route={RouteStep(edited.Actor)}");
@@ -919,7 +1038,20 @@ namespace NativeWorldTextProbe
         {
             object navigator = Navigator(actor);
             if (GetOptional(navigator, "ActionId") == null)
+            {
+                var route = GetOptional(navigator, "route");
+                if (route != null)
+                {
+                    int index = (int)Get(route, "Cursor");
+                    var moves = (Array)Get(route, "Moves");
+                    if (index < moves.Length)
+                    {
+                        var points = (Vector2[])Get(route, "Points");
+                        return $"{moves.GetValue(index)}:{points[index]}→{points[index + 1]}";
+                    }
+                }
                 return $"local={Get(Get(navigator, "program"), "Kind")} committed={Get(navigator, "ActionCommitted")}";
+            }
             long identity = (long)Get(navigator, "ActionId");
             if (identity == 0) return "local";
             object step = Get(navigator, "ActionTransition");

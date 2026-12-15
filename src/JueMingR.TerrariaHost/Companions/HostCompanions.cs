@@ -268,6 +268,7 @@ namespace JueMingR.TerrariaHost.Companions
             if(HasUnconfirmedStorageProfile(profile))return FishingDepositUnconfirmedMessage;
             if(profile.CraftResultUnconfirmed && !profile.PermanentlyDead && (actor==null || !taskCrafts.ContainsKey(actor)))
                 return CraftUnconfirmedMessage;
+            if(profiles.PathLineUnconfirmed(id))return "路径线设置未确认";
             return actor!=null?actor.Status:profile.PermanentlyDead?"已永久死亡":states.TryGetValue(id,out var state)?state:"已收回";
         }
         internal bool HasUnconfirmedStorage(Guid id) => Find(id) is CompanionProfile profile && HasUnconfirmedStorageProfile(profile);
@@ -306,10 +307,11 @@ namespace JueMingR.TerrariaHost.Companions
             if(actors.ContainsKey(id))return Result(false,"该人物已加入或正在加入。");var profile=Find(id);if(profile==null)return Result(false,"人物不存在。");
             if(profile.FishingDepositUnconfirmedSlots!=0)return Result(false,FishingDepositUnconfirmedMessage);
             if(profile.PermanentlyDead)return Result(false,"该人物已永久死亡。清空配置后可重新创建身体。");
+            if(JoinSaveBlock(profile) is string saveBlock)return Result(false,saveBlock);
             long reservation=0;
             try
             {
-                long generation;if(!profiles.TryReserve(profile,out generation))return Result(false,profiles.Error);
+                long generation;if(!profiles.TryReserve(profile,out generation))return Result(false,"该人物正在使用中，暂不能加入。");
                 reservation=generation;
                 var body=profiles.LoadBody(profile);
                 if((body.difficulty==3)!=(Main.GameMode==3)){profiles.Release(profile,generation);return Result(false,"旅行人物与当前世界模式不兼容。");}

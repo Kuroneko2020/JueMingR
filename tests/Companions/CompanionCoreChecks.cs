@@ -29,6 +29,7 @@ namespace JueMingR.ArchitectureTests
                 SharedRoster(root); CreationLease(root); DefaultOwnerRecovery(root); CollisionIsolation(root); ReparseIsolation(root);
                 BackupIdentityProtection(root);
                 RenameRoundTrip(root);
+                DisplayRollback(root);
 #if DEBUG
                 RetryBeforeCommit(root);
 #endif
@@ -41,6 +42,135 @@ namespace JueMingR.ArchitectureTests
                 Directory.Delete(root, true);
             }
         }
+        private static void DisplayRollback(string root)
+        {
+            foreach (bool closeAgain in new[] { false, true })
+            {
+                string game = Path.Combine(root, closeAgain ? "display-reset-merged" : "display-reset");
+                Guid id = Guid.NewGuid();
+                using (var files = new FileCompanionArchive(game))
+                {
+                    Guid owner = files.LoadShared().OwnerId;
+                    var saved = new CompanionProfile(id, owner, "重建", 1, 1,
+                        new CompanionBehavior { PathLineEnabled = false }, new byte[] { 1 });
+                    files.Create(saved);
+                    var reset = saved.Revise(new byte[] { 2 }, new CompanionBehavior(), reset: true);
+                    // The worker can coalesce the offline reset and the next
+                    // preference revision before either reaches the archive.
+                    var last = closeAgain ? reset.Revise(reset.NativeData, new CompanionBehavior { PathLineEnabled = false }) : reset;
+                    files.SaveExisting(last);
+                    string backup = ProfileFile(game, owner, id) + ".pathline.bak";
+                    byte[] priorEpoch = File.Exists(backup) ? File.ReadAllBytes(backup) : null;
+                    files.SaveExisting(last.Revise(new byte[] { 3 }));
+                    Require(priorEpoch == null ? !File.Exists(backup) : File.ReadAllBytes(backup).SequenceEqual(priorEpoch),
+                        "inventory alone must not rotate display data");
+                }
+                using (var files = new FileCompanionArchive(game))
+                {
+                    var current = files.LoadShared().Profiles.Single();
+                    Require(current.DataEpoch == 2 && current.NativeData.Single() == 3 &&
+                        current.Behavior.PathLineEnabled == !closeAgain && !files.PathLineUnconfirmed(id),
+                        "coalesced reset and display change must survive a restart in the new epoch");
+                }
+            }
+            foreach (bool pending in new[] { false, true })
+            {
+                string game = Path.Combine(root, pending ? "display-v9" : "display-v8");
+                Guid id = Guid.NewGuid(), owner;
+                byte[] data;
+                using (var stream = new MemoryStream())
+                using (var writer = new BinaryWriter(stream))
+                {
+                    writer.Write(326); writer.Write("原名"); writer.Write((byte)91); writer.Flush(); data = stream.ToArray();
+                }
+                using (var files = new FileCompanionArchive(game))
+                {
+                    owner = files.LoadShared().OwnerId;
+                    files.Create(new CompanionProfile(id, owner, "原名", 1, 1,
+                        new CompanionBehavior { FishingDepositUnconfirmedSlots = 4 }, data, false, pending));
+                }
+                string path = ProfileFile(game, owner, id);
+                int Version(string file)
+                {
+                    using (var reader = new BinaryReader(File.OpenRead(file)))
+                    { reader.ReadString(); return reader.ReadInt32(); }
+                }
+                // Historical v10 inserts the display and evidence booleans
+                // before native length. Populate that exact fixture on disk.
+                byte[] old = File.ReadAllBytes(path);
+                int beforeFlags = old.Length - 32 - data.Length - 4 - (pending ? 1 : 0);
+                byte[] source;
+                using (var stream = new MemoryStream())
+                using (var writer = new BinaryWriter(stream))
+                using (var hash = System.Security.Cryptography.SHA256.Create())
+                {
+                    writer.Write("JueMingR.Companion"); writer.Write(10);
+                    int start = (int)stream.Position;
+                    writer.Write(old, start, beforeFlags - start);
+                    writer.Write(false); writer.Write(pending); writer.Write(data.Length); writer.Write(data);
+                    writer.Flush(); writer.Write(hash.ComputeHash(stream.ToArray())); writer.Flush();
+                    source = stream.ToArray();
+                }
+                File.WriteAllBytes(path, source);
+                using (var files = new FileCompanionArchive(game))
+                {
+                    var original = files.LoadShared().Profiles.Single();
+                    Require(!original.Behavior.PathLineEnabled && original.CraftResultUnconfirmed == pending, "read v10 exactly");
+                    files.SaveExisting(original);
+                    Require(File.ReadAllBytes(path).SequenceEqual(source) && !File.Exists(path + ".pathline"), "retry does not migrate");
+                    var conflicting = new CompanionProfile(id, owner, original.Name, 1, 1,
+                        new CompanionBehavior { FishingDepositUnconfirmedSlots = 4 }, data, false, pending);
+                    RequireThrows<InvalidDataException>(() => files.SaveExisting(conflicting), "retry cannot replace the display choice");
+                    Require(files.Rename(original, original.Rename("改名")) == CompanionRenameResult.Saved,
+                        "rename can be the first write after v10");
+                }
+                Require(Version(path) == (pending ? 9 : 8) && Version(path + ".bak") == Version(path) &&
+                    File.ReadAllBytes(path + ".v10").SequenceEqual(source), "both rollback bodies are compatible and the exact v10 survives");
+                var deletion = new CompanionDeletion(owner, id, "改名");
+                using (var files = new FileCompanionArchive(game))
+                {
+                    var renamed = files.LoadShared().Profiles.Single();
+                    Require(renamed.Name == "改名" && !renamed.Behavior.PathLineEnabled && renamed.CraftResultUnconfirmed == pending &&
+                        renamed.FishingDepositUnconfirmedSlots == 4 && renamed.NativeData.Last() == 91, "restart after rollback");
+                    var enabled = renamed.Behavior; enabled.PathLineEnabled = true;
+                    var next = renamed.Revise(renamed.NativeData, enabled);
+                    files.SaveExisting(next);
+                    files.DeleteFiles(deletion, next.Revision);
+                }
+                using (var files = new FileCompanionArchive(game))
+                {
+                    var restored = files.LoadShared().Deletions.Single();
+                    files.DeleteFiles(restored, 0); files.FinishDeletion(restored);
+                    Require(!File.Exists(path) && !File.Exists(path + ".v10") && !File.Exists(path + ".pathline") &&
+                        !File.Exists(path + ".pathline.bak"), "extended deletion resumes with exactly the confirmed members");
+                }
+            }
+
+            string fault = Path.Combine(root, "display-conflict");
+            Guid profile = Guid.NewGuid();
+            string display;
+            using (var files = new FileCompanionArchive(fault))
+            {
+                var owner = files.LoadShared().OwnerId;
+                var saved = new CompanionProfile(profile, owner, "冲突", 1, 1,
+                    new CompanionBehavior { PathLineEnabled = false }, new byte[] { 8 });
+                files.Create(saved);
+                display = ProfileFile(fault, owner, profile) + ".pathline";
+                File.WriteAllBytes(display, new byte[] { 42 });
+                files.SaveExisting(saved.Revise(new byte[] { 9 }, new CompanionBehavior()));
+                Require(files.PathLineUnconfirmed(profile) && File.ReadAllBytes(display).SequenceEqual(new byte[] { 42 }),
+                    "external conflict protects cosmetic bytes independently of the inventory");
+            }
+            using (var files = new FileCompanionArchive(fault))
+            {
+                var current = files.LoadShared().Profiles.Single();
+                Require(current.NativeData.Single() == 9 && current.Behavior.PathLineEnabled && files.PathLineUnconfirmed(profile),
+                    "corrupt display data cannot hide or roll back the body");
+                files.SaveExisting(current.Revise(new byte[] { 10 }));
+                Require(File.ReadAllBytes(display).SequenceEqual(new byte[] { 42 }), "damaged cosmetic data remains protected");
+            }
+        }
+
         private static void RenameRoundTrip(string root)
         {
             string game = Path.Combine(root, "rename");
@@ -1088,6 +1218,7 @@ namespace JueMingR.ArchitectureTests
         {
             private readonly ICompanionArchive inner; private bool failed;
             internal FailOnceArchive(ICompanionArchive inner) { this.inner = inner; }
+            public bool PathLineUnconfirmed(Guid id) => inner.PathLineUnconfirmed(id);
             public CompanionOwnerArchive LoadShared() => inner.LoadShared();
             public void LinkExistingOwner(string oldKey, string newKey) => inner.LinkExistingOwner(oldKey, newKey);
             public void DeleteFiles(CompanionDeletion deletion, long revision) => inner.DeleteFiles(deletion, revision);
@@ -1103,6 +1234,7 @@ namespace JueMingR.ArchitectureTests
             internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim(), Allow = new ManualResetEventSlim();
             internal int Writes, Loads;
             internal GatedArchive(ICompanionArchive inner) { this.inner = inner; }
+            public bool PathLineUnconfirmed(Guid id) => inner.PathLineUnconfirmed(id);
             public CompanionOwnerArchive LoadShared() { Interlocked.Increment(ref Loads); return inner.LoadShared(); }
             public void LinkExistingOwner(string oldKey, string newKey) => inner.LinkExistingOwner(oldKey, newKey);
             public void DeleteFiles(CompanionDeletion deletion, long revision) => inner.DeleteFiles(deletion, revision);

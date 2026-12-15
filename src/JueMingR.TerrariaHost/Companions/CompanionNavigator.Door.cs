@@ -49,12 +49,12 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private bool CrossDoor(Player body, CompanionMobilityState native, Vector2 goal, int direction,
+        private bool CrossDoor(Player body, CompanionMobilityState native, Vector2 goal, int direction, bool hovering,
             ref CompanionMobilityFrame frame)
         {
             int previous = passage;
             passage = 0;
-            if (!supported || committed || !walkDoors) return false;
+            if (!supported && !hovering || committed || !walkDoors) return false;
 
             // On a detour the owner can be below us and on the opposite
             // side of the screen. Only the current floor span can authorize
@@ -125,11 +125,40 @@ namespace JueMingR.TerrariaHost.Companions
             var aperture = door.Aperture;
             float distance = direction > 0 ? aperture.Left - body.Right.X : body.Left.X - aperture.Right;
             if (distance > 80f || Math.Abs(body.Bottom.Y - aperture.Bottom) > 9f || body.height > aperture.Height ||
-                distance > 8f && !DirectApproach(body, (distance - 6f) * direction)) return false;
+                distance > 8f && !(hovering ?
+                    Corridor(body, body.width, body.height, direction, (int)(distance - 6f)) :
+                    DirectApproach(body, (distance - 6f) * direction))) return false;
 
             // Qualify the exit separately, with actual collision and support
             // including a half-block step down. No tile is cleared to predict
             // motion through the still closed leaf.
+            if (hovering)
+            {
+                // A broom fits a three-tile doorway without touching down.
+                // A low exit can block passage even when the door can swing.
+                // Hold outside rather than forcing a dismount into that wall.
+                bool high = body.position.Y < aperture.Top;
+                if (body.Bottom.Y > aperture.Bottom) return false;
+                var aligned = body.position;
+                if (high) aligned.Y = aperture.Top + (aperture.Height - body.height) * .5f;
+                var exit = new Vector2(direction > 0 ? aperture.Right : aperture.Left - body.width * 2, aligned.Y);
+                var farExit = direction > 0 ? exit + new Vector2(body.width, 0f) : exit;
+                if (!CompanionMobilityGeometry.ClearBody(exit, body.width * 2, body.height) ||
+                    CompanionZoneMotion.Swept(body, body.position, farExit)) return true;
+                if (high)
+                {
+                    // A hovering body can stay just above the lintel forever.
+                    // Lower it on the near side before requesting a swing,
+                    // then re-read both clearances at the actual new height.
+                    if (!CompanionMobilityGeometry.ClearBody(aligned, body.width, body.height)) return false;
+                    ClearProgram();
+                    frame.ActionId = pendingAction = ++actionId;
+                    if (CompanionNativeContact.DropDown(body, false, 0, aligned.Y - body.position.Y,
+                        Math.Max(0f, body.velocity.Y))) frame.Vertical = 1;
+                    GuardBoundary(body, ref frame);
+                    return true;
+                }
+            }
             var far = new Vector2(direction > 0 ? aperture.Right : aperture.Left - body.width, aperture.Bottom - body.height);
             if (!CompanionNativeContact.TryMove(body, far, new Vector2(0f, 10f),
                 CompanionNativeContact.PlatformContact.Native(body, false, false), false, out var landing) ||
