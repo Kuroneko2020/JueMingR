@@ -83,6 +83,7 @@ namespace NativeWorldTextProbe
                     Group(nameof(FallSafetyRegression), () => FallSafetyRegression(context, host, profiles, human, standalone));
                     Group(nameof(HandoffRegression), () => HandoffRegression(context, host, profiles, human));
                     Group(nameof(FishingStandRegression), () => FishingStandRegression(context, host, profiles, human));
+                    Group(nameof(HoverRecallRegression), () => HoverRecallRegression(context, host, profiles, human));
                     if (standalone) Group(nameof(RoutingRegression), () => RoutingRegression(context, host, profiles, human));
                     else Group(nameof(NearbyWallReturn), () => NearbyWallReturn(host, profiles, human));
                     if (standalone) { firstFailure?.Throw(); return; }
@@ -254,6 +255,7 @@ namespace NativeWorldTextProbe
                 {
                     (h, p, owner) => NativeRunStop(context, h, p, owner),
                     (h, p, owner) => NativeHoverStop(context, h, p, owner),
+                    (h, p, owner) => NativeHoverZones(context, h, p, owner),
                     (h, p, owner) => NativeFollowAtEdge(context, h, p, owner, platform: true),
                     (h, p, owner) => NativeFollowAtEdge(context, h, p, owner, platform: true, stoneNeighbor: true),
                     (h, p, owner) => NativeFollowAtEdge(context, h, p, owner, platform: true, stoneNeighbor: true, centered: true),

@@ -80,6 +80,8 @@ namespace JueMingR.TerrariaHost.Companions
         private static readonly System.Func<Mount, bool> unlimitedHover = AccessTools.MethodDelegate<System.Func<Mount, bool>>(
             AccessTools.Method(typeof(Mount), "DoesHoverIgnoresFatigue"));
 
+        internal static bool CanSustainHover(Mount mount) => mount.CanHover() && unlimitedHover(mount);
+
         internal CompanionMobilitySnapshot Observed;
         internal CompanionMobilityResult Result;
         internal int Sequence, PositionRevision;

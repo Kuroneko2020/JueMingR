@@ -512,6 +512,18 @@ namespace JueMingR.TerrariaHost.Companions
                     Math.Abs(body.velocity.X) <= 1.5f &&
                     Math.Abs(body.velocity.Y) <= 1.0f && body.gravDir == activity.Gravity &&
                     !body.pulley && body.grappling[0] < 0 && actor.Behavior.Navigator.Supported;
+                // Leave a descending rider to land on a reachable bank or
+                // platform. At its edge the broom can instead settle just
+                // beside the floor. Never add this tolerance to a fallback
+                // approach or infer support from an obstructed stand probe.
+                if (!hold && body.mount.Active && !activity.OwnerTaskId.HasValue && !body.noItems &&
+                    !HandlessShape(body) && !body.cursed && body.gravDir == activity.Gravity &&
+                    feet.Y >= activity.RequestedFeet.Y && CompanionMobilityGeometry.StableHoverNear(body, activity.RequestedFeet))
+                {
+                    var top = CompanionNativeContact.TopLeft(body, activity.RequestedFeet);
+                    hold = CompanionNativeContact.TryMove(body, top, new Vector2(0, 2),
+                        CompanionNativeContact.PlatformContact.Geometry(true), false, out var stand) && stand.Ground;
+                }
             }
 
             if (hold != activity.Hold)

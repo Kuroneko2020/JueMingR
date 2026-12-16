@@ -319,9 +319,15 @@ namespace JueMingR.TerrariaHost.Companions
             var feet = CompanionNativeContact.Feet(body);
             // The wider steering band only controls when to ask the worker.
             // A blocked return may be retired only at a reachable follow stop.
-            return hasGoal && acceptance.Kind == NavigationGoalKind.Follow && supported &&
-                acceptance.Near(feet, lastGoal) && !CompanionZoneMotion.AtFeet(body, lastGoal) &&
-                DirectApproach(body, lastGoal.X - feet.X);
+            if (!hasGoal || acceptance.Kind != NavigationGoalKind.Follow) return false;
+            if (supported && acceptance.Near(feet, lastGoal) && !CompanionZoneMotion.AtFeet(body, lastGoal) &&
+                DirectApproach(body, lastGoal.X - feet.X)) return true;
+            // The steering goal may still be projected onto an old floor
+            // during a short jump. Only the real owner can settle a hover.
+            return body.mount.Active && ownerTrail != null && ownerTrail.TryGetCurrent(out var owner) &&
+                owner.SupportKnown && owner.Gravity == body.gravDir &&
+                CompanionMobilityGeometry.StableHoverNear(body, CompanionOwnerTrail.FollowFeet(body, owner),
+                    CompanionOwnerTrail.FollowInAir(body, owner));
         }
 
         // Only check a close shortcut when it would stop movement or retire a

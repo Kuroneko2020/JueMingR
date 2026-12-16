@@ -113,16 +113,28 @@ namespace JueMingR.TerrariaHost.Companions
         // Refusing an input must never edit velocity, position or a hook.
         internal void GuardZoneInput(Player body, CompanionMobilitySnapshot state, ref CompanionMobilityFrame frame)
         {
+#if DEBUG
+            HoverZoneSweeps = 0;
+#endif
             if (!CompanionZoneMotion.Enabled) return;
             if (!CompanionZones.Current.Ready || zoneRevision != CompanionZones.Current.Revision)
             {
                 StopZoneInput(ref frame);
                 return;
             }
-            if (frame.Move == 0 && !frame.Jump && !frame.Drop && frame.Vertical == 0 && frame.Dash == 0) return;
+            bool hover = state.UnlimitedMountHover && body.mount.Active && body.mount.Type == state.MountType &&
+                body.gravDir == 1f && !state.Wet && !state.Shimmer && !state.DashActive && !state.Pulley &&
+                !state.GrappleAttached && !state.GrappleInFlight && frame.Dash == 0;
+            if (frame.Move == 0 && !frame.Jump && !frame.Drop && frame.Vertical == 0 && frame.Dash == 0 &&
+                (!hover || body.velocity.LengthSquared() < .0001f)) return;
             if (CompanionZoneMotion.Occupied(body, body.position))
             {
                 if (!leavingZone || frame.Move * (zoneExit.X - body.Center.X) < 0) StopZoneInput(ref frame);
+                return;
+            }
+            if (hover)
+            {
+                GuardHoverZone(body, state, ref frame);
                 return;
             }
             var velocity = body.velocity;

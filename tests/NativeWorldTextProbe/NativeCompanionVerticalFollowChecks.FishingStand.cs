@@ -25,7 +25,7 @@ namespace NativeWorldTextProbe
                 Main.FishDropsDB = new FishDropRuleList();
                 new GameContentFishDropPopulator(Main.FishDropsDB).Populate();
                 Main.instance.ChumBucketProjectileHelper = new ChumBucketProjectileHelper();
-                foreach (string scene in new[] { "open", "closed", "hover", "deck", "edge", "zone", "air", "slope" })
+                foreach (string scene in new[] { "open", "closed", "hover", "deck", "edge", "lip", "zone", "air", "slope" })
                     FishingBank(context, host, profiles, human, scene);
             }
             finally
@@ -43,7 +43,8 @@ namespace NativeWorldTextProbe
             const int floor = 80, door = 80, target = 90;
             bool doorway = scene == "closed" || scene == "open";
             bool deck = scene == "deck" || scene == "edge";
-            bool hover = scene == "hover" || deck;
+            bool lip = scene == "lip";
+            bool hover = scene == "hover" || deck || lip;
             bool restricted = scene == "zone", airborne = scene == "air";
             var goal = new Vector2(RoomX(target), floor * 16);
             var start = hover ? goal : new Vector2(RoomX(71), floor * 16);
@@ -58,7 +59,7 @@ namespace NativeWorldTextProbe
                     PlaceFixtureStrip(target, target + 2, floor + 1, TileID.Stone);
                     PlaceFixtureSlope(target, floor, 1);
                 }
-                else PlaceFixtureStrip(43, scene == "edge" ? target : target + 2, floor, deck ? TileID.Platforms : TileID.Stone);
+                else PlaceFixtureStrip(43, scene == "edge" || lip ? target : target + 2, floor, deck ? TileID.Platforms : TileID.Stone);
                 if (doorway)
                 {
                     PlaceFixtureStrip(43, target + 1, floor - 4, TileID.Stone);
@@ -81,7 +82,8 @@ namespace NativeWorldTextProbe
                     body.miscEquips[3] = new Item(ItemID.WitchBroom);
                     body.mount.SetMount(MountID.WitchBroom, body);
                     human.mount.SetMount(MountID.WitchBroom, human);
-                    body.Bottom = human.Bottom = goal - new Vector2(0, deck ? 96 : 144);
+                    body.Bottom = human.Bottom = goal - new Vector2(0, deck || lip ? 96 : 144);
+                    if (lip) body.position.X += 20;
                     for (int i = 0; i < 45; i++) run.Step();
                     human.mount.Dismount(human);
                     for (int i = 0; i < 120 && !OnFloor(human, floor); i++) run.Step();
@@ -159,13 +161,45 @@ namespace NativeWorldTextProbe
                         crossed |= opened && body.Left.X >= (door + 1) * 16;
                         closed |= crossed && Main.tile[door, floor - 2].type == TileID.ClosedDoor;
                     }
-                    Require(!hover || body.Bottom.Y <= goal.Y + .1f, "hover crossed the receiving floor: " + body.Bottom);
+                    // At the stone lip the entire broom is over open water,
+                    // not over the receiving floor of the three landing cases.
+                    Require(!hover || lip || body.Bottom.Y <= goal.Y + .1f, "hover crossed the receiving floor: " + body.Bottom);
                     wet = NativeCompanionFishingLineChecks.WetBobber(body);
                 }
                 Require(!doorway || crossed && (scene == "open" || closed), $"door passage {scene} open={opened} crossed={crossed} closed={closed}");
-                Require(wet != null && wet.Hitbox.Intersects(pool) && Math.Abs(body.Bottom.X - request.X) <= 14f &&
-                    Math.Abs(body.Bottom.Y - request.Y) <= (scene == "slope" ? 16f : 1f),
+                Require(wet != null && wet.Hitbox.Intersects(pool) && Math.Abs(body.Bottom.X - request.X) <= (lip ? 20f : 14f) &&
+                    Math.Abs(body.Bottom.Y - request.Y) <= (scene == "slope" ? 16f : lip ? 8f : 1f),
                     $"fishing {scene} must reach original bank {request} and cast, feet={body.Bottom} wet={wet?.Hitbox} chat={body.chatOverhead.chatText}");
+                if (lip)
+                {
+                    Vector2 held = body.Bottom;
+                    Require(body.mount.Active && body.Left.X > (target + 1) * 16 && held.X == request.X + 20f,
+                        "the real hover, not a replacement stand or dismount, must own the wet cast");
+                    var activity = Get(run.Actor, "Fishing");
+                    for (int i = 0; i < 90; i++)
+                    {
+                        Step();
+                        Require((bool)Get(activity, "Hold") && Vector2.DistanceSquared(body.Bottom, held) < 1f &&
+                            NativeCompanionFishingLineChecks.WetBobber(body) != null &&
+                            body.mount.Active && !body.controlDown && !body.controlUp && !body.controlLeft && !body.controlRight &&
+                            (Vector2)Get(activity, "RequestedFeet") == request, "the hover must stay put while fishing");
+                    }
+                    // A short alternative can never extend the frozen bank.
+                    Set(activity, "FeetGoal", request + new Vector2(20, 0));
+                    body.position.X += 18;
+                    Call(host, "PrepareFishingLocation", run.Actor);
+                    Require(!(bool)Get(activity, "Hold"), "do not stack fallback and hover tolerances");
+                    body.Bottom = held;
+                    Set(activity, "FeetGoal", request);
+                    body.velocity.X = 2;
+                    Call(host, "PrepareFishingLocation", run.Actor);
+                    Require(!(bool)Get(activity, "Hold"), "moving across the bank is not a settled hover");
+                    body.velocity.X = 0;
+                    PublishZone(host, target, floor - 2, target, floor - 1, "Move");
+                    Call(host, "PrepareFishingLocation", run.Actor);
+                    Require(!(bool)Get(activity, "Hold") && (bool)Get(activity, "WaitingForStand"),
+                        "an open hover must not override a newly restricted bank");
+                }
                 Console.WriteLine($"NAV fishing {scene} requested={request} feet={body.Bottom} wet={wet.Hitbox} closed={closed}");
             }
         }
