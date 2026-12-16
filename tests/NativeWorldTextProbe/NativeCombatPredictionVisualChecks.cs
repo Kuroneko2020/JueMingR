@@ -81,6 +81,14 @@ namespace NativeWorldTextProbe
                         if(first<0){first=frame;firstMs=clock.Elapsed.TotalMilliseconds-nativeMs;}
                         all++;
                     }
+                    if(hand!=null && (frame==0 || frame==36))
+                    {
+                        var shotPixels=new Color[960*640];graphics.ReadRenderedPixels(shotPixels);
+                        int active=shotPixels.Count(p=>p.A>0);
+                        Console.WriteLine("HELD DISPLAY frame="+frame+" projected="+projected+" ink="+active+" remaining="+string.Join("/",visible));
+                        graphics.Image(Path.Combine(output,name+"-"+frame+".png"),Draw,Main.GameViewMatrix.ZoomMatrix);
+                        Require(projected==slots.Length && active>0,"both native shots need all continuing movement directions on screen at "+frame);
+                    }
                     var target=(NpcIdentity)Get(selection,"Target");
                     for(int i=0;i<slots.Length;i++)
                     {

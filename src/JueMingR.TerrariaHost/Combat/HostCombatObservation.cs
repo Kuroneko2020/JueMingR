@@ -47,6 +47,7 @@ namespace JueMingR.TerrariaHost.Combat
         private PredictionPlayerMotion displayLeasePlayer;
         private int displayLife;
         private FlightCondition displayFlight;
+        internal FlightCondition DisplayFlight=>displayFlight;
         // previewOptionalTick is retained only for old read-only probe compatibility; no producer advances it.
         private long displayLeaseTick=-1,optionalTick=-1,previewOptionalTick=-1,displayShortTick=-1;
         private NpcIdentity optionalTarget;
@@ -411,7 +412,7 @@ namespace JueMingR.TerrariaHost.Combat
                             // or waiting for the optional tail's due cycle.
                             if(!displayCurrent && coreDisplayPrefix!=null && ReferenceEquals(coreDisplayPrefix,Prediction.Cache.Read(0)))
                             {CaptureDisplay(sampleTick);displayCurrent=ValidateDisplay(sampleTick);if(displayCurrent)displayShortTick=sampleTick;}
-                            if(!displayCurrent && Path && !TargetPredictionFailed &&
+                            if(Path && !TargetPredictionFailed && (!displayCurrent || CombatDisplayRoute.NeedsRefill(displayPath,sampleTick)) &&
                                 (displayShortTick<0 || sampleTick-displayShortTick>=DisplayShortRefreshUpdates))
                             {
                                 bool shortCaptured=false;
@@ -419,7 +420,7 @@ namespace JueMingR.TerrariaHost.Combat
                                 using(CombatPredictionWork.Optional(2))
                                 if(CombatPredictionWork.TryContinue())
                                 {
-                                    // A real changed display premise earns only
+                                    // A correction or dwindling paused prefix earns
                                     // a bounded prefix, never ClearLine's full
                                     // optional pass or another 120-step tail.
                                     displayShortTick=sampleTick;
@@ -485,7 +486,7 @@ namespace JueMingR.TerrariaHost.Combat
         {
             if(reset!=null){Selection.ObserveReset(reset);Prediction.ObserveNpcReset(reset);}
             else Prediction.ObserveNpcQueryUpdate(slot,discontinuity);
-            if(displayPath!=null && (displayPath.Identity.Slot==slot || displayFlight.DependsOn(slot)))RetireDisplay();
+            if(displayPath!=null && (displayPath.Identity.Slot==slot || displayFlight.DependsOn(slot,displayPath)))RetireDisplay();
             Routes.InvalidateNpc(slot,discontinuity);
         }
         internal void ObservePlayerRelocation(Player player)
@@ -516,8 +517,12 @@ namespace JueMingR.TerrariaHost.Combat
             if(prior==null || replacement.Stop!=PredictionStop.None || !prior.Identity.Equals(replacement.Identity) ||
                 prior.Strategy!=replacement.Strategy || prior.Quality!=replacement.Quality || prior.Assumptions!=replacement.Assumptions || prior.RelationVersion!=replacement.RelationVersion)return false;
             long offset=replacement.SampleTick-prior.SampleTick;
-            if(offset<0 || offset>=prior.Count || CombatDisplayRoute.LastStep(prior)-offset<=CombatDisplayRoute.LastStep(replacement))return false;
-            for(int i=0,last=CombatDisplayRoute.LastStep(replacement);i<=last;i++)
+            // A corroborated walk may reveal more of the already-computed
+            // ground model than the default 12/24-step trend cap.
+            bool ground=Main.npc[prior.Identity.Slot]?.aiStyle==3;
+            int last=ground?replacement.Count-1:CombatDisplayRoute.LastStep(replacement);
+            if(offset<0 || offset>=prior.Count || (ground?prior.Count-1:CombatDisplayRoute.LastStep(prior))-offset<=last)return false;
+            for(int i=0;i<=last;i++)
             {
                 var a=prior[(int)offset+i];var b=replacement[i];
                 if(a.Bounds.X!=b.Bounds.X || a.Bounds.Y!=b.Bounds.Y || a.Bounds.Width!=b.Bounds.Width || a.Bounds.Height!=b.Bounds.Height ||

@@ -22,13 +22,14 @@ namespace JueMingR.TerrariaHost.Combat
         private static readonly Color shadow=new Color(26,21,45);
 #if DEBUG
         internal int ProjectedRoutes {get;private set;}
+        internal int ProjectedArrows {get;private set;}
         internal readonly bool[] ProjectedSlots=new bool[Main.maxNPCs];
         internal readonly int[] ProjectedEnd=new int[Main.maxNPCs];
 #endif
         private void ProjectRoutes()
         {
 #if DEBUG
-            ProjectedRoutes=0;Array.Clear(ProjectedSlots,0,ProjectedSlots.Length);Array.Clear(ProjectedEnd,0,ProjectedEnd.Length);
+            ProjectedArrows=ProjectedRoutes=0;Array.Clear(ProjectedSlots,0,ProjectedSlots.Length);Array.Clear(ProjectedEnd,0,ProjectedEnd.Length);
 #endif
             var routes=host.Routes;
             if(preparedPath==null || !host.Path || routes.Revision!=preparedRevision)return;
@@ -36,12 +37,8 @@ namespace JueMingR.TerrariaHost.Combat
             // its roster (e.g. a repeated world entry with no production).
             if(routes.Shared)
             {
-                if(ReferenceEquals(preparedPath,host.DisplayPath))
-                {
-                    var single=routes.Count==0?default(CombatDisplayRoute):routes.Read(0);
-                    if(!ReferenceEquals(single.Path,preparedPath))single=CombatDisplayRoute.Single(preparedPath,single.Boss);
-                    ProjectRoute(single,1);
-                }
+                var single=routes.CurrentSingle(host);
+                if(ReferenceEquals(preparedPath,single.Path))ProjectRoute(single,1);
                 return;
             }
             if(routes.Tick!=Main.GameUpdateCount)return;
@@ -90,13 +87,16 @@ namespace JueMingR.TerrariaHost.Combat
                 if(!Finite(delta) || float.IsInfinity(length))break;
                 var axis=delta/length;
                 float t=(i-first)/(float)(route.Last-first);
-                float opacity=(1-.91f*t*t)*(1-(1-route.Confidence)*t);
-                bool arrow=feather && spacing>=24 || spacing>=132 || arrowCount==0 && i-first>=Math.Max(1,(route.Last-first)/2) && spacing>=12;
+                // Uncertainty changes brightness, never the presence of the
+                // core stroke. Keep the near vane at a fixed distance from the
+                // live body and later marks on absolute world-time milestones.
+                float opacity=(1-.58f*t*t)*(.55f+.45f*route.Confidence);
+                if(route.Tangent && i>route.TangentFrom)opacity*=.72f;
                 spacing+=length;
+                bool arrow=feather && spacing>=24 || spacing>=132 || arrowCount==0 && spacing>=(route.Tangent?5:22);
                 var a=from;var b=to;
                 from=to;
                 if(!Clip(ref a,ref b))continue;
-                if(i<route.Last && route.Confidence<.65f && t>.62f && (path.SampleTick+i)%5<2 && !arrow)continue;
                 var side=new Vector2(-axis.Y,axis.X);
                 // MagicPixel strokes use a top-left origin. Offset each width
                 // separately so the colored fringe stays centered at all zooms.
@@ -110,7 +110,11 @@ namespace JueMingR.TerrariaHost.Combat
                 Ribbon(a,b,side,core*opacity,1.5f);
                 if(arrow && arrowCount<arrows.Length && strokeLimit-count>20 && to.X>=0 && to.X<Main.screenWidth && to.Y>=0 && to.Y<Main.screenHeight)
                 {
-                    arrows[arrowCount++]=new Feather{Point=to,Axis=axis,Opacity=opacity};
+                    // A very slow coast may only span a few screen pixels.
+                    // Set the vane back by its four-pixel tip so it cannot
+                    // extend the already uncertain endpoint.
+                    arrows[arrowCount++]=new Feather{Point=route.Tangent?to-axis*4:to,Axis=axis,
+                        Opacity=route.Tangent?Math.Max(.62f,opacity):opacity};
                     spacing=0;
                 }
             }
@@ -128,6 +132,7 @@ namespace JueMingR.TerrariaHost.Combat
                 Ribbon(from-Vector2.UnitX*2,from+Vector2.UnitX*2,Vector2.UnitY,core*.8f,2);
             }
 #if DEBUG
+            ProjectedArrows+=arrowCount;
             if(count>start){ProjectedRoutes++;ProjectedSlots[path.Identity.Slot]=true;}
 #endif
         }

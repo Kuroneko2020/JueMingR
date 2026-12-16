@@ -3,6 +3,7 @@ using JueMingR.Features.Combat;
 using JueMingR.Platform.Combat;
 using JueMingR.TerrariaHost.Npcs;
 using Terraria;
+using Microsoft.Xna.Framework;
 
 namespace JueMingR.TerrariaHost.Combat
 {
@@ -12,6 +13,11 @@ namespace JueMingR.TerrariaHost.Combat
         internal int Last;
         internal float Confidence;
         internal bool Boss;
+        // A derived curve is private to the current presentation. Its source
+        // (possibly absent at a decision boundary) owns the normal lease.
+        internal NpcTrajectory Source;
+        internal int TangentFrom;
+        internal bool Tangent;
 
         // A path may carry a much longer action horizon than the evidence
         // warrants drawing. Limits are absolute indices from the sample,
@@ -22,6 +28,24 @@ namespace JueMingR.TerrariaHost.Combat
             if(path.Quality==PredictionQuality.LimitedObservation)return Math.Min(last,12);
             if(path.Quality==PredictionQuality.ObservedTrend)return Math.Min(last,24);
             return last;
+        }
+        // A paused producer can leave fewer useful pixels than the next
+        // refresh interval. Check only a short bounded overlap. A terminal,
+        // segment boundary or a stationary actor never asks for more work.
+        internal static bool NeedsRefill(NpcTrajectory path,long tick)
+        {
+            if(path==null || !path.BudgetPaused || path.Stop!=PredictionStop.None || tick<=path.SampleTick)return false;
+            int age=(int)(tick-path.SampleTick),end=path.Count-1;
+            if(age>=end || end-age>=32)return false;
+            var last=path[age].Bounds;float distance=0;
+            for(int i=age+1;i<=end;i++)
+            {
+                var next=path[i];if(next.NewSegment)return false;
+                distance+=new Vector2(next.Bounds.X-last.X,next.Bounds.Y-last.Y).Length();
+                if(distance>=24)return false;
+                last=next.Bounds;
+            }
+            return distance>0;
         }
         internal static float Strength(NpcTrajectory path)
         {
@@ -47,12 +71,15 @@ namespace JueMingR.TerrariaHost.Combat
             internal int Links,Revision;
             internal long NearAttempt,FarAttempt,ValidTick;
             internal NpcDisplayForecast Forecast;
+            internal CombatDisplayMotion Motion;
+            internal NpcTrajectory Tangent;
         }
         private readonly CombatBossRoster bosses=new CombatBossRoster();
         private readonly Entry[] leases=new Entry[Capacity];
         private readonly int[] slots=new int[Capacity];
         private readonly CombatDisplayRoute[] published=new CombatDisplayRoute[Capacity];
         private NpcDisplayPredictor predictor;
+        private readonly NpcTrajectoryPoint[] tangent=new NpcTrajectoryPoint[NpcPredictionCache.Horizon+1];
         private int cursor,requested;
         private long lastRound=-1;
         private bool active;
@@ -66,7 +93,8 @@ namespace JueMingR.TerrariaHost.Combat
         internal bool Published(NpcTrajectory path)
         {
             var e=leases[path.Identity.Slot];
-            return e.Revision==Revision && e.ValidTick==Tick && ReferenceEquals(e.Forecast?.Path,path) && e.Forecast.WindCurrent;
+            return e.Revision==Revision && (ReferenceEquals(e.Tangent,path) && (e.Forecast==null || e.Forecast.WindCurrent) ||
+                e.ValidTick==Tick && ReferenceEquals(e.Forecast?.Path,path) && e.Forecast.WindCurrent);
         }
         internal void InvalidateNpc(int slot,bool discontinuity)
         {
@@ -161,6 +189,8 @@ namespace JueMingR.TerrariaHost.Combat
                 e=new Entry{Identity=identity,Links=links,NearAttempt=-1,FarAttempt=-1,ValidTick=-1};
             e.Revision=Revision;
             slots[requested++]=slot;
+            e.Motion.Observe(npc,tick);
+            e.Tangent=null;
             // Reentry (including sync within a GUC) rechecks dependencies.
             // Missing a refresh never grants another tick to stale points.
             e.ValidTick=-1;
@@ -195,10 +225,10 @@ namespace JueMingR.TerrariaHost.Combat
                 if(e.FarAttempt==tick)return;
                 // Refill stable tails before their validity horizon. A stopped
                 // short route is not extended every update just because it is short.
-                if(remaining>0 && e.FarAttempt>=prior.Path.SampleTick &&
+                if(remaining>0 && !CombatDisplayRoute.NeedsRefill(prior.Path,tick) && e.FarAttempt>=prior.Path.SampleTick &&
                     tick-prior.Path.SampleTick<HostCombatObservation.DisplayMaximumAge &&
                     (prior.Path.Quality==PredictionQuality.LimitedObservation || prior.Path.Quality==PredictionQuality.ObservedTrend))return;
-                if(remaining>12 && tick-prior.Path.SampleTick<HostCombatObservation.DisplayMaximumAge &&
+                if(remaining>12 && !prior.Path.BudgetPaused && tick-prior.Path.SampleTick<HostCombatObservation.DisplayMaximumAge &&
                     (remaining>=60 || e.FarAttempt>prior.Path.SampleTick))return;
                 e.FarAttempt=tick;
 #if DEBUG
@@ -223,16 +253,74 @@ namespace JueMingR.TerrariaHost.Combat
                 Prediction.AimLightTrace.Fault("route-predict",error,tick);
             }
         }
+        // Shared leases may be replaced by a later direct validation in the
+        // same update. Never let a derived display hide a changed source.
+        internal CombatDisplayRoute CurrentSingle(HostCombatObservation host)
+        {
+            var source=host.DisplayPath;
+            var route=Count==0?default(CombatDisplayRoute):published[0];
+            if(route.Tangent && Tick==Main.GameUpdateCount && ReferenceEquals(route.Source,source) &&
+                host.Selection.HasTarget && host.Selection.Target.Equals(route.Path.Identity) && Published(route.Path))return route;
+            if(source==null)return default(CombatDisplayRoute);
+            return ReferenceEquals(route.Path,source)?route:CombatDisplayRoute.Single(source,route.Boss);
+        }
+        private void Present(ref Entry entry,CombatDisplayRoute route,bool exhausted,FlightCondition flight)
+        {
+            var id=entry.Identity;
+            var npc=Main.npc[id.Slot];
+            int steps=entry.Motion.CoastSteps(npc,route,flight);
+            bool pressure=steps==0 && route.Path==null && exhausted;
+            if(pressure)steps=entry.Motion.DirectionSteps(npc);
+            entry.Motion.Present(ref route);
+            if(steps>0 && (pressure || CombatPredictionWork.TryContinue()))
+            {
+                int age=route.Path==null?0:(int)(Tick-route.Path.SampleTick);
+                int start=route.Path==null?0:route.Last-age;
+                var position=npc.position;var velocity=npc.velocity;
+                if(start>0)
+                {
+                    var end=route.Path[route.Last];
+                    position=new Vector2(end.Bounds.X,end.Bounds.Y);
+                    velocity=new Vector2(end.Vx,end.Vy);
+                }
+                if(CombatDisplayMotion.Clear(npc,position,velocity*steps))
+                {
+                    var state=new NpcMotionState{Identity=id,Width=npc.width,Height=npc.height,Vx=velocity.X,Vy=velocity.Y,
+                        X=position.X,Y=position.Y,A0=npc.ai[0],NoTileCollide=npc.noTileCollide};
+                    for(int i=0;i<=start;i++)tangent[i]=route.Path==null?new NpcTrajectoryPoint(0,state):route.Path[age+i].AtOffset(i);
+                    for(int i=1;i<=steps;i++)
+                    {
+                        state.X+=velocity.X;state.Y+=velocity.Y;
+                        tangent[start+i]=new NpcTrajectoryPoint(start+i,state);
+                    }
+                    route.Source=route.Path;route.Tangent=true;route.TangentFrom=start;
+                    route.Last=start+steps;route.Confidence=pressure?.4f:.62f;
+                    entry.Tangent=route.Path=new NpcTrajectory(id,Tick,Tick,PredictionAssumption.ApproximateMechanism,
+                        pressure?PredictionStop.None:PredictionStop.RandomDecision,tangent,route.Last+1,
+                        PredictionStrategy.SegmentedTrend,quality:PredictionQuality.LimitedObservation,budgetPaused:pressure);
+                }
+            }
+            if(route.Path!=null)published[Count++]=route;
+        }
+
         internal void Publish(HostCombatObservation host,long tick,HostAttackAim attack)
         {
             var selection=host.Selection;
+            bool freshTick=lastRound!=tick;
             Tick=tick;
             Shared=CanShareSelected(selection);
             if(Shared)
             {
                 var path=host.DisplayPath;
                 requested=1;
-                if(path!=null)published[Count++]=CombatDisplayRoute.Single(path,bosses.Count!=0);
+                lastRound=tick;
+                ref var entry=ref leases[selection.Target.Slot];
+                if(entry.Revision!=Revision-1 || !entry.Identity.Equals(selection.Target) || entry.Forecast!=null)
+                    entry=new Entry{Identity=selection.Target,NearAttempt=-1,FarAttempt=-1,ValidTick=-1};
+                entry.Revision=Revision;entry.Tangent=null;
+                entry.Motion.Observe(Main.npc[selection.Target.Slot],tick);
+                if(!host.TargetPredictionFailed)
+                    Present(ref entry,path==null?default(CombatDisplayRoute):CombatDisplayRoute.Single(path,bosses.Count!=0),freshTick && !CombatPredictionWork.TryContinue(),host.DisplayFlight);
                 return;
             }
             using(CombatPredictionWork.Optional(3))
@@ -243,7 +331,7 @@ namespace JueMingR.TerrariaHost.Combat
                 if(extra!=null && !bosses.Excluded[extra.whoAmI])Request(extra,selection,host.Session,tick);
                 if(requested==0)return;
                 if(predictor==null)predictor=new NpcDisplayPredictor();
-                if(lastRound!=tick)
+                if(freshTick)
                 {
                     lastRound=tick;
                     // Two sweeps share the same cumulative owner. A slow tail
@@ -256,10 +344,11 @@ namespace JueMingR.TerrariaHost.Combat
                 }
                 for(int i=0;i<requested;i++)
                 {
-                    var entry=leases[slots[i]];
-                    if(entry.ValidTick!=tick)continue;
-                    var f=entry.Forecast;
-                    published[Count++]=new CombatDisplayRoute{Path=f.Path,Last=Math.Min(f.Path.Count-1,f.VisibleSteps),Confidence=f.Confidence,Boss=i<bosses.Count};
+                    ref var entry=ref leases[slots[i]];
+                    var f=entry.ValidTick==tick?entry.Forecast:null;
+                    var route=new CombatDisplayRoute{Boss=i<bosses.Count};
+                    if(f!=null){route.Path=f.Path;route.Last=f.VisibleSteps;route.Confidence=f.Confidence;}
+                    Present(ref entry,route,freshTick && !CombatPredictionWork.TryContinue(),f?.Flight??default(FlightCondition));
                 }
             }
         }
