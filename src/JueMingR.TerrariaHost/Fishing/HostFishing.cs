@@ -39,7 +39,10 @@ namespace JueMingR.TerrariaHost.Fishing
         public bool Enabled {get{return Angler.Pending || NeedsSession || Session.Active || Equipment.Active || (Display?.Enabled??false);}}
         internal HostFishing(string directory,HostTools tools,KeepFavorited.HostKeepFavorited favorites)
         {
-            Tools=tools;Settings=new FishingSettings(new AtomicFileDocument(Path.Combine(directory,"JueMingRData","config","features","fishing.json"),FishingCodec.MaximumBytes));
+            Tools=tools;
+            string path=Path.Combine(directory,"JueMingRData","config","features","fishing.json");
+            Settings=new FishingSettings(new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true),
+                () => new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true,requireClearTemporary:true));
             Session=new FishingSession(this);
             tools.FishingBackgroundDemand=()=>Session.WantsBackground;
             Rename=new PlayerRename(this);

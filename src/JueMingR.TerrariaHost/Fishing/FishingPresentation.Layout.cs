@@ -89,6 +89,18 @@ namespace JueMingR.TerrariaHost.Fishing
         }
         private void BuildPlayerControls(ref float y)
         {
+            // Read the retained business result every layout revision. A
+            // temporary notice or rename outcome cannot hide the reason.
+            string problem=host.Available ? host.Settings.Message : "钓鱼辅助暂不可用，自动操作已暂停。";
+            if(problem!=null)
+            {
+                int first=pageParts.Count;
+                Text(pageParts,problem,0,ref y,view.Width);
+                for(int i=first;i<pageParts.Count;i++){pageParts[i].Name="settings-problem";pageParts[i].Ink=Color.Orange;}
+                if(host.Available && host.Settings.CanReload)
+                    Buttons(pageParts,ref y,0,view.Width,new[]{"重新读取"},new[]{Command.Reload},configure:p=>p.Enabled=true);
+                y+=6;
+            }
             for(int feature=0;feature<5;feature++)
             {
                 var elements=new List<F5Element>();var labels=feature==3?new[]{"所有","任务鱼","关闭","键"}:new[]{"开启","关闭","键"};

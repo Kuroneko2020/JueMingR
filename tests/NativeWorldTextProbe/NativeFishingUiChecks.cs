@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Linq;
+using System.IO;
 using System.Reflection;
 using System.Linq.Expressions;
 using System.Runtime.Remoting.Messaging;
@@ -27,6 +28,7 @@ namespace NativeWorldTextProbe
             FiniteCostChecks.SetCpuFont(10);Call(renderer,"RefreshResources");
             var text=Get(ui,"TextInput");var field=text.GetType().GetField("ime",BindingFlags.Instance|BindingFlags.NonPublic);var ime=new Ime(field.FieldType);field.SetValue(text,ime.GetTransparentProxy());
             Call(state,"Navigate",7);Call(state,"RestoreVisible");Prepare(context);
+            SettingsRecovery(context,host,ui,settings);
             NativeFishingExperienceChecks.RunUi(context);
             BalancedLayout(context,host,ui);
             Save(host,new FishingOptions(filterMode:2,crates:0,quests:0,npcs:0));Prepare(context);
@@ -85,6 +87,32 @@ namespace NativeWorldTextProbe
             Require(!(bool)Get(ui,"Visible") && GetOptional(ui,"Editor")==null,"Prepare retires old-session drafts before recording the new generation");
             Call(state,"Close");Call(ui,"Suspend");Save(host,new FishingOptions());
             Console.WriteLine("PASS G10 physical list/search selection, save receipt, clear/preset replacement, Chinese keyword scope and cancellation; CPU layout only.");
+        }
+        private static void SettingsRecovery(object context,object host,object ui,FishingSettings settings)
+        {
+            string path=Path.Combine(Terraria.Program.SavePath,"composition","JueMingRData","config","features","fishing.json");
+            byte[] before=File.ReadAllBytes(path);
+            using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None))
+            {
+                Click(context,Part(ui,"Feature",p=>(int)Get(p,"Feature")==0 && (int)Get(p,"Value")==1));
+                NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return !settings.Busy;});
+                Require(settings.CanReload && !(bool)Get(host,"KeepsSession") && !(bool)Get(host,"NeedsSession") &&
+                    !settings.Value.Auto,"failed actual page toggle pauses automation without publishing the request");
+                Call(host,"Report","另一条反馈");Prepare(context);Set(ui,"noticeExpires",0d);Prepare(context);
+                Call(ui,"Suspend");Prepare(context);
+                var parts=((IEnumerable)Get(ui,"Parts")).Cast<object>();
+                var problem=string.Concat(parts.Where(p=>GetOptional(p,"Name") as string=="settings-problem").Select(p=>Get(Get(p,"Element"),"Text")));
+                Require(problem.Contains("占用") && problem.Contains("未保存") && problem.Contains("暂停") &&
+                    !(bool)Get(Part(ui,"Feature"),"Enabled") && (bool)Get(Part(ui,"Reload"),"Enabled"),"durable status survives timeout and page reentry");
+                long builds=(long)Get(ui,"LayoutBuilds");
+                for(int i=0;i<24;i++)Prepare(context);
+                Require((long)Get(ui,"LayoutBuilds")==builds,"stable fault never rebuilds layout each frame");
+                Call(host,"ClearReport","另一条反馈");
+            }
+            Prepare(context);Click(context,Part(ui,"Reload"));Drain(host);Prepare(context);
+            Require(settings.Ready && !settings.Value.Auto && before.SequenceEqual(File.ReadAllBytes(path)) &&
+                !((IEnumerable)Get(ui,"Parts")).Cast<object>().Any(p=>GetOptional(p,"Name") as string=="settings-problem"),"explicit reload clears fault without retrying the toggle");
+            Console.WriteLine("PASS Fishing settings physical panel click, real sharing conflict, retained explanation and manual reload.");
         }
         internal static void Save(object host,FishingOptions options)
         {var s=(FishingSettings)Get(host,"Settings");Drain(host);Require(s.Set(options),"UI fixture settings admitted");Drain(host);}

@@ -169,11 +169,13 @@ namespace JueMingR.ArchitectureTests
                     using(var settings=new FishingSettings(new AtomicFileDocument(path,FishingCodec.MaximumBytes)))
                     {Until(()=>{settings.Poll();return settings.Loaded;});Require(settings.Protected && !settings.Set(options) && File.ReadAllBytes(path).SequenceEqual(protectedBytes),"future, incomplete, mistyped or unknown v2 file protected without rewriting");}
                 }
+                Recovery(Path.Combine(directory,"recover.json"));
                 foreach(bool unknown in new[]{false,true})using(var settings=new FishingSettings(new FailingStorage(unknown)))
                 {
                     Until(()=>{settings.Poll();return settings.Loaded;});Require(settings.Set(options),"failure candidate accepted");
                     Until(()=>{settings.Poll();return !settings.Busy;});
                     Require(!settings.CompletionSucceeded && !settings.Value.AnglerContinuous && settings.Requested==null && settings.Value.List(1,0).Exact.Count==0 && settings.Protected==unknown && settings.Message!=null,"failed or unknown receipt never publishes candidate");
+                    Require(!unknown || settings.Message.Contains("无法确认") && !settings.Reload(),"unknown outcome cannot offer reload or replay");
                     Require(settings.Set(options)!=unknown,"only known not-committed failure permits explicit retry");
                 }
                 foreach(bool unknown in new[]{false,true})using(var settings=new FishingSettings(new FailingStorage(unknown,options)))
@@ -190,6 +192,58 @@ namespace JueMingR.ArchitectureTests
                 if(!full.StartsWith(temp,StringComparison.OrdinalIgnoreCase) || !Path.GetFileName(full).StartsWith("JueMingR-fishing-",StringComparison.Ordinal))throw new InvalidOperationException("Unsafe cleanup");
                 Directory.Delete(full,true);
             }
+        }
+        private static void Recovery(string path)
+        {
+            var codec=new FishingCodec();
+            var original=codec.Encode(new FishingOptions());
+            File.WriteAllBytes(path,original);
+            Func<IPreferenceStorage> open=()=>new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true,true);
+            Func<FishingSettings> create=()=>new FishingSettings(new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true),open);
+            Action<FishingSettings> drain=s=>Until(()=>{s.Poll();return s.Loaded && !s.Busy;});
+            using(var lease=File.Open(path+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            using(var settings=create())
+            {
+                drain(settings);
+                Require(!settings.Ready && settings.Message.Contains("读取") && settings.Message.Contains("占用"),"real lease blocks initial read");
+                int notices=0;
+                for(int i=0;i<120;i++){settings.Poll();settings.TakeFeedback(_=>notices++);}
+                Require(notices==1 && settings.CanReload,"idle failure reports once without automatic retry");
+                lease.Dispose();
+                Require(settings.Reload() && !settings.Reload(),"one manual reread with an idle lock file");
+                drain(settings);
+                Require(settings.Ready && !settings.Value.Auto && settings.Message==null,"new worker reacquired lease and read old bytes");
+                using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None))
+                {
+                    Require(settings.Set(settings.Value.Change(0,1)),"save when primary is busy");drain(settings);
+                    Require(settings.CanReload && settings.Message.Contains("未保存") && settings.Message.Contains("占用") &&
+                        !settings.Value.Auto && !File.Exists(path+".tmp"),"precommit busy is distinct from read failure");
+                }
+                Require(settings.Reload(),"explicit reload");drain(settings);
+                Require(settings.Ready && !settings.Value.Auto && File.ReadAllBytes(path).SequenceEqual(original),"read does not replay toggle");
+                Require(settings.Set(settings.Value.Change(0,1)),"fresh manual change");drain(settings);
+                Require(settings.Ready && settings.Value.Auto,"actual reliable save after reacquisition");
+            }
+            using(var settings=create())
+            {
+                drain(settings);Require(settings.Value.Auto,"restart sees confirmed value");
+                using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None))
+                {Require(settings.Set(settings.Value.Change(0,0)),"busy before external change");drain(settings);}
+                File.WriteAllBytes(path,original);
+                Require(settings.Reload(),"recheck file");drain(settings);
+                Require(!settings.Ready && settings.Value.Auto && !settings.Reload() && settings.Message.Contains("外部") &&
+                    File.ReadAllBytes(path).SequenceEqual(original),"replacement cannot impersonate an accepted revision");
+            }
+            File.WriteAllText(path+".tmp","candidate");
+            using(var settings=create())
+            {
+                drain(settings);Require(settings.Ready && settings.Set(settings.Value.Change(0,1)),"existing temporary blocks write, not ordinary startup");
+                drain(settings);Require(settings.Protected && !settings.Reload() && settings.Message.Contains("临时文件") &&
+                    File.ReadAllText(path+".tmp")=="candidate" && File.ReadAllBytes(path).SequenceEqual(original),"preserve unknown scratch and primary");
+            }
+            File.WriteAllText(path,"{");
+            using(var settings=create())
+            {drain(settings);Require(settings.Protected && settings.Message.Contains("格式") && !settings.Reload() && File.ReadAllText(path)=="{","bad format remains protected");}
         }
         private sealed class FailingStorage : IPreferenceStorage
         {
