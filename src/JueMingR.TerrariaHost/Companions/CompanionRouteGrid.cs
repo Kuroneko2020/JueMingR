@@ -50,10 +50,12 @@ namespace JueMingR.TerrariaHost.Companions
         // 身体能力（与地形同一时刻抄下来）：能跳多高、能横跨多远、能落多深。
         internal int MaxRiseRows, ReachColumns, MaxDropRows;
         internal bool CanDropThrough, AllowWingExit;
-        internal int HookRows, TriedSides;
+        internal int HookRows, WingRows, TriedSides;
         internal bool CanHover;
         internal Vector2? BlockedLaunch;
-        internal const int West = 1, East = 2;
+        internal const int West = 1, East = 2, Above = 4;
+        internal bool CanExtendAbove => !inverted && Top > 0 && (TriedSides & Above) == 0 &&
+            Top + Height > Math.Max(StartY, GoalY) + MarginY + 1;
 
         internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now, bool walkDoors) =>
             CaptureWindow(body, state, feet, goal, now, walkDoors, 0);
@@ -88,6 +90,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (spanBottom - spanTop + 1 <= MaxHeight)
             {
                 top = (spanTop + spanBottom) / 2 - MaxHeight / 2;
+                // A reached shaft was clipped before its next landing.
+                // Retain both endpoints and the usual lower margin without
+                // growing this capture or any worker search limit.
+                if (side == Above) top = Math.Min(top, spanBottom + MarginY + 1 - MaxHeight);
                 bottom = top + MaxHeight - 1;
             }
             else if (goalY >= startY) { top = startY - MarginY; bottom = top + MaxHeight - 1; }

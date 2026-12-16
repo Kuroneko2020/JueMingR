@@ -60,6 +60,29 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
+        // The stopping point can lie beyond the shaft, or on the
+        // opposite side when reversing. Hook, wing and mount approaches
+        // share the same supported strip, including the next acceleration.
+        private bool AlignShaft(Player body, CompanionMobilitySnapshot state, float x, float tolerance,
+            bool rememberWet, ref CompanionMobilityFrame frame)
+        {
+            if (state.RunSlowdown <= 0f) return false;
+            float gap = x - body.Center.X;
+            float correction = gap - CompanionStepSelector.RestDrift(body.velocity.X, state.RunSlowdown);
+            int move = Math.Abs(correction) > tolerance ? Math.Sign(correction) : 0;
+            float next = body.velocity.X + move * state.RunAcceleration;
+            float stop = next + CompanionStepSelector.RestDrift(next, state.RunSlowdown);
+            float left = Math.Min(0f, Math.Min(gap, stop)), right = Math.Max(0f, Math.Max(gap, stop));
+            if (right - left > 64f || !DirectApproach(body, left) || !DirectApproach(body, right)) return false;
+            if (!ExitStrip(body, body.position + new Vector2(left, 0), body.position + new Vector2(right, 0), true))
+            {
+                if (!rememberWet || !WetLaunch(body, x)) return false;
+                move = 0;
+            }
+            frame.Move = move;
+            return true;
+        }
+
         // Only a real, local opening can supersede the ground selector.
         // Preserve the route and its cursor during an approach. A reversal,
         // failed real ascent or blocked edge returns control to it.
@@ -130,24 +153,9 @@ namespace JueMingR.TerrariaHost.Companions
                     float gap = deck.X - body.Center.X;
                     if (Math.Abs(gap) > .6f || Math.Abs(body.velocity.X) > .01f)
                     {
-                        float correction = gap - CompanionStepSelector.RestDrift(body.velocity.X, state.RunSlowdown);
-                        int move = Math.Abs(correction) > .6f ? Math.Sign(correction) : 0;
-                        // The real stop can lie beyond the shaft or on the
-                        // opposite side when reversing. Authorize only a
-                        // supported, known, dry strip through both points.
-                        if (state.RunSlowdown <= 0f) return false;
-                        float next = body.velocity.X + move * state.RunAcceleration;
-                        float stop = next + CompanionStepSelector.RestDrift(next, state.RunSlowdown);
-                        float left = Math.Min(0f, Math.Min(gap, stop)), right = Math.Max(0f, Math.Max(gap, stop));
-                        if (right - left > 64f || !DirectApproach(body, left) || !DirectApproach(body, right)) return false;
-                        if (!ExitStrip(body, body.position + new Vector2(left, 0), body.position + new Vector2(right, 0), true))
-                        {
-                            if (wings || boost || !WetLaunch(body, deck.X)) return false;
-                            move = 0;
-                        }
+                        if (!AlignShaft(body, state, deck.X, .6f, !wings && !boost, ref frame)) return false;
                         StopFlight();
                         ClearProgram();
-                        frame.Move = move;
                         frame.ActionId = pendingAction = ++actionId;
                         GuardBoundary(body, ref frame);
                         return true;
@@ -208,8 +216,12 @@ namespace JueMingR.TerrariaHost.Companions
                 rise = body.Bottom.Y - landing.Y * 16;
                 // A hook can renew spent resources but only after an actual
                 // attachment. Stop horizontal drift before an aimed shot.
+                // Start a routed pull from the aligned stance. Jumping
+                // first can spend the boot reserve on wings and leave too
+                // little pull distance to coast above the very same deck.
+                bool launchPull = traverse == Traverse.Platform && supported && route != null;
                 if (rise >= LiftHeight && state.HookRange > 0 && (state.WallGrip == 0 || traverse == Traverse.Platform) &&
-                    state.ExtraJumps == 0 && !state.RocketAvailable && (supported || body.velocity.Y >= -1f))
+                    (launchPull || state.ExtraJumps == 0 && !state.RocketAvailable && (supported || body.velocity.Y >= -1f)))
                 {
                     if (StartClimb(body, native, now, ref frame)) return true;
                     if (supported && Math.Abs(body.velocity.X) < .01f)

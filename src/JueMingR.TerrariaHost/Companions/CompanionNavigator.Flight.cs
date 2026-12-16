@@ -18,6 +18,15 @@ namespace JueMingR.TerrariaHost.Companions
         private float? shaftTop;
         private int recheckWings;
         private uint recheckAt;
+        private int wingDirection, pressedFrames;
+        private Vector2 pressedFrom;
+        private struct WallFlight
+        {
+            internal int Side, Wings;
+            internal Vector2 Feet, Goal;
+            internal uint Since;
+        }
+        private WallFlight wallFlight;
 #if DEBUG
         internal int LiftCells { get; private set; }
 #endif
@@ -32,6 +41,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void StopFlight()
         {
             FlightId = 0;
+            pressedFrames = 0;
             recheckWings = 0;
             FlightBlocked = FlightDelivered = false;
             shaftTop = null;
@@ -48,6 +58,32 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void ObserveFlight(Player body)
         {
+            // Side contact is normal while rising beside a shaft. Retire
+            // only a delivered lateral pursuit with no motion on either
+            // axis and a real wall. The next choice still has to land or
+            // find a usable local passage before planning from a new floor.
+            if (!supported && wingDirection != 0 && !airExit.Active && !shaftTop.HasValue &&
+                !liftDeck.HasValue && ridge.Side == 0 && Math.Abs(body.velocity.X) < .1f &&
+                (lastGoal.X - body.Center.X) * wingDirection > acceptance.Horizontal)
+            {
+                if (pressedFrames == 0 || Vector2.DistanceSquared(pressedFrom, body.Bottom) > 4f)
+                {
+                    pressedFrames = 0;
+                    pressedFrom = body.Bottom;
+                }
+                if (++pressedFrames >= RetreatAfter)
+                {
+                    pressedFrames = 0;
+                    if (CompanionTerrain.TryStride(body, wingDirection, out var side) && side.Wall)
+                    {
+                        wallFlight = new WallFlight { Side = wingDirection, Goal = lastGoal,
+                            Feet = body.Bottom, Wings = body.wingsLogic, Since = Main.GameUpdateCount };
+                        StopFlight();
+                        return;
+                    }
+                }
+            }
+            else pressedFrames = 0;
             if (airExit.Direction != 0 && !airExit.Climbing)
             {
                 // A contact with the underside during the outward leg is
@@ -59,7 +95,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             // A hover or a release near the goal also brings vy to zero.
             // Require the actual ceiling directly against the rising body.
-            if (lifting && body.velocity.Y >= -.1f &&
+            if (lifting && body.velocity.Y >= -.1f && (!liftDeck.HasValue || body.Bottom.Y > liftDeck.Value.Y) &&
                 CompanionNativeContact.TryMove(body, body.position, new Vector2(0f, -2f),
                     CompanionNativeContact.PlatformContact.Geometry(false), false, out var step) &&
                 step.Position.Y > body.position.Y - 1.9f)
@@ -70,6 +106,33 @@ namespace JueMingR.TerrariaHost.Companions
                 airExit = default;
             }
             else if (supported) StopFlight();
+        }
+
+        // Give the router first refusal only where a speculative drop can
+        // lose the current platform. A wall at the planned turn alone says
+        // nothing about a clear ascent outside a cliff or a higher crest.
+        // On solid ground leave those to Fly, including its ceiling probe
+        // and lateral exit. An unanswered/failed route is not a flight veto.
+        private bool NeedsWallRoute(Player body, float dx, float rise)
+        {
+            int side = Math.Sign(dx);
+            if (wallFlight.Side != 0)
+            {
+                if (side == wallFlight.Side && body.wingsLogic == wallFlight.Wings &&
+                    Math.Abs(wallFlight.Feet.X - body.Center.X) <= body.width &&
+                    Vector2.DistanceSquared(lastGoal, wallFlight.Goal) <= GoalShift * GoalShift &&
+                    Main.GameUpdateCount - wallFlight.Since < RouteAbandonFrames) return true;
+                wallFlight = default;
+            }
+            if (!supported || committed || Flying || FlightBlocked || route != null || routeMissing.HasValue ||
+                routeJobId < 0 && Main.GameUpdateCount - lastRouteRequest < retryDelay ||
+                Math.Abs(dx) <= acceptance.Horizontal || rise > ExitRows * 16 ||
+                !CompanionTerrain.TryStride(body, side, 16f, out var stride) || !stride.Wall ||
+                !TryDeckSpan(body.Bottom, body.width, out _, out _)) return false;
+            if (rise < LiftHeight) return true;
+            var turn = body.position - new Vector2(0, rise);
+            return !LiftClear(body, turn, turn + new Vector2(side * 16, 0), true, false, out bool solid) && solid &&
+                LiftClear(body, turn, body.position, false);
         }
 
         private bool Fly(Player body, CompanionMobilitySnapshot state, float dx, float rise,

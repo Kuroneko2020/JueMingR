@@ -105,6 +105,8 @@ namespace NativeWorldTextProbe
                     Group(nameof(Transport), () => Transport(context, host, profiles, human));
                 if (comparisonFocus == null || comparisonFocus == "flight-mounts")
                     Group(nameof(FlightMounts), () => FlightMounts(context, host, profiles, human));
+                if (comparisonFocus == null || comparisonFocus == "mixed-flight")
+                    Group(nameof(MixedFlight), () => MixedFlight(context, host, profiles, human));
                 if (comparisonFocus == null || comparisonFocus == "cliff")
                     Group(nameof(CliffFlights), () => CliffFlights(host, profiles, human));
                 if (comparisonFocus == null || comparisonFocus == "roof")
@@ -118,7 +120,7 @@ namespace NativeWorldTextProbe
                     });
                 if (comparisonFocus == "agility" || comparisonFocus == "construction" || comparisonFocus == "transport" ||
                     comparisonFocus == "cliff" || comparisonFocus == "roof" || comparisonFocus == "zones" ||
-                    comparisonFocus == "flight-mounts")
+                    comparisonFocus == "flight-mounts" || comparisonFocus == "mixed-flight")
                 {
                     firstFailure?.Throw();
                     return;
