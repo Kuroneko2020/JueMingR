@@ -133,15 +133,19 @@ namespace JueMingR.TerrariaHost.Companions
             var aperture = door.Aperture;
             float distance = direction > 0 ? aperture.Left - body.Right.X : body.Left.X - aperture.Right;
             if (distance > (hovering ? 96f : 80f) || Math.Abs(body.Bottom.Y - aperture.Bottom) > (hovering ? 20f : 9f) ||
-                body.height > aperture.Height || !hovering && distance > 8f &&
+                !hovering && distance > 8f &&
                 !DirectApproach(body, (distance - 6f) * direction)) return false;
 
-            // Qualify the exit separately, with actual collision and support
-            // including a half-block step down. No tile is cleared to predict
-            // motion through the still closed leaf.
+            // A too-tall rider must not open the leaf on the assumption
+            // that dismounting will succeed. Hand back to walking only on
+            // a real nearby floor; re-read the body and door next update.
+            if (body.height > aperture.Height)
+                return hovering && ApproachLowDoor(body, native, aperture, direction, ref frame);
+
             if (hovering)
             {
-                // A broom fits a three-tile doorway without touching down.
+                // Sustained hover needs clearance at the crossing height,
+                // including over an open shaft or a platform the rider ignores.
                 // A low exit can block passage even when the door can swing.
                 // Treat that leaf as a barrier for flight. Never force a
                 // dismount into the low exit or open it for a rejected path.
@@ -169,6 +173,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (distance > 8f && !CompanionMobilityGeometry.TransportSpace(
                     aligned + new Vector2(direction < 0 ? 6f - distance : 0f, 0f),
                     body.width + (int)Math.Ceiling(distance - 6f), body.height)) return false;
+                ResetRideLanding();
                 if (high)
                 {
                     // A hovering body can stay just above the lintel forever.
@@ -183,15 +188,20 @@ namespace JueMingR.TerrariaHost.Companions
                     return true;
                 }
             }
-            var far = new Vector2(direction > 0 ? aperture.Right : aperture.Left - body.width, aperture.Bottom - body.height);
-            if (!CompanionNativeContact.TryMove(body, far, new Vector2(0f, 10f),
-                CompanionNativeContact.PlatformContact.Native(body, false, false), false, out var landing) ||
-                !landing.Ground || !CompanionMobilityGeometry.ClearBody(landing.Position, body.width, body.height) ||
-                CompanionZoneMotion.Enters(body, body.position, landing.Position))
+            else
             {
-                if (routed) { DiscardRoute(); routeChanged = true; }
-                awaitingCell = landing.MissingCell;
-                return awaitingCell.HasValue;
+                // Walking still requires actual support, including a possible
+                // half-block step down, on the far side of the closed leaf.
+                var far = new Vector2(direction > 0 ? aperture.Right : aperture.Left - body.width, aperture.Bottom - body.height);
+                if (!CompanionNativeContact.TryMove(body, far, new Vector2(0f, 10f),
+                    CompanionNativeContact.PlatformContact.Native(body, false, false), false, out var landing) ||
+                    !landing.Ground || !CompanionMobilityGeometry.ClearBody(landing.Position, body.width, body.height) ||
+                    CompanionZoneMotion.Enters(body, body.position, landing.Position))
+                {
+                    if (routed) { DiscardRoute(); routeChanged = true; }
+                    awaitingCell = landing.MissingCell;
+                    return awaitingCell.HasValue;
+                }
             }
             if (!door.Open)
             {
@@ -234,12 +244,36 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
+        private bool ApproachLowDoor(Player body, CompanionMobilityState native, Rectangle aperture, int side,
+            ref CompanionMobilityFrame frame)
+        {
+            var state = native.Observed;
+            if (!CanTurnAtDoor(body, native) || state.HandBusy || body.DefaultSize.Y > aperture.Height ||
+                !state.CanDismount || body.Bottom.Y > aperture.Bottom) return false;
+            // A tall rider may ignore the platform that its walking body
+            // needs. Keep both braking axes live until that body can take
+            // over. Without nearby support release the door approach.
+            bool braking = BrakeBlockedDoor(body, side, ref frame) || Math.Abs(body.velocity.X) > .01f;
+            if (TryFixedLanding(body, out float depth, allowPlatform: true))
+            {
+                SteerOntoDeck(body, state, depth, ref frame);
+                if (frame.Vertical > 0 && (braking || !HoverDescentClear(body, 0))) frame.Vertical = 0;
+                if (frame.Activation == CompanionMovementActivation.Dismount)
+                {
+                    frame.Sequence = transportSequence = ++sequence;
+                    transportBackoff = Main.GameUpdateCount;
+                }
+            }
+            else if (!braking) return false;
+            ResetRideLanding();
+            ClearProgram();
+            frame.ActionId = pendingAction = ++actionId;
+            GuardBoundary(body, ref frame);
+            return true;
+        }
+
         // A three-tile opening leaves only a few pixels to coast. Release
         // Down before the next impulse would carry us onto the floor.
-        private static bool HoverDown(Player body, float remaining)
-        {
-            float speed = Math.Max(0f, body.velocity.Y);
-            return remaining > speed + CompanionStepSelector.RestDrift(speed, body.mount.Acceleration);
-        }
+        private static bool HoverDown(Player body, float remaining) => remaining > HoverPressDepth(body);
     }
 }

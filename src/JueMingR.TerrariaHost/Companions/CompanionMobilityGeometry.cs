@@ -158,38 +158,44 @@ namespace JueMingR.TerrariaHost.Companions
             return ClearBody(position, width, height, margin);
         }
 
-        // Ride stops pushing within 24 px horizontally and 8 px below the
-        // target. Admit only a stationary, self-sustaining hover here. A jump
-        // apex, a powered glide and an ordinary supported arrival stay separate.
+        // Share the exact release window with Ride. A stationary airborne
+        // rendezvous tolerates slightly more height above its moving target.
+        // A bank or ground destination keeps the tighter clearance.
+        internal static bool HoverHeightAligned(float gap, bool followInAir) =>
+            gap >= -8f && (followInAir ? gap < 12f : gap <= 8f);
+
+        // Admit only a stationary, self-sustaining hover here. A jump apex,
+        // a powered glide and an ordinary supported arrival stay separate.
         internal static bool StableHoverNear(Player body, Vector2 feet, bool followInAir = false)
         {
             if (!body.mount.Active || body.gravDir != 1f || body.wet || body.shimmering ||
                 body.pulley || body.grappling[0] >= 0 || body.CCed || body.tongued || body.isLockedToATile ||
                 Math.Abs(body.velocity.X) > .01f || Math.Abs(body.velocity.Y) > .01f) return false;
             Vector2 gap = feet - body.Bottom;
-            // Above an airborne owner Ride waits for NeedLanding. It resets
-            // the stall timer strictly below 12 px, so at 12 px or more the
-            // mount can still descend. Do not extend a bank or ground stop.
-            if (Math.Abs(gap.X) > 24f || gap.Y < -8f || (followInAir ? gap.Y >= 12f : gap.Y > 8f) ||
+            if (Math.Abs(gap.X) > 24f || !HoverHeightAligned(gap.Y, followInAir) ||
                 !CompanionMobilityState.CanSustainHover(body.mount) || !CompanionZones.Current.Ready) return false;
 
-            // A broom can stop a few pixels below a bank beside its edge.
-            // Check the higher horizontal strip and the lower body's column,
-            // not an inflated box intersecting the bank itself. Count one-way
-            // surfaces as barriers here even for a mount that ignores them.
+            // The higher horizontal strip and the lower body's column omit
+            // the unused corner at a bank. Ground and fishing goals keep the
+            // bank as a boundary. Between airborne poses a one-way top can
+            // arrest a descent, but cannot obstruct a horizontal hover.
             Vector2 target = CompanionNativeContact.TopLeft(body, feet);
             if (CompanionZoneMotion.Enabled && CompanionZoneMotion.Swept(body, body.position, target)) return false;
             Vector2 upper = Vector2.Min(body.position, target);
             int width = body.width + (int)Math.Ceiling(Math.Abs(gap.X));
-            if (!HoverSpace(upper, width, body.height)) return false;
+            if (!HoverSpace(upper, width, body.height, followInAir)) return false;
             if (gap.Y == 0f) return true;
             var lower = gap.Y > 0f ? target : body.position;
-            return HoverSpace(lower, body.width, body.height);
+            if (!HoverSpace(lower, body.width, body.height, followInAir)) return false;
+            if (!followInAir || gap.Y < 0f) return true;
+            var contact = CompanionNativeContact.PlatformContact.Native(body, false, body.stairFall);
+            return contact.IgnorePlatforms || CompanionNativeContact.TryMove(body, new Vector2(target.X, body.position.Y),
+                new Vector2(0, gap.Y), contact, false, out var descent) && descent.Position.Y >= target.Y;
         }
 
-        private static bool HoverSpace(Vector2 top, int width, int height) =>
+        private static bool HoverSpace(Vector2 top, int width, int height, bool followInAir) =>
             KnownBox(top, top + new Vector2(width, height)) &&
-            !Collision.SolidCollision(top, width, height, acceptTopSurfaces: true) &&
+            !Collision.SolidCollision(top, width, height, acceptTopSurfaces: !followInAir) &&
             !TouchesLava(top, width, height) && !TouchesShimmer(top, width, height);
 
         internal static bool MountFits(Player body, int type)

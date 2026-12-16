@@ -29,13 +29,18 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void HoverRecall(object context, object host, object profiles, Player human, bool wall, int rise = 0)
+        private static void HoverRecall(object context, object host, object profiles, Player human, bool wall, int rise = 0,
+            bool overlapPlatform = false)
         {
-            var goal = new Vector2(RoomX(75) + (wall ? 4 : 0), 70 * 16);
+            var goal = new Vector2(RoomX(75) + (wall ? 4 : 0), overlapPlatform ? 76 * 16 + 8 : 70 * 16);
             var start = goal - new Vector2(wall ? 48 : 18, rise);
-            using (var run = new NativeFollowWorld(context, host, profiles, human, wall ? "fly-wall" : "fly-near" + rise, start, goal, () =>
+            string name = overlapPlatform ? "hover-overlap" : wall ? "fly-wall" : "fly-near" + rise;
+            using (var run = new NativeFollowWorld(context, host, profiles, human, name, start, goal, () =>
             {
                 PlaceFixtureStrip(43, 129, 97, TileID.Stone);
+                // Both brooms ignore this platform in native motion. Their
+                // occupied boxes straddle it throughout the blocked timeout.
+                if (overlapPlatform) PlaceFixtureStrip(43, 129, 76, TileID.Platforms);
                 if (wall)
                 {
                     for (int y = 66; y < 97; ++y) PlaceFixtureStrip(74, 74, y, TileID.Stone);
@@ -54,7 +59,14 @@ namespace NativeWorldTextProbe
                 settings.AutoTeleportBlockedSeconds = 5;
                 var profile = (CompanionProfile)Get(run.Actor, "Profile");
                 Require((bool)Call(host, "SetBehavior", profile.Id, settings), "enable blocked-only automatic recall");
-                for (int i = 0; i < 400 && run.NativeRelocations == 0; ++i) run.Step();
+                for (int i = 0; i < 400 && run.NativeRelocations == 0; ++i)
+                {
+                    run.Step();
+                    if (!wall)
+                        Require(body.mount.Active && body.Bottom.Y >= Math.Min(start.Y, goal.Y) - 8f &&
+                            body.Bottom.Y <= Math.Max(start.Y, goal.Y) + 8f,
+                            $"close hover must not dive or dismount before settling: rise={rise} tick={i} feet={body.Bottom}");
+                }
                 if (wall)
                 {
                     Require(run.NativeRelocations == 1 && (bool)Get(run.Actor, "LastRecallWasAutomatic"),
@@ -82,7 +94,7 @@ namespace NativeWorldTextProbe
                         body.Bottom = start;
                     }
                 }
-                if (!wall && rise == 0)
+                if (!wall && rise == 0 && !overlapPlatform)
                 {
                     // The explicit one-tile distance is intentionally shorter
                     // than this pair's valid spacing. It remains independent.
@@ -96,7 +108,7 @@ namespace NativeWorldTextProbe
                     Require(run.NativeRelocations == 1 && (bool)Get(run.Actor, "LastRecallWasAutomatic"),
                         "distance recall must still trigger for a settled hover");
                 }
-                Console.WriteLine($"NAV hover recall wall={wall} teleports={run.NativeRelocations} feet={body.Bottom}");
+                Console.WriteLine($"NAV hover recall wall={wall} overlap={overlapPlatform} teleports={run.NativeRelocations} feet={body.Bottom}");
                 human.mount.Dismount(human);
                 for (int i = 0; i < 90 && !OnFloor(human, wall ? 71 : 97); i++) run.Step();
             }

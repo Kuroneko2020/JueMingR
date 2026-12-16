@@ -275,7 +275,11 @@ namespace JueMingR.TerrariaHost.Companions
         // Platforms admit upward flight. Unknown cells cannot
         // justify discarding a route through already observed terrain.
         private bool LiftClear(Player body, Vector2 a, Vector2 b, bool horizontal, bool exitProbe = false)
+            => LiftClear(body, a, b, horizontal, exitProbe, out _);
+
+        private bool LiftClear(Player body, Vector2 a, Vector2 b, bool horizontal, bool exitProbe, out bool solid)
         {
+            solid = false;
             int left = (int)Math.Floor(Math.Min(a.X, b.X) / 16f);
             int right = (int)Math.Ceiling((Math.Max(a.X, b.X) + body.width) / 16f);
             int top = (int)Math.Floor(Math.Min(a.Y, b.Y) / 16f);
@@ -293,7 +297,8 @@ namespace JueMingR.TerrariaHost.Companions
                     else LiftCells++;
 #endif
                     byte cell = CompanionRouteGrid.Classify(x, y);
-                    if (cell == CompanionRouteGrid.Solid || cell == CompanionRouteGrid.Unknown) return false;
+                    if (cell == CompanionRouteGrid.Solid) { solid = true; return false; }
+                    if (cell == CompanionRouteGrid.Unknown) return false;
                     // A dry escape cannot assume lift or protection after
                     // entering a liquid pool, even if this tile is air.
                     if (exitProbe && Main.tile[x, y].liquid != 0) return false;

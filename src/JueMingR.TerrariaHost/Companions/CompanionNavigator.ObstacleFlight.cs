@@ -82,8 +82,7 @@ namespace JueMingR.TerrariaHost.Companions
                 ridge = turn;
                 ridge.Since = now;
                 ClearProgram();
-                stalledRide = 0;
-                landingRide = false;
+                ResetRideLanding();
             }
             ridge.Last = now;
             if (frame.Activation == CompanionMovementActivation.None)
@@ -106,7 +105,7 @@ namespace JueMingR.TerrariaHost.Companions
                 bool lift = !retreat && body.Bottom.Y > ridge.Y;
                 if (retreat)
                 {
-                    if (!RetreatStride(body, side, ride, ref frame))
+                    if (!RetreatStride(body, side, ridge.X, ride, ref frame))
                     {
                         ridge = default;
                         failedRidge = now;
@@ -126,7 +125,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (ride)
                 {
                     if (lift && body.velocity.Y < 0f && !ridge.Crossing &&
-                        CompanionStepSelector.RestDrift(-body.velocity.Y, body.mount.Acceleration) >= body.Bottom.Y - ridge.Y)
+                        CompanionStepSelector.RestDrift(-body.velocity.Y, CompanionNativeContact.HoverAcceleration(body)) >= body.Bottom.Y - ridge.Y)
                         lift = false;
                     if (lift) frame.Vertical = -1;
                     if (lift && supported && !body.releaseUp) frame.Jump = state.ReleaseJump;
@@ -151,23 +150,36 @@ namespace JueMingR.TerrariaHost.Companions
         // the lip, check the whole runout including the slower airborne
         // brake after takeoff. Let the old impulse finish when another
         // input would carry the body beyond the validated launch column.
-        private bool RetreatStride(Player body, int side, bool ride, ref CompanionMobilityFrame frame)
+        private bool RetreatStride(Player body, int side, float launchX, bool ride, ref CompanionMobilityFrame frame)
         {
             float speed = Math.Max(0f, -side * body.velocity.X);
-            float next = speed + (ride ? body.mount.Acceleration : body.runAcceleration);
+            float next = speed + body.runAcceleration;
             float brake = body.runSlowdown * .5f;
             if (brake <= 0) return false;
             float travel = next + CompanionStepSelector.RestDrift(next, brake);
-            if (speed > 0 && travel > (body.Center.X - ridge.X) * side + 2f) return true;
+            if (speed > 0 && travel > (body.Center.X - launchX) * side + 2f) return true;
             if (travel > 64 || !ExitStrip(body, body.position,
                 body.position - new Vector2(side * travel, 0), true)) return false;
             // A ground launch needs continuous real support through the
             // braking strip, not just a distant point beyond a pit.
-            if (!ride)
-                for (float x = travel; x > 0; x -= 16)
-                    if (!CompanionNativeContact.Supported(body, body.position - new Vector2(side * x, 0))) return false;
+            if (!ride && !TakeoffFloor(body, body.position, body.position.X - side * travel)) return false;
             frame.Move = -side;
             return true;
+        }
+
+        // On a flat strip the last overlap with a supporting tile ends
+        // when the trailing edge crosses its boundary. Sampling only tile
+        // centers can put alternate feet on opposite sides of a pit.
+        private static bool TakeoffFloor(Player body, Vector2 from, float endX)
+        {
+            int direction = Math.Sign(endX - from.X);
+            if (direction == 0) return true;
+            float offset = direction > 0 ? 0 : body.width;
+            float edge = (from.X + offset) / 16f;
+            float tile = direction > 0 ? (float)Math.Floor(edge) : (float)Math.Ceiling(edge);
+            for (float x = (tile + direction) * 16f - offset; (endX - x) * direction > 0; x += direction * 16f)
+                if (!CompanionNativeContact.Supported(body, new Vector2(x, from.Y))) return false;
+            return CompanionNativeContact.Supported(body, new Vector2(endX, from.Y));
         }
 
         // Larger mounts expand from the same feet. Verify the wider

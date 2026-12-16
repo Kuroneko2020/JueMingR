@@ -45,8 +45,7 @@ namespace JueMingR.TerrariaHost.Companions
             DiscardRoute();
             ridge = default;
             liftDeck = null;
-            stalledRide = 0;
-            landingRide = false;
+            ResetRideLanding();
             doorBypass = new DoorBypass { Goal = lastGoal, Hinge = door.Target.X, Mount = body.mount.Type,
                 Side = side, Corner = corner, End = end, ViaDoor = viaDoor, Last = now, Since = now };
             // The first impulse must still be able to check its stopping
@@ -158,7 +157,7 @@ namespace JueMingR.TerrariaHost.Companions
         // opposite input only while it still reduces forward momentum.
         private static bool BrakeBlockedDoor(Player body, int side, ref CompanionMobilityFrame frame)
         {
-            if (body.velocity.X * side <= 2 * body.mount.Acceleration) return false;
+            if (body.velocity.X * side <= body.runSlowdown + body.runAcceleration) return false;
             frame.Move = -side;
             return true;
         }
@@ -201,9 +200,10 @@ namespace JueMingR.TerrariaHost.Companions
                     turn.Remaining = Math.Abs(delta);
                     turn.Since = now;
                 }
-                float brake = vertical ? body.mount.Acceleration : body.runSlowdown * .5f;
+                float brake = vertical ? CompanionNativeContact.HoverAcceleration(body) : body.runSlowdown * .5f;
                 int sign = Math.Sign(delta);
-                float next = Math.Max(0, speed * sign) + body.mount.Acceleration;
+                float next = vertical ? CompanionNativeContact.HoverPressSpeed(body, Math.Max(0, speed * sign)) :
+                    Math.Max(0, speed * sign) + body.runAcceleration;
                 float travel = next + CompanionStepSelector.RestDrift(next, brake);
                 bool braking = turn.Leg == 0 && BrakeBlockedDoor(body, turn.Side, ref frame);
                 if (!braking && Math.Abs(delta) > 2f && speed * sign >= -.01f && travel <= Math.Abs(delta) + 2f)

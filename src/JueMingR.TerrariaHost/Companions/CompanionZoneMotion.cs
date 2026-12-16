@@ -122,19 +122,22 @@ namespace JueMingR.TerrariaHost.Companions
                 StopZoneInput(ref frame);
                 return;
             }
-            bool hover = state.UnlimitedMountHover && body.mount.Active && body.mount.Type == state.MountType &&
+            // Finite flight also coasts at the airborne horizontal rate.
+            // The vertical law depends separately on Hover vs Flight.
+            bool mountedFlight = (state.UnlimitedMountHover || state.MountFly) &&
+                body.mount.Active && body.mount.Type == state.MountType &&
                 body.gravDir == 1f && !state.Wet && !state.Shimmer && !state.DashActive && !state.Pulley &&
                 !state.GrappleAttached && !state.GrappleInFlight && frame.Dash == 0;
             if (frame.Move == 0 && !frame.Jump && !frame.Drop && frame.Vertical == 0 && frame.Dash == 0 &&
-                (!hover || body.velocity.LengthSquared() < .0001f)) return;
+                (!mountedFlight || body.velocity.LengthSquared() < .0001f)) return;
             if (CompanionZoneMotion.Occupied(body, body.position))
             {
                 if (!leavingZone || frame.Move * (zoneExit.X - body.Center.X) < 0) StopZoneInput(ref frame);
                 return;
             }
-            if (hover)
+            if (mountedFlight)
             {
-                GuardHoverZone(body, state, ref frame);
+                GuardMountedFlightZone(body, state, ref frame);
                 return;
             }
             var velocity = body.velocity;

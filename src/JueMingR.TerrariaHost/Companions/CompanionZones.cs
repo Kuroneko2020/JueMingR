@@ -19,6 +19,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static int width, height;
         private static bool multiplayer, singlePlayerForbid, locked;
         private static long revision, command;
+        private static string pendingNotice;
         // Shortcut feedback must follow the same accepted write as the
         // published map. World retirement invalidates even a late success.
         internal static long AcceptedCommand => command;
@@ -45,6 +46,7 @@ namespace JueMingR.TerrariaHost.Companions
                 worker = null;
             }
             current = unavailable;
+            pendingNotice = null;
             file = socket = null;
             Saving = locked = false;
             Error = "正在确认世界。";
@@ -81,7 +83,7 @@ namespace JueMingR.TerrariaHost.Companions
                 int w = width = Main.maxTilesX, h = height = Main.maxTilesY;
                 string path = Path.Combine(gameDirectory, "JueMingRData", "companions", "zones", key.ToString("N") + ".bin");
                 worker = new DocumentWorker<CompanionZoneMap>(
-                    new AtomicFileDocument(path, CompanionZoneMap.MaximumBytes, true),
+                    new AtomicFileDocument(path, CompanionZoneMap.MaximumBytes, protectRecovery: true, classifyWriteIo: true),
                     bytes => CompanionZoneMap.Decode(bytes, key, w, h), map => map.Encode(key), CompanionZoneMap.Empty(w, h));
                 Error = "正在读取禁区。";
             }
@@ -102,8 +104,14 @@ namespace JueMingR.TerrariaHost.Companions
                 // until a fresh world lease reads the authoritative document.
                 // A retryable pre-commit failure keeps the last published map.
                 if (locked) current = unavailable;
-                Error = result.CommandId == 0 ? "无法读取禁区，请检查文件后重新进入世界。" :
-                    locked ? "禁区保存未确认，请重新进入世界核对。" : "保存失败，仍按原规则行动。请重试。";
+                if (result.CommandId == 0)
+                    Error = "无法读取禁区，请检查文件后重新进入世界。";
+                else
+                {
+                    Error = result.CommitUnconfirmed ? "无法确认禁区是否已保存，请重新进入世界核对。" :
+                        locked ? "禁区保存失败，请检查文件后重新进入世界。" : "禁区保存失败，仍按原规则行动。请重试。";
+                    pendingNotice = SaveNotice(result.Error, result.CommitUnconfirmed, locked);
+                }
                 return;
             }
 
@@ -121,11 +129,52 @@ namespace JueMingR.TerrariaHost.Companions
         internal static CompanionZoneDraft BeginEdit() => CanEdit ? new CompanionZoneDraft(current) : null;
         internal static void TooFragmented() { Error = "禁区分片过多，请简化后再试。"; }
 
+        // A failed edit may close its toolbar before F5 can draw. The single
+        // world owner reports each write receipt once through local chat, even
+        // for shortcuts. Hidden UI defers delivery, never into another world.
+        internal static void TakeFeedback(Action<string> display)
+        {
+            if (pendingNotice == null) return;
+            string message = pendingNotice;
+            pendingNotice = null;
+            if (Matches()) display(message);
+        }
+
+        private static string SaveNotice(string code, bool unconfirmed, bool protectedFile)
+        {
+            string reason;
+            switch (code)
+            {
+                case "external-document-change": reason = "禁区文件已在游戏外发生变化"; break;
+                case "first-create-conflict": reason = "保存时发现同名文件"; break;
+                case "document-disappeared": reason = "找不到禁区文件"; break;
+                case "document-write-busy": reason = "文件正被占用"; break;
+                case "document-temporary-exists": reason = "已有未处理的临时文件"; break;
+                case "document-write-access-denied": reason = "没有文件写入权限"; break;
+                case "document-disk-full": reason = "磁盘空间不足"; break;
+                case "document-directory-missing": reason = "找不到保存目录"; break;
+                case "document-path-too-long": reason = "保存路径过长"; break;
+                case "replace-race-backup-preserved": reason = "备份与原文件不一致"; break;
+                case "committed-document-changed": reason = "写入后读到的内容与本次修改不符"; break;
+                case "candidate-verification-failed": reason = "临时文件校验失败"; break;
+                case "invalid-candidate-size": reason = "禁区数据大小超出限制"; break;
+                case "document-encoding-or-size-failed": reason = "禁区数据未通过写入检查"; break;
+                case "document-write-io-failure": reason = "读写文件时发生错误"; break;
+                default: reason = "处理禁区数据时发生错误"; break;
+            }
+            string outcome = unconfirmed ? "无法确认禁区是否已保存。" : "禁区保存失败。";
+            return outcome + reason + (protectedFile ? "，请检查后重新进入世界核对。" : "，仍按原规则行动。请处理后重试。");
+        }
+
         private static bool Submit(CompanionZoneMap value)
         {
             if (!CanEdit) return false;
             if (multiplayer) value = value.With(value.Revision, singlePlayerForbid, value.Visible);
-            if (!worker.TrySubmit(command + 1, value)) return false;
+            if (!worker.TrySubmit(command + 1, value))
+            {
+                pendingNotice = Error = "禁区保存请求未能提交，当前无法写入。请重新进入世界后再试。";
+                return false;
+            }
             command++;
             Saving = true;
             Error = "正在保存禁区。";

@@ -13,6 +13,17 @@ namespace NativeWorldTextProbe
     // probe's disposable world UUIDs and detached socket are used.
     internal static class NativeCompanionZoneChecks
     {
+        private static int notices;
+        private static string lastNotice;
+        private static Color noticeColor;
+        private static bool CaptureNotice(string __0, byte __1, byte __2, byte __3)
+        {
+            notices++;
+            lastNotice = __0;
+            noticeColor = new Color(__1, __2, __3);
+            return false;
+        }
+
         internal static void Run(object host)
         {
             var assembly = host.GetType().Assembly;
@@ -38,8 +49,28 @@ namespace NativeWorldTextProbe
             var socket = Netplay.Connection.Socket;
             int mode = Main.netMode, state = Netplay.Connection.State;
             var sample = new Terraria.IO.WorldFileData(Path.Combine(root, "zone.wld"), false) { UniqueId = Guid.NewGuid() };
+            var shell = assembly.GetType("JueMingR.TerrariaHost.F5.F5Shell", true);
+            var display = (Action<string>)AccessTools.Field(shell, "displayPreferenceFeedback").GetValue(null);
+            var capture = new Harmony("JueMingR.Tests.ZoneSaveFeedback");
+            void ExpectNotice(string reason = null, string next = null)
+            {
+                notices = 0;
+                lastNotice = null;
+                Invoke("TakeFeedback", display);
+                Invoke("TakeFeedback", display);
+                Require(reason == null ? notices == 0 :
+                    notices == 1 && noticeColor == new Color(255, 180, 90) &&
+                    lastNotice.Contains(reason) && lastNotice.Contains(next) &&
+                    !lastNotice.Contains(root) && !lastNotice.Contains("probe"),
+                    "one local F5 warning with reason and recovery, or silence: " + reason + " / " + lastNotice);
+            }
             try
             {
+                // Exercise the actual F5 display delegate but stop at local chat,
+                // before the native monitor or sound engine can run.
+                capture.Patch(AccessTools.Method(typeof(Main), "NewText",
+                    new[] { typeof(string), typeof(byte), typeof(byte), typeof(byte) }),
+                    prefix: new HarmonyMethod(typeof(NativeCompanionZoneChecks), nameof(CaptureNotice)) { priority = Priority.First });
                 Invoke("End");
                 Main.ActiveWorldFileData = sample;
                 Require(!(bool)Get(Current(), "Ready") && (bool)Call(Current(), "Has", 1, 1, Kind(4)) &&
@@ -112,6 +143,19 @@ namespace NativeWorldTextProbe
                     "same UUID network session reloads geometry and resets only build permission");
                 Netplay.Connection.Socket = new CombatSocket(); Wait();
                 Require((bool)Get(Current(), "ForbidBuild") && (bool)Invoke("SetVisible", Kind(7)), "reconnect resets permission"); Wait();
+                ExpectNotice();
+                // A real sharing violation occurs after the candidate was
+                // flushed but before replacement. It must stay retryable.
+                string file = Path.Combine(root, "JueMingRData", "companions", "zones", sample.UniqueId.ToString("N") + ".bin");
+                using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Require((bool)Invoke("SetVisible", Kind(1)), "submit under an isolated sharing conflict");
+                    Wait();
+                    Require(Visible() == 7, "failed visibility write never publishes");
+                    ExpectNotice("文件正被占用", "重试");
+                }
+                Require((bool)Invoke("SetVisible", Kind(7)), "retry after release"); Wait();
+                ExpectNotice();
                 Main.netMode = 0; Wait();
                 Require(!(bool)Get(Current(), "ForbidBuild") && Convert.ToInt32(Get(Current(), "Visible")) == 7,
                     "multiplayer visibility never overwrites single-player permission");
@@ -121,20 +165,29 @@ namespace NativeWorldTextProbe
                 // the real lease. No fault injection touches a live world.
                 var apply = AccessTools.Method(zones, "ApplyReceipt");
                 var receipt = apply.GetParameters()[0].ParameterType;
-                void Reject(bool ambiguous) => apply.Invoke(null, new[] {
+                void Reject(bool ambiguous, string error) => apply.Invoke(null, new[] {
                     Activator.CreateInstance(receipt, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                        new object[] { (long)Read("AcceptedCommand"), false, null, "probe", ambiguous, false, null }, null) });
+                        new object[] { (long)Read("AcceptedCommand"), false, null, error, ambiguous, false, null }, null) });
                 d = Draft();
                 var published = Current();
-                Reject(false);
+                Reject(false, "document-write-access-denied");
+                ExpectNotice("没有文件写入权限", "重试");
+                Reject(false, "document-disk-full");
+                ExpectNotice("磁盘空间不足", "重试");
+                Reject(false, "probe " + root);
+                ExpectNotice("禁区保存失败", "重试");
                 Require(ReferenceEquals(Current(), published) && (bool)Read("CanEdit") && (bool)Get(d, "Valid"),
                     "retryable precommit failure preserves the published map and draft");
-                Reject(true);
+                Reject(true, "committed-document-changed");
+                ExpectNotice("无法确认禁区是否已保存", "写入后读到的内容");
                 Require(!(bool)Get(Current(), "Ready") && (bool)Get(Current(), "ForbidBuild") &&
                     (bool)Call(Current(), "Has", 1, 1, Kind(2)) && (bool)Call(Current(), "Has", 1, 1, Kind(4)) &&
                     Draft() == null && !(bool)Get(d, "Valid"), "unknown commit withdraws all stale permissions");
                 Invoke("End"); Wait();
                 Require(!(bool)Get(Current(), "ForbidBuild") && At(Current(), 8, 2) == 4, "reopen restores verified rules");
+                Reject(false, "document-write-access-denied");
+                Invoke("End"); Wait();
+                ExpectNotice();
 
                 var empty = AccessTools.Method(initial.GetType(), "Empty").Invoke(null, new object[] { 8400, 2400 });
                 var large = Activator.CreateInstance(d.GetType(), BindingFlags.Instance | BindingFlags.NonPublic,
@@ -144,7 +197,6 @@ namespace NativeWorldTextProbe
 
                 // Damage a valid byte with recovery material present. No silent
                 // fallback to an empty document or rewriting the damaged file.
-                string file = Path.Combine(root, "JueMingRData", "companions", "zones", sample.UniqueId.ToString("N") + ".bin");
                 var bytes = File.ReadAllBytes(file);
                 bytes[32] ^= 1;
                 File.WriteAllBytes(file, bytes);
@@ -154,14 +206,17 @@ namespace NativeWorldTextProbe
                     (bool)Get(Current(), "ForbidBuild") && (bool)Call(Current(), "Has", 1, 1, Kind(4)) &&
                     Draft() == null && File.ReadAllBytes(file).SequenceEqual(bytes),
                     "external conflict preserves bytes and unpublished edits but retires the old authority");
+                ExpectNotice("禁区文件已在游戏外发生变化", "重新进入世界");
                 Invoke("End");
                 NativeQuickItemChecks.Until(() => { Invoke("Pump", root); return (bool)AccessTools.Field(zones, "locked").GetValue(null); });
                 Require(!(bool)Get(Current(), "Ready") && Draft() == null && File.ReadAllBytes(file).SequenceEqual(bytes),
                     "damaged file remains protected");
-                Console.WriteLine("ZONE DATA PASS rows=2400 cells=20160000 isolated-lease conflict damage reconnect");
+                ExpectNotice();
+                Console.WriteLine("ZONE DATA PASS rows=2400 cells=20160000 isolated-lease conflict damage reconnect local-save-notices");
             }
             finally
             {
+                capture.UnpatchAll(capture.Id);
                 Invoke("End");
                 Main.netMode = mode; Netplay.Connection.Socket = socket; Netplay.Connection.State = state;
                 Main.ActiveWorldFileData = original;

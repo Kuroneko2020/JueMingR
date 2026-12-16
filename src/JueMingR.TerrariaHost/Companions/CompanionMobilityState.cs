@@ -80,7 +80,10 @@ namespace JueMingR.TerrariaHost.Companions
         private static readonly System.Func<Mount, bool> unlimitedHover = AccessTools.MethodDelegate<System.Func<Mount, bool>>(
             AccessTools.Method(typeof(Mount), "DoesHoverIgnoresFatigue"));
 
-        internal static bool CanSustainHover(Mount mount) => mount.CanHover() && unlimitedHover(mount);
+        // The shark's swimming animation also reports fatigue-free hover.
+        // It cannot supply a dry ascent or hold a rendezvous in open air.
+        internal static bool CanSustainHover(Mount mount) =>
+            mount.CanHover() && mount.Type != MountID.LavaShark && unlimitedHover(mount);
 
         internal CompanionMobilitySnapshot Observed;
         internal CompanionMobilityResult Result;
@@ -411,7 +414,7 @@ namespace JueMingR.TerrariaHost.Companions
             Observed.MountType = type;
             Observed.MountFly = mount.CanFly(body);
             Observed.MountHover = mount.CanHover();
-            Observed.UnlimitedMountHover = Observed.MountHover && unlimitedHover(mount);
+            Observed.UnlimitedMountHover = CanSustainHover(mount);
             Observed.MountUseWings = !mount.Active || mount.CanUseWings;
             Observed.MountCart = mount.Cart;
             Observed.MountFlightTime = mount.Active ? flightTime(mount) : 0;

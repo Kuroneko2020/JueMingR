@@ -27,6 +27,104 @@ namespace JueMingR.TerrariaHost.Companions
         private const int ExitColumns = 12, ExitRows = 32, ExitReadBudget = 512;
         internal int ExitCells { get; private set; }
 
+        // A roof can cover the takeoff column without a wall at foot
+        // level. This owns only a supported walk to a verified opening.
+        // The real selection, mount receipt and ascent stay with Ride.
+        private struct MountExit
+        {
+            internal int Side, Type, Width, Height;
+            internal float X, Floor;
+            internal Vector2 Goal;
+            internal uint Since, Last;
+            internal CompanionMountChoice Source;
+        }
+
+        private MountExit mountExit;
+        private uint? mountExitProbed;
+
+        private bool TryMountExit(Player body, CompanionMobilitySnapshot state, Vector2 delta,
+            CompanionMountChoice source, ref CompanionMobilityFrame frame)
+        {
+            if (!supported || committed || state.Wet || state.DashActive || state.Pulley ||
+                acceptance.Kind != NavigationGoalKind.Follow || missingContact.HasValue ||
+                liftDeck.HasValue || ridge.Side != 0 || airExit.Active || HasLiftAlternative ||
+                delta.Y >= -MountClimbHeight || -delta.Y > ExitRows * 16) return false;
+            int type = body.mount.Active ? body.mount.Type : -1;
+            if (type >= 0 && (type != state.MountType || !state.UnlimitedMountHover &&
+                (!state.MountFly || !CanCoverRise(-delta.Y, state.JumpHeight, state.JumpSpeed,
+                    state.MountFlightTime)))) return false;
+
+            uint now = Main.GameUpdateCount;
+            var goal = body.Bottom + delta;
+            if (mountExit.Side != 0)
+            {
+                if (mountExit.Type != type || mountExit.Width != body.width || mountExit.Height != body.height ||
+                    Math.Abs(mountExit.Floor - body.Bottom.Y) > 1f || now - mountExit.Last > 1 ||
+                    now - mountExit.Since >= RouteAbandonFrames ||
+                    Vector2.DistanceSquared(mountExit.Goal, goal) > GoalShift * GoalShift ||
+                    type < 0 && !mountExit.Source.SourceCurrent(body) ||
+                    (mountExit.X - body.Center.X) * mountExit.Side <= 0)
+                {
+                    mountExit = default;
+                    liftProbe = null;
+                    return false;
+                }
+            }
+            else
+            {
+                if (type < 0 && !source.Valid || mountExitProbed.HasValue && now - mountExitProbed.Value < RouteCooldown)
+                    return false;
+                mountExitProbed = now;
+                // A zone, liquid, unknown tile or exhausted read budget is
+                // not evidence of a solid overhang. Probe both sides only
+                // after the current body's actual ascent meets a ceiling.
+                var above = body.position + new Vector2(0, delta.Y);
+                if (CompanionZoneMotion.Enters(body, body.position, above) ||
+                    LiftClear(body, above, body.position, false, true, out bool solid) || !solid ||
+                    !FindMountExit(body, source, delta, out float x)) return false;
+                mountExit = new MountExit { Side = Math.Sign(x - body.Center.X), X = x, Floor = body.Bottom.Y,
+                    Type = type, Width = body.width, Height = body.height, Source = source, Goal = goal, Since = now };
+            }
+            mountExit.Last = now;
+            if (RetreatStride(body, -mountExit.Side, mountExit.X, false, ref frame)) return true;
+            mountExit = default;
+            return false;
+        }
+
+        private bool FindMountExit(Player body, CompanionMountChoice source, Vector2 delta, out float x)
+        {
+            x = 0;
+            int first = delta.X > 0 ? -1 : 1, stopped = 0;
+            for (int n = 1; n <= ExitColumns && stopped != 3; n++)
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    if (ExitCells >= ExitReadBudget) return false;
+                    int bit = 1 << pass;
+                    if ((stopped & bit) != 0) continue;
+                    int side = pass == 0 ? first : -first;
+                    var next = body.position + new Vector2(n * side * 16, 0);
+                    var previous = next - new Vector2(side * 16, 0);
+                    // Require continuous support all the way out, including
+                    // a supported stop. Recheck the actual coast each step.
+                    if (!ExitStrip(body, previous, next, true) || !TakeoffFloor(body, previous, next.X))
+                    { stopped |= bit; continue; }
+                    var top = next + new Vector2(0, delta.Y);
+                    if (!ExitStrip(body, top, next, false) || !TryCrossing(body, next, delta.X, ref top, false)) continue;
+                    var launch = body.Bottom + new Vector2(n * side * 16, 0);
+                    if (source.Valid)
+                    {
+                        // A larger shape needs the same ascent and turn
+                        // reserved by MountRoute at its new launch point.
+                        var turn = launch + new Vector2(0, delta.Y - MountTurnClearance);
+                        if (!RiderSpace(launch, turn, source) ||
+                            !RiderSpace(turn, new Vector2(body.Bottom.X + delta.X, turn.Y), source)) continue;
+                    }
+                    x = launch.X;
+                    return true;
+                }
+            return false;
+        }
+
         private void TryAirExit(Player body, CompanionMobilitySnapshot state, float dx, float rise)
         {
             if (!state.UnlimitedWings && state.WingTime <= 0f) return;
@@ -99,14 +197,14 @@ namespace JueMingR.TerrariaHost.Companions
         // The bank lip may be higher than the owner's footing. Prove a
         // body-wide turn past the local face, without assuming all the
         // terrain between us and a distant owner fits this one manoeuvre.
-        private bool TryCrossing(Player body, Vector2 shaft, float dx, ref Vector2 top)
+        private bool TryCrossing(Player body, Vector2 shaft, float dx, ref Vector2 top, bool allowHigher = true)
         {
             float span = Math.Abs(shaft.X - body.position.X) + body.width + 16;
             float reach = MathHelper.Clamp(body.position.X + dx - shaft.X, -span, span);
             for (int row = 0; row <= ExitColumns; row++)
             {
                 if (ExitStrip(body, top, top + new Vector2(reach, 0), true)) return true;
-                if (row == ExitColumns) break;
+                if (!allowHigher || row == ExitColumns) break;
                 var higher = top - new Vector2(0, 16);
                 if (!ExitStrip(body, higher, top, false)) return false;
                 top = higher;

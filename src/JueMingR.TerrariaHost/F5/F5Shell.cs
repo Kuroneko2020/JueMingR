@@ -1288,6 +1288,7 @@ namespace JueMingR.TerrariaHost.F5
                     QuickItems?.TakeFeedback(displayPreferenceFeedback); coinDeposit?.TakeFeedback(displayPreferenceFeedback); recovery?.TakeFeedback(displayPreferenceFeedback); processing?.TakeFeedback(displayPreferenceFeedback);
                     tools?.TakeFeedback(displayPreferenceFeedback);
                     blueprint?.TakeFeedback(displayPreferenceFeedback);
+                    CompanionZones.TakeFeedback(displayPreferenceFeedback);
                     fishing?.TakeFeedback(displayPreferenceFeedback);
                     combat?.Settings.TakeFeedback(displayPreferenceFeedback);
                     combatExperiments?.TakeFeedback(displayPreferenceFeedback);
