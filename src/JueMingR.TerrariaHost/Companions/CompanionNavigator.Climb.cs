@@ -8,7 +8,7 @@ namespace JueMingR.TerrariaHost.Companions
     internal sealed partial class CompanionNavigator
     {
         private int climbShot, climbRelease;
-        private float hookOrigin;
+        private float hookOrigin, hookLaunchX;
         private uint hookFired;
         private int overheadShot;
         private uint overheadAt;
@@ -109,11 +109,24 @@ namespace JueMingR.TerrariaHost.Companions
                 state.GrappleAttached || state.GrappleInFlight || Math.Abs(body.velocity.X) > .1f || HookPull.At == null) return false;
             if (traverse == Traverse.Platform)
             {
-                var target = new Vector2(landing.X * 16 + 8, landing.Y * 16 + 8);
-                if (!CanClimbPlatform(body, state) ||
-                    !CompanionMobilityGeometry.HookAnchor(body, target, state.HookType, state.HookRange, swept: true)) return false;
-                RequestClimb(body, target, now, ref frame);
-                return true;
+                if (!CanClimbPlatform(body, state)) return false;
+                // A centred stance may straddle two hookable tiles. Pulling
+                // towards the tile by the wall can clip the shoulder. Try
+                // the other actual contact, with the same complete sweep.
+                int left = (int)Math.Floor(body.Left.X / 16f);
+                int right = (int)Math.Ceiling(body.Right.X / 16f) - 1;
+                for (int i = -1; i <= right - left; i++)
+                {
+                    int column = i < 0 ? landing.X : left + i;
+                    if (i >= 0 && (column == landing.X ||
+                        CompanionRouteGrid.Classify(column, landing.Y) != CompanionRouteGrid.Platform)) continue;
+                    var target = new Vector2(column * 16 + 8, landing.Y * 16 + 8);
+                    if (!CompanionMobilityGeometry.HookAnchor(body, target, state.HookType, state.HookRange, swept: true)) continue;
+                    landing.X = column;
+                    RequestClimb(body, target, now, ref frame);
+                    return true;
+                }
+                return false;
             }
             int side = traverseDirection;
             int x = (int)((body.Center.X + side * (body.width * .5f + 4f)) / 16f);
@@ -155,6 +168,7 @@ namespace JueMingR.TerrariaHost.Companions
             frame.WorldY = anchor.Y;
             frame.Sequence = climbShot = ++sequence;
             hookOrigin = body.Center.Y;
+            hookLaunchX = body.Center.X;
             hookFired = now;
         }
 
@@ -172,7 +186,29 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     climbRelease = climbShot = 0;
                     lastGain = now;
-                    if (CanFly(body, native) && native.Observed.WingTime > 0f) ResetAgility();
+                    // This receipt only confirms detachment. A wing can
+                    // replace a free wall climb, but it may not fly towards
+                    // a lower owner before the routed platform is reached.
+                    if (CanFly(body, native) && native.Observed.WingTime > 0f)
+                    {
+                        if (traverse != Traverse.Platform) ResetAgility();
+                        else if (!supported && route != null &&
+                            Vector2.DistanceSquared(lastGoal, traverseGoal) <= RouteGoalShift * RouteGoalShift)
+                        {
+                            float y = landing.Y * 16;
+                            float rise = body.Bottom.Y - y;
+                            // The pull may have taken a shoulder outside
+                            // the shaft. Test the known launch column up
+                            // to the deck, then ContinueWingLift checks
+                            // the actual return sweep before moving.
+                            var aligned = new Vector2(hookLaunchX - body.width * .5f, body.position.Y);
+                            if (rise > 0 && WingLiftRows(native.Observed, native.Observed.WingTime, grounded: false) * 16 >= rise &&
+                                CompanionRouteGrid.Classify((int)(hookLaunchX / 16), landing.Y) == CompanionRouteGrid.Platform &&
+                                ExitStrip(body, aligned - new Vector2(0, rise), aligned, false))
+                                BeginLift(body, native.Observed, lastGoal, new Vector2(hookLaunchX, y), -1);
+                            else if (rise > 0) MissedTraverse(now);
+                        }
+                    }
                 }
                 return false;
             }

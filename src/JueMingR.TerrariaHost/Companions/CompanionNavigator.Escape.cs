@@ -101,6 +101,8 @@ namespace JueMingR.TerrariaHost.Companions
                 ResetEscape();
                 ResetAgility();
                 failedRidge = liftProbe = null;
+                failedWingAt = null;
+                wallFlight = default;
                 if (changedMount)
                 {
                     transportBackoff = null;

@@ -159,6 +159,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!delivered) return;
             if (program.RetreatProbe && delivery.Move == program.Direction) retreatDirection = program.Direction;
             FlightDelivered = Flying && delivery.ActionId >= FlightId;
+            wingDirection = delivery.Move;
             lifting = FlightDelivered && delivery.Jump && delivery.Vertical <= 0 && delivery.Velocity.Y < -.1f;
             programFrame++;
             attempted = delivery.Move != 0 || delivery.Jump || delivery.Vertical != 0;
@@ -211,7 +212,11 @@ namespace JueMingR.TerrariaHost.Companions
             }
             bool landed = committed;
             if (landed) ClearProgram();
-            if (TemporaryControl || !attempted && !landed && (program.Kind != CompanionStepSelector.Kind.Stand || program.Length == 0)) return;
+            // Coasting onto a routed platform delivers no direction or
+            // Jump. Its real touchdown still advances the route cursor.
+            bool landedLift = !wasSupported && liftDeck.HasValue && liftMount < 0 && route != null;
+            if (TemporaryControl || !attempted && !landed && !landedLift &&
+                (program.Kind != CompanionStepSelector.Kind.Stand || program.Length == 0)) return;
             var feet = CompanionNativeContact.Feet(body);
             if (!hasProgressFeet) { progressFeet = feet; hasProgressFeet = true; return; }
             bool advanced;
@@ -561,6 +566,13 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 PollRoute(feet, feetGoal);
                 CheckNearbyOpening(feet);
+                // A failed alignment or returning to the same launch can
+                // immediately qualify for the same action again. Let the
+                // route see stalled receipts before any of its consumers
+                // can claim this update. Ordinary projection still runs
+                // in the selector, and only Observe grants progress.
+                if (following && route != null && NoProgressFrames - routeLostAt >= RouteAbandonFrames)
+                    TrackRoute(feet, feetGoal, now);
             }
             if (doorGoal && !tactical && (doorBypass.Side != 0 && ContinueDoorBypass(body, native, feetGoal, ref frame) ||
                 CrossHatch(body, native, feetGoal, ref frame) ||
@@ -580,7 +592,23 @@ namespace JueMingR.TerrariaHost.Companions
                 TryEnvironment(body, native, feetGoal, targetVelocity, ownerInAir, ref frame)) return frame;
             if (following && TryOverheadHook(body, native, dx, dy, wings, ref frame)) return frame;
             if (following && TryAgility(body, native, dx, dy, wings, ref frame)) return frame;
-            if (following && wings && Fly(body, state, dx, dy, targetVelocity, ownerInAir, ref frame))
+            bool wallDetour = following && wings && NeedsWallRoute(body, dx, dy);
+            if (wallDetour && supported && !committed && route == null && !routeMissing.HasValue)
+            {
+                RequestRoute(body, state, feet, feetGoal, now);
+                // A speculative jump or drop can move the actor a whole
+                // storey away before PollRoute is allowed to read the reply.
+                // Only wait on our own live request, within the retry window.
+                if (routeJobId >= 0 && now - lastRouteRequest < RouteCooldown)
+                {
+                    ClearProgram();
+                    frame.ActionId = pendingAction = ++actionId;
+                    if (Math.Abs(body.velocity.X) > state.RunSlowdown) frame.Move = -Math.Sign(body.velocity.X);
+                    GuardBoundary(body, ref frame);
+                    return frame;
+                }
+            }
+            if (following && wings && !wallDetour && Fly(body, state, dx, dy, targetVelocity, ownerInAir, ref frame))
             {
                 if (!shaftTop.HasValue && !airExit.Active && !supported)
                     OfferDash(body, state, dx, ref frame);
@@ -806,6 +834,11 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (CanClimbPlatform(body, state))
                     grid.HookRows = (int)((state.HookRange + body.height * .5f + 8f) / 16f);
+                // A platform is a receiving surface for a wing as well as
+                // a hook or ride. This estimates a fresh supported launch,
+                // never a promise of fuel at the next actual takeoff.
+                if (state.WingAbilities && state.WingTimeMax > 0)
+                    grid.WingRows = WingLiftRows(state, state.WingTimeMax, grounded: true);
                 if (state.MountChoices != null)
                     foreach (var choice in state.MountChoices)
                         if (choice.Hover && choice.FlightTicks == CompanionMountChoice.UnboundedFlight &&
@@ -911,11 +944,29 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool CopyPathView(Player body, CompanionPathView view)
         {
             view.Clear();
-            if (zoneRevision != CompanionZones.Current.Revision || !hasGoal || TemporaryControl || Flying || body.width != bodyWidth || body.height != bodyHeight || body.CCed || body.dead || !body.active ||
+            if (zoneRevision != CompanionZones.Current.Revision || !hasGoal || TemporaryControl || body.width != bodyWidth || body.height != bodyHeight || body.CCed || body.dead || !body.active ||
                 body.gravDir != gravityDirection || pendingAction != 0 || delivered) return false;
             bool waiting = awaitingCell.HasValue || routeMissing.HasValue || missingContact.HasValue;
             bool accepted = movementDeliveredAt == Main.GameUpdateCount;
             if (!accepted && !awaitingCell.HasValue) return false;
+            if (!waiting && accepted && liftDeck.HasValue && route != null &&
+                (liftMount < 0 ? Flying : body.mount.Active && body.mount.Type == liftMount) &&
+                Vector2.DistanceSquared(lastGoal, route.RequestGoal) <= RouteGoalShift * RouteGoalShift)
+            {
+                // This is a real routed ascent. Join at the current body,
+                // never at the last ground forecast or a hypothetical jump.
+                view.Begin(body, default, 0);
+                view.Continue(route, body);
+                return view.RouteStart >= 0;
+            }
+            if (!waiting && wallFlight.Side != 0 && accepted && !supported && !Flying)
+            {
+                view.Begin(body, default, 0);
+                view.Stop = CompanionNativeContact.Feet(body) + body.netOffset;
+                view.Status = "前方受阻";
+                return true;
+            }
+            if (Flying) return false;
             bool current = accepted && !retiredForecast && program.Length > 0 && programFrame > 0 && programFrame <= program.Length &&
                 (committed || Vector2.DistanceSquared(program.Goal, lastGoal) <= GoalShift * GoalShift);
             if (!current && !awaitingCell.HasValue && !routeMissing.HasValue && (route == null || !supported)) return false;

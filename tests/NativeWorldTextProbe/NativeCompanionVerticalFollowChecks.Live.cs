@@ -483,15 +483,15 @@ namespace NativeWorldTextProbe
 
         private static void NativeDirectLiftRecovery(object context, object host, object profiles, Player human, bool canopy = false)
         {
-            const int upper = 73, floor = 86;
+            const int upper = 73, floor = 86, left = 44, walkWindow = 108;
             int roof = floor - (canopy ? 7 : 4), end = canopy ? 61 : 105;
-            int ownerMoves = canopy ? 18 : 42, ticks = canopy ? 200 : 108;
+            int ownerMoves = canopy ? 18 : 42, ticks = canopy ? 200 : walkWindow;
             float start = RoomX(55);
             using (var run = new NativeFollowWorld(context, host, profiles, human, canopy ? "lift-canopy" : "offset-lift-retry",
                 new Vector2(start, floor * 16), new Vector2(start + 25f, upper * 16), () =>
                 {
                     PlaceFixtureStrip(43, 115, floor, TileID.Stone);
-                    PlaceFixtureStrip(44, 113, upper, TileID.Platforms);
+                    PlaceFixtureStrip(left, 113, upper, TileID.Platforms);
                 }))
             {
                 Player body = run.Body;
@@ -502,6 +502,8 @@ namespace NativeWorldTextProbe
                 Require(GetOptional(nav, "FlightId") is long, "direct lift needs a real flight and its own collision receipt");
                 int changed = -1, contact = -1, blocked = -1, walked = -1, repeatedLift = -1;
                 int relaunch = -1, emerged = -1;
+                int advanced = -1, leftExit = -1, climbed = -1, rejoined = -1;
+                bool checkLeftExit = false;
                 long original = 0;
                 float blockedAt = 0f, blockedOwnerGap = 0f, walkedFrom = 0f, walkOwnerGap = 0f;
                 for (int tick = 0; tick < ticks; tick++)
@@ -519,7 +521,7 @@ namespace NativeWorldTextProbe
                         Require(body.Top.Y >= (roof + 1) * 16, "the arriving roof does not overlap the original flight body");
                         original = id;
                         changed = tick;
-                        PlaceFixtureStrip(44, end, roof, TileID.Stone);
+                        PlaceFixtureStrip(left, end, roof, TileID.Stone);
                     }
                     if (changed >= 0 && contact < 0 && tick > changed && previousVertical < -.5f && body.velocity.Y >= -.1f &&
                         Math.Abs(body.Top.Y - (roof + 1) * 16) < 1f)
@@ -539,28 +541,50 @@ namespace NativeWorldTextProbe
                             GetOptional(nav, "movementDeliveredAt") is uint sent && sent == Main.GameUpdateCount)
                         { walked = tick; walkedFrom = before; walkOwnerGap = gap; }
                     }
-                    // The taller canopy permits a fresh takeoff underneath
-                    // it. A second collision there would repeat the same trap.
+                    // Keep the original rightward recovery window. The far
+                    // canopy also has a shorter exit on the left. A reversal
+                    // only counts if this same body clears that edge and
+                    // actually rejoins the moving owner on the upper floor.
+                    if (!canopy && walked >= 0)
+                    {
+                        if (advanced < 0 && tick < walkWindow && OnFloor(body, floor) && body.Bottom.X > walkedFrom + 8f)
+                            advanced = tick;
+                        if (advanced >= 0 && leftExit < 0 && body.Right.X <= left * 16) leftExit = tick;
+                        if (leftExit >= 0 && climbed < 0 && body.Bottom.Y <= roof * 16 && body.velocity.Y < 0)
+                            climbed = tick;
+                        if (tick + 1 == walkWindow && (leftExit >= 0 || body.Bottom.X <= walkedFrom + 8f))
+                        {
+                            checkLeftExit = true;
+                            ticks = 300;
+                        }
+                        if (climbed >= 0 && OnFloor(body, upper) && OnFloor(human, upper) &&
+                            Math.Abs(body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing) rejoined = tick;
+                    }
+                    // A second collision under either roof repeats the trap.
+                    if (tick > contact && contact >= 0 && previousVertical < -.5f && body.velocity.Y >= -.1f &&
+                        Math.Abs(body.Top.Y - (roof + 1) * 16) < 1f) repeatedLift = tick;
                     if (canopy && blocked >= 0 && tick > blocked)
                     {
                         if (emerged < 0 && body.Left.X >= (end + 1) * 16) emerged = tick;
-                        if (emerged < 0 && tick > contact && previousVertical < -.5f && body.velocity.Y >= -.1f &&
-                            Math.Abs(body.Top.Y - (roof + 1) * 16) < 1f) repeatedLift = tick;
                         if (emerged >= 0 && relaunch < 0 && id > original && delivered &&
                             body.velocity.Y < -2f && body.Bottom.Y < roof * 16) relaunch = tick;
                     }
-                    if (tick < 9 || tick == blocked || tick == walked || tick == relaunch)
+                    if (tick < 9 || tick == blocked || tick == walked || tick == relaunch ||
+                        tick == leftExit || tick == climbed || tick == rejoined)
                         Console.WriteLine($"FOLLOW DIRECT LIFT canopy={canopy} step={tick} flight={id} delivered={delivered} blocked={rejected} local={kind} " +
                             $"owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} " +
                             $"keys={body.controlLeft}/{body.controlRight}/{body.controlJump} {RouteTrace(nav)}");
+                    if (checkLeftExit && rejoined > climbed) break;
                 }
                 Console.WriteLine($"FOLLOW DIRECT LIFT roof={changed} canopy={canopy} emerged={emerged} relaunch={relaunch} contact={contact} blocked={blocked}/{blockedAt:F2}/{blockedOwnerGap:F2} " +
                     $"directWalk={walked}/{walkedFrom:F2}/{walkOwnerGap:F2} repeatedLift={repeatedLift} " +
-                    $"owner={human.Bottom} body={body.Bottom}");
+                    $"advanced={advanced} leftExit={leftExit} climbed={climbed} rejoined={rejoined} owner={human.Bottom} body={body.Bottom}");
                 // The failed lift has the same owner side and same local body position as the next ground request.
                 Require(changed >= 0 && contact > changed && blocked >= contact && walked > blocked && walked - blocked < 36 &&
                     blockedOwnerGap > 0f && walkOwnerGap > 0f &&
-                    Math.Abs(walkedFrom - blockedAt) < 24f && repeatedLift < 0 && body.Bottom.X > walkedFrom + 8f &&
+                    Math.Abs(walkedFrom - blockedAt) < 24f && repeatedLift < 0 &&
+                    (canopy || advanced >= walked) && (checkLeftExit ? leftExit > advanced && climbed > leftExit &&
+                        rejoined > climbed : body.Bottom.X > walkedFrom + 8f) &&
                     Main.tile[55, roof].nactive() &&
                     ReferenceEquals(nav, Navigator(run.Actor)) && run.NativeRelocations == 0,
                     "after a native direct lift hits the roof and fails, the same body immediately takes the clear ground segment while the roof still blocks lift");

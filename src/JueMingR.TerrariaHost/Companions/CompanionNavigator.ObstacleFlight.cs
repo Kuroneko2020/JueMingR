@@ -50,7 +50,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (Math.Abs(dx) < 48 || failedRidge.HasValue && now - failedRidge.Value < RouteCooldown ||
                     !ride && !wing && (transportBackoff.HasValue && now - transportBackoff.Value < 60 ||
                     transportSequence != 0 && native.Sequence == transportSequence && native.Result == CompanionMobilityResult.Rejected) ||
-                    route != null && (route.TryFloorSpan(body.Bottom, out float end) && (end - body.Center.X) * side < 0 ||
+                    route != null && (route.TryPlatformRise(body.Bottom, out _) ||
+                        route.TryFloorSpan(body.Bottom, out float end) && (end - body.Center.X) * side < 0 ||
                         route.ApproachingDrop(body.Bottom, out _))) return false;
                 // Fly already owns an open lift to a higher floor and any
                 // ceiling encountered on that ascent. With wings, only

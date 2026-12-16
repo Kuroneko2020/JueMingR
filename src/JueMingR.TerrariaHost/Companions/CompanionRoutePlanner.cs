@@ -412,12 +412,14 @@ namespace JueMingR.TerrariaHost.Companions
                 // fit at the entrance. Never assume a future jump refresh.
                 // A two-tile slot can have two graph columns for the same
                 // launch centre. Skip both, retaining every other entrance.
-                if ((grid.CanHover || grid.HookRows > grid.VerticalRows) &&
+                int liftRows = Math.Max(grid.HookRows, grid.WingRows);
+                if ((grid.CanHover || liftRows > grid.VerticalRows) &&
                     !(grid.BlockedLaunch is Vector2 wet && Math.Abs(wet.X - (x * 16 + 8)) <= 8f &&
                       Math.Abs(wet.Y - y * 16) <= 2f))
                 {
-                    int limit = grid.CanHover ? grid.Top + rows : y - grid.HookRows;
-                    for (int target = y - 1; target >= limit; target--)
+                    int limit = grid.CanHover ? grid.Top + rows : Math.Max(grid.Top + rows, y - liftRows);
+                    int target = y - 1;
+                    for (; target >= limit; target--)
                     {
                         byte cell = grid.Cell(x, target);
                         if (cell == CompanionRouteGrid.Air) continue;
@@ -426,6 +428,14 @@ namespace JueMingR.TerrariaHost.Companions
                             Add(current, x, target, g + 12 + y - target, CompanionRouteMove.PlatformRise);
                         break;
                     }
+                    // Open sky over arbitrary ground is not evidence of a
+                    // route. Only a reached rise with an uninterrupted,
+                    // body-wide continuation beyond the usable top row can
+                    // request another snapshot. Never steer into that gap.
+                    if (target < grid.Top + rows && current > 0 && nodeMove[current] == CompanionRouteMove.PlatformRise &&
+                        (sides & CompanionRouteGrid.Above) == 0 && grid.CanExtendAbove &&
+                        (grid.CanHover || liftRows >= y - target) && grid.Corridor(x, x, grid.Top, y - 1))
+                        sides |= CompanionRouteGrid.Above;
                 }
                 // Keep ordinary complete routes first. On failure, a nearby
                 // supported launch point is a partial route, not a receipt
@@ -515,12 +525,14 @@ namespace JueMingR.TerrariaHost.Companions
             result.Expanded = count;
             // A missed entrance beyond either end can require travelling
             // away from the goal. Never steer toward a speculative border.
-            // Ask for a shifted window only after reaching that side on foot.
-            if (!reached && goalInRegion && !frontier.HasValue)
+            // Keep the existing horizontal exits first. NextSide names
+            // one capture, never the union of several eligible sides.
+            if (!reached && wingExit < 0 && goalInRegion && !frontier.HasValue)
             {
                 sides &= ~grid.TriedSides;
                 int preferred = goal.X >= start.X ? CompanionRouteGrid.East : CompanionRouteGrid.West;
-                result.NextSide = (sides & preferred) != 0 ? preferred : sides;
+                int lateral = sides & (CompanionRouteGrid.East | CompanionRouteGrid.West);
+                result.NextSide = (lateral & preferred) != 0 ? preferred : lateral != 0 ? lateral : sides & CompanionRouteGrid.Above;
             }
             // Do not replace a successful detour, a useful region prefix or
             // an unloaded section with history. Select only among nodes this

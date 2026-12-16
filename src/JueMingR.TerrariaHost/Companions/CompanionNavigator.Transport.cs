@@ -20,6 +20,8 @@ namespace JueMingR.TerrariaHost.Companions
             ridge = default;
             failedRidge = null;
             liftDeck = null;
+            failedWingAt = null;
+            wallFlight = default;
             liftProbe = null;
             mountExit = default;
             mountExitProbed = null;
@@ -60,7 +62,27 @@ namespace JueMingR.TerrariaHost.Companions
                 transportSequence = 0;
             }
             Vector2 delta = feetGoal - body.Bottom;
-            if (body.mount.Active)
+            // A shaft borrows the existing movement channel. It can only
+            // yield to ordinary pursuit after its receiving deck, rejection
+            // or a real interruption. The final goal can be several floors
+            // below the first rise, so do not choose using delta.Y here.
+            bool wing = CanFly(body, native) && !FlightBlocked;
+            bool mountReady = !state.HandBusy && !state.DashActive && !state.Lava &&
+                (!transportBackoff.HasValue || Main.GameUpdateCount - transportBackoff.Value >= 60);
+            if (!body.mount.Active && (ContinueWingLift(body, state, feetGoal, wing, ref frame) ||
+                supported && !committed && !state.Wet && !state.Pulley && !state.DashActive &&
+                BoardShaft(body, state, feetGoal, wing, mountReady, ref frame)))
+            {
+                ResetRideLanding();
+                if (liftDeck.HasValue && liftMount < 0)
+                {
+                    ClearProgram();
+                    frame.ActionId = pendingAction = ++actionId;
+                    GuardBoundary(body, ref frame);
+                    return true;
+                }
+            }
+            else if (body.mount.Active)
             {
                 // Inventory ItemCheck can mount after ResetFlightTime. A
                 // jump on the next input would leave the ground before a
@@ -97,16 +119,13 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 ResetRideLanding();
                 liftDeck = null;
-                bool wings = CanFly(body, native) && (state.UnlimitedWings || state.WingTime > 0) && !FlightBlocked;
+                bool wings = wing && (state.UnlimitedWings || state.WingTime > 0);
                 bool useRope = (state.Pulley || ropeDeparture.HasValue || !wings && !state.Wet) &&
                     UseRope(body, delta, ref frame);
                 if (!useRope)
                 {
-                    if (state.HandBusy || state.DashActive || state.Lava || wings && (Flying || !supported) ||
-                        committed && !supported && !walkedOff ||
-                        transportBackoff.HasValue && Main.GameUpdateCount - transportBackoff.Value < 60) return false;
-                    if (!(supported && !wings && !state.Wet && BoardShaft(body, state, feetGoal, ref frame)) &&
-                        !(state.CanUseCart && !state.Wet && BoardRail(body, delta, ref frame)) &&
+                    if (!mountReady || wings && (Flying || !supported) || committed && !supported && !walkedOff) return false;
+                    if (!(state.CanUseCart && !state.Wet && BoardRail(body, delta, ref frame)) &&
                         !SelectMount(body, state, delta, wings, ref frame)) return false;
                 }
             }
@@ -126,50 +145,178 @@ namespace JueMingR.TerrariaHost.Companions
         private Vector2? liftDeck;
         private Vector2 liftGoal;
         private uint liftStarted;
+        private uint? liftLanded;
         private int liftMount;
+        private int liftWings;
+        private const float ShaftTolerance = 3f;
+        private Vector2 liftStart;
+        private uint? failedWingAt;
+        private Vector2 failedWingStart, failedWingGoal;
+        private bool wingDeparted;
+
+        // During a supported takeoff the last JumpMovement hold overlaps
+        // the first powered frame. Model the ordinary WingMovement ascent
+        // (1.4.6.2: at least +0.1 per update up to 1.5 times jump speed)
+        // and one coast. No boosted mode, boots or future refill required.
+        // A hook release in mid-air cannot claim a fresh jump impulse.
+        private static int WingLiftRows(CompanionMobilitySnapshot state, float fuel, bool grounded)
+        {
+            if (fuel <= 0f) return 0;
+            if (state.UnlimitedWings) return ExitRows;
+            float speed = state.JumpSpeed;
+            float height = speed * fuel;
+            if (grounded)
+            {
+                const float acceleration = .1f;
+                float gravity = Math.Max(.02f, Math.Abs(state.Gravity));
+                float cap = speed * 1.5f;
+                float ramp = (float)Math.Floor(Math.Min(fuel, (cap - speed) / acceleration));
+                float final = Math.Min(cap, speed + acceleration * fuel);
+                height = state.JumpHeight * Math.Max(0f, speed - gravity) +
+                    speed * ramp + acceleration * ramp * (ramp + 1f) * .5f +
+                    cap * (fuel - ramp) + CompanionStepSelector.RestDrift(final, gravity);
+            }
+            return Math.Min(ExitRows, (int)(height / 16f));
+        }
 
         // Use only the routed vertical leg. A two-tile shaft leaves less
         // than one tick of cruising speed on either side. Settle at its
         // mouth before asking the real mount to change the body shape.
-        private bool BoardShaft(Player body, CompanionMobilitySnapshot state, Vector2 goal, ref CompanionMobilityFrame frame)
+        private bool BoardShaft(Player body, CompanionMobilitySnapshot state, Vector2 goal,
+            bool wing, bool mountReady, ref CompanionMobilityFrame frame)
         {
-            if (route == null || state.MountChoices == null || state.MountChoices.Length == 0 ||
+            if (route == null || missingContact.HasValue || state.Lava ||
                 Vector2.DistanceSquared(route.RequestGoal, goal) > RouteGoalShift * RouteGoalShift ||
                 !route.TryPlatformRise(body.Bottom, out var deck)) return false;
             bool hover = false;
-            foreach (var choice in state.MountChoices)
-                if (choice.Hover && choice.FlightTicks == CompanionMountChoice.UnboundedFlight &&
-                    choice.Type != MountID.Drill && choice.SourceCurrent(body)) { hover = true; break; }
-            if (!hover) return false;
-            // Adjacent rises share a shaft. Only combine directly
-            // consecutive edges, then verify that entire column below.
+            if (mountReady && state.MountChoices != null)
+                foreach (var choice in state.MountChoices)
+                    if (choice.Hover && choice.FlightTicks == CompanionMountChoice.UnboundedFlight &&
+                        choice.Type != MountID.Drill && choice.SourceCurrent(body)) { hover = true; break; }
+            int wingRows = wing && (!failedWingAt.HasValue || Main.GameUpdateCount - failedWingAt.Value >= RouteAbandonFrames ||
+                Vector2.DistanceSquared(failedWingGoal, goal) > GoalShift * GoalShift ||
+                Vector2.DistanceSquared(failedWingStart, body.Bottom) > 16f * 16f)
+                ? WingLiftRows(state, state.WingTime, grounded: true) : 0;
+            bool fly = wingRows * 16 >= body.Bottom.Y - deck.Y;
+            if (!hover && !fly) return false;
+            // Choose the means of reaching the first deck before extending
+            // the leg. Merely carrying a ride that might not fit upstairs
+            // cannot invalidate a usable wing launch to the first landing.
             for (int i = route.Cursor; i < route.Moves.Length && i <= route.Cursor + 2; i++)
             {
                 if (route.Moves[i] != CompanionRouteMove.PlatformRise || route.Points[i + 1] != deck) continue;
                 deck.X = route.Points[i].X;
                 if (i + 1 < route.Moves.Length && route.Moves[i + 1] == CompanionRouteMove.PlatformRise &&
-                    Math.Abs(route.Points[i + 1].X - deck.X) <= 3f)
+                    Math.Abs(route.Points[i + 1].X - deck.X) <= ShaftTolerance &&
+                    (!fly || wingRows * 16 >= body.Bottom.Y - route.Points[i + 2].Y))
                     deck.Y = route.Points[i + 2].Y;
                 break;
             }
             float gap = deck.X - body.Center.X;
-            float drift = CompanionStepSelector.RestDrift(body.velocity.X, body.runSlowdown);
-            if (Math.Abs(gap) > 3 || Math.Abs(body.velocity.X) > .01f)
-            {
-                if (!DirectApproach(body, gap) ||
-                    !ExitStrip(body, body.position, body.position + new Vector2(gap, 0), true)) return false;
-                if (Math.Abs(gap - drift) > 3) frame.Move = Math.Sign(gap - drift);
-                return true;
-            }
+            if (Math.Abs(gap) > ShaftTolerance || Math.Abs(body.velocity.X) > .01f)
+                return AlignShaft(body, state, deck.X, ShaftTolerance, false, ref frame);
             var top = new Vector2(body.position.X, deck.Y - body.height);
-            var turn = new Ridge { X = body.Center.X, Y = deck.Y, End = body.Center.X };
             if (CompanionRouteGrid.Classify((int)(body.Center.X / 16f), (int)Math.Round(deck.Y / 16f)) != CompanionRouteGrid.Platform ||
-                !ExitStrip(body, top, body.position, false) || !SelectMount(body, state, goal - body.Bottom, false, ref frame, turn))
+                !ExitStrip(body, top, body.position, false))
                 return false;
+            var turn = new Ridge { X = body.Center.X, Y = deck.Y, End = body.Center.X };
+            if (!fly && !SelectMount(body, state, goal - body.Bottom, false, ref frame, turn)) return false;
+            BeginLift(body, state, goal, deck, fly ? -1 : frame.MountTypePlusOne - 1);
+            if (fly) frame.Jump = body.releaseJump;
+            return true;
+        }
+
+        private void BeginLift(Player body, CompanionMobilitySnapshot state, Vector2 goal, Vector2 deck, int mount)
+        {
+            ResetAgility();
+            StopFlight();
+            wallFlight = default;
+            liftStart = body.Bottom;
             liftDeck = deck;
             liftGoal = goal;
             liftStarted = Main.GameUpdateCount;
-            liftMount = frame.MountTypePlusOne - 1;
+            liftLanded = null;
+            liftMount = mount;
+            if (mount < 0)
+            {
+                wingDeparted = !supported;
+                liftWings = state.Wings;
+                FlightId = actionId + 1;
+            }
+        }
+
+        private void FailWingLift()
+        {
+            failedWingAt = Main.GameUpdateCount;
+            failedWingStart = liftStart;
+            failedWingGoal = liftGoal;
+            liftDeck = null;
+            StopFlight();
+        }
+
+        private bool ContinueWingLift(Player body, CompanionMobilitySnapshot state, Vector2 goal,
+            bool wing, ref CompanionMobilityFrame frame)
+        {
+            if (!liftDeck.HasValue || liftMount >= 0) return false;
+            var deck = liftDeck.Value;
+            float rise = body.Bottom.Y - deck.Y;
+            if (state.Wings != liftWings || route == null ||
+                Vector2.DistanceSquared(liftGoal, goal) > RouteGoalShift * RouteGoalShift ||
+                Math.Abs(body.Bottom.X - deck.X) > body.width ||
+                CompanionRouteGrid.Classify((int)(body.Center.X / 16f), (int)Math.Round(deck.Y / 16f)) != CompanionRouteGrid.Platform)
+            {
+                liftDeck = null;
+                StopFlight();
+                return false;
+            }
+            // Coast through the lip with Jump released. Down-hover can
+            // pass through this very deck. The next actual support, not
+            // crossing its Y on the way up, is the handoff to walking.
+            if (supported && rise <= 1f)
+            {
+                // Tile contact may still report a positive vy. Jump then
+                // spends the old reserve in air instead of starting a fresh
+                // jump. Let the native body settle and reset flight time
+                // before an adjacent launch, at most one update for each.
+                if (wing && wingDeparted && (body.velocity.Y != 0 || !body.releaseJump ||
+                    state.WingTime < state.WingTimeMax) && route.TryPlatformRise(body.Bottom, out _))
+                {
+                    if (!liftLanded.HasValue) liftLanded = Main.GameUpdateCount;
+                    if (Main.GameUpdateCount - liftLanded.Value < 2) return true;
+                }
+                liftDeck = null;
+                StopFlight();
+                return false;
+            }
+            float up = Math.Max(0f, -body.velocity.Y);
+            bool needsLift = rise > CompanionStepSelector.RestDrift(up, Math.Max(.02f, Math.Abs(state.Gravity)));
+            // A hook pulls toward a tile centre, sometimes leaving the
+            // shoulder just outside an otherwise open shaft. While there
+            // is headroom steer back across the actual swept rectangle.
+            // Recheck each step, never assume we have already recentered.
+            float gap = deck.X - body.Center.X;
+            bool correcting = rise > 0 && (gap * body.velocity.X < 0f ||
+                Math.Abs(gap) > ShaftTolerance &&
+                Math.Abs(gap) > Math.Abs(CompanionStepSelector.RestDrift(body.velocity.X, state.RunSlowdown)));
+            float checkRise = Math.Min(rise, Math.Max(16f, up + state.JumpSpeed));
+            if (FlightBlocked || supported && wingDeparted || Main.GameUpdateCount - liftStarted >= RouteAbandonFrames ||
+                rise > 0 && (needsLift && state.WingTime <= 0 ||
+                !ExitStrip(body, body.position + new Vector2(correcting ? gap : 0f, -checkRise), body.position, correcting)))
+            {
+                FailWingLift();
+                return false;
+            }
+            if (!wing || !Flying)
+            {
+                // Withheld input or a different movement owner cannot
+                // count as a physical failure of this shaft.
+                liftDeck = null;
+                StopFlight();
+                return false;
+            }
+            if (!supported) wingDeparted = true;
+            if (correcting) frame.Move = Math.Sign(gap);
+            frame.Jump = needsLift && (!supported || body.releaseJump);
             return true;
         }
 
@@ -228,6 +375,25 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool CanLandOnDeck(Player body, CompanionMobilitySnapshot state) =>
             !body.controlDown && Math.Abs(body.velocity.Y) < .01f && state.CanDismount &&
             FootingAfterDismount(body, body.Bottom);
+
+        // A ride that ignores one-way tiles cannot report ground contact
+        // there. During a blocked approach, test the next platform at the
+        // settled X before spending another Down press. Use the same native
+        // unmounted support and braking as a routed shaft, even when the
+        // owner is far away on the opposite side of a wall.
+        private bool TryLandUnderRide(Player body, CompanionMobilitySnapshot state, ref CompanionMobilityFrame frame)
+        {
+            if (!state.UnlimitedMountHover || Math.Abs(body.velocity.X) >= .01f ||
+                !state.CanDismount || body.velocity.Y < -.01f) return false;
+            var feet = body.Bottom;
+            feet.Y = (float)Math.Ceiling(feet.Y / 16f) * 16;
+            float depth = feet.Y - body.Bottom.Y;
+            if (!TryDeckSpan(feet, body.DefaultSize.X, out _, out _) ||
+                !FootingAfterDismount(body, feet) ||
+                !ExitStrip(body, body.position, body.position + new Vector2(0, depth), true)) return false;
+            SteerOntoDeck(body, state, depth, ref frame);
+            return true;
+        }
 
         private static bool FootingAfterDismount(Player body, Vector2 feet) =>
             CompanionNativeContact.TryMoveShape(body, (int)body.DefaultSize.X, (int)body.DefaultSize.Y,
@@ -542,6 +708,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (landing && !ground)
             {
+                if (TryLandUnderRide(body, state, ref frame)) return true;
                 if (state.MountHover && (delta.Y <= 0 || CompanionNativeContact.DropDown(body, false, 0,
                     delta.Y, Math.Max(0f, body.velocity.Y)))) frame.Vertical = 1;
                 return true;
