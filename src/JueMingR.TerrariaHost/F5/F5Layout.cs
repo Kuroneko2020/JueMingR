@@ -32,7 +32,7 @@ namespace JueMingR.TerrariaHost.F5
         EnableRare, DisableRare, EnableMerchant, DisableMerchant, EnableEquipment, DisableEquipment,
         EnableTreasure, DisableTreasure, SummonMerchant, ConfigureTreasure,
         ConfigureRare, ConfigureMerchant, DeathDetails, DeathConfigure, DeathEnable, DeathDisable,
-        MarkerManage, MarkerEnable, MarkerDisable, ExplorationDetails, ExplorationValue,
+        SpelunkerEnable, SpelunkerDisable, MarkerManage, MarkerEnable, MarkerDisable, ExplorationDetails, ExplorationValue,
         FootprintConfigure, FootprintEnable, FootprintDisable, AnnouncementEnable, AnnouncementDisable,
         AboutCopyGroup, AboutRevealHidden, EnableJourney, DisableJourney,
         CombatAutoClickOn, CombatAutoClickOff, CombatFlailOn, CombatFlailOff, CombatSwitchOn, CombatSwitchOff,

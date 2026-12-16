@@ -85,6 +85,7 @@ namespace JueMingR.TerrariaHost.Hotkeys
             // owner as F5. Permission changes never write the native zoom target.
             if (view != null) RegisterSwitch(F5.ViewControls.ActionId, "视距解锁",
                 () => view.ControlsEnabled, () => view.SetUnlockEnabled(!view.UnlockEnabled), () => view.UnlockEnabled ? 1 : 0);
+            if (maps != null) RegisterSwitch(F5.MapControls.SpelunkerId, F5.MapControls.SpelunkerName, () => maps.SpelunkerAvailable, () => maps.SetSpelunker(!maps.SpelunkerEnabled), () => maps.SpelunkerEnabled ? 1 : 0);
             if (maps != null) RegisterSwitch(F5.MapControls.ActionId, "地图标记", () => maps.ControlsEnabled, () => maps.SetMarkers(!maps.MarkersEnabled), () => maps.MarkersEnabled ? 1 : 0);
             if (footprints != null) RegisterSwitch(F5.FootprintControls.ActionId, "足迹", () => footprints.ControlsEnabled, () => footprints.SetDisplay(!footprints.Display), () => footprints.Display ? 1 : 0);
             if (canAnnounce != null && announce != null) Registry.Register(new HotkeyAction(F5.AnnouncementControls.SendActionId, "宣告指向内容", HotkeyContext.Gameplay, canAnnounce, announce));
