@@ -218,12 +218,12 @@ namespace NativeWorldTextProbe
             Apply("ObservationAimOn");elements=((IEnumerable)Get(Get(state,"Layout"),"Elements")).Cast<object>().ToArray();
             Require(elements.Count(e=>(string)GetOptional(e,"Text")=="辅助瞄准设置")==1,"one real shared card");
             var title=elements.Single(e=>(string)GetOptional(e,"Text")=="辅助瞄准设置");
-            var row=new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationMarker","ObservationAimLock"}.Select(Find).ToArray();
+            var row=new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationCritters","ObservationMarker","ObservationAimLock"}.Select(Find).ToArray();
             float right=(float)Get(Get(title,"Rect"),"Right");
             foreach(var button in row)
             {
                 var rect=Get(button,"Rect");
-                Require(Math.Abs(CenterY(title)-CenterY(button))<1 && (float)Get(rect,"X")>=right+4,"title and five settings share one compact row without overlap");
+                Require(Math.Abs(CenterY(title)-CenterY(button))<1 && (float)Get(rect,"X")>=right+4,"title and six settings share one compact row without overlap");
                 right=(float)Get(rect,"Right");
             }
             var lockKey=elements.Single(e=>(string)GetOptional(e,"HotkeyTarget")=="combat.aim-lock");

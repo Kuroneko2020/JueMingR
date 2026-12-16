@@ -31,29 +31,36 @@ namespace JueMingR.TerrariaHost.F5
             int panel=elements.Count;float top=y;
             elements.Add(new F5Element(F5ElementKind.Panel,default(F5Rect),null,default(F5Size),0,F5Command.None));
             y+=8;float row=30,titleScale=.70f,buttonScale=.65f;
-            string[] labels={options.ClearLine?"清线优先":"最近优先",options.MouseCenter?"鼠标中心":"玩家中心","追踪人偶","目标标记","瞄准锁定"};
-            var commands=new[]{F5Command.ObservationPolicy,F5Command.ObservationCenter,F5Command.ObservationDummy,F5Command.ObservationMarker,F5Command.ObservationAimLock};
+            string[] labels={options.ClearLine?"清线优先":"最近优先",options.MouseCenter?"鼠标中心":"玩家中心","追踪人偶","打小动物","目标标记","瞄准锁定"};
+            var commands=new[]{F5Command.ObservationPolicy,F5Command.ObservationCenter,F5Command.ObservationDummy,F5Command.ObservationCritters,F5Command.ObservationMarker,F5Command.ObservationAimLock};
             var title=measure("辅助瞄准设置",titleScale);var sizes=new F5Size[labels.Length];
-            // Anchor the five equally spaced labels to the actual public key
-            // column. Leave four extra units between the heading and the group.
+            // Keep the keyboard column fixed. Share spare space after measuring
+            // all labels, so a wider glyph never borrows a neighbour's hit area.
             var key=aimKey.Rect;
-            float pitch=(key.X-12-title.Width-4)/labels.Length,minWidth=64;
+            const float gap=4.5f;
+            float occupied=0;
             row=Math.Max(row,title.Height+8);
             for(int i=0;i<labels.Length;i++)
             {
                 sizes[i]=measure(labels[i],buttonScale);
-                minWidth=Math.Max(minWidth,sizes[i].Width+16);
+                occupied+=sizes[i].Width+gap;
                 row=Math.Max(row,sizes[i].Height+12);
             }
-            float gap=Math.Min(8,pitch-minWidth),width=pitch-gap;
-            if(gap<4)throw new InvalidOperationException("Combat selection settings exceed their measured row.");
+            float available=key.X-12-title.Width;
+            bool wrap=available-occupied<8*labels.Length;
             float titleY=y+(row-title.Height)*.5f;
             elements.Add(new F5Element(F5ElementKind.Text,new F5Rect(12,titleY,title.Width,title.Height),"辅助瞄准设置",title,titleScale,F5Command.None));
+            if(wrap){y+=row+gap;available=key.X-12;}
+            float padding=Math.Max(8,(available-occupied)/labels.Length);
+            float x=key.X-occupied-labels.Length*padding+gap;
+            if(x<12)x=12;
             for(int i=0;i<labels.Length;i++)
             {
-                // Work backwards from the keyboard to avoid fractional drift.
-                float x=key.X-(labels.Length-1-i)*pitch-width;
+                float width=sizes[i].Width+padding;
+                if(x+width>key.X+.01f){y+=row+gap;x=12;}
+                if(i==labels.Length-1)x=key.X-width;
                 elements.Add(new F5Element(F5ElementKind.Button,new F5Rect(x,y,width,row),labels[i],sizes[i],buttonScale,commands[i]));
+                x+=width+gap;
             }
             // Use the actual half-open body edge. With fractional glyphs,
             // (key.X - width) + width can differ from key.X by one float step
@@ -81,6 +88,7 @@ namespace JueMingR.TerrariaHost.F5
         internal Color? Selected(F5Command c)
         {
             var o=host.Options;if(c==F5Command.ObservationDummy)return o.Dummy?Color.LightGreen:Color.IndianRed;
+            if(c==F5Command.ObservationCritters)return o.Critters?Color.LightGreen:Color.IndianRed;
             if(c==F5Command.ObservationAimOn)return o.Aim?Color.LightGreen:(Color?)null;
             if(c==F5Command.ObservationAimOff)return !o.Aim?Color.IndianRed:(Color?)null;
             if(c==F5Command.ObservationMarker)return o.Marker?Color.LightGreen:Color.IndianRed;
@@ -96,6 +104,7 @@ namespace JueMingR.TerrariaHost.F5
             if(c==F5Command.ObservationPolicy)host.Set(2,!host.Options.ClearLine);
             else if(c==F5Command.ObservationCenter)host.Set(3,!host.Options.MouseCenter);
             else if(c==F5Command.ObservationDummy)host.Set(4,!host.Options.Dummy);
+            else if(c==F5Command.ObservationCritters)host.Set(8,!host.Options.Critters);
             else if(c==F5Command.ObservationMarker)host.Set(5,!host.Options.Marker);
             else if(c==F5Command.ObservationAimLock)host.Set(7,!host.Options.AimLock);
             else if(c>=F5Command.ObservationCollisionOn)host.Set(((int)c-(int)F5Command.ObservationCollisionOn)/2,((int)c-(int)F5Command.ObservationCollisionOn)%2==0);
@@ -104,6 +113,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             if(!Owns(c))return null;
             if(c==F5Command.ObservationAimOn || c==F5Command.ObservationAimOff)return host.Unavailable(6);
+            if(c==F5Command.ObservationCritters)return "允许瞄准小动物，仍遵守小动物友谊指南的保护";
             if(c==F5Command.ObservationAimLock)return host.Unavailable(7)??"有自瞄对象时，按下快捷键锁定瞄准目标";
             // These surfaces intentionally have no hint, including while saving;
             // return before the generic status fallback so an old box is hidden.

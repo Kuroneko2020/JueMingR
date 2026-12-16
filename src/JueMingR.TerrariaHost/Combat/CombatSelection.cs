@@ -75,8 +75,8 @@ namespace JueMingR.TerrariaHost.Combat
         // critters have turned hostile. Consumers recheck after Player.Update
         // has applied the inventory effects for the current hand.
         internal static bool Selectable(NPC n,Player player,ObservationOptions options)
-        {return Receives(n,options.Dummy) && (!options.Aim || CanRemainAimTarget(n,player));}
-        private static bool CanRemainAimTarget(NPC n,Player player)
+        {return Receives(n,options.Dummy) && (!options.Aim || CanRemainAimTarget(n,player,options));}
+        private static bool CanRemainAimTarget(NPC n,Player player,ObservationOptions options)
         {
             // Vanilla checkDead can restore lifeMax and leave the same actor
             // active for the rest of the fight. Read the synchronized terminal
@@ -91,7 +91,10 @@ namespace JueMingR.TerrariaHost.Combat
                 case NPCID.LunarTowerNebula:case NPCID.LunarTowerStardust:return n.ai[2]!=1;
                 case NPCID.DetonatingBubble:return n.ai[0]!=1;
             }
-            return !player.dontHurtCritters || player.CanNPCBeHitByPlayerOrPlayerProjectile(n);
+            // Same exception as the vanilla Guide, even when the player
+            // has none. Opting in never overrides an equipped Guide.
+            return options.Critters && !player.dontHurtCritters ||
+                !NPCID.Sets.CountsAsCritter[n.type] || n.IsCritterThatIsHostileToPlayers();
         }
         internal static Rectangle ReceiveBounds(NPC n)
         {
@@ -112,23 +115,23 @@ namespace JueMingR.TerrariaHost.Combat
         // The hotkey reads the effective selection synchronously, including a
         // possible last-minute reachability replacement. No search or input
         // intent survives a miss. A body must still belong to its sampled head.
-        internal void ToggleLock(long session,bool dummy)
+        internal void ToggleLock(long session,ObservationOptions options)
         {
             if(Locked){locked=default(NpcIdentity);return;}
             if(!Alive(aimPlayer) || !ReferenceEquals(aimPlayer,Main.LocalPlayer) || !HasTarget || !Valid(Target,session))return;
             var n=Main.npc[Target.Slot];
-            if(!Receives(n,dummy) || !CanRemainAimTarget(n,aimPlayer))return;
+            if(!Selectable(n,aimPlayer,options))return;
             if(WormChains.Family(n.type)==0 || WormChains.IsHead(n.type))locked=Target;
             else if(selectedHead.Token!=null && Worms.StillLinked(selectedHead))locked=selectedHead;
         }
-        internal void ValidateLock(bool enabled,long session,bool dummy)
+        internal void ValidateLock(bool enabled,long session,ObservationOptions options)
         {
             if(!WatchingReset)return;
             // Temporary immunity empties the receive list without retiring
             // the owner. Death phases and local protection retire it instead.
             if(enabled && Alive(aimPlayer) && ReferenceEquals(aimPlayer,Main.LocalPlayer) &&
-                (!Locked || Valid(locked,session) && Main.npc[locked.Slot].life>0 && (dummy || locked.Type!=NPCID.TargetDummy) &&
-                 CanRemainAimTarget(Main.npc[locked.Slot],aimPlayer)))return;
+                (!Locked || Valid(locked,session) && Main.npc[locked.Slot].life>0 && (options.Dummy || locked.Type!=NPCID.TargetDummy) &&
+                 CanRemainAimTarget(Main.npc[locked.Slot],aimPlayer,options)))return;
             if(Locked)RetireTarget();
             aimPlayer=null;locked=default(NpcIdentity);
         }
@@ -153,7 +156,7 @@ namespace JueMingR.TerrariaHost.Combat
         {
             var player=Main.LocalPlayer;RetireTarget();ordinary.Count=parts.Count=0;Worms.Begin(session);
             bool watch=select && options.Aim && options.AimLock;
-            ValidateLock(watch,session,options.Dummy);
+            ValidateLock(watch,session,options);
             if(!Alive(player))return;
             aimPlayer=watch?player:null;
             Vector2 center=options.MouseCenter?RealMouse:player.Center;

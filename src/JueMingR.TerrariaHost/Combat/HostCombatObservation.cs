@@ -109,7 +109,7 @@ namespace JueMingR.TerrariaHost.Combat
             // This is a Gameplay action, not a preference command. A save
             // in flight leaves the committed preferences effective.
             if(!LockEnabled)return;
-            Selection.ToggleLock(Session,Options.Dummy);
+            Selection.ToggleLock(Session,Options);
             PublishLockChange();
         }
         private void PublishLockChange()
@@ -130,7 +130,7 @@ namespace JueMingR.TerrariaHost.Combat
             }
             if(value && (field==0 || field==1 || field==5))selectionFailed=false;
             if(value && (field==0 || field==1 || field==5))World.Recover();
-            bool prior=field==0?Options.Collision:field==1?Options.Path:field==2?Options.ClearLine:field==3?Options.MouseCenter:field==4?Options.Dummy:field==5?Options.Marker:field==7?Options.AimLock:Options.Aim;
+            bool prior=field==0?Options.Collision:field==1?Options.Path:field==2?Options.ClearLine:field==3?Options.MouseCenter:field==4?Options.Dummy:field==5?Options.Marker:field==6?Options.Aim:field==7?Options.AimLock:field==8?Options.Critters:throw new ArgumentOutOfRangeException(nameof(field));
             if(field==0 && value){collisionFailed=reportedCollision=false;Geometry.Failed=false;}
             if(field==1 && value){pathFailed=reportedPath=false;Array.Clear(failedTargets,0,failedTargets.Length);Attack?.RetryFaults();if(Prediction.Native!=null && Prediction.Native.Failed)Prediction.Native.Retry();}
             if(field==5 && value){reportedMarker=false;World.Marker.Reset();}
@@ -143,8 +143,19 @@ namespace JueMingR.TerrariaHost.Combat
 #if JMR_AIM_LIGHT
             AimTrace.PrismPoll(runtime.IsSessionActive);
 #endif
+            var prior=Options;
             Settings.Poll();
-            if(Selection.WatchingReset)Selection.ValidateLock(LockEnabled,Session,Options.Dummy);
+            // A saved preference can take effect between preparation and
+            // input. Retire any now-excluded receiver, even without a lock.
+            if(prior!=Options && Options.Aim && Selection.HasTarget &&
+                (!CombatSelection.Valid(Selection.Target,Session) ||
+                 !CombatSelection.Selectable(Main.npc[Selection.Target.Slot],Main.LocalPlayer,Options)))
+            {
+                Selection.RetireTarget();
+                World.Marker.Clear();
+                RetireDisplay();
+            }
+            if(Selection.WatchingReset)Selection.ValidateLock(LockEnabled,Session,Options);
             PublishLockChange();
             Experiments?.AcceptModeEdge();Attack?.Control.PollSources();Attack?.Demand();World.PollResources();bool collision=Collision,path=Path;
             if(wasCollision && !collision)Geometry.Clear();
@@ -223,7 +234,7 @@ namespace JueMingR.TerrariaHost.Combat
             Attack?.Demand(beforeNpc);
             if(!Enabled)return;
             if(!Hooks.Ready && !Marker && !SharedSelectionDemand){Selection.RetireTarget();Prediction.Clear();return;}
-            var player=Main.LocalPlayer;if(player==null || !player.active || player.dead || player.ghost){Selection.ValidateLock(false,Session,false);Selection.RetireTarget();Prediction.Clear();Geometry.BeginNpcs();return;}
+            var player=Main.LocalPlayer;if(player==null || !player.active || player.dead || player.ghost){Selection.ValidateLock(false,Session,Options);Selection.RetireTarget();Prediction.Clear();Geometry.BeginNpcs();return;}
             if(Collision)Geometry.BeginNpcs();
             // Preferred demand records desired coverage, not this synchronous
             // call's work. Actual action prefixes run before optional tails.

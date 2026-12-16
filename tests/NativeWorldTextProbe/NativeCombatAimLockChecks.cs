@@ -180,7 +180,15 @@ namespace NativeWorldTextProbe
                     player.itemAnimation=player.itemTime=0;player.releaseUseItem=true;
                     player.inventory[1].TurnToAir();
                     NativeCombatSelectionPreviewChecks.Step(context,other.Center,false);
-                    Save(aim);Mouse(critter.Center);Press(critter.Center);Mouse(other.Center);
+                    Save(aim);Mouse(critter.Center);Press(critter.Center);
+                    Require(!Locked() && Selected()==-1,"default excludes a critter even without the guide "+type);
+                    Save(aim.Toggle(8));Mouse(critter.Center);Press(critter.Center);
+                    Require(Locked() && Selected()==2,"opt-in enables locking "+type);
+                    Save(aim);Mouse(other.Center);
+                    Require(!Locked() && Selected()==3,"opt-out releases existing critter and selects another receiver "+type);
+                    Save(aim.Toggle(2));Mouse(critter.Center);
+                    Require(Selected()==-1,"clear line must also exclude protected critters "+type);
+                    Save(aim.Toggle(8));Mouse(critter.Center);Press(critter.Center);Mouse(other.Center);
                     Require(!player.dontHurtCritters && player.CanNPCBeHitByPlayerOrPlayerProjectile(critter) &&
                         Locked() && Selected()==2,"unprotected critter lock "+type);
                     player.inventory[1].SetDefaults(4767);
@@ -194,6 +202,8 @@ namespace NativeWorldTextProbe
                         ((NpcIdentity)Get(Get(attack,"consumedInput"),"Target")).Slot==3,"guide activation retires the lock before real input "+type);
                     Mouse(critter.Center);Press(critter.Center);
                     Require(!Locked() && Selected()==-1,"protected critter cannot be acquired "+type);
+                    Save(aim);Mouse(critter.Center);Press(critter.Center);
+                    Require(!Locked() && Selected()==-1,"guide and default filter together "+type);
                     Save(aim.Toggle(6).Toggle(1));Mouse(critter.Center);
                     Require(Selected()==2 && !Locked(),"path-only selection remains independent of the guide "+type);
                 }

@@ -62,7 +62,7 @@ namespace NativeWorldTextProbe
             NativeCombatObservationChecks.Save(host,new ObservationOptions());
             Require(!(bool)Get(selection,"HasTarget"),"Final consumer OFF retires selection.");
             NativeCombatMarkerDemandChecks.Run(context);
-            Console.WriteLine("PASS TARGET-MARKER actual same-page command refresh, five same-row settings and no marker key, measured CPU layout, six native source-row pieces, current netOffset and replacement; marker-only zero prediction. No GPU Draw claim.");
+            Console.WriteLine("PASS TARGET-MARKER actual same-page command refresh, six same-row settings and no marker key, measured CPU layout, six native source-row pieces, current netOffset and replacement; marker-only zero prediction. No GPU Draw claim.");
         }
         internal static void Graphics(object context,ProbeGraphics graphics,string output)
         {
@@ -79,7 +79,7 @@ namespace NativeWorldTextProbe
                 graphics.Image(System.IO.Path.Combine(output,"marker-f5-"+size[0]+"-"+size[1]+".png"),()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix,size[0],size[1]);
             }
             SetAim(settingsHost,renderer,ui,false);
-            if(Environment.GetEnvironmentVariable("JUEMINGR_MARKER_F5_ONLY")=="1"){Console.WriteLine("PASS TARGET-MARKER F5 title plus five controls same row, full top at scroll0, real Chinese font and actual150%. No world Draw rerun.");return;}
+            if(Environment.GetEnvironmentVariable("JUEMINGR_MARKER_F5_ONLY")=="1"){Console.WriteLine("PASS TARGET-MARKER F5 title plus six controls same row, full top at scroll0, real Chinese font and actual150%. No world Draw rerun.");return;}
             Call(ui,"Close");Main.screenWidth=960;Main.screenHeight=640;Main.UIScale=1;Terraria.GameInput.PlayerInput.CacheOriginalScreenDimensions();
             var host=Get(context,"CombatObservation");var world=Get(host,"World");var marker=Get(world,"Marker");
             foreach(var n in Main.npc)n.active=false;var target=Main.npc[2];target.SetDefaults(2);target.whoAmI=2;target.active=true;target.position=new Vector2(720,450);target.target=0;Main.LocalPlayer.position=new Vector2(640,500);Main.dayTime=false;
@@ -127,21 +127,21 @@ namespace NativeWorldTextProbe
         }
         private static void RequireTitleRow(object[] elements)
         {
-            var row=new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationMarker","ObservationAimLock"}
+            var row=new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationCritters","ObservationMarker","ObservationAimLock"}
                 .Select(name=>elements.Single(e=>Get(e,"Command").ToString()==name)).ToArray();
             var title=elements.Single(e=>(string)GetOptional(e,"Text")=="辅助瞄准设置");var rect=Get(title,"Rect");var first=Get(row[0],"Rect");
-            Require(Math.Abs((float)Get(rect,"Y")+(float)Get(rect,"Height")*.5f-(float)Get(first,"Y")-(float)Get(first,"Height")*.5f)<.01f && (float)Get(rect,"Right")+4<=(float)Get(first,"X"),"Visible original title shares the five-control row without overlapping buttons.");
+            Require(Math.Abs((float)Get(rect,"Y")+(float)Get(rect,"Height")*.5f-(float)Get(first,"Y")-(float)Get(first,"Height")*.5f)<.01f && (float)Get(rect,"Right")+4<=(float)Get(first,"X"),"Visible original title shares the six-control row without overlapping buttons.");
             for(int i=0;i<row.Length;i++)
             {
                 var current=Get(row[i],"Rect");
                 Require((float)Get(current,"Y")== (float)Get(first,"Y") && (float)Get(current,"Height")>=30 &&
-                    (float)Get(current,"Width")== (float)Get(first,"Width") && (float)Get(current,"Height")== (float)Get(first,"Height") &&
+                    (float)Get(current,"Height")== (float)Get(first,"Height") &&
                     (float)Get(current,"X")>=0 && (float)Get(current,"Right")<=510 &&
-                    (float)Get(current,"Width")>=(float)Get(Get(row[i],"TextSize"),"Width")+16,"Same-row controls retain measured text, padding and clickable bounds.");
+                    (float)Get(current,"Width")>=(float)Get(Get(row[i],"TextSize"),"Width")+8,"Same-row controls retain measured text, padding and clickable bounds.");
                 if(i>0)Require((float)Get(Get(row[i-1],"Rect"),"Right")+4<=(float)Get(current,"X"),"Measured row has nonoverlapping control gaps.");
             }
             var key=elements.Single(e=>(string)GetOptional(e,"HotkeyTarget")=="combat.aim-lock");
-            var slot=Get(key,"Rect");var body=Get(row[4],"Rect");
+            var slot=Get(key,"Rect");var body=Get(row[5],"Rect");
             var radius=Get(elements.Single(e=>Get(e,"Command").ToString()=="ObservationRadius"),"Rect");
             Require((float)Get(rect,"X")== (float)Get(radius,"X") && (float)Get(slot,"Right")== (float)Get(radius,"Right") &&
                 (float)Get(slot,"X")== (float)Get(body,"Right") && (float)Get(slot,"Y")== (float)Get(body,"Y") &&

@@ -58,13 +58,14 @@ namespace NativeWorldTextProbe
                     Require(Elements().Any(e=>(string)GetOptional(e,"Text")=="敌怪路径预测") && !Elements().Any(e=>(string)GetOptional(e,"Text")=="NPC寻路预测"),"actual path row uses the accepted short name");
                     foreach(string id in new[]{"combat.aim","combat.aim-lock","combat.collision-display","combat.npc-path"})
                         Require(Elements().Count(e=>(string)GetOptional(e,"HotkeyTarget")==id)==1,"display copy keeps the stable action ID: "+id);
-                    foreach(string command in new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationMarker","ObservationAimLock","ObservationRadius"})
+                    foreach(string command in new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationCritters","ObservationMarker","ObservationAimLock","ObservationRadius"})
                         Require(Elements().Count(e=>Get(e,"Command").ToString()==command)==1,"conditional card command remains unique: "+command);
                     Require((string)Get(Find("ObservationCenter"),"Text")== (mode?"鼠标中心":"玩家中心"),"center button name remains unchanged");
                     string policy=mode?"考虑攻击可达性，适合复杂地形":"优先瞄准最近的敌怪，打不到时可改瞄同一条虫的其他部位";
                     string center=mode?"瞄准距离光标最近的敌怪，下面滑条改半径":"瞄准距离玩家最近的敌怪";
                     Show(Find("ObservationPolicy"),policy);
                     Show(Find("ObservationCenter"),center);
+                    Show(Find("ObservationCritters"),"允许瞄准小动物，仍遵守小动物友谊指南的保护");
                     Show(Find("ObservationAimLock"),"有自瞄对象时，按下快捷键锁定瞄准目标");
                     Show(Elements().Single(e=>(string)GetOptional(e,"HotkeyTarget")=="combat.aim-lock"),"双击设置锁定或解除瞄准目标的快捷键");
                     Show(Name("敌怪路径预测"),"显示敌怪接下来的移动路线");
@@ -248,6 +249,14 @@ namespace NativeWorldTextProbe
                         "Only committed underline color changes, without rebuilding the card.");
                     DrawLockState(enabled,enabled?"aim-lock-on.png":"aim-lock-off.png");
                 }
+                var critters=Find("ObservationCritters");
+                Require((string)Get(critters,"Text")=="打小动物" && !settings.Value.Critters &&
+                    (Color)Call(controls,"Selected",Get(critters,"Command"))==Color.IndianRed,"Critters default to red.");
+                Apply("ObservationCritters");
+                Require(settings.Value.Critters && settings.Value.Aim && ReferenceEquals(critters,Find("ObservationCritters")) &&
+                    (Color)Call(controls,"Selected",Get(critters,"Command"))==Color.LightGreen,"Critter click changes only its committed underline.");
+                Apply("ObservationCritters");
+                Require(!settings.Value.Critters && settings.Value.Aim,"Second click restores default without toggling Aim.");
                 CheckState(false);
                 Apply("ObservationAimLock");Require(settings.Value.AimLock,"Body click alone enables the lock preference.");
                 Apply("ObservationAimLock");Require(!settings.Value.AimLock,"Body click alone turns off the lock preference.");

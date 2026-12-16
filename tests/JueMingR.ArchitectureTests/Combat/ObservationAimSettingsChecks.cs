@@ -12,6 +12,7 @@ namespace JueMingR.ArchitectureTests
             var aim=typeof(ObservationOptions).GetProperty("Aim");
             Require(aim!=null,"Standard aim switch is absent; radius and path cannot stand in for it.");
             Require(!(bool)aim.GetValue(new ObservationOptions()),"New aim switch defaults OFF.");
+            Require(!new ObservationOptions().Critters,"Critter targeting defaults OFF.");
             Require(!new ObservationOptions().AimLock,"Lock shortcut permission defaults OFF.");
             const string old="{\"format\":\"JueMingR.CombatObservation\",\"version\":1,\"collision\":true,\"path\":true,\"clearLine\":true,\"mouseCenter\":true,\"dummy\":true,\"radius\":42}";
             var decode=typeof(ObservationSettings).GetMethod("Decode",BindingFlags.NonPublic|BindingFlags.Static);
@@ -27,6 +28,12 @@ namespace JueMingR.ArchitectureTests
                 var round=(ObservationOptions)decode.Invoke(null,new object[]{encode.Invoke(null,new object[]{next})});
                 Require((bool)aim.GetValue(round)==(bool)aim.GetValue(next) && round.Marker==next.Marker && round.Radius==0,"Saved aim state round-trips in the existing owner.");
                 Require(round.AimLock==value.AimLock,"Aim, collision and radius changes preserve lock permission.");
+                Require(!round.Critters,"Older preferences never authorize critters.");
+                var withCritters=next.Toggle(8).WithRadius(13).Toggle(3);
+                var restored=(ObservationOptions)decode.Invoke(null,new object[]{encode.Invoke(null,new object[]{withCritters})});
+                Require(restored.Critters && restored.Radius==13 && !restored.MouseCenter && restored.Aim==next.Aim &&
+                    restored.AimLock==value.AimLock && !Encoding.UTF8.GetString((byte[])encode.Invoke(null,new object[]{restored.Toggle(8)})).Contains("\"critters\""),
+                    "Explicit opt-in survives copies, disk and other toggles. OFF restores older readers' field set.");
                 var changed=value.Toggle(7);
                 var bytes=(byte[])encode.Invoke(null,new object[]{changed});
                 Require(Encoding.UTF8.GetString(bytes).Contains("\"aimLock\"")==changed.AimLock,"OFF saves keep the v1 field set readable by pre-lock builds.");
@@ -37,7 +44,7 @@ namespace JueMingR.ArchitectureTests
                 for(int field=0;field<7;field++)Require(saved.Toggle(field).AimLock==saved.AimLock,"Existing toggle preserves lock permission: "+field);
             }
             foreach(string suffix in new[]{",\"aim\":true,\"aim\":false",",\"aim\":\"true\"",",\"aim\":{}",",\"unknown\":true",
-                ",\"aimLock\":true,\"aimLock\":false",",\"aimLock\":\"true\"",",\"aimLock\":null",",\"aimLock\":1",",\"aimLock\":{}"})
+                ",\"critters\":1",",\"critters\":true,\"critters\":false",",\"aimLock\":true,\"aimLock\":false",",\"aimLock\":\"true\"",",\"aimLock\":null",",\"aimLock\":1",",\"aimLock\":{}"})
             {
                 bool rejected=false;try{decode.Invoke(null,new object[]{Encoding.UTF8.GetBytes(old.Substring(0,old.Length-1)+suffix+"}")});}
                 catch(TargetInvocationException e){rejected=e.InnerException is JueMingR.Platform.Settings.PreferenceFormatException;}

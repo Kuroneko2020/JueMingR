@@ -27,7 +27,7 @@ namespace JueMingR.TerrariaHost.F5
         private F5Element armed;
         internal void CancelObservationTogglePress()
         {
-            if (armed != null && (armed.Command == F5Command.ObservationDummy || armed.Command == F5Command.ObservationMarker ||
+            if (armed != null && (armed.Command == F5Command.ObservationDummy || armed.Command == F5Command.ObservationCritters || armed.Command == F5Command.ObservationMarker ||
                 armed.Command == F5Command.ObservationAimLock)) armed = null;
         }
         private int armedGeneration;
