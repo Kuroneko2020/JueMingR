@@ -173,6 +173,12 @@ namespace JueMingR.TerrariaHost.Companions
             if (preempt || !ready || TaskFishingCapacityBlocked(a) || Main.GameUpdateCount < line.RetryAt) return false;
             if (line.Bobbers.Count != 0)
             {
+                // A surviving cast bypasses the search that normally publishes
+                // fishing status. Resume it only on a fresh, qualified wet
+                // observation for this activity after the body has returned.
+                if (line.Confirmed && line.LastWet == Main.GameUpdateCount &&
+                    !a.Fishing.WaterTerrainPending && !a.Fishing.SiteBiomeMismatch)
+                    a.Fishing.Status = "正在钓鱼";
                 if (line.PullReceived || line.Cutting || !FishingHandFree(p)) return false;
                 if (!RodCurrent(a)) return CutFishingLine(a);
                 // Stale read evidence is neither a dry float nor a failed

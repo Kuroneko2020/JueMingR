@@ -21,6 +21,7 @@ namespace JueMingR.TerrariaHost.World
         private static WorldFileData lastWorldFile;
         private static Task<string> lastLoadStamp;
         [ThreadStatic] private static bool primaryDecoder;
+        internal static event Action<Rectangle> PrimarySectionDecoded;
 
         internal static void Attach(WorldMemory memory)
         {
@@ -125,7 +126,10 @@ namespace JueMingR.TerrariaHost.World
 
         private static void ReceiveSection(int xStart, int yStart, int width, int height, bool __runOriginal)
         {
-            if (__runOriginal && primaryDecoder) owner?.Mark(new Rectangle(xStart, yStart, width, height));
+            if (!__runOriginal || !primaryDecoder) return;
+            var bounds = new Rectangle(xStart, yStart, width, height);
+            owner?.Mark(bounds);
+            PrimarySectionDecoded?.Invoke(bounds);
         }
 
         private static void BeginDecode(MessageBuffer __instance, out bool __state)

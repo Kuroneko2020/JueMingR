@@ -19,6 +19,8 @@ namespace JueMingR.TerrariaHost.F5
         private const string ManualRecallControl = "manual-wormhole";
         private static readonly F5RowDescription autoTeleportDescription = new F5RowDescription("auto-warp",
             "到达条件后AI尝试自动传送到玩家");
+        private static readonly F5RowDescription pathLineDescription = new F5RowDescription("path-line",
+            "实线显示当前动作，虚线显示后续路线");
         private F5Rect configurationViewport, configurationNameRect;
         private string configurationName;
         private CompanionProfile deletionTarget;
@@ -29,6 +31,10 @@ namespace JueMingR.TerrariaHost.F5
 
         private void RetireConfigurationInput()
         {
+            // World actions keep their ID across profile switches, but their
+            // first click and open recorder belong to the old view.
+            hotkeyAnchorSession = 0;
+            tintEditor = ZoneKind.None;
             rename.CancelEdit();
             RetireFishingPane();
             CloseConfigurationPopups();
@@ -67,11 +73,7 @@ namespace JueMingR.TerrariaHost.F5
             labels.Add(new F5Element(F5ElementKind.Text, new F5Rect(x, y + row, width, 22),
                 host.RespawnStatus(selected), default(F5Size), .65f, F5Command.None));
             y += row + 24;
-            Button("configuration-general", "常规", new F5Rect(x, y, 64, row), () => SelectFishingPage(false), true, !fishingPage);
-            Button("configuration-fishing", "钓鱼", new F5Rect(x + 70, y, 64, row), () => SelectFishingPage(true), true, fishingPage);
-            y += row + 6;
-            configurationViewport = new F5Rect(x, y, width, Math.Max(0, bodyView.Bottom - y));
-            contentY = y - bodyOffset;
+            ConfigurationTabs(x, y, width, row, true);
             if (host.HasUnconfirmedStorage(profile.Id))
                 ConfigurationText(HostCompanions.FishingDepositUnconfirmedMessage, row);
             if (fishingPage)
@@ -79,14 +81,17 @@ namespace JueMingR.TerrariaHost.F5
                 BuildFishingRows(profile, row);
                 return;
             }
+            if (pane == Pane.Action)
+            {
+                BuildActionPage(profile, row);
+                return;
+            }
             BuildDeletionReceipts(row);
             var behavior = profile.Behavior;
-            ConfigurationPair(profile, behavior, CompanionSetting.Follow, CompanionSetting.Attack);
+            ConfigurationPair(profile, behavior, CompanionSetting.Attack, CompanionSetting.Respawn);
             ConfigurationPair(profile, behavior, CompanionSetting.Life, CompanionSetting.Mana);
             ConfigurationPair(profile, behavior, CompanionSetting.Buff, CompanionSetting.Growth);
             ConfigurationPair(profile, behavior, CompanionSetting.Nurse, CompanionSetting.Furniture);
-            ConfigurationPair(profile, behavior, CompanionSetting.Respawn, null, recall: true);
-            ConfigurationPair(profile, behavior, CompanionSetting.AutoTeleportEnabled, null);
 
             if (host.SaveFailed(selected))
                 ConfigurationAction("retry-save", "保存失败 · 重试保存", () => Command(() => host.RetrySave(selected)), row);
@@ -194,10 +199,12 @@ namespace JueMingR.TerrariaHost.F5
             if (bodyOffset > bodyMaximum) { bodyOffset = bodyMaximum; bodyOffsetClamped = true; Invalidate(); }
         }
 
+        private float ConfigurationColumnWidth => (configurationViewport.Width - 8) / 2;
+
         private void ConfigurationPair(CompanionProfile profile, CompanionBehavior behavior, CompanionSetting left, CompanionSetting? right,
             bool recall = false)
         {
-            float x = configurationViewport.X, width = (configurationViewport.Width - 8) / 2;
+            float x = configurationViewport.X, width = ConfigurationColumnWidth;
             float leftEnd = contentY, rightEnd = contentY;
             ConfigurationRow(profile, behavior, left, x, width, ref leftEnd);
             if (right.HasValue) ConfigurationRow(profile, behavior, right.Value, x + width + 8, width, ref rightEnd);
@@ -311,7 +318,8 @@ namespace JueMingR.TerrariaHost.F5
             if (HotkeyClicked == null) actions = actions.Take(actions.Length - 1).ToArray();
             rowElements.Clear();
             new F5RowLayout(rowElements, measure).Row(ref y, x, width, CompanionHotkeys.Name(setting), actions,
-                description: automaticTeleport ? autoTeleportDescription : null);
+                description: automaticTeleport ? autoTeleportDescription :
+                    setting == CompanionSetting.PathLine ? pathLineDescription : null);
             int actionIndex = 0;
             foreach (var element in rowElements)
             {
@@ -406,6 +414,7 @@ namespace JueMingR.TerrariaHost.F5
                 case CompanionSetting.Nurse: b.AllowNurse = value != 0; break;
                 case CompanionSetting.Furniture: b.FurnitureEnabled = value != 0; break;
                 case CompanionSetting.Respawn: b.AutoRespawn = value != 0; break;
+                case CompanionSetting.PathLine: b.PathLineEnabled = value != 0; break;
             }
         }
 

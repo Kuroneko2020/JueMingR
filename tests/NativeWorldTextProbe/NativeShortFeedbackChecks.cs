@@ -36,7 +36,8 @@ namespace NativeWorldTextProbe
             "processing.bags", "processing.extraction", "processing.reforge", "tools.capture", "tools.herbs", "tools.mining",
             "fishing.auto-fish.toggle", "fishing.auto-loadout.toggle", "fishing.auto-equipment.toggle", "fishing.auto-store.toggle", "fishing.cut-rod.toggle", "fishing.angler-continuous.toggle",
             "combat.auto-click", "combat.flail", "combat.goblin", "combat.magic-string", "combat.quick-switch", "combat.report", "combat.revolver", "combat.facing",
-            "combat.collision-display", "combat.npc-path", "combat.aim", "combat.whip-auto-switch"
+            "combat.collision-display", "combat.npc-path", "combat.aim", "combat.whip-auto-switch",
+            "companions.zones.forbid-build", "companions.zones.show-build", "companions.zones.show-interact", "companions.zones.show-move"
         };
         internal static object[] Entries(object display) { return ((IEnumerable)Get(display,"entries")).Cast<object>().ToArray(); }
         internal static bool Has(object display,string text) { return Entries(display).Any(e=>(string)Get(e,"Text")==text); }
@@ -64,7 +65,7 @@ namespace NativeWorldTextProbe
             // entering or cancelling an editor is not an enabled-state switch.
             // Aim lock pins the current selection without changing a setting.
             // Its two exact action messages are checked in CombatIntegrationCpu.
-            string[] once={"combat.aim-lock","information-window.adjust","announcement.send","item-browser.query","tools.mining.select","companions.manage",
+            string[] once={"combat.aim-lock","information-window.adjust","announcement.send","item-browser.query","tools.mining.select","companions.manage","companions.zones.edit",
                 "blueprint.placed-list","blueprint.capture","blueprint.save","blueprint.library","blueprint.move","blueprint.remove",
                 "blueprint.mirror","blueprint.trim","blueprint.trim.confirm","blueprint.materials"};
             Require(!(bool)Get(Get(context,"hiddenAccess"),"IsUnlocked") && registry.Find("combat.npc-path")!=null,
@@ -73,11 +74,12 @@ namespace NativeWorldTextProbe
             var expected=ImmediateSwitchIds.Concat(CommittedSwitchIds).ToArray();
             Console.WriteLine("FEEDBACK REGISTRY switches="+actions.Length+" immediate="+ImmediateSwitchIds.Length+" committed="+CommittedSwitchIds.Length+
                 " qualification=locked ids="+string.Join(",",actions.Select(a=>a.Id).OrderBy(id=>id,StringComparer.Ordinal))+" once="+string.Join(",",once.Where(id=>registry.Find(id)!=null)));
-            Require(ImmediateSwitchIds.Length==37 && CommittedSwitchIds.Length==33 && expected.Distinct(StringComparer.Ordinal).Count()==70 &&
-                actions.Length==70 && actions.Select(a=>a.Id).Distinct(StringComparer.Ordinal).Count()==70 &&
+            Require(ImmediateSwitchIds.Length==37 && CommittedSwitchIds.Length==37 && expected.Distinct(StringComparer.Ordinal).Count()==74 &&
+                actions.Length==74 && actions.Select(a=>a.Id).Distinct(StringComparer.Ordinal).Count()==74 &&
                 actions.Select(a=>a.Id).OrderBy(id=>id,StringComparer.Ordinal).SequenceEqual(expected.OrderBy(id=>id,StringComparer.Ordinal)) &&
-                once.Length==16 && once.Distinct(StringComparer.Ordinal).Count()==16 && once.All(id=>registry.Find(id)!=null),
-                "70 unique registered switches match the independent 37 Immediate/33 Committed identities; sixteen distinct once-actions remain registered");
+                once.Length==17 && once.Distinct(StringComparer.Ordinal).Count()==17 && once.All(id=>registry.Find(id)!=null),
+                "74 unique registered switches match the independent 37 Immediate/37 Committed identities; seventeen distinct once-actions remain registered");
+            CheckZoneReservation(context, registry);
             Require(ImmediateSwitchIds.Count(id=>id=="blueprint.substitution")==1 && !CommittedSwitchIds.Contains("blueprint.substitution") &&
                 !once.Contains("blueprint.substitution") && actions.Count(a=>a.Id=="blueprint.substitution")==1,
                 "the new substitution action is one actual synchronous switch and participates in the complete bidirectional feedback loop");
@@ -158,8 +160,24 @@ namespace NativeWorldTextProbe
             Require((int)Get(display,"Count")==0 && (int)Get(feedback,"PendingCount")==0,"session end releases all requests synchronously");
             Call(context,"UpdateRuntime");
             MapFailure(context,registry,display);
-            Console.WriteLine("PASS: 70 registered switch consumers (37 Immediate/33 Committed), sixteen once-actions classified separately in the ordinary locked composition, real bidirectional substitution state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
+            Console.WriteLine("PASS: 74 registered switch consumers (37 Immediate/37 Committed), seventeen once-actions classified separately in the ordinary locked composition, real bidirectional substitution state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
         }
+        private static void CheckZoneReservation(object context, HotkeyRegistry registry)
+        {
+            // Exercise the registry boundary only. Before adding the five zone
+            // commands this locked composition had 86 ordinary registrations.
+            var owner = (DynamicHotkeyOwner)Get(Get(context, "QuickItems"), "actions");
+            var original = registry.Actions.Where(a => owner.Owns(a.Id)).ToArray();
+            var entries = Enumerable.Range(0, 256 - 86).Select(i => new HotkeyAction("items.quick-use." + i,
+                "item " + i, HotkeyContext.Gameplay, () => false, () => { })).ToArray();
+            try
+            {
+                Require(owner.TryReplace(entries, out _) && entries.All(a => registry.Find(a.Id) == a) &&
+                    registry.Find("companions.zones.edit") != null, "world controls preserve existing dynamic quick-item registration capacity");
+            }
+            finally { Require(owner.TryReplace(original, out _), "restore the original quick-item registrations"); }
+        }
+
         private static void AsyncFailures(object context,HotkeyRegistry registry,object display,object feedback)
         {
             object quick=Get(context,"QuickItems");var original=(QuickItemSettings)Get(quick,"Settings");

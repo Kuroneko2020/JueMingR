@@ -115,7 +115,7 @@ namespace JueMingR.TerrariaHost.F5
                 if (!Visible) return;
                 CompanionProfile current = window.CurrentProfile();
                 Control entry = window.autoTeleportAnchor;
-                if (!window.Visible || !window.ready || window.page != 1 || window.fishingPage || entry == null || !Matches(current))
+                if (!window.Visible || !window.ready || window.page != 1 || window.pane != Pane.Action || entry == null || !Matches(current))
                 { Close(); return; }
                 if (revision != current.Revision)
                 {

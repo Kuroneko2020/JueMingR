@@ -1082,10 +1082,10 @@ namespace JueMingR.TerrariaHost
                 if (Footprints != null) Footprints.Layer.UiOwnsInput = () => Shell.BlocksMapInput || MapFeatures != null && MapFeatures.Layer.OwnsPointer;
                 if (Blueprint != null)
                 {
-                    // UI pointer ownership is local to the visible toolbar (or
-                    // its release tail), never the capture mode itself.
+                    // The zone editor is modal, including the blank brush and
+                    // release tails. Blueprint capture itself remains nonmodal.
                     var previousMapPointer = Input.ClaimsMapPointer;
-                    Input.ClaimsMapPointer = () => (previousMapPointer?.Invoke() ?? false) || Blueprint.Toolbar.HitCurrent();
+                    Input.ClaimsMapPointer = () => Shell.ZonePointerOwned || (previousMapPointer?.Invoke() ?? false) || Blueprint.Toolbar.HitCurrent();
                 }
             }
 

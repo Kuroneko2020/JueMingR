@@ -16,6 +16,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!host.HasSession || !Rendering.WorldPresentation.CanDraw || Main.spriteBatch == null) return;
             Platform.WorldTargets.WorldTargetView view;
             if (!geometry.TryView(0, out view)) return;
+            host.Shell?.DrawZones(view);
+            if (host.Shell?.EditingZones == true) return;
             int right = view.X + view.Width, bottom = view.Y + view.Height;
             if (host.ProjectionVisible)
             {

@@ -808,6 +808,21 @@ namespace NativeWorldTextProbe
                             Netplay.Clients[role] = Program.CreateRemoteClient(role, 10, new TcpSocket(serverAssistant));
                             chest.item[0] = new Item(ItemID.Gel) { stack = 3 };
                             VerifiedChest();
+                            // The preceding buffered EOF case pumped Host.Update
+                            // after switching to a detached multiplayer socket.
+                            // The isolated case must await *that* world's rules,
+                            // just as normal updates would, without advancing
+                            // the assertion-sensitive connection drains below.
+                            var zones = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionZones", true);
+                            var pump = AccessTools.Method(zones, "Pump");
+                            var root = Get(host, "zoneGameDirectory");
+                            NativeQuickItemChecks.Until(() =>
+                            {
+                                pump.Invoke(null, new[] { root });
+                                return (bool)AccessTools.Property(zones, "CanEdit").GetValue(null);
+                            });
+                            Require((bool)Call(host, "CraftSourceCurrent", recalling, chest, true),
+                                "the real synced unlocked source is admitted under the current world's interaction rules");
                             var who = new CompanionTaskIdentity(entry.OwnerId, entry.Id, (long)Get(host, "session"),
                                 (long)Get(recalling, "Generation"), entry.DataEpoch);
                             var step = new CompanionTaskStep("craft_item", new Dictionary<string, object> { ["item_type"] = (int)ItemID.Torch,

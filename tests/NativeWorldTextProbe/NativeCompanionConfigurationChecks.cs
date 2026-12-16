@@ -204,6 +204,7 @@ namespace NativeWorldTextProbe
                 CheckWorldNames(graphics, output, body);
                 var renderer=Get(shell,"renderer");Call(renderer,"RefreshResources");Call(renderer,"Prepare",Get(shell,"State"),screen.X,screen.Y,1f);
                 Set(window,"selected",id);Call(shell,"OpenCompanions",Get(Get(Get(shell,"State"),"Layout"),"Viewport"));rest();rest();
+                NativeCompanionZoneUiChecks.Draw(window, graphics, output);
                 TraceReportedToolbar(context, graphics, window, output);
                 graphics.LoadItemTextures(new[] { (int)ItemID.WormholePotion });
                 CheckBackpackTeleport(context, window, host, id, body, click, rest);
@@ -227,11 +228,11 @@ namespace NativeWorldTextProbe
                 click("once-cancel/");
                 click("configuration/");
                 var bindingIds = Controls(window).Cast<object>().Select(c => (string)GetOptional(c, "HotkeyId")).Where(key => key != null).ToArray();
-                var generalActions = new[] { "follow", "attack", "life", "mana", "nurse", "buff", "furniture", "growth", "respawn", "auto-warp", "wormhole" };
+                var generalActions = new[] { "attack", "life", "mana", "nurse", "buff", "furniture", "growth", "respawn" };
                 Require(Get(window,"panel").Equals(panel) && bindingIds.Length == generalActions.Length &&
                     generalActions.All(action => bindingIds.Any(key => key.EndsWith("." + action, StringComparison.Ordinal))) &&
                     !Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("config-tab:",StringComparison.Ordinal)),
-                    "every general toggle and the distinct recall binding share the original fixed envelope: " + String.Join(", ", bindingIds));
+                    "every general toggle stays inside the original fixed envelope: " + String.Join(", ", bindingIds));
                 Require(!Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("actor-state/",StringComparison.Ordinal)||((string)Get(c,"Key")).StartsWith("team:",StringComparison.Ordinal)),"team and membership actions stay on the backpack page");
                 void CheckNameFit()
                 {
@@ -241,6 +242,23 @@ namespace NativeWorldTextProbe
                 }
                 CheckNameFit();
                 image("companion-config-behavior");
+                click("configuration-action/");
+                var actionBindings = Controls(window).Cast<object>().Select(c => (string)GetOptional(c, "HotkeyId")).Where(key => key != null).ToArray();
+                Require(Get(window, "panel").Equals(panel) && actionBindings.Count(key => key.StartsWith("companions.profile.", StringComparison.Ordinal)) == 4 &&
+                    new[] { "follow", "auto-warp", "path-line", "wormhole" }.All(action =>
+                        actionBindings.Any(key => key.EndsWith("." + action, StringComparison.Ordinal))),
+                    "the four personal bindings keep their original identities alongside the new world actions");
+                int actionBuilds = (int)Get(window, "LayoutBuilds");
+                for (int i = 0; i < 120; i++) prepare();
+                Require((int)Get(window, "LayoutBuilds") == actionBuilds, "stable action page reuses the projected controls");
+                image("companion-config-action");
+                CheckZoneBindings(context, window, id, other, click, rest, scrollTo, image,
+                    () => graphics.Image(Path.Combine(output, "companion-zone-binding.png"),
+                        () => Call(shell, "DrawLayer"), matrix, (int)screen.X, (int)screen.Y));
+                scrollTo("zone-None/开始/");
+                image("companion-config-action-world");
+                NativeCompanionZoneUiChecks.FromConfiguration(context, window, graphics, output, click, rest);
+                click("configuration-general/");
                 click("profile:" + other + "/");
                 var renameInput = Get(Get(window, "rename"), "Input");
                 object priorIme = imeField.GetValue(renameInput);
@@ -249,7 +267,9 @@ namespace NativeWorldTextProbe
                 try
                 {
                     imeField.SetValue(renameInput, new PreviewIme(imeField.FieldType).GetTransparentProxy());
+                    click("configuration-action/");
                     CheckRenamePopupHandoff(context, window, host, other, click, rest);
+                    click("configuration-general/");
                     click("rename/");
                     Require(GetOptional(window, "Editor") == null, "one click never captures keyboard input");
                     click("rename/");
@@ -291,8 +311,6 @@ namespace NativeWorldTextProbe
                         var lockedKeys = Controls(window).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).ToArray();
                         Require(lockedKeys.Length != 0 && lockedKeys.All(c => !(bool)Get(c, "Enabled")),
                             "the selected profile's binding controls are disabled during rename");
-                        Require(!(bool)Get(Control(window, "config-AutoTeleportEnabled/配置/"), "Enabled"),
-                            "a pending rename cannot reopen the numeric popup before a possible draft retry");
                         string key = (string)Get(lockedKeys[0], "Key");
                         click(key); click(key);
                         Require(!(bool)Get(Get(shell, "HotkeyPopup"), "Visible"), "no binding popup steals a pending edit");
@@ -303,9 +321,21 @@ namespace NativeWorldTextProbe
                         requestDelete(); requestReset();
                         Require(GetOptional(window,"deletionTarget") == null && !(bool)Get(window,"confirmingReset") &&
                             GetOptional(Get(window,"rename"),"pending") != null, "stale actions cannot retire the pending rename");
+                        // Changing panes intentionally detaches this exact receipt.
+                        // Check stale callbacks before that legitimate handoff.
+                        var rename = Get(window, "rename");
+                        object receipt = Get(rename, "pending");
+                        click("configuration-action/");
+                        Require(ReferenceEquals(((IDictionary)Get(rename, "detached"))[other], receipt) &&
+                            (bool)Call(host, "Renaming", other) &&
+                            !(bool)Get(Control(window, "config-AutoTeleportEnabled/配置/"), "Enabled"),
+                            "pane change retains the rename lock and receipt and cannot reopen the numeric popup");
+                        click("configuration-general/");
                     }
                     NativeQuickItemChecks.Until(() => { rest(); return !(bool)Call(host, "Renaming", other); });
                     rest();
+                    Require(!((IDictionary)Get(Get(window, "rename"), "detached")).Contains(other),
+                        "the returning profile consumes its detached rename receipt");
                     Require(Controls(window).Cast<object>().Any(c => GetOptional(c, "HotkeyId") != null && (bool)Get(c, "Enabled")),
                         "binding controls unlock after the confirmed rename");
                     requestDelete(); requestReset();
@@ -318,6 +348,7 @@ namespace NativeWorldTextProbe
                         Profile(host, other).Behavior.AutoTeleportBlockedSeconds == 30 &&
                         (Guid)Get(window, "selected") == other, "manual rename preserves the selection and saved teleport threshold");
                     CheckRenameFishingHandoff(context, window, host, other, id, click, rest);
+                    click("configuration-action/");
                     CheckRenameRejection(window, host, other, id, click, rest);
                 }
                 finally { imeField.SetValue(renameInput, priorIme); clipboard.SetValue(renameInput, priorClipboard); }
@@ -331,14 +362,19 @@ namespace NativeWorldTextProbe
                 CheckNursePaymentUnderline(window, graphics, click, frame, matrix, screen);
                 var supplyMenus = new NativeCompanionSupplyMenuChecks(window, host, id, frame, click, prepare, capture);
                 supplyMenus.CheckBuff(body);
+                click("configuration-action/");
                 CheckAutoTeleportPopup(window, host, input, id, other, click, frame, image);
+                click("configuration-general/");
                 int builds=(int)Get(window,"LayoutBuilds");for(int i=0;i<100;i++)prepare();Require((int)Get(window,"LayoutBuilds")==builds,"stable configuration prepares rebuild no controls");
                 CheckHotkeyOwnership(context, window, host, shell, id, other, click, rest,
                     () => graphics.Image(Path.Combine(output,"companion-independent-hotkey-popup.png"),
                         () => Call(shell,"DrawLayer"),matrix,(int)screen.X,(int)screen.Y));
                 NativeCompanionHotkeyFeedbackChecks.Run(context, window, host, id, other, click, rest, graphics, output);
+                click("configuration-general/");
                 click("config-Attack/关闭/");Require(!Profile(host,id).Behavior.AttackEnabled&&Profile(host,id).Behavior.Follow,"one explicit switch edits its real field and preserves neighbors");
+                click("configuration-action/");
                 click("config-Follow/关闭/");Require(!Profile(host,id).Behavior.Follow,"real follow setting preserves stationary behavior");
+                click("configuration-general/");
                 click("config-Respawn/关闭/");Require(!Profile(host,id).Behavior.AutoRespawn,"real auto-respawn setting uses its existing owner");
                 supplyMenus.CheckWide(body);
                 scrollTo("request-reset/");
@@ -389,6 +425,20 @@ namespace NativeWorldTextProbe
                 Require(!(bool)Get(Control(window,"rename/"),"Enabled") && (bool)Get(nameHint,"Visible") && hintText.Contains(profileName) &&
                     hintText.Contains("需要AI退出世界"), "narrow disabled field preserves full name and explains presence requirement");
                 graphics.Image(Path.Combine(output,"companion-config-narrow-name.png"),()=>Call(window,"Draw"),matrix,(int)screen.X,(int)screen.Y);
+                click("configuration-action/");
+                scrollTo("zone-None/开始/");
+                image("companion-config-narrow-action");
+                CheckZoneColumns(window, scrollTo);
+                image("companion-config-narrow-zones");
+                click("zone-Move/配置/"); rest();
+                Require(Get(window, "tintEditor").ToString() == "Move" &&
+                    (bool)Get(Control(window, "zone-slider-0/"), "Enabled"), "the last narrow half-row opens its sliders");
+                scrollTo("zone-discard/");
+                image("companion-config-narrow-zone-tint");
+                click("zone-discard/"); rest();
+                Require(Get(window, "tintEditor").ToString() == "None" && (int)Get(window, "bodyOffset") <= (int)Get(window, "bodyMaximum"),
+                    "closing the bottom tint editor clamps the narrow scroll position");
+                click("configuration-general/");
                 scrollTo("config-Buff/配置/");click("config-Buff/配置/");prepare();
                 var narrowPanel=Get(window,"panel");
                 supplyMenus.CheckNarrow(screen, matrix);
@@ -451,6 +501,7 @@ namespace NativeWorldTextProbe
                 screen=new Vector2(1280,800);matrix=Matrix.Identity;projected=false;
                 Main.screenWidth=(int)screen.X;Main.screenHeight=(int)screen.Y;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1;
                 CheckDeletion(window, host, shell, id, other, click, rest, scrollTo, image);
+                CheckEmptyZoneBindings(context, window, click, rest, scrollTo);
                 CheckUnconfirmedRename(window, host, click, rest);
             }
             finally {Call(window,"Close");imeField.SetValue(text,originalIme);owner.name=ownerName;NativeToolsUiChecks.Mouse(Vector2.Zero,false);}

@@ -125,6 +125,8 @@ namespace JueMingR.TerrariaHost.Hotkeys
             {
                 Registry.Register(new HotkeyAction(F5.CompanionWindow.ActionId, "AI 队友管理窗", HotkeyContext.Gameplay, canToggleCompanions, toggleCompanions));
                 CompanionSettings = new CompanionHotkeys(Registry, Feedback);
+                CompanionZoneAction.Register(Registry, Feedback, () => blueprint?.Shell?.CanInvokeZoneHotkey == true,
+                    () => blueprint.Shell.StartZoneEditor());
             }
             HotkeyChord defaultAnnouncement; string defaultReason;
             if (!HotkeyChord.TryParse("LeftShift+LeftAlt+Mouse1", out defaultAnnouncement, out defaultReason)) throw new InvalidOperationException(defaultReason);

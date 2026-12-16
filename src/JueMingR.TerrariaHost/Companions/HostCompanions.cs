@@ -98,10 +98,6 @@ namespace JueMingR.TerrariaHost.Companions
             internal JueMingR.Platform.Combat.NpcTrajectory AimTimeline;internal PredictionTerrain.CellLease AimTerrain;internal long AimRevision;
             internal JueMingR.Platform.Combat.PredictionPlayerMotion? AimPlayer;internal uint AimPlayerTick,AimPlayerAnchor;
             internal long LastAimAttempt;
-            internal ulong LastNavigationGrant;
-#if DEBUG
-            internal uint LastNavigationRequestStep = UInt32.MaxValue;
-#endif
             internal CompanionBehaviorHost Behavior=new CompanionBehaviorHost();
             internal readonly CompanionMobilityState Mobility = new CompanionMobilityState();
             internal CompanionAutoTeleport AutoTeleport;
@@ -136,6 +132,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly Dictionary<int,PredictedNpc> NpcViews=new Dictionary<int,PredictedNpc>();
         }
         private readonly CompanionProfiles profiles;
+        private readonly string zoneGameDirectory;
         private readonly CompanionSteamBridge steam=new CompanionSteamBridge();
         private readonly Dictionary<Guid,Actor> actors=new Dictionary<Guid,Actor>();
         private Actor joiningFeedback;
@@ -152,8 +149,8 @@ namespace JueMingR.TerrariaHost.Companions
         private long ownerWarpRevision;
         private Actor planningActor;
         private long planningSession;
-        private long navigationPlanningSession;
-        private uint navigationPlanningStep = UInt32.MaxValue;
+        private long tacticalPlanningSession;
+        private uint tacticalPlanningStep = UInt32.MaxValue;
         private Actor tacticalPlanningActor;
         private uint tacticalPlanningTurn;
 
@@ -180,13 +177,6 @@ namespace JueMingR.TerrariaHost.Companions
             planningActors.Clear();
         }
         private readonly List<Actor> planningActors = new List<Actor>();
-        private readonly NavigationWorld navigationWorld = new NavigationWorld();
-        private readonly NavigationBudget navigationBudget = new NavigationBudget(2600, 96, 48);
-        private ulong navigationGrant;
-        private bool navigationActive;
-#if DEBUG
-        internal NavigationBudget NavigationBudgetOverride = null;
-#endif
         private long aimAttempt;
         private uint aimSelectionStep=UInt32.MaxValue;
         private Actor aimSelected;
@@ -255,6 +245,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal HostCompanions(string gameDirectory, bool modelChatAvailable = true)
         {
             this.modelChatAvailable = modelChatAvailable;
+            zoneGameDirectory = System.IO.Path.GetFullPath(gameDirectory);
             profiles=new CompanionProfiles(new FileCompanionArchive(gameDirectory));
             try{CompanionHooks.Install(this);CompanionProfiles.InstallSerializationHooks(CompanionHooks.Harmony);}
             catch(Exception e){CompanionHooks.Uninstall();failed=true;Feedback="AI队友原生接口不可用："+e.GetBaseException().Message;}
@@ -277,6 +268,7 @@ namespace JueMingR.TerrariaHost.Companions
             if(HasUnconfirmedStorageProfile(profile))return FishingDepositUnconfirmedMessage;
             if(profile.CraftResultUnconfirmed && !profile.PermanentlyDead && (actor==null || !taskCrafts.ContainsKey(actor)))
                 return CraftUnconfirmedMessage;
+            if(profiles.PathLineUnconfirmed(id))return "路径线设置未确认";
             return actor!=null?actor.Status:profile.PermanentlyDead?"已永久死亡":states.TryGetValue(id,out var state)?state:"已收回";
         }
         internal bool HasUnconfirmedStorage(Guid id) => Find(id) is CompanionProfile profile && HasUnconfirmedStorageProfile(profile);
@@ -315,10 +307,11 @@ namespace JueMingR.TerrariaHost.Companions
             if(actors.ContainsKey(id))return Result(false,"该人物已加入或正在加入。");var profile=Find(id);if(profile==null)return Result(false,"人物不存在。");
             if(profile.FishingDepositUnconfirmedSlots!=0)return Result(false,FishingDepositUnconfirmedMessage);
             if(profile.PermanentlyDead)return Result(false,"该人物已永久死亡。清空配置后可重新创建身体。");
+            if(JoinSaveBlock(profile) is string saveBlock)return Result(false,saveBlock);
             long reservation=0;
             try
             {
-                long generation;if(!profiles.TryReserve(profile,out generation))return Result(false,profiles.Error);
+                long generation;if(!profiles.TryReserve(profile,out generation))return Result(false,"该人物正在使用中，暂不能加入。");
                 reservation=generation;
                 var body=profiles.LoadBody(profile);
                 if((body.difficulty==3)!=(Main.GameMode==3)){profiles.Release(profile,generation);return Result(false,"旅行人物与当前世界模式不兼容。");}
@@ -512,6 +505,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         public void OnSessionStarted()
         {
+            CompanionZones.Pump(zoneGameDirectory);
             // Runtime announces the new human immediately after the old end
             // edge. Preserve the previous fields while that exact flow drains.
             if(archiveRetiring)return;
@@ -519,6 +513,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         public void OnSessionEnded()
         {
+            CompanionZones.End();
             var next=Main.ActivePlayerFileData?.Player;
             if(!failed && !Main.gameMenu && world!=null && ReferenceEquals(world,Main.ActiveWorldFileData) &&
                 ownerArchivePath!=null && next?.active==true && (archiveRetiring || !ReferenceEquals(owner,next)) &&
@@ -531,6 +526,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal void EndNativeWorld(bool saveAndQuit = false)
         {
+            CompanionZones.End();
             // IngameOptions sets gameMenu before calling SaveAndQuit. The
             // explicit hook still owns the old archive and socket here.
             bool settleCraft = saveAndQuit && Main.netMode == 1 &&
@@ -538,8 +534,6 @@ namespace JueMingR.TerrariaHost.Companions
             RetireArchiveIdentity(settleCraft);
             PumpDukeFishing(retiring:true);
             SetFishingPage(Guid.Empty, Guid.Empty);
-            navigationWorld.Reset();
-            navigationActive=false;
             owner=null;world=null;taskNpcWitnesses.Clear();taskTalkItems.Clear();taskTalkItemOrder.Clear();EndPasswordSession();prediction.EndWorld();CompanionThreatField.Reset();EndRetiringConnectionSession();steam.Dispose();ClearWorldSources();
         }
         private void RetireArchiveIdentity(bool settleCraft)
@@ -646,6 +640,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Native bodies borrow Main.myPlayer in a bounded scope. Such a
             // callback is neither a new human owner nor a missing file identity.
             if(CompanionHooks.CurrentActor!=null)return;
+            CompanionZones.Pump(zoneGameDirectory);
             UpdateArchiveIdentity();
             F5.CompanionCreationSession.Validate(this);
             ValidateItemGesture();
@@ -666,19 +661,17 @@ namespace JueMingR.TerrariaHost.Companions
             FlushSourceRequests();RequestSharedTerrain();
             if(actors.Count==0)
             {
-                if(navigationActive){navigationWorld.Reset();navigationActive=false;}
                 ownerTrail?.BreakSegment();
                 ownerTrail=null;
                 return;
             }
             EnsureTaskSearchFrame();
-            if(navigationPlanningSession!=session || navigationPlanningStep!=Main.GameUpdateCount)
+            if(tacticalPlanningSession!=session || tacticalPlanningStep!=Main.GameUpdateCount)
             {
-                navigationPlanningStep=Main.GameUpdateCount;
-                navigationPlanningSession=session;
+                tacticalPlanningStep=Main.GameUpdateCount;
+                tacticalPlanningSession=session;
                 planningActors.Clear();
                 bool observedOwner=false;
-                Actor navigationActor = null;
                 foreach (var a in actors.Values)
                     if (a.Ready && !a.Closing && !a.Faulted && a.Body.active && !a.Body.dead)
                     {
@@ -693,19 +686,6 @@ namespace JueMingR.TerrariaHost.Companions
                             a.Behavior.OwnerTrail=ownerTrail;
                         }
                         else a.Behavior.OwnerTrail=null;
-                        var navigator = a.Behavior.Navigator;
-                        // A settled bank holder bypasses Decide's route goal.
-                        // Its old route must not consume another body's turn.
-                        bool settledFishing = a.Fishing?.Hold == true && navigator.Supported && !navigator.TemporaryControl &&
-                            !navigator.ActionCommitted;
-                        if (PlanningEligible(a) && !settledFishing && navigator.NeedsPlanning(a.Body, a.Mobility))
-                        {
-#if DEBUG
-                            a.LastNavigationRequestStep = Main.GameUpdateCount;
-#endif
-                            if (navigationActor == null || a.LastNavigationGrant < navigationActor.LastNavigationGrant)
-                                navigationActor = a;
-                        }
                     }
                 if (!observedOwner && ownerTrail!=null)
                 { ownerTrail.BreakSegment(); ownerTrail=null; }
@@ -713,21 +693,6 @@ namespace JueMingR.TerrariaHost.Companions
                 // body still stages its own controls before its one update.
                 tacticalPlanningActor = planningActors.Count == 0 ? null : planningActors[(int)(tacticalPlanningTurn++ %
                     (uint)planningActors.Count)];
-                if(navigationActor != null)
-                {
-                    navigationActive=true;
-                    var actor=navigationActor;
-                    // Eligibility can change every native step. Age belongs to
-                    // the actor so entering or leaving the set cannot steal a turn.
-                    actor.LastNavigationGrant = ++navigationGrant;
-                    var budget=navigationBudget;
-#if DEBUG
-                    if(NavigationBudgetOverride!=null)budget=NavigationBudgetOverride;
-#endif
-                    budget.Reset();
-                    try { actor.Behavior.AdvanceMovement(actor.Body,actor.Mobility,budget); }
-                    catch(Exception e) { CloseActor(actor,e.Message); }
-                }
                 planningActors.Clear();
             }
             foreach(var a in actors.Values.ToArray())
@@ -771,7 +736,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void Exit(object sender,EventArgs args){DisposeChat(processExit:true);Dispose();}
         // CLR shutdown never reads native objects. Normal game-thread leaving
         // captures characters first; disposal only drains accepted bytes/locks.
-        public void Dispose(){AppDomain.CurrentDomain.ProcessExit-=Exit;DisposeChat();ClearRetiringConnections();steam.Dispose();profiles.Dispose();}
+        public void Dispose(){AppDomain.CurrentDomain.ProcessExit-=Exit;CompanionZones.Stop();DisposeChat();ClearRetiringConnections();steam.Dispose();profiles.Dispose();}
         internal Actor Owned(Player p){Actor a;return p!=null && bodies.TryGetValue(p,out a) && p.whoAmI>=0 && p.whoAmI<Main.maxPlayers && ReferenceEquals(Main.player[p.whoAmI],p)?a:null;}
         internal Actor OwnedSlot(int slot){Actor a;return slots.TryGetValue(slot,out a) && ReferenceEquals(Owned(a.Body),a)?a:null;}
     }

@@ -43,7 +43,12 @@ namespace JueMingR.TerrariaHost.F5
             if (profile == null)
             {
                 float x = bodyView.X + 8;
-                configurationViewport = new F5Rect(x, bodyView.Y, bodyView.Width - 16, bodyView.Height);
+                ConfigurationTabs(x, bodyView.Y, bodyView.Width - 16, row, false);
+                if (pane == Pane.Action)
+                {
+                    BuildWorldRows(row);
+                    return;
+                }
                 BuildDeletionReceipts(row);
                 var pending = PendingCreationStatus();
                 ConfigurationText(pending == null ? pendingCreatedName ?? host.ArchiveNotice ?? (host.CanCreate ? "点击左下角＋创建队友" : "") :

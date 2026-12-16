@@ -70,6 +70,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal CompanionRename Rename(CompanionProfile profile, string name, Action validateSession) =>
             manager.RequestRename(profile, name, body => { LoadBody(body); validateSession(); });
         internal bool IsSaved(Guid id) { return manager.IsSaved(id); }
+        internal bool PathLineUnconfirmed(Guid id) => manager.PathLineUnconfirmed(id);
         internal bool IsRevisionSaved(CompanionProfile expected) => manager.IsRevisionSaved(expected);
         internal long SettingRevision(Guid id, CompanionSetting setting) => manager.SettingRevision(id, setting);
         internal long CompletedSettingRevision(Guid id, CompanionSetting setting, out bool succeeded) =>

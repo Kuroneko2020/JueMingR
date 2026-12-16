@@ -236,7 +236,7 @@ namespace NativeWorldTextProbe
                         projectile.ai[0] = slot;
                         projectile.ai[1] = 7;
                         projectile.active = true;
-                        using ((IDisposable)enter.Invoke(null, new object[] { actor, projectile.Center, false })) projectile.AI();
+                        using ((IDisposable)enter.Invoke(null, new object[] { actor, projectile.Center, false, false })) projectile.AI();
                         var frame = ReadKind(secondary.GetStream(), 66);
                         Require(frame[3] == slot && BitConverter.ToInt16(frame, 4) == 7 && recipient.statLife == 20,
                             "native MP shot emits on its own secondary connection and leaves shared HP to the primary packet");
@@ -314,7 +314,7 @@ namespace NativeWorldTextProbe
                 if (mediumcore)
                 {
                     body.inventory[39].stack = 22;
-                    using ((IDisposable)enter.Invoke(null, new object[] { actor, body.Center, false }))
+                    using ((IDisposable)enter.Invoke(null, new object[] { actor, body.Center, false, false }))
                         NetMessage.SendData(5, -1, -1, null, slot, 39);
                     body.inventory[39].stack = 19;
                 }

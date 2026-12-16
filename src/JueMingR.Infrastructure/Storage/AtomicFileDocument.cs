@@ -10,6 +10,7 @@ namespace JueMingR.Infrastructure.Storage
     {
         private readonly int MaximumBytes;
         private readonly bool protectRecovery;
+        private readonly bool classifyWriteIo;
         private const string MissingIdentity = "missing";
         private readonly string path;
         private FileStream writerLease;
@@ -30,6 +31,10 @@ namespace JueMingR.Infrastructure.Storage
 
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery = false)
             : this(fullDocumentPath, maximumBytes, protectRecovery, null) { }
+        // Opt in only when the caller can translate the extra codes. Preserve
+        // the original status, recovery policy and error contract elsewhere.
+        public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, bool classifyWriteIo)
+            : this(fullDocumentPath, maximumBytes, protectRecovery) { this.classifyWriteIo = classifyWriteIo; }
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix)
             : this(fullDocumentPath, maximumBytes, protectRecovery, retainedSourceSuffix, null) { }
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix, string[] additionalRetainedSourceSuffixes)
@@ -295,7 +300,11 @@ namespace JueMingR.Infrastructure.Storage
             {
                 return Protect(PreferenceWriteStatus.Conflict, "document-disappeared", commitAttempted);
             }
-            catch (IOException) { return WriteIoFailure(commitAttempted, ownsTemporary, "document-write-io-failure"); }
+            catch (IOException error)
+            {
+                return WriteIoFailure(commitAttempted, ownsTemporary, classifyWriteIo
+                    ? WriteIoReason(error, ownsTemporary) : "document-write-io-failure");
+            }
             catch (UnauthorizedAccessException) { return WriteIoFailure(commitAttempted, ownsTemporary, "document-write-access-denied"); }
             catch (SecurityException) { return WriteIoFailure(commitAttempted, ownsTemporary, "document-write-access-denied"); }
             finally
@@ -362,6 +371,19 @@ namespace JueMingR.Infrastructure.Storage
             }
             using (var archive = new FileStream(retainedSourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 return String.Equals(Identity(ReadBounded(archive)), expectedIdentity, StringComparison.Ordinal);
+        }
+
+        private static string WriteIoReason(IOException error, bool ownsTemporary)
+        {
+            // Only classify known Windows errors. Never propagate file names
+            // or exception messages to the worker receipt.
+            if (IsSharingViolation(error)) return "document-write-busy";
+            if (error is DirectoryNotFoundException) return "document-directory-missing";
+            if (error is PathTooLongException) return "document-path-too-long";
+            int code = error.HResult & 0xffff;
+            if (code == 39 || code == 112) return "document-disk-full";
+            if (!ownsTemporary && (code == 80 || code == 183)) return "document-temporary-exists";
+            return "document-write-io-failure";
         }
 
         private PreferenceWriteResult WriteIoFailure(bool commitAttempted, bool ownsTemporary, string error)

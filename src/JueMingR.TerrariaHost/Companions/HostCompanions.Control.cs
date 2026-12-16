@@ -125,7 +125,6 @@ namespace JueMingR.TerrariaHost.Companions
             bool fishingTail = a.FishingLine.Ending;
             if (!fishingTail) PrepareFishingLocation(a);
             fishingTail = a.FishingLine.Ending;
-            a.Behavior.Navigator.BindWorld(navigationWorld);
             a.Behavior.OwnerTrail=FishingFollowsOwner(a)?ObserveFollowOwner():null;
             a.Behavior.TaskTravel = fishingTail ? null : a.TaskTravel;
             a.Behavior.TaskControlId = a.TaskControlId;
@@ -162,8 +161,13 @@ namespace JueMingR.TerrariaHost.Companions
             // Urgent movement may use the next legal hand edge before queued
             // automatic buffs or growth. The manual command keeps its own turn,
             // and StageMobility still waits for any actual native hand tail.
+            // Hover landing is separate from handless form recovery. Keep
+            // the compact body through the passage, then request a checked
+            // exit before sitting or casting. Only the next observed body can
+            // acquire the rod, even if the native exit succeeds this frame.
+            bool fishingExit = fishing?.Hold == true && !fishingTail && !taskPaused && !frame.TemporaryGoal;
             mobilityHand=StageMobility(a,frame,manualSupply || !frame.EmergencyHand && (heldSlot>=0 || buff || a.TaskWorldHand != null),
-                handless && (manualCommand != null || attackAfterExit), valid && proven && manaCost <= p.statMana && !manualSupply, out var delivery) || mobilityHand;
+                handless && (manualCommand != null || attackAfterExit || fishingExit), valid && proven && manaCost <= p.statMana && !manualSupply, out var delivery) || mobilityHand;
             a.Behavior.RecordMovementDelivery(delivery);
             if (behavior.AutoTeleportEnabled && behavior.AutoTeleportBlockedEnabled && FishingFollowsOwner(a))
                 CaptureAutoTeleportMovement(a, delivery, frame.TemporaryGoal);

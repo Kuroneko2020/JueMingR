@@ -12,7 +12,7 @@ namespace JueMingR.Platform.Companions
     {
         Follow, Attack, Life, Mana, Buff, Growth, Respawn, Nurse, Furniture,
         FishingEquipment, FishingStorage, FishingCut, FishingTeleport, FishingLoadout, FishingMode,
-        AutoTeleportEnabled, AutoTeleportBlockedEnabled, AutoTeleportBlockedSeconds,
+        AutoTeleportEnabled, PathLine, AutoTeleportBlockedEnabled, AutoTeleportBlockedSeconds,
         AutoTeleportDistanceEnabled, AutoTeleportDistanceTiles
     }
 
@@ -46,6 +46,8 @@ namespace JueMingR.Platform.Companions
         public FishingOptions Fishing { get; set; } = DefaultFishing;
         public bool TeleportStopsFishing { get; set; } = true;
         public bool AutoTeleportEnabled { get; set; }
+        // 路径线：按人物显示当前动作、后续路线和受阻提示。
+        public bool PathLineEnabled { get; set; } = true;
         public bool AutoTeleportBlockedEnabled { get; set; } = true;
         public int AutoTeleportBlockedSeconds { get; set; } = 5;
         public bool AutoTeleportDistanceEnabled { get; set; } = true;
@@ -96,6 +98,7 @@ namespace JueMingR.Platform.Companions
                 // An activity exists only on a live actor for this world.
                 case CompanionSetting.FishingMode: return 0;
                 case CompanionSetting.AutoTeleportEnabled: return AutoTeleportEnabled ? 1 : 0;
+                case CompanionSetting.PathLine: return PathLineEnabled ? 1 : 0;
                 case CompanionSetting.AutoTeleportBlockedEnabled: return AutoTeleportBlockedEnabled ? 1 : 0;
                 case CompanionSetting.AutoTeleportBlockedSeconds: return AutoTeleportBlockedSeconds;
                 case CompanionSetting.AutoTeleportDistanceEnabled: return AutoTeleportDistanceEnabled ? 1 : 0;
@@ -257,10 +260,13 @@ namespace JueMingR.Platform.Companions
 
     public enum CompanionRenameResult { Saved, SavedProtected, Protected, Unconfirmed }
 
-    // Called only by the single document worker. The host captures native bytes
-    // on the game thread; infrastructure never receives a live Player or Item.
+    // Document operations belong to the single worker. The host captures native
+    // bytes on the game thread; infrastructure never receives a live Player or Item.
     public interface ICompanionArchive : IDisposable
     {
+        // Only this in-memory receipt may also be read from the game thread.
+        // A cosmetic failure cannot invalidate an inventory commit or cause it to replay.
+        bool PathLineUnconfirmed(Guid profileId);
         CompanionOwnerArchive LoadShared();
         void LinkExistingOwner(string oldCharacterKey, string newCharacterKey);
         // The installation lease begins before the complete name snapshot and

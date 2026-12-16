@@ -95,15 +95,28 @@ namespace JueMingR.TerrariaHost.Companions
             destination = target.Bottom - new Vector2(body.width * .5f, body.height);
             if (float.IsNaN(destination.X) || float.IsNaN(destination.Y) ||
                 float.IsInfinity(destination.X) || float.IsInfinity(destination.Y)) return false;
-            if (CompanionMobilityGeometry.ClearBody(destination, body.width, body.height)) return true;
+            if (!CompanionZones.Current.Ready) return false;
+            if (!CompanionZoneMotion.Occupied(body, destination) &&
+                CompanionMobilityGeometry.ClearBody(destination, body.width, body.height)) return true;
             // A different equipped body can be wider or taller than the owner.
             // A short local search is enough; flight does not require support.
             Vector2 origin = destination;
             for (int i = 0; i < 3; i++)
             {
                 destination = origin + (i == 0 ? new Vector2(0, -16) : new Vector2(i == 1 ? -16 : 16, 0));
-                if (CompanionMobilityGeometry.ClearBody(destination, body.width, body.height)) return true;
+                if (!CompanionZoneMotion.Occupied(body, destination) &&
+                    CompanionMobilityGeometry.ClearBody(destination, body.width, body.height)) return true;
             }
+            // A zone can cover all four ordinary poses. Limit the extra
+            // search to nearby cells, keeping the owner's floor first.
+            if (CompanionZoneMotion.Occupied(body, origin))
+                for (int radius = 2; radius <= 6; radius++)
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        destination = origin + new Vector2(side * radius * 16, 0);
+                        if (!CompanionZoneMotion.Occupied(body, destination) &&
+                            CompanionMobilityGeometry.ClearBody(destination, body.width, body.height)) return true;
+                    }
             return false;
         }
 
