@@ -33,10 +33,24 @@ namespace JueMingR.ArchitectureTests
                     }
                     using(var s=new ProcessingSettings(new AtomicFileDocument(path,65536),domain))
                     {Until(()=>{s.Poll();return s.Loaded;});Require(s.Ready && s.Value.Enabled && s.Value.Names.SequenceEqual(names),"reload preserves full Unicode list identities, not comma splitting");}
-                    var original=File.ReadAllBytes(path);string invalid=Encoding.UTF8.GetString(original).Replace("\"version\":1","\"version\":99");File.WriteAllText(path,invalid,new UTF8Encoding(false));
+                    var original=File.ReadAllBytes(path);string invalid=Encoding.UTF8.GetString(original).Replace("\"version\":"+(domain==2?"2":"1"),"\"version\":99");File.WriteAllText(path,invalid,new UTF8Encoding(false));
                     using(var s=new ProcessingSettings(new AtomicFileDocument(path,65536),domain))
                     {Until(()=>{s.Poll();return s.Loaded;});Require(!s.Ready && s.Protected && !s.Set(new ProcessingOptions(true)),"future domain stays protected, not silently reset");Require(File.ReadAllText(path)==invalid,"protected original stays unchanged");}
                 }
+                var legacy=Path.Combine(root,"legacy.json");
+                var source=Encoding.UTF8.GetBytes("{\"format\":\"JueMingR.Reforge\",\"version\":1,\"enabled\":true,\"names\":[\"虚弱\",\"旧名\"]}\n");
+                File.WriteAllBytes(legacy,source);
+                var file=new AtomicFileDocument(legacy,65536,true,".schema1-original");
+                using(var s=new ProcessingSettings(file,2,file.RetainLoadedSource))
+                {
+                    Until(()=>{s.Poll();return s.Loaded;});
+                    Require(s.Ready && s.Value.Names.SequenceEqual(new[]{"虚弱","旧名"}) && source.SequenceEqual(File.ReadAllBytes(legacy)) && !File.Exists(legacy+".schema1-original"),"v1 is read-only before the first edit");
+                    Require(s.Set(new ProcessingOptions(true,new[]{"旧名"},new[]{56,93})) && s.Select(new ProcessingOptions(true,new[]{"旧名"},new[]{93})),"edits while saving are accepted");
+                    Until(()=>{s.Poll();return !s.Busy;});
+                    Require(s.Ready && s.Value.Prefixes.SequenceEqual(new[]{93}) && source.SequenceEqual(File.ReadAllBytes(legacy+".schema1-original")),"coalesced v2 writes preserve original v1 bytes separately from bak");
+                }
+                using(var s=new ProcessingSettings(new AtomicFileDocument(legacy,65536,true,".schema1-original"),2))
+                {Until(()=>{s.Poll();return s.Loaded;});Require(s.Ready && s.Value.Prefixes.SequenceEqual(new[]{93}) && s.Value.Names.Single()=="旧名","restart keeps disambiguated IDs and unknown name");}
                 using(var s=new ProcessingSettings(new UnconfirmedStorage(),2))
                 {Until(()=>{s.Poll();return s.Loaded;});Require(s.Set(new ProcessingOptions(true,new[]{"完整目标"})),"isolated storage fault submit");Until(()=>{s.Poll();return !s.Busy;});Require(s.Protected && !s.Ready && !s.Set(new ProcessingOptions()),"unknown replace cannot become safe via another toggle");}
             }

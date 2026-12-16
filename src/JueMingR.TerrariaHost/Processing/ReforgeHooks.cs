@@ -14,6 +14,7 @@ namespace JueMingR.TerrariaHost.Processing
         private static HostProcessing host;
         private static Harmony harmony;
         internal static Action Roll;
+        internal static string PriceText;
         private const BindingFlags Flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.Instance;
         internal static void Install(HostProcessing value)
         {
@@ -24,7 +25,7 @@ namespace JueMingR.TerrariaHost.Processing
             Roll=(Action)Delegate.CreateDelegate(typeof(Action),roll);
             harmony.Patch(typeof(Main).GetMethod("DrawInventory",Flags),transpiler:new HarmonyMethod(typeof(ReforgeHooks),nameof(Button)),finalizer:new HarmonyMethod(typeof(ReforgeHooks),nameof(FinalDraw)));
         }
-        internal static void Uninstall(){if(harmony!=null)foreach(var m in harmony.GetPatchedMethods().ToArray())harmony.Unpatch(m,HarmonyPatchType.All,harmony.Id);host=null;Roll=null;}
+        internal static void Uninstall(){if(harmony!=null)foreach(var m in harmony.GetPatchedMethods().ToArray())harmony.Unpatch(m,HarmonyPatchType.All,harmony.Id);host=null;Roll=null;PriceText=null;}
         private static void AfterRoll(){host?.Reforge.Rolled(null);}
         private static Exception FinalRoll(Exception __exception){if(__exception!=null)host?.Reforge.Rolled(__exception);return __exception;}
         private static Exception FinalDraw(Exception __exception){host?.Reforge.DrawEnded(__exception);return __exception;}
@@ -55,6 +56,14 @@ namespace JueMingR.TerrariaHost.Processing
             // labels/blocks so both outcomes observe the same native geometry.
             x.labels.AddRange(code[at].labels);code[at].labels.Clear();x.blocks.AddRange(code[at].blocks);code[at].blocks.Clear();
             code.InsertRange(at,new[]{x,y,new CodeInstruction(OpCodes.Ldc_I4,15),price,new CodeInstruction(OpCodes.Call,typeof(ReforgeHooks).GetMethod(nameof(Observe),Flags))});
+            // Reuse the actual formatted quote for layout. No independent
+            // cost calculation or wallet inspection. The very next text call
+            // after DrawSavings displays that price to the right of the label.
+            int savings=code.FindLastIndex(at,op=>op.operand is MethodInfo m && m.DeclaringType==typeof(Terraria.UI.ItemSlot) && m.Name=="DrawSavings");
+            int text=savings<0?-1:code.FindIndex(savings,op=>op.IsLdloc());
+            if(text<0 || text>=at || !(code[text-1].operand is MethodInfo getter && getter.Name=="get_Value"))
+                throw new InvalidOperationException("reforge-price-abi");
+            code.InsertRange(text+1,new[]{new CodeInstruction(OpCodes.Dup),new CodeInstruction(OpCodes.Stsfld,typeof(ReforgeHooks).GetField(nameof(PriceText),Flags))});
             return code;
         }
     }

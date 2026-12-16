@@ -14,7 +14,7 @@ namespace JueMingR.TerrariaHost.Processing
     {
         internal static readonly string[] Actions={"processing.bags","processing.extraction","processing.reforge"};
         internal static readonly string[] Names={"持续开袋","自动提炼","自动重铸"};
-        internal static readonly string[] Help={"按住shift长按右键点击匣子快速打开","靠近提炼机尝试自动提炼","按住重铸键直到名单内前缀停下(要按两下)"};
+        internal static readonly string[] Help={"按住shift长按右键点击匣子快速打开","靠近提炼机尝试自动提炼","按住原版锤子连续重铸，松手或命中勾选的前缀就停。一直未命中可能花光钱币。"};
         internal readonly SingleFeatureRuntime Runtime;
         internal readonly HostItems Items;
         internal readonly HostInputState Input;
@@ -41,7 +41,16 @@ namespace JueMingR.TerrariaHost.Processing
         {
             Runtime=runtime;Items=items;Input=input;
             var files=new[]{"continuous-bags.json","extraction.json","reforge.json"};
-            for(int i=0;i<3;i++)Settings[i]=new ProcessingSettings(new AtomicFileDocument(Path.Combine(directory,"JueMingRData","config","features",files[i]),65536),i);
+            for(int i=0;i<3;i++)
+            {
+                string path=Path.Combine(directory,"JueMingRData","config","features",files[i]);
+                if(i==2)
+                {
+                    var file=new AtomicFileDocument(path,65536,true,".schema1-original");
+                    Settings[i]=new ProcessingSettings(file,i,file.RetainLoadedSource);
+                }
+                else Settings[i]=new ProcessingSettings(new AtomicFileDocument(path,65536),i);
+            }
             Bags=new ContinuousBags(this);
             Extraction=new AutomaticExtraction(this);
             Reforge=new AutomaticReforge(this);
@@ -57,7 +66,7 @@ namespace JueMingR.TerrariaHost.Processing
         }
         internal bool Controls(int feature){var s=Settings[feature];return Available && Player!=null && s.Loaded && !s.Busy && !s.Protected;}
         internal bool Value(int feature){return Available && Settings[feature].Ready && Settings[feature].Value.Enabled;}
-        internal void Set(int feature,bool value){if(Controls(feature))Settings[feature].Set(new ProcessingOptions(value,Settings[feature].Value.Names));}
+        internal void Set(int feature,bool value){if(Controls(feature))Settings[feature].Set(feature==2?Reforge.Targets.WithEnabled(value):new ProcessingOptions(value));}
         internal void Poll(){foreach(var s in Settings)s.Poll();}
         internal void Register(JueMingR.Platform.Hotkeys.HotkeyRegistry registry, Hotkeys.HotkeyStateFeedback feedback = null)
         {
