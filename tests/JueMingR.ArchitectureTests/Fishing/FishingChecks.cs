@@ -199,20 +199,26 @@ namespace JueMingR.ArchitectureTests
             var original=codec.Encode(new FishingOptions());
             File.WriteAllBytes(path,original);
             Func<IPreferenceStorage> open=()=>new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true,true);
-            Func<FishingSettings> create=()=>new FishingSettings(new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true),open);
+            Func<FishingSettings> create=()=>new FishingSettings(new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true,false),open);
             Action<FishingSettings> drain=s=>Until(()=>{s.Poll();return s.Loaded && !s.Busy;});
-            using(var lease=File.Open(path+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            using (var writeOnly = new AtomicFileDocument(path, FishingCodec.MaximumBytes, true, classifyWriteIo:true))
+                Require(writeOnly.Read().Error == "document-read-io-failure", "write-only diagnostics keep their existing read contract");
+            foreach (string target in new[] { path + ".lock", path })
+            using(var lease=File.Open(target,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
             using(var settings=create())
             {
                 drain(settings);
-                Require(!settings.Ready && settings.Message.Contains("读取") && settings.Message.Contains("占用"),"real lease blocks initial read");
+                Require(!settings.Ready && settings.Message.Contains("读取") && settings.Message.Contains("占用"),"exclusive access blocks initial read of " + Path.GetFileName(target));
                 int notices=0;
                 for(int i=0;i<120;i++){settings.Poll();settings.TakeFeedback(_=>notices++);}
                 Require(notices==1 && settings.CanReload,"idle failure reports once without automatic retry");
                 lease.Dispose();
                 Require(settings.Reload() && !settings.Reload(),"one manual reread with an idle lock file");
                 drain(settings);
-                Require(settings.Ready && !settings.Value.Auto && settings.Message==null,"new worker reacquired lease and read old bytes");
+                Require(settings.Ready && !settings.Value.Auto && settings.Message==null && File.ReadAllBytes(path).SequenceEqual(original),
+                    "new worker reacquired lease and read old bytes");
+                if (target != path) continue;
                 using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None))
                 {
                     Require(settings.Set(settings.Value.Change(0,1)),"save when primary is busy");drain(settings);

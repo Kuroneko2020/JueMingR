@@ -90,7 +90,7 @@ namespace JueMingR.Features.Fishing
             switch(error)
             {
                 case "another-writer": case "data-root-access-denied": case "data-root-io-failure":
-                case "document-read-access-denied": case "document-read-io-failure":
+                case "document-read-access-denied": case "document-read-io-failure": case "document-read-busy":
                 case "document-write-access-denied": case "document-write-busy": case "document-disk-full":
                 case "document-write-io-failure": case "document-directory-missing": return true;
                 default: return false;
@@ -102,7 +102,7 @@ namespace JueMingR.Features.Fishing
             string stage=reading?"无法读取钓鱼设置。":"钓鱼设置未保存。";
             switch(error)
             {
-                case "another-writer": case "document-write-busy": return stage+"请解除文件占用。";
+                case "another-writer": case "document-read-busy": case "document-write-busy": return stage+"请解除文件占用。";
                 case "data-root-access-denied": case "document-read-access-denied":
                 case "document-write-access-denied": return stage+"请检查配置目录和文件权限。";
                 case "document-disk-full": return stage+"请腾出磁盘空间。";

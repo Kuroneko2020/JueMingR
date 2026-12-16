@@ -41,8 +41,8 @@ namespace JueMingR.TerrariaHost.Fishing
         {
             Tools=tools;
             string path=Path.Combine(directory,"JueMingRData","config","features","fishing.json");
-            Settings=new FishingSettings(new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true),
-                () => new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true,requireClearTemporary:true));
+            Settings=new FishingSettings(new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,classifyDocumentIo:true,requireClearTemporary:false),
+                () => new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,classifyDocumentIo:true,requireClearTemporary:true));
             Session=new FishingSession(this);
             tools.FishingBackgroundDemand=()=>Session.WantsBackground;
             Rename=new PlayerRename(this);

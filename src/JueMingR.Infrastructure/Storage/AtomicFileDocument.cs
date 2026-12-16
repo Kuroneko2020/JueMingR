@@ -11,6 +11,7 @@ namespace JueMingR.Infrastructure.Storage
         private readonly int MaximumBytes;
         private readonly bool protectRecovery;
         private readonly bool classifyWriteIo;
+        private readonly bool classifyReadIo;
         private readonly bool requireClearTemporary;
         private const string MissingIdentity = "missing";
         private readonly string path;
@@ -35,10 +36,13 @@ namespace JueMingR.Infrastructure.Storage
         // Opt in only when the caller can translate the extra codes. Preserve
         // the original status, recovery policy and error contract elsewhere.
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, bool classifyWriteIo)
-            : this(fullDocumentPath, maximumBytes, protectRecovery, classifyWriteIo, false) { }
-        public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, bool classifyWriteIo, bool requireClearTemporary)
             : this(fullDocumentPath, maximumBytes, protectRecovery)
-        { this.classifyWriteIo = classifyWriteIo; this.requireClearTemporary = requireClearTemporary; }
+        { this.classifyWriteIo = classifyWriteIo; }
+        // Callers handling manual recovery can identify a busy primary on
+        // both initial read and reopen. Existing write-only callers cannot.
+        public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, bool classifyDocumentIo, bool requireClearTemporary)
+            : this(fullDocumentPath, maximumBytes, protectRecovery, classifyDocumentIo)
+        { classifyReadIo = classifyDocumentIo; this.requireClearTemporary = requireClearTemporary; }
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix)
             : this(fullDocumentPath, maximumBytes, protectRecovery, retainedSourceSuffix, null) { }
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix, string[] additionalRetainedSourceSuffixes)
@@ -115,7 +119,11 @@ namespace JueMingR.Infrastructure.Storage
                 acceptedIdentity = MissingIdentity;
                 initialRead = new PreferenceReadResult(PreferenceReadStatus.Missing, null, acceptedIdentity, null);
             }
-            catch (IOException) { return RememberIoFailure("document-read-io-failure"); }
+            catch (IOException error)
+            {
+                return RememberIoFailure(classifyReadIo && IsSharingViolation(error)
+                    ? "document-read-busy" : "document-read-io-failure");
+            }
             catch (UnauthorizedAccessException) { return RememberIoFailure("document-read-access-denied"); }
             catch (SecurityException) { return RememberIoFailure("document-read-access-denied"); }
             return initialRead;
