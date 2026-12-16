@@ -110,7 +110,10 @@ namespace JueMingR.TerrariaHost.Companions
                 int y = (int)Math.Floor(body.Center.Y / 16f);
                 // A walking forecast can brake before AtApproach. Look just
                 // beyond that braking window, never past another closed wall.
-                for (int i = 0; i < 5 && (goal.X - (x * 16 + 8)) * direction > 0; i++, x += direction)
+                // A hovering body can stop one column earlier at a low
+                // eave. Keep the extra look local to that mounted approach.
+                int columns = hovering ? 6 : 5;
+                for (int i = 0; i < columns && (goal.X - (x * 16 + 8)) * direction > 0; i++, x += direction)
                 {
                     if (!CompanionMobilityGeometry.Known(x, y)) return false;
                     var tile = Main.tile[x, y];
@@ -129,7 +132,7 @@ namespace JueMingR.TerrariaHost.Companions
                 (goal.X - door.Target.X) * direction <= 0) return false;
             var aperture = door.Aperture;
             float distance = direction > 0 ? aperture.Left - body.Right.X : body.Left.X - aperture.Right;
-            if (distance > 80f || Math.Abs(body.Bottom.Y - aperture.Bottom) > (hovering ? 20f : 9f) ||
+            if (distance > (hovering ? 96f : 80f) || Math.Abs(body.Bottom.Y - aperture.Bottom) > (hovering ? 20f : 9f) ||
                 body.height > aperture.Height || !hovering && distance > 8f &&
                 !DirectApproach(body, (distance - 6f) * direction)) return false;
 
@@ -140,7 +143,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 // A broom fits a three-tile doorway without touching down.
                 // A low exit can block passage even when the door can swing.
-                // Hold outside rather than forcing a dismount into that wall.
+                // Treat that leaf as a barrier for flight. Never force a
+                // dismount into the low exit or open it for a rejected path.
                 bool high = body.position.Y < aperture.Top;
                 if (body.Bottom.Y > aperture.Bottom) return false;
                 var aligned = body.position;
@@ -151,7 +155,17 @@ namespace JueMingR.TerrariaHost.Companions
                 // lintel. Check descent and crossing as two orthogonal
                 // legs. The upper corner of their union is never visited.
                 if (!CompanionMobilityGeometry.ClearBody(exit, body.width * 2, body.height) ||
-                    CompanionZoneMotion.Swept(body, aligned, farExit)) return true;
+                    CompanionZoneMotion.Swept(body, aligned, farExit))
+                {
+                    TryDoorBypass(body, native, door, direction, ref frame);
+                    if (doorBypass.Side == 0 && CanTurnAtDoor(body, native) && BrakeBlockedDoor(body, direction, ref frame))
+                    {
+                        frame.ActionId = pendingAction = ++actionId;
+                        GuardBoundary(body, ref frame);
+                    }
+                    return true;
+                }
+                if (distance > 80f) return false;
                 if (distance > 8f && !CompanionMobilityGeometry.TransportSpace(
                     aligned + new Vector2(direction < 0 ? 6f - distance : 0f, 0f),
                     body.width + (int)Math.Ceiling(distance - 6f), body.height)) return false;

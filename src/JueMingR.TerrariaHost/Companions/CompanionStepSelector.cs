@@ -470,17 +470,28 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             Vector2 endFeet = feet + (state.Position - start.Position);
-            float cost = coastOnly ? float.MaxValue : Adjust(Score(path, goal, endFeet), state, start, grounded, arrived, startCost)
+            // Reaching the follow band at running speed is not a safe
+            // stopping point. If release there would overshoot the owner
+            // and lose support, replay the earlier release through rest.
+            // Leave intentional walk-offs and airborne landings alone.
+            bool brakeArrival = false;
+            if (arrived && !leftSupport && kind == Kind.Walk && desired.Kind == NavigationGoalKind.Follow)
+            {
+                float drift = RestDrift(state.Velocity.X, parameters.RunSlow);
+                brakeArrival = (endFeet.X + drift - goal.X) * drift > 0f &&
+                    !CompanionNativeContact.Supported(body, state.Position + new Vector2(drift, 0f));
+            }
+            float cost = coastOnly || brakeArrival ? float.MaxValue : Adjust(Score(path, goal, endFeet), state, start, grounded, arrived, startCost)
                 + InjuryPenalty(loss, airborne, startCost);
             hold = Math.Min(hold, frames);
             // 走：按住到"松手后停得最好"的那一帧，再松手滑到停稳。滑行途中滑出边缘按同样的防摔判定处理。
-            if (kind == Kind.Walk && restFrame >= 0 && !arrived)
+            if (kind == Kind.Walk && restFrame >= 0 && (!arrived || brakeArrival))
             {
                 Array.Copy(trialTrail, coastTrail, restFrame + 1);
                 var coast = restState;
                 int coastFrames = restFrame;
                 bool coastLeft = false, coastGrounded = true, coastRejected = false;
-                while (coastFrames < horizon || coastLeft && !coastGrounded && coastFrames < MaxHorizon)
+                while (coastFrames < (brakeArrival ? MaxHorizon : horizon) || coastLeft && !coastGrounded && coastFrames < MaxHorizon)
                 {
                     if (coastGrounded && Math.Abs(coast.Velocity.X) <= parameters.RunSlow) break;
                     if (!CompanionMotionForecast.Step(parameters, Released, ref coast, out _, out bool coastStep)) { coastRejected = true; break; }
@@ -497,7 +508,8 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 int coastLoss = !coastLeft ? 0 : !coastGrounded ? body.statLife :
                     CompanionFallSafety.LandingLoss(body, coast.Position, coast.FallStart);
-                if (!coastRejected && (!coastOnly || coastGrounded) &&
+                if (!coastRejected && (!brakeArrival || !coastLeft && Math.Abs(coast.Velocity.X) <= parameters.RunSlow) &&
+                    (!coastOnly || coastGrounded) &&
                     (coastLoss < body.statLife || !coastGrounded && (CompanionFallSafety.CanContinueFlight(body, mobility) ||
                         CompanionFallSafety.CanFinishDescent(body, parameters, coast))))
                 {

@@ -410,11 +410,21 @@ namespace NativeWorldTextProbe
                 Main.sectionManager = new WorldSections(1, 1);
                 Main.sectionManager.SetAllSectionsLoaded();
                 Main.netMode = 1;
+                void StepEcho()
+                {
+                    NativeToolExecutionChecks.Sample(context, input, new Vector2(300, 580), false);
+                    NativeQuickItemChecks.BeginWorldStep();
+                    // UpdateRuntime treats the fixture's mode and socket swap
+                    // as a real session change and recalls both actors. As in
+                    // LateWireSeat, tick their existing host on the test wires.
+                    Call(host, "Update", (ulong)Main.GameUpdateCount);
+                    UpdateActorsAndProjectiles(first, second);
+                }
                 Projectile WaitFloat()
                 {
                     for (int i = 0; i < 420; i++)
                     {
-                        Step(context, input, first, second);
+                        StepEcho();
                         if (WetBobber(first) is Projectile shot) return shot;
                     }
                     throw new InvalidOperationException("expected original wet network cast: " + DescribeCast(host, first));
@@ -433,7 +443,7 @@ namespace NativeWorldTextProbe
                 int Before() => first.inventory.Where(i => i.type == ItemID.Bass).Sum(i => i.stack);
                 int stock = Before();
                 for (int i = 0; i < 220 && !outgoing.Any(f => f[2] == 29 && Key(f) == oldKey); i++)
-                    Step(context, input, first, second);
+                    StepEcho();
                 var stop = outgoing.First(f => f[2] == 29 && Key(f) == oldKey);
                 Require(Before() == stock + 1 && !old.active, "native reel committed one actual fish and emitted exact 29");
                 MainFrame(stop);

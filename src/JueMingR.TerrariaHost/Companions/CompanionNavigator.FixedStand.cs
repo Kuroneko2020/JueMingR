@@ -8,6 +8,36 @@ namespace JueMingR.TerrariaHost.Companions
     {
         internal uint? FixedOwnerProjectionAt { private get; set; }
 
+        // Unlike a follow rendezvous, a fishing bank must support the actor.
+        // Down can pass straight through that very platform. Approach from
+        // above, release early, then prove the unmounted contact before asking
+        // to dismount. TryEnvironment still guards the descent and delivery.
+        private bool TryFishingDeck(Player body, CompanionMobilitySnapshot state, Vector2 goal,
+            ref CompanionMobilityFrame frame)
+        {
+            float gap = goal.X - body.Bottom.X;
+            if (acceptance.Kind != NavigationGoalKind.FishingStand || state.Wet || !state.UnlimitedMountHover ||
+                supported || Math.Abs(gap) > 24f) return false;
+            var cell = goal.ToTileCoordinates();
+            if (CompanionRouteGrid.Classify(cell.X, cell.Y) != CompanionRouteGrid.Platform) return false;
+            float depth = goal.Y - body.Bottom.Y;
+            if (depth < 0) return false;
+            // Ride's ordinary horizontal dead band can leave the whole body
+            // beside a narrow deck. Align the landing before releasing hover.
+            float drift = CompanionStepSelector.RestDrift(body.velocity.X, body.runSlowdown * .5f);
+            if (Math.Abs(gap - drift) > acceptance.Horizontal)
+            {
+                int direction = Math.Sign(gap - drift);
+                if (!Corridor(body, body.width, body.height, direction, (int)Math.Ceiling(Math.Abs(gap)))) return false;
+                frame.Move = direction;
+            }
+            else if (depth <= 2f && Math.Abs(body.velocity.X) < .01f && CanLandOnDeck(body, state))
+                frame.Activation = CompanionMovementActivation.Dismount;
+            else if (body.velocity.Y >= -.01f && HoverPressDepth(body) < depth - 1f)
+                frame.Vertical = 1;
+            return true;
+        }
+
         // A capped search is inconclusive. Only use separate completed
         // requests without intervening physical progress to try a new pose.
         internal bool FixedStandSearchLimited(Vector2 feetGoal) =>

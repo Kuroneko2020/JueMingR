@@ -60,7 +60,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (body.mount.Active)
             {
                 if (!RideShaft(body, state, feetGoal, ref frame) &&
+                    !TryFishingDeck(body, state, feetGoal, ref frame) &&
                     !Ride(body, state, delta, targetVelocity, ownerInAir, ref frame)) return false;
+                if (frame.Vertical > 0 && state.UnlimitedMountHover && !state.Wet &&
+                    !HoverDescentClear(body, frame.Move)) frame.Vertical = 0;
             }
             else if (state.Wet && state.CanSwim && !state.Lava && !state.Pulley && delta.Y < -12)
             {
@@ -182,15 +185,77 @@ namespace JueMingR.TerrariaHost.Companions
             // Hover mounts that always ignore platforms cannot report
             // standing on one. Prove support for the dismounted shape,
             // with Down released and a resting body over this exact deck.
-            else if (height <= 2 && !body.controlDown && Math.Abs(body.velocity.Y) < .01f && state.CanDismount &&
-                CompanionNativeContact.TryMoveShape(body, (int)body.DefaultSize.X, (int)body.DefaultSize.Y,
-                    body.Bottom - new Vector2(body.DefaultSize.X * .5f, body.DefaultSize.Y), new Vector2(0, 2),
-                    CompanionNativeContact.PlatformContact.Geometry(true), false, out var floor) && floor.Ground)
+            else if (height <= 2 && CanLandOnDeck(body, state))
             {
                 liftDeck = null;
                 frame.Activation = CompanionMovementActivation.Dismount;
             }
             else if (height > 1 && body.velocity.Y >= -.01f && HoverDown(body, height - 1)) frame.Vertical = 1;
+            return true;
+        }
+
+        private static bool CanLandOnDeck(Player body, CompanionMobilitySnapshot state) =>
+            !body.controlDown && Math.Abs(body.velocity.Y) < .01f && state.CanDismount &&
+            CompanionNativeContact.TryMoveShape(body, (int)body.DefaultSize.X, (int)body.DefaultSize.Y,
+                body.Bottom - new Vector2(body.DefaultSize.X * .5f, body.DefaultSize.Y), new Vector2(0, 2),
+                CompanionNativeContact.PlatformContact.Geometry(true), false, out var floor) && floor.Ground;
+
+        // Mount.Hover keeps most of its descent after releasing Down.
+        // Reserve one press followed by the complete vertical coast.
+        private static float HoverPressDepth(Player body) => HoverPressDepth(body, out _, out _);
+
+        private static float HoverPressDepth(Player body, out float next, out float acceleration)
+        {
+            acceleration = body.mount.Acceleration;
+            if (body.mount.Type == MountID.CuteFishron && !body.MountFishronSpecial) acceleration *= .5f;
+            next = Math.Max(0f, body.velocity.Y) + acceleration;
+            return next + CompanionStepSelector.RestDrift(next, acceleration);
+        }
+
+        // A lava timer cannot guarantee an exit. Keep the scan local even
+        // if another action imparted an unusually large velocity. Only solid
+        // cover across the whole drift can hide a pool from a Down input.
+        private bool HoverDescentClear(Player body, int move)
+        {
+            float down = HoverPressDepth(body, out float speed, out float acceleration);
+            float vx = body.velocity.X + move * body.runAcceleration;
+            float drag = body.runSlowdown * .5f;
+            float drift = vx + CompanionStepSelector.RestDrift(vx, drag);
+            // Releasing Down leaves the pursuit key held. The horizontal
+            // axis can keep accelerating for the entire braking interval,
+            // including one native increment across the running cap.
+            bool accelerating = vx * move > 0f;
+            float cap = Math.Max(Math.Abs(vx), Math.Max(body.maxRunSpeed, body.accRunSpeed) + body.runAcceleration);
+            if (acceleration <= 0 || down > 32 * 16f || Math.Abs(drift) > 48 * 16f) return false;
+            float feet = body.Bottom.Y, projected = feet, reach = 0;
+            int bottom = (int)Math.Floor((feet + down + 1f) / 16f);
+            for (int y = (int)feet / 16; y <= bottom; ++y)
+            {
+                // Only widen as far as the glide can travel before
+                // the body clears this row. A wall might stop X earlier.
+                while (vx != 0 && speed > 0 && projected < (y + 1) * 16 + body.height)
+                {
+                    reach += vx;
+                    if (accelerating) vx = move * Math.Min(cap, Math.Abs(vx) + body.runAcceleration);
+                    else vx = Math.Sign(vx) * Math.Max(0f, Math.Abs(vx) - drag);
+                    projected += speed;
+                    speed -= acceleration;
+                }
+                if (speed <= 0 && Math.Abs(reach) < Math.Abs(drift)) reach = drift;
+                if (Math.Abs(reach) > 48 * 16f) return false;
+                int left = (int)Math.Floor((body.Left.X + Math.Min(reach, 0f)) / 16f);
+                int right = (int)Math.Floor((body.Right.X + Math.Max(reach, 0f) - .001f) / 16f);
+                bool covered = y * 16 >= feet;
+                for (int x = left; x <= right; ++x)
+                {
+                    TransportCells++;
+                    if (!CompanionNativeContact.CollisionTile(x, y)) return false;
+                    var tile = Main.tile[x, y];
+                    if (tile.liquid > 0 && (tile.shimmer() || tile.lava() && !body.lavaImmune)) return false;
+                    covered = covered && WorldGen.SolidTile(tile);
+                }
+                if (covered) break;
+            }
             return true;
         }
 

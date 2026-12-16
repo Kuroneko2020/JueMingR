@@ -857,6 +857,7 @@ namespace NativeWorldTextProbe
             var profile = (CompanionProfile)Get(actor, "Profile");
             var preference = profile.Behavior.Clone();
             var weapon = body.inventory[weaponSlot];
+            var starter = body.inventory[0];
             var enemy = Main.npc[enemySlot];
             int mana = body.statMana, maxMana = body.statManaMax, effectiveMana = body.statManaMax2, selected = body.selectedItem;
             try
@@ -868,6 +869,11 @@ namespace NativeWorldTextProbe
                 int held = 0, releasedHand = -1, shotAt = -1;
                 if (attacking)
                 {
+                    // This case needs an active channel at the hook request.
+                    // Even a prefix-free starter can appear as an alternate.
+                    // Isolate the handoff and restore the sword below.
+                    Require(starter.type == ItemID.CopperShortsword, "expected native starter before isolating the channelled weapon");
+                    body.inventory[0] = new Item();
                     var target = new NPC();
                     target.SetDefaults(NPCID.Zombie);
                     target.whoAmI = enemySlot;
@@ -888,7 +894,8 @@ namespace NativeWorldTextProbe
                     {
                         Step(host, body);
                         bool busy = (bool)Get(Get(mobility, "Observed"), "HandBusy");
-                        held = body.controlUseItem && body.channel && busy && body.statMana < 200 ? held + 1 : 0;
+                        held = body.selectedItem == weaponSlot && body.controlUseItem && body.channel &&
+                            busy && body.statMana < 200 ? held + 1 : 0;
                         if (tick % 8 == 0)
                         {
                             var combat = Get(actor, "Combat");
@@ -914,10 +921,14 @@ namespace NativeWorldTextProbe
                     var current = (Projectile)GetOptional(mobility, "Hook");
                     if (current != null && (int)Get(mobility, "HookKey") != initialKey && current.owner == body.whoAmI && current.type == hookItem.shoot)
                     { hook = current; if (!shot) shotAt = i; shot = true; }
+                    bool channelled = attacking && body.selectedItem == weaponSlot && body.channel && body.controlUseItem;
                     Step(host, body, hook);
                     if (attacking && releasedHand < 0 && GetOptional(navigation, "retryHookAt") != null &&
                         Get(mobility, "Action").ToString() == "Hook" && !body.controlUseItem)
+                    {
+                        Require(channelled && !body.channel, "the hook releases the active slot 41 channel on this update");
                         releasedHand = i;
+                    }
                     if (!attached && hook?.active == true && hook.ai[0] == 2 && body.position.Y < (floor - 4) * 16)
                     {
                         attached = true;
@@ -955,6 +966,7 @@ namespace NativeWorldTextProbe
                     for (int tick = 0; tick < 4; tick++) Step(host, body);
                     foreach (var projectile in Main.projectile)
                         if (projectile.active && projectile.owner == body.whoAmI && projectile.type == ProjectileID.LastPrism) projectile.Kill();
+                    body.inventory[0] = starter;
                     body.inventory[weaponSlot] = weapon;
                     body.selectedItemState.Select(selected);
                     body.statMana = mana;

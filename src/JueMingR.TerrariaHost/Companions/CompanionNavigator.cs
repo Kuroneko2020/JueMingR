@@ -274,6 +274,8 @@ namespace JueMingR.TerrariaHost.Companions
             stepSequence = 0;
             nextConstruction = 0;
             previousExitProbe = default;
+            doorBypass = default;
+            blockedDoor = null;
             hasGoal = hasLastGoalY = hasSupportedFeetY = TemporaryControl = walkedOff = false;
             StopFlight();
             passage = 0;
@@ -378,7 +380,8 @@ namespace JueMingR.TerrariaHost.Companions
                 supported = CompanionNativeContact.ObservedSupport(body);
             }
             bool hoverDoor = body.mount.Active && state.MountHover && state.UnlimitedMountHover;
-            bool doorGoal = following || desired.Kind == NavigationGoalKind.FixedStand;
+            bool doorGoal = following || desired.Kind == NavigationGoalKind.FixedStand ||
+                desired.Kind == NavigationGoalKind.FishingStand;
             bool canUseDoors = doorGoal && body.gravDir == 1f && (!body.mount.Active || hoverDoor) && !state.Wet;
             if (bodyWidth != body.width || bodyHeight != body.height || walkDoors != canUseDoors)
             {
@@ -553,7 +556,8 @@ namespace JueMingR.TerrariaHost.Companions
                 PollRoute(feet, feetGoal);
                 CheckNearbyOpening(feet);
             }
-            if (doorGoal && !tactical && (CrossHatch(body, native, feetGoal, ref frame) ||
+            if (doorGoal && !tactical && (doorBypass.Side != 0 && ContinueDoorBypass(body, native, feetGoal, ref frame) ||
+                CrossHatch(body, native, feetGoal, ref frame) ||
                 CrossDoor(body, native, feetGoal, direction, hoverDoor, ref frame)))
             {
                 StopFlight();
@@ -564,7 +568,10 @@ namespace JueMingR.TerrariaHost.Companions
                  recoverHover && LandStalledHover(body, native, ref frame))) return frame;
             if (following && FollowStep(body, native, feetGoal, ref frame)) return frame;
             if (following && TryObstacleFlight(body, native, feetGoal, wings, ref frame)) return frame;
-            if (following && TryEnvironment(body, native, feetGoal, targetVelocity, ownerInAir, ref frame)) return frame;
+            // A mounted angler needs the same controlled approach and landing.
+            // Keep mount selection and other travel modes with ordinary follow.
+            if ((following || !tactical && desired.Kind == NavigationGoalKind.FishingStand && hoverDoor) &&
+                TryEnvironment(body, native, feetGoal, targetVelocity, ownerInAir, ref frame)) return frame;
             if (following && TryOverheadHook(body, native, dx, dy, wings, ref frame)) return frame;
             if (following && TryAgility(body, native, dx, dy, wings, ref frame)) return frame;
             if (following && wings && Fly(body, state, dx, dy, targetVelocity, ownerInAir, ref frame))
@@ -581,6 +588,7 @@ namespace JueMingR.TerrariaHost.Companions
                 (arrived || hasRoute) && DirectApproach(body, dx);
             if (arrived && (!following || direct))
             {
+                if (following) BrakeArrival(body, state, dx, ref frame);
                 frame.Status = "停留";
                 ClearProgram();
                 if (tactical) frame.ActionId = pendingAction = ++actionId;

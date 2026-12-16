@@ -91,6 +91,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal ushort SeatType;
             internal short SeatFrameX, SeatFrameY;
             internal bool Hold, SeatPending, Seated, Reported, AnnouncedSeat, AnnouncedBlocked, AnnouncedWater;
+            internal string StandNotice;
+            internal bool WaitingForStand;
+            internal uint? NextStandCheck;
             internal int GearNotice, Candidate, Approach;
             internal int ActiveCandidate = -1;
             internal string ChatTaskId;
@@ -402,6 +405,58 @@ namespace JueMingR.TerrariaHost.Companions
             using (CompanionHooks.Enter(actor, actor.Body.Center)) actor.Body.sitting.SitUp(actor.Body);
         }
 
+        // The frozen request, not a fallback approach or the owner's later
+        // position, determines whether this bank exists. Task-selected banks
+        // have their own footing search and rejection protocol.
+        private bool WaitForFishingStand(Actor actor, FishingActivity activity)
+        {
+            if (activity.OwnerTaskId.HasValue) return false;
+            var body = actor.Body;
+            uint now = Main.GameUpdateCount;
+            string notice = null;
+            bool unknown = !CompanionZones.Current.Ready;
+            bool restricted = !unknown && CompanionZoneMotion.AtFeet(body, activity.RequestedFeet);
+            if (restricted)
+                notice = "无法前往禁区中的钓位";
+            else if (!unknown && !activity.Seat.HasValue && body.gravDir == activity.Gravity)
+            {
+                // A stationary rider may ignore a platform which a standing
+                // angler can use. Probe geometry with Down released. A failed
+                // sweep (missing terrain or an obstructed pose) cannot prove air.
+                if (activity.NextStandCheck is uint next && unchecked((int)(now - next)) < 0)
+                    return activity.WaitingForStand;
+                // Collision at the live body remains per tick. The remote bank
+                // only needs a bounded retry, like the native seat check below.
+                activity.NextStandCheck = now + 15;
+                var top = CompanionNativeContact.TopLeft(body, activity.RequestedFeet);
+                if (CompanionNativeContact.TryMove(body, top, new Vector2(0, 2 * activity.Gravity),
+                    CompanionNativeContact.PlatformContact.Geometry(true), false, out var contact))
+                {
+                    if (!contact.Ground) notice = "无法前往空中的钓位";
+                }
+                else if (!contact.Known)
+                {
+                    unknown = true;
+                    if (contact.MissingCell is Point missing) RegisterFishingTerrain(actor, missing, activity);
+                }
+            }
+            if (restricted || !CompanionZones.Current.Ready || activity.Seat.HasValue) activity.NextStandCheck = null;
+            bool wait = unknown || notice != null;
+            if (activity.WaitingForStand != wait)
+            {
+                activity.WaitingForStand = wait;
+                activity.FeetGoal = activity.RequestedFeet;
+                activity.Approach = 0;
+                activity.BlockedAt = activity.RetryOriginalAt = 0;
+                actor.Behavior.Navigator.IntentChanged(actor.Mobility);
+            }
+            if (!wait) { activity.StandNotice = null; return false; }
+            activity.Hold = false;
+            activity.Status = notice ?? "等待钓位地形";
+            if (notice != null && activity.StandNotice != notice && SayFishing(actor, notice)) activity.StandNotice = notice;
+            return true;
+        }
+
         private void PrepareFishingLocation(Actor actor)
         {
             var activity = actor.Fishing;
@@ -409,6 +464,7 @@ namespace JueMingR.TerrariaHost.Companions
             var body = actor.Body;
             var feet = CompanionNativeContact.Feet(body);
             activity.SeatPending = false;
+            if (WaitForFishingStand(actor, activity)) return;
             bool hold = false;
             if (activity.Seat is Point seat)
             {
@@ -491,7 +547,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void ObserveFishingApproach(Actor actor, CompanionMobilityFrame frame)
         {
             var activity = actor.Fishing;
-            if (activity == null || activity.Hold || frame.TemporaryGoal) return;
+            if (activity == null || activity.Hold || activity.WaitingForStand || frame.TemporaryGoal) return;
             var navigator = actor.Behavior.Navigator;
             Vector2 feet = CompanionNativeContact.Feet(actor.Body);
             uint now = Main.GameUpdateCount;

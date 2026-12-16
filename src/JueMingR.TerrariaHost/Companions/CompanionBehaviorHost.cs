@@ -92,7 +92,8 @@ namespace JueMingR.TerrariaHost.Companions
             CompanionOwnerTrail.Sample pose = default;
             bool hasPose = currentOwner != null && OwnerTrail?.TryGetCurrent(out pose) == true;
             Vector2 center = hasPose ? pose.Center : currentOwner?.Center ?? anchor;
-            if (fishing != null) center = fishing.FeetGoal - new Vector2(0, body.height * .5f * body.gravDir);
+            if (fishing != null) center = fishing.WaitingForStand ? body.Center :
+                fishing.FeetGoal - new Vector2(0, body.height * .5f * body.gravDir);
             else if (TaskTravel != null && !TaskTravel.FollowOwner)
                 center = TaskTravel.Feet - new Vector2(0, body.height * .5f * body.gravDir);
             Vector2 follow = center, velocity = hasPose ? pose.Velocity : currentOwner?.velocity ?? Vector2.Zero;
@@ -135,10 +136,11 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (canAttack || combatTarget == null) openingTarget = null;
 
-            // A settled fishing pose is ordinary native physics without
+            // A settled or unavailable bank needs ordinary native physics without
             // navigation's small correction inputs. Dangers still get their
             // usual temporary goal, and the fixed anchor remains intact.
-            if (!inside && fishing?.Hold == true && !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted &&
+            if (!inside && fishing != null && (fishing.Hold || fishing.WaitingForStand) &&
+                !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted &&
                 !mobility.Observed.GrappleInFlight && !mobility.Observed.GrappleAttached)
                 return new CompanionMobilityFrame { Status = "停留" };
 

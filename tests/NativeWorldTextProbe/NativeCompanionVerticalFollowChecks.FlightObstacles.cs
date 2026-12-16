@@ -20,7 +20,123 @@ namespace NativeWorldTextProbe
             EnsureNavigationWorld(host);
             foreach (string mode in new[] { "same", "above", "inside", "low", "forbidden" })
                 passed &= HoverUnderLintel(context, host, profiles, human, mode);
+            foreach (string mode in new[] { "low", "forbidden", "sealed", "stacked", "return", "approach", "narrow-exit" })
+                passed &= BypassBlockedDoor(context, host, profiles, human, mode);
             Require(passed, "real obstacle flight, legal doorway alignment and negative controls");
+        }
+
+        private static bool BypassBlockedDoor(object context, object host, object profiles, Player human, string mode)
+        {
+            const int door = 84, floor = 89;
+            bool under = mode == "forbidden", sealedRoom = mode == "sealed", stacked = mode == "stacked";
+            bool returning = mode == "return", approach = mode == "approach", narrowExit = mode == "narrow-exit";
+            int side = under ? -1 : 1;
+            var start = new Vector2(RoomX(door - side * (approach || stacked ? 10 : 3)), floor * 16 - 5);
+            var goal = new Vector2(RoomX(door + side * 21), floor * 16);
+            using (var run = new NativeFollowWorld(context, host, profiles, human, "bypass-" + mode, start, goal, () =>
+            {
+                for (int i = 0; i < 3; i++) BroomDoorTile(door, floor - 3 + i, TileID.ClosedDoor, i * 18);
+                if (under)
+                {
+                    // A tall wall competes for the same budget. Only the
+                    // tunnel below the forbidden threshold connects the rooms.
+                    for (int y = floor - 4; y >= floor - 42; y--) Fill(door, door, y, TileID.Stone);
+                    Fill(door - 5, door, floor, TileID.Stone);
+                    Fill(34, door - 8, floor, TileID.Stone);
+                    Fill(34, 126, floor + 6, TileID.Stone);
+                }
+                else
+                {
+                    Fill(34, 126, floor, TileID.Stone);
+                    Fill(stacked ? door : sealedRoom ? 34 : door - 5, door + 3, floor - 4, TileID.Stone);
+                    Fill(door + 2, door + 4, floor - 3, TileID.Stone);
+                    // Leaving the broom on ordinary follow at the lip of
+                    // this two-tile exit lets it fly over the only way down.
+                    if (narrowExit)
+                    {
+                        Fill(door + 4, door + 4, floor - 4, TileID.Stone);
+                        Fill(door + 7, 126, floor - 4, TileID.Stone);
+                    }
+                    if (approach || stacked) Fill(34, door - 8, floor - 4, TileID.Stone);
+                    if (stacked)
+                    {
+                        Fill(34, 126, floor - 8, TileID.Stone);
+                        for (int i = 0; i < 3; i++) BroomDoorTile(door, floor - 7 + i, TileID.ClosedDoor, i * 18);
+                    }
+                }
+            }))
+            {
+                var body = run.Body;
+                var nav = Navigator(run.Actor);
+                body.miscEquips[3] = new Item(ItemID.WitchBroom);
+                body.mount.SetMount(MountID.WitchBroom, body);
+                body.Bottom = start;
+                var zones = NavigationType(host.GetType().Assembly, "CompanionZones").GetField("current", ReflectionMembers);
+                var original = zones.GetValue(null);
+                try
+                {
+                    if (under) PublishZone(host, door - 4, floor - 3, door - 1, floor - 1, "Move");
+                    int turn = -1, crossed = -1, stable = 0, peak = 0, probes = 0, closed = -1;
+                    bool clearedExit = false;
+                    float speed = 0;
+                    for (int i = 0; i < 540 && stable < 24; i++)
+                    {
+                        // The initial body spans three columns. Opening
+                        // just two requires realigning before the ascent.
+                        if (sealedRoom && i == 180)
+                            for (int x = door - 7; x < door - 5; x++) Main.tile[x, floor - 4].active(false);
+                        // Move the target to the approach side mid-climb.
+                        // The companion must abandon the old crossing.
+                        if (returning && turn >= 0 && body.Bottom.Y < (floor - 2) * 16 && human.Center.X > door * 16)
+                            human.Bottom = new Vector2(RoomX(door - 23), floor * 16);
+                        run.Step();
+                        int work = (int)Get(nav, "ExitCells");
+                        peak = Math.Max(peak, work);
+                        if (sealedRoom && i < 180)
+                        {
+                            if (work > 0) probes++;
+                            if (Vector2.DistanceSquared(start, body.Bottom) > 4 || !body.mount.Active) return false;
+                        }
+                        if (Main.tile[door, floor - 2].type != TileID.ClosedDoor ||
+                            under && body.Left.X < door * 16 && body.Right.X > (door - 4) * 16 &&
+                            body.Bottom.Y > (floor - 3) * 16 && body.Top.Y < floor * 16) return false;
+                        // Ride in at native speed. A collision with the
+                        // rejected leaf must not stand in for braking.
+                        if ((approach || stacked) && body.Bottom.Y > (floor - 3) * 16 && crossed < 0)
+                        {
+                            speed = Math.Max(speed, body.velocity.X);
+                            if (body.Right.X >= door * 16 || !body.mount.Active) return false;
+                        }
+                        if (approach)
+                        {
+                            if (turn < 0 && body.Bottom.Y <= (floor - 4) * 16) turn = i;
+                        }
+                        else if (stacked)
+                        {
+                            bool open = Main.tile[door, floor - 6].type == TileID.OpenDoor;
+                            if (turn < 0 && open) turn = i;
+                            if (closed < 0 && !open && turn >= 0) closed = i;
+                        }
+                        else if (turn < 0 && (under ? body.Top.Y >= (floor + 1) * 16 : body.Right.X <= (door - 5) * 16)) turn = i;
+                        if (crossed < 0 && (under ? body.Right.X <= door * 16 : body.Left.X >= (door + 1) * 16))
+                        {
+                            if (!body.mount.Active || (under ? body.Top.Y < (floor + 1) * 16 : body.Bottom.Y > (floor - 4) * 16))
+                                return false;
+                            crossed = i;
+                        }
+                        if (narrowExit && crossed >= 0 && body.Top.Y >= (floor - 3) * 16 &&
+                            body.Left.X >= (door + 5) * 16 && body.Right.X <= (door + 7) * 16) clearedExit = true;
+                        stable = OnFloor(body, floor) && Math.Abs(body.Center.X - human.Center.X) <= OrdinaryFollowSpacing &&
+                            !body.mount.Active && Math.Abs(body.velocity.X) < .1f ? stable + 1 : 0;
+                    }
+                    Console.WriteLine($"BYPASS {mode} turn={turn} crossed={crossed} closed={closed} speed={speed} stable={stable} peak={peak} retries={probes} feet={body.Bottom} travel={run.NativeRelocations}");
+                    bool reached = returning ? human.Center.X < door * 16 && crossed < 0 : crossed > turn;
+                    return turn >= (sealedRoom ? 180 : 0) && reached && (!stacked || closed >= crossed) && stable == 24 && peak <= 512 &&
+                        (!narrowExit || clearedExit) && (!sealedRoom || probes > 0 && probes <= 4) && (!(approach || stacked) || speed > 3f) &&
+                        run.NativeRelocations == 0 && !body.dead;
+                }
+                finally { zones.SetValue(null, original); }
+            }
         }
 
         private static bool FlightRidge(object context, object host, object profiles, Player human, string mode)

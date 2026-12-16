@@ -5,6 +5,20 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class CompanionNavigator
     {
+        // The target can move into range or the terrain can change after
+        // selection. DirectApproach to the owner doesn't cover the far
+        // side of the lip. Countersteer only while neutral would overrun
+        // that known approach and leave the floor.
+        private static void BrakeArrival(Player body, CompanionMobilitySnapshot state, float dx,
+            ref CompanionMobilityFrame frame)
+        {
+            if (state.Wet || state.DashActive || body.mount.Active || Math.Abs(body.velocity.X) <= state.RunSlowdown)
+                return;
+            float drift = CompanionStepSelector.RestDrift(body.velocity.X, state.RunSlowdown);
+            if ((drift - dx) * drift > 0f && !DirectApproach(body, drift))
+                frame.Move = -Math.Sign(body.velocity.X);
+        }
+
         private static bool SolidLanding(Player body, Microsoft.Xna.Framework.Vector2 position)
         {
             int row = (int)((position.Y + (body.gravDir > 0 ? body.height + 1 : -1)) / 16f);
