@@ -22,6 +22,9 @@ namespace JueMingR.TerrariaHost.Processing
         private readonly UiTextMetrics metrics=new UiTextMetrics();
         private readonly Action paint;
         private readonly F5Element[] cells=new F5Element[Lang.prefix.Length];
+        private readonly string[] labels=new string[Lang.prefix.Length];
+        private readonly F5Size[] sizes=new F5Size[Lang.prefix.Length];
+        private float widest,tallest,firstRow;
         private F5Element toggle;
         private F5Rect grid,bounds;
         private GameCulture language;
@@ -37,14 +40,14 @@ namespace JueMingR.TerrariaHost.Processing
         internal bool ConsumeRight {get;private set;}
         internal bool ConsumeWheel {get;private set;}
 #if DEBUG
-        internal int LayoutBuilds;
+        internal int LayoutBuilds,CatalogBuilds;
 #endif
         internal GoblinPanel(HostProcessing host){this.host=host;paint=Paint;}
         private bool Visible => Main.playerInventory && Main.InReforgeMenu && !Main.InGuideCraftMenu &&
             Main.npcShop==0 && host.Player!=null && host.Player.chest==-1 && host.Player.talkNPC>=0 && !Main.mapFullscreen && !Main.inFancyUI;
         private bool Current => ready && Visible && host.Runtime.Generation==session && Main.UIScaleMatrix==matrix &&
             screen==PlayerInput.OriginalScreenSize && ReferenceEquals(language,Language.ActiveCulture) && renderer.ResourcesCurrent;
-        internal bool Claims(Vector2 point) => leftTail || rightTail || Current && (grid.Contains(point.X,point.Y) || toggle.Rect.Contains(point.X,point.Y));
+        internal bool Claims(Vector2 point) => Current && (grid.Contains(point.X,point.Y) || toggle.Rect.Contains(point.X,point.Y));
         internal void Process(bool active,Vector2 point,int wheel)
         {
             bool left=PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed,right=PlayerInput.MouseInfo.RightButton==ButtonState.Pressed;
@@ -90,18 +93,27 @@ namespace JueMingR.TerrariaHost.Processing
             if(!Visible || !renderer.Refresh()){Close();return;}
             string quote=Main.reforgeItem==null || Main.reforgeItem.IsAir?null:ReforgeHooks.PriceText;
             var legacy=host.Reforge.Targets.Current.Names;
-            if(!Current || skin!=renderer.Generation || !SameQuote(price,quote) || legacy.Count!=0 && !ReferenceEquals(names,legacy) || legacy.Count==0 && unknown!=null)
+            bool catalog=skin!=renderer.Generation || !ReferenceEquals(language,Language.ActiveCulture);
+            float first=Math.Max(330,Main.instance.invBottom+76);
+            bool rebuild=catalog || !Current || first!=firstRow || (unknown!=null)!=(legacy.Count!=0);
+            if(!ReferenceEquals(names,legacy))
             {
-                if(!ReferenceEquals(language,Language.ActiveCulture) || !ready)top=0;
+                names=legacy;
+                unknown=legacy.Count==0?null:legacy.Count==1?"未识别的旧前缀："+legacy[0]:
+                    "未识别的旧前缀共 "+legacy.Count+" 项，例如 "+legacy[0];
+            }
+            if(catalog)MeasureCatalog();
+            if(rebuild || !SameQuote(price,quote))
+            {
+                if(!ready || catalog)top=0;
                 session=host.Runtime.Generation;matrix=Main.UIScaleMatrix;screen=PlayerInput.OriginalScreenSize;
-                language=Language.ActiveCulture;skin=renderer.Generation;price=quote;names=legacy;
-                unknown=legacy.Count==0?null:"未识别的旧前缀："+string.Join("、",legacy);
-                armed=hover=-1;ready=Layout();
+                price=quote;firstRow=first;
+                ready=Layout(rebuild);
             }
             if(ready)renderer.Pass(matrix,bounds,paint);
         }
         // AlphaDarken changes color tags as the mouse text pulses. Only
-        // actual glyph changes invalidate a press or require measurement.
+        // actual glyph changes require the price to be measured again.
         private static bool SameQuote(string a,string b)
         {
             if(ReferenceEquals(a,b))return true;
@@ -113,18 +125,33 @@ namespace JueMingR.TerrariaHost.Processing
             }
             return true;
         }
-        private F5Element Button(string text,F5Rect rect,float scale=.7f)
+        private F5Element Button(int id,F5Rect rect)
         {
-            var size=metrics.Measure(FontAssets.MouseText.Value,text);
-            scale=Math.Min(scale,Math.Min((rect.Width-8)/Math.Max(1,size.Width),(rect.Height-7)/Math.Max(1,size.Height)));
+            var size=sizes[id];
+            float scale=Math.Min(.7f,Math.Min((rect.Width-8)/Math.Max(1,size.Width),(rect.Height-7)/Math.Max(1,size.Height)));
             size=new F5Size(size.Width*scale,size.Height*scale,size.OffsetX*scale,size.OffsetY*scale);
-            return new F5Element(F5ElementKind.Button,rect,text,size,scale,F5Command.None);
+            return new F5Element(F5ElementKind.Button,rect,labels[id],size,scale,F5Command.None);
         }
-        private bool Layout()
+        private void MeasureCatalog()
         {
 #if DEBUG
-            LayoutBuilds++;
+            CatalogBuilds++;
 #endif
+            var font=FontAssets.MouseText.Value;
+            labels[0]=HostProcessing.Names[2];sizes[0]=metrics.Measure(font,labels[0]);
+            widest=tallest=0;
+            var duplicates=Lang.prefix.Skip(1).GroupBy(p=>p.Value).Where(g=>g.Count()>1).Select(g=>g.Key).ToArray();
+            for(int i=1;i<labels.Length;i++)
+            {
+                var label=Lang.prefix[i].Value;
+                labels[i]=string.IsNullOrWhiteSpace(label)?"#"+i:duplicates.Contains(label)?label+" #"+i:label;
+                sizes[i]=metrics.Measure(font,labels[i]);
+                widest=Math.Max(widest,sizes[i].Width);tallest=Math.Max(tallest,sizes[i].Height);
+            }
+            language=Language.ActiveCulture;skin=renderer.Generation;
+        }
+        private bool Layout(bool rebuild)
+        {
             // Native UI units: slot (50,270), hammer (120,310), trash x448.
             // A long localized price can exhaust the blue gap; move only the
             // switch below savings in that case, never cover a native control.
@@ -134,19 +161,21 @@ namespace JueMingR.TerrariaHost.Processing
             float end=100+font.MeasureString(price==null?Lang.inter[20].Value:Lang.inter[46].Value+": ").X;
             if(price!=null)end+=ChatManager.GetStringSize(font,price,Vector2.One).X;
             float x=Math.Max(right-144,end+8),y=263;
-            float first=Math.Max(330,Main.instance.invBottom+76);
+            float first=firstRow;
             if(right-x<80){x=right-110;y=first;first+=30;}
-            toggle=Button(HostProcessing.Names[2],new F5Rect(x,y,right-x,28));
-            var labels=new string[cells.Length];
-            float widest=0,tallest=0;
-            var duplicates=Lang.prefix.Skip(1).GroupBy(p=>p.Value).Where(g=>g.Count()>1).Select(g=>g.Key).ToArray();
-            for(int i=1;i<labels.Length;i++)
+            // Each roll may change the quote. Only a wrapped switch moves
+            // the grid; a narrower gap on the same line affects just the switch.
+            if(rebuild || toggle.Rect.X!=x || toggle.Rect.Y!=y)
             {
-                var label=Lang.prefix[i].Value;
-                labels[i]=string.IsNullOrWhiteSpace(label)?"#"+i:duplicates.Contains(label)?label+" #"+i:label;
-                var size=metrics.Measure(font,labels[i]);
-                widest=Math.Max(widest,size.Width);tallest=Math.Max(tallest,size.Height);
+                toggle=Button(0,new F5Rect(x,y,right-x,28));
+                if(armed==0)armed=-1;
+                if(hover==0)hover=-1;
             }
+            if(!rebuild && first==grid.Y)return true;
+#if DEBUG
+            LayoutBuilds++;
+#endif
+            armed=hover=-1;
             columns=Math.Max(1,(int)((right-left)/Math.Max(48,widest*.68f+12)));
             rowHeight=Math.Max(24,(int)Math.Ceiling(tallest*.7f)+9);
             int total=(cells.Length-2)/columns+1;
@@ -157,7 +186,7 @@ namespace JueMingR.TerrariaHost.Processing
             grid=new F5Rect(left,first,right-left,rows*rowHeight+footer);
             float cell=(grid.Width-7)/columns;
             for(int i=1;i<cells.Length;i++)
-                cells[i]=Button(labels[i],new F5Rect(left+(i-1)%columns*cell,first+(i-1)/columns*rowHeight,cell-2,rowHeight-1));
+                cells[i]=Button(i,new F5Rect(left+(i-1)%columns*cell,first+(i-1)/columns*rowHeight,cell-2,rowHeight-1));
             bounds=new F5Rect(left,y,right-left,grid.Bottom-y);
             return true;
         }

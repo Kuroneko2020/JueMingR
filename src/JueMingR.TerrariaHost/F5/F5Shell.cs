@@ -143,11 +143,20 @@ namespace JueMingR.TerrariaHost.F5
             movement = owner;
             renderer.MovementControls = new MovementControls(owner);
             smartFallPopup = renderer.SmartFallPopup = new SmartFallConfigurationPopup(renderer.MovementControls, renderer.SmartFallMeasure);
-            inputState.ClaimsSmartFallMouse = ClaimSmartFallMouse;
             State.Layout.MovementAttached = true;
         }
-        private int ClaimSmartFallMouse(int pressed)
+        private int ClaimUiMouse(int pressed)
         {
+            // The Goblin checklist is non-modal. Remove only its physical
+            // clicks before mapping; hover must preserve Inventory and movement.
+            if (!State.Visible)
+            {
+                if (!Main.InReforgeMenu || goblin == null || failed || Main.blockInput || PlayerInput.IgnoreMouseInterface ||
+                    CompanionUi?.Visible == true || EditingZones || !CanPresentNow) return 0;
+                var sample = PlayerInput.MouseInfo;
+                var pixel = new Vector2(sample.X * PlayerInput.RawMouseScale.X, sample.Y * PlayerInput.RawMouseScale.Y);
+                return goblin.Claims(Vector2.Transform(pixel, Matrix.Invert(Main.UIScaleMatrix))) ? pressed : 0;
+            }
             if (pressed == 0 || smartFallPopup?.Visible != true || failed || !SmartFallParentCurrent || !CanPresentNow ||
                 SecondaryModalVisible || inputState.HotkeyCapture) return 0;
             // Mouse1 outside still dismisses; Mouse2 outside is unowned unless
@@ -520,6 +529,7 @@ namespace JueMingR.TerrariaHost.F5
                 HotkeyPopup = new HotkeyPopup(hotkeys.Bindings, hotkeys.Registry, this.inputState);
             }
             if (hotkeys != null || labels != null || worldTargets != null || worldObjects != null || information != null || deaths != null || maps != null || footprints != null) this.inputState.ClaimsHotkeyPointer = ClaimsPopupPointer;
+            this.inputState.ClaimsUiMouse = ClaimUiMouse;
             drawKeyboard = rect => renderer.Keyboard(Main.spriteBatch, rect);
             if (hostItems != null) { items = new ItemsPresentation(hostItems, State); items.HotkeyClicked = OpenHotkey; }
             if (announcements != null) renderer.AnnouncementControls = new AnnouncementControls(announcements, hotkeys?.Bindings);
@@ -727,7 +737,7 @@ namespace JueMingR.TerrariaHost.F5
             MouseState mouse = PlayerInput.MouseInfo;
             Vector2 raw = new Vector2(mouse.X * PlayerInput.RawMouseScale.X, mouse.Y * PlayerInput.RawMouseScale.Y);
             Vector2 point = Vector2.Transform(raw, Matrix.Invert(Main.UIScaleMatrix));
-            return !State.Visible && goblin?.Claims(point)==true || ClaimsPopupPoint(point);
+            return ClaimsPopupPoint(point);
         }
         private bool ClaimsPopupPoint(Vector2 point)
         {

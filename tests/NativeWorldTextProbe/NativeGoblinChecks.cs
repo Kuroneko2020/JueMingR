@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using JueMingR.Features.Processing;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.GameInput;
 using static NativeWorldTextProbe.NativeInformationChecks;
@@ -51,20 +53,71 @@ namespace NativeWorldTextProbe
                 click(97);poll();
                 Require(settings.Ready && settings.Value.Prefixes.OrderBy(i=>i).SequenceEqual(new[]{2,97}) && NativeReforgeChecks.Total(Main.LocalPlayer)==money,"rapid grid selection and scrolling to last prefix cannot pay");
                 Main.reforgeItem=item;
+                NativeToolsUiChecks.UiFrame(context,new Vector2(40,120),false);
                 graphics.Image(Path.Combine(output,"processing-goblin-selected.png"),draw,Main.UIScaleMatrix,size[0],size[1]);
-                // Drag from the grid over a valid hammer. Neither the native
-                // payment seam nor the held-repeat path may acquire this click.
-                var start=new Vector2((float)Get(grid,"X")+12,(float)Get(grid,"Y")+12);
-                step(start,false,0);step(start,true,0);
-                step(new Vector2(120,310),true,0);
-                Main.mouseX=120;Main.mouseY=310;Main.mouseLeftRelease=true;
+                int catalogs=(int)Get(panel,"CatalogBuilds"),value=item.value;
+                builds=(int)Get(panel,"LayoutBuilds");
+                var owner=Get(Get(context,"Processing"),"Reforge");
+                var firstCell=cells.GetValue(1);
+                long fee=(long)Get(owner,"quote");
+                string price=(string)Get(panel,"price");
+                try
+                {
+                    item.value+=300;
+                    graphics.Pixels(draw,Main.UIScaleMatrix,size[0],size[1]);
+                    Require(fee>0 && fee+100==(long)Get(owner,"quote") && price!=(string)Get(panel,"price"),"changed item value updates native fee and displayed quote");
+                    Require(catalogs==(int)Get(panel,"CatalogBuilds") && builds==(int)Get(panel,"LayoutBuilds") && ReferenceEquals(firstCell,cells.GetValue(1)),"two real quotes with unchanged grid geometry reuse catalog, measurements and buttons");
+                }
+                finally{item.value=value;}
                 graphics.Pixels(draw,Main.UIScaleMatrix,size[0],size[1]);
-                step(new Vector2(120,310),false,0);
+                var start=NativeToolsUiChecks.Point(Get(panel,"grid"));
+                var keyboard=PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard];
+                var inventory=keyboard.KeyStatus["Inventory"];
+                try
+                {
+                    keyboard.KeyStatus["Inventory"]=new List<string>{"I","Mouse1","Mouse2"};
+                    var outside=new Vector2(40,120);
+                    // UiFrame injects the merged sample. Present a physical
+                    // release before switching to the pre-mapping test path.
+                    Frame(outside,0,false,false);
+                    Frame(outside,1,false,true);Frame(outside,0,false,false);
+                    Frame(start,0,true,true);
+                    Frame(NativeToolsUiChecks.Point(Get(Get(panel,"toggle"),"Rect")),0,true,true);
+                    Frame(start,2,false,false);Frame(start,0,false,false);
+                    Frame(start,1,false,false);
+                    Frame(start,1,true,true);
+                    Frame(new Vector2(120,310),1,false,false);
+                    Main.mouseX=120;Main.mouseY=310;Main.mouseLeftRelease=true;
+                    graphics.Pixels(draw,Main.UIScaleMatrix,size[0],size[1]);
+                    Frame(new Vector2(120,310),0,false,false);
+                }
+                finally{keyboard.KeyStatus["Inventory"]=inventory;}
                 Require(NativeReforgeChecks.Total(Main.LocalPlayer)==money && Main.reforgeItem.prefix==0,"drag onto hammer is not a paid press");
+
+                void Frame(Vector2 point,int button,bool keys,bool expectInventory)
+                {
+                    point*=Main.UIScale;
+                    Call(input,"BeginUpdate");Call(shell,"BeforeInput");
+                    PlayerInput.MouseInfo=new MouseState((int)point.X,(int)point.Y,0,button==1?ButtonState.Pressed:ButtonState.Released,ButtonState.Released,button==2?ButtonState.Pressed:ButtonState.Released,ButtonState.Released,ButtonState.Released);
+                    var tokens=new List<string>();if(button!=0)tokens.Add("Mouse"+button);
+                    PlayerInput.Triggers.Reset();Call(input,"AfterNativeMouse",tokens);
+                    if(keys){tokens.Add("I");tokens.Add("W");}
+                    foreach(string key in tokens)keyboard.Processkey(PlayerInput.Triggers.Current,key,InputMode.Keyboard);
+                    PlayerInput.Triggers.Update();
+                    Main.mouseX=(int)point.X;Main.mouseY=(int)point.Y;
+                    Main.mouseLeft=PlayerInput.Triggers.Current.MouseLeft;Main.mouseRight=PlayerInput.Triggers.Current.MouseRight;
+                    Main.keyState=keys?new KeyboardState(Keys.I,Keys.W):new KeyboardState();
+                    Call(input,"AfterMapping");Call(input,"AfterKeyboardRefresh");
+                    Call(shell,"ProcessInput");Call(context,"UpdateRuntime");Call(context,"UpdateShell");
+                    Require(!(bool)Get(shell,"Failed") && PlayerInput.Triggers.Current.Inventory==expectInventory && PlayerInput.Triggers.Current.Up==keys && Main.keyState.IsKeyDown(Keys.W)==keys,"independent keyboard actions survive hover and click, UI mouse sources cannot open Inventory at "+point+" button="+button+" tokens="+string.Join(",",tokens)+" Inventory="+PlayerInput.Triggers.Current.Inventory+" Up="+PlayerInput.Triggers.Current.Up+" W="+Main.keyState.IsKeyDown(Keys.W));
+                }
             }
+            NativeProcessingUiChecks.Save(settings,new ProcessingOptions(false,new[]{"旧名称甲","旧名称乙","旧名称丙"}));
+            graphics.Image(Path.Combine(output,"processing-goblin-legacy.png"),draw,Main.UIScaleMatrix,Main.screenWidth,Main.screenHeight);
+            Require(((string)Get(panel,"unknown")).Contains("3 项") && settings.Value.Names.Count==3,"legacy footer identifies multiple retained names");
             Main.reforgeItem=item;Call(panel,"Close");
             NativeReforgeChecks.Sample(input,false);
-            Console.WriteLine("PASS Goblin: original inventory with empty slot, full catalog, toggle, independent homonyms, rapid gestures, wheel and last target.");
+            Console.WriteLine("PASS Goblin: original inventory, catalog, homonyms, rapid gestures, wheel, physical mouse filtering, independent keys, no drag payment, quote changes reuse measured cells, legacy count.");
         }
     }
 }
