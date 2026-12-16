@@ -386,10 +386,10 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal void MissedProjectionDraw(bool pressed, bool left, bool right)
         {
             if (ProjectionMode != BlueprintProjectionMode.Following && ProjectionMode != BlueprintProjectionMode.Moving) return;
-            // A skipped Draw can retire a held edge but cannot authorize an
-            // action, clear suspension or provide a new world coordinate.
-            if (!left) projectionLeft = false;
-            projectionRight = right;
+            // Track both levels together. A later certified right hold also
+            // carries the left level and must not replay a missed press.
+            // No action, neutral transition or coordinate is authorized here.
+            projectionLeft = left; projectionRight = right;
             if (pressed) projectionFeedback = "本次点击未能确认，请松开后重新点击。";
         }
         private bool AdmitProjection(BlueprintProjectionCommitRequest request)

@@ -90,7 +90,10 @@ namespace NativeWorldTextProbe
                 PlayerInput.MouseInfo=new MouseState(320,320,0,left?ButtonState.Pressed:ButtonState.Released,ButtonState.Released,right?ButtonState.Pressed:ButtonState.Released,ButtonState.Released,ButtonState.Released);
                 Main.mouseLeft=left;Main.mouseRight=right;
                 Call(input,"BeginUpdate");FocusHelper.IsSelectedApplication=true;
-                Call(input,"AfterNativeMouse",new System.Collections.Generic.List<string>(left?new[]{"Mouse1"}:right?new[]{"Mouse2"}:Array.Empty<string>()));
+                var buttons = new System.Collections.Generic.List<string>();
+                if (left) buttons.Add("Mouse1");
+                if (right) buttons.Add("Mouse2");
+                Call(input,"AfterNativeMouse",buttons);
                 PlayerInput.Triggers.Reset();PlayerInput.Triggers.Current.MouseLeft=left;PlayerInput.Triggers.Current.MouseRight=right;PlayerInput.Triggers.Current.Up=w;
                 Call(input,"AfterMapping");Main.keyState=w?new KeyboardState(Keys.W):new KeyboardState();Call(input,"AfterKeyboardRefresh");
                 Call(host,"ProcessInput");
@@ -120,6 +123,24 @@ namespace NativeWorldTextProbe
                 right=true;frame(false,false,0);frame(false,false,1);
                 right=false;frame(false,false,1);
                 Require(Get(host,"ProjectionMode").ToString()=="Following","uncertified right press cannot cancel from a later hold");
+                foreach (bool rightFirst in new[] { false, true })
+                {
+                    right = true;
+                    if (rightFirst) frame(false, false, 0);
+                    frame(true, false, 0);
+                    frame(true, false, 1);
+                    right = false; frame(false, false, 1);
+                    Require(Get(host, "ProjectionMode").ToString() == "Following",
+                        "holding both buttons after missed Draw never replays an edge, rightFirst=" + rightFirst);
+                }
+                right = true; frame(false, false, 1);
+                right = false; frame(false, false, 0);
+                Require(Get(host, "ProjectionMode").ToString() == "None", "a new certified right click cancels once");
+                NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return !library.Snapshot.Busy; });
+                NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
+                Require((bool)Call(host, "Place", entry), "a canceled draft can be reopened");
+                NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return Get(host, "ProjectionMode").ToString() == "Following"; });
+                frame(false, false, 1);
                 resources=false;frame(true,false,1);resources=true;frame(false,false,1);
                 Require(((string)Get(host,"projectionFeedback")).Contains("未能确认") && (bool)Get(host,"projectionNeedsNeutral"),"partial UI pass explains lost press without placement");
                 frame(false,false,1);
@@ -174,7 +195,7 @@ namespace NativeWorldTextProbe
                     Require(Get(host,"ProjectionMode").ToString()=="Committing","fresh overlap snapshots the post-retirement scene");
                 }
                 finally { Main.tile[x,y]=priorTile;Main.tile[x+2,y+1]=priorWire; }
-                Console.WriteLine("PASS Blueprint follow proof, partial and skipped Draw, right hold, worker busy, old completion between capture and consume.");
+                Console.WriteLine("PASS Blueprint follow proof, partial and skipped Draw, right and dual holds, fresh cancel, worker busy, old completion between capture and consume.");
             }
             finally
             {
