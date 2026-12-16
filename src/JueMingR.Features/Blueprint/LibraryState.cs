@@ -45,7 +45,8 @@ namespace JueMingR.Features.Blueprint
         public void CloseProjection() { worker.CloseProjection(); }
         public void ReleaseProjection(BlueprintProjectionIdentity identity) { worker.ReleaseProjection(identity); }
         public void ClearProjectionWindow(BlueprintProjectionIdentity identity) { worker.ClearProjectionWindow(identity); }
-        public bool RequestProjectionCommit(BlueprintProjectionCommitRequest request) { return worker.RequestProjectionCommit(request); }
+        public ProjectionAdmission AdmitProjectionCommit(BlueprintProjectionCommitRequest request) { return worker.AdmitProjectionCommit(request); }
+        public bool RequestProjectionCommit(BlueprintProjectionCommitRequest request) { return AdmitProjectionCommit(request) == ProjectionAdmission.Accepted; }
         public void CancelProjectionCommit(long sessionGeneration, long transactionId) { worker.CancelProjectionCommit(sessionGeneration, transactionId); }
         public bool RetainsProjection(BlueprintProjectionIdentity identity) { return worker.RetainsProjection(identity); }
         public bool TryTakeProjectionCommit(out BlueprintProjectionCommitReceipt receipt) { return worker.TryTakeProjectionCommit(out receipt); }
