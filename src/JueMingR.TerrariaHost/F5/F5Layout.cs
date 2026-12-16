@@ -99,7 +99,7 @@ namespace JueMingR.TerrariaHost.F5
         internal void SetMovementMode(Features.Movement.ContinuousDashMode value) { movementMode = value; }
         internal bool SetObservationOptions(Features.Combat.ObservationOptions value)
         {
-            // These three toggles now change only the underline. Signal stale
+            // These four toggles change only the underline. Signal stale
             // presses independently of label/geometry cache invalidation.
             bool colorsChanged=observation.Dummy!=value.Dummy || observation.Critters!=value.Critters || observation.Marker!=value.Marker || observation.AimLock!=value.AimLock;
             if(observation.ClearLine!=value.ClearLine || observation.MouseCenter!=value.MouseCenter || observation.Aim!=value.Aim)observationRevision++;

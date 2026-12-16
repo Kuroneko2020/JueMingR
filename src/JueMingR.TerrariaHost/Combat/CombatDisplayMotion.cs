@@ -14,7 +14,7 @@ namespace JueMingR.TerrariaHost.Combat
         private int style,life,target,width,height,direction,consistent;
         private float phase;
         private Vector2 position,velocity;
-        private bool moving,hadFuture;
+        private bool moving,hadFuture,noTileCollide,noGravity;
         private long decisionTick,decisionSample;
         private FlightCondition decision;
 
@@ -23,6 +23,7 @@ namespace JueMingR.TerrariaHost.Combat
             bool fresh=life==0;
             bool same=life==npc.life && style==npc.aiStyle && target==npc.target &&
                 width==npc.width && height==npc.height && phase==npc.ai[0] && direction==npc.direction &&
+                noTileCollide==npc.noTileCollide && noGravity==npc.noGravity &&
                 !npc.justHit && !npc.wet && !npc.collideX;
             if(now==tick && same && position==npc.position && velocity==npc.velocity)return;
             // Only a true next-world observation can corroborate a walk or
@@ -35,6 +36,7 @@ namespace JueMingR.TerrariaHost.Combat
                 (step || position==npc.position) && hadFuture;
             tick=now;style=npc.aiStyle;life=npc.life;target=npc.target;phase=npc.ai[0];
             width=npc.width;height=npc.height;direction=npc.direction;
+            noTileCollide=npc.noTileCollide;noGravity=npc.noGravity;
             position=npc.position;velocity=npc.velocity;hadFuture=false;
         }
 
@@ -44,6 +46,9 @@ namespace JueMingR.TerrariaHost.Combat
         internal void Present(ref CombatDisplayRoute route)
         {
             var path=route.Path;
+            // Commit after the direction guard: a successfully drawn velocity
+            // vector permits a fresh check next tick, not a lease on old points.
+            // Real terminals and unverified gaps do not carry this evidence.
             // A near-only free-motion forecast marks its fallback strategy
             // UnsupportedMechanism. That is not a physical termination.
             hadFuture=path!=null && route.Last>tick-path.SampleTick &&
@@ -103,7 +108,7 @@ namespace JueMingR.TerrariaHost.Combat
         // may repeat the same pose and velocity. Do not reuse the old path.
         internal int DirectionSteps(NPC npc)
         {
-            if(!moving || !npc.noGravity || npc.collideY || npc.collideX || npc.justHit || npc.wet || FlightCondition.Modeled(npc) ||
+            if(!moving || !npc.active || npc.life<=0 || !npc.noGravity || npc.collideY || npc.collideX || npc.justHit || npc.wet || FlightCondition.Modeled(npc) ||
                 velocity.LengthSquared()<.25f || velocity.LengthSquared()>256)return 0;
             return Math.Min(8,(int)(32/velocity.Length()));
         }
