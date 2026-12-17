@@ -116,7 +116,7 @@ function Get-WorkloadRoute {
             '^tests/NativeWorldTextProbe/NativeCombat(Worker|Private|Snapshot|Production|History|Preparation|Legal|Dd2|EventBirth|TileManifest)' { [void]$groups.Add('legacy-worker'); continue }
 
             '^tests/NativeWorldTextProbe/NativeOuterInputBoundaryChecks\.cs$' { [void]$groups.Add('input-boundary'); continue }
-            '^tests/NativeWorldTextProbe/(NativeNpcLifetimeChecks|NativeAimLightChecks|NativeFlightVisualChecks)\.cs$' { [void]$groups.Add('combat-host'); continue }
+            '^tests/NativeWorldTextProbe/(NativeNpcLifetimeChecks|NativeAimLightChecks|NativeFlightVisualChecks|NativeFlyingCritterChecks)\.cs$' { [void]$groups.Add('combat-host'); continue }
             '^tests/NativeWorldTextProbe/NativeGoblinChecks\.cs$' { [void]$groups.Add('processing-host'); continue }
             '^tests/NativeWorldTextProbe/NativeSpelunkerChecks\.cs$' { [void]$groups.Add('map-host'); [void]$groups.Add('processing-host'); continue }
             '^scripts/verify-existing-package\.ps1$|^scripts/phase0s/PackageVerification\.Support\.ps1$|^tests/Phase0S/Invoke-PackageVerificationChecks\.ps1$' { [void]$groups.Add('package-tools'); continue }
