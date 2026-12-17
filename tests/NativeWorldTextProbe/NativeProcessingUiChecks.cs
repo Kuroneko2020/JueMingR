@@ -41,7 +41,9 @@ namespace NativeWorldTextProbe
             }
             NativeQuickItemChecks.Until(()=>{settings.Poll();return !settings.Busy;});
             Require(settings.Value.Enabled && settings.Value.Prefixes.Count==97,"F5 enables without rebuilding the list from text");
-            Call(state,"Close");Call(ui,"Suspend");Save(settings,new ProcessingOptions());
+            Call(state,"Close");Call(ui,"Suspend");
+            NativeGoblinChecks.Catalog(context,settings);
+            Save(settings,new ProcessingOptions());
             Console.WriteLine("PASS G08 UI: stable compact reforge switch with hotkey and full target retention.");
         }
         internal static void ProcessingStateDecorations(object context)

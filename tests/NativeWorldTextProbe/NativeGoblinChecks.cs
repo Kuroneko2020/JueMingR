@@ -2,10 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using JueMingR.Features.Processing;
 using JueMingR.Platform.Hotkeys;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
+using ReLogic.Content.Sources;
+using Terraria.Localization;
 using Terraria;
 using Terraria.GameInput;
 using static NativeWorldTextProbe.NativeInformationChecks;
@@ -55,12 +58,12 @@ namespace NativeWorldTextProbe
                     var point=NativeToolsUiChecks.Point(rect);
                     step(point,false,0);step(point,true,0);step(point,false,0);
                 };
-                int[] shown()=>Enumerable.Range(1,cells.Length-1).Where(id=>cells.GetValue(id)!=null).ToArray();
-                int[] featured={81,84,15,82,20,17,83,28,26,85,86,87,59,60,57,65,72,68,76,80,66};
+                int[] shown()=>((int[])Get(panel,"visible")).Take((int)Get(panel,"count")).ToArray();
+                int[] featured={81,15,4,82,20,17,83,28,26,85,95,86,59,60,57,65,72,68};
                 var area=new Vector2(150,380);
                 if(size[1]==440)
                 {
-                    Require((int)Get(panel,"rows")==1,"short viewport exposes a complete row");
+                    Require((int)Get(panel,"rows")==2,"short viewport exposes two complete rows");
                     step(area,false,-24000);Draw();
                     click(cells.Length+5);Draw();
                     step(area,false,-24000);Draw("short-end");
@@ -72,7 +75,7 @@ namespace NativeWorldTextProbe
                 }
                 if(size[0]!=1440)
                 {
-                    Require(shown().SequenceEqual(featured.OrderBy(id=>id)),"all six groups and top accessory choices visible without scrolling");
+                    Require(shown().SequenceEqual(featured),"all six groups and top accessory choices visible without scrolling");
                     click(81);click(81);poll();
                     continue;
                 }
@@ -80,11 +83,11 @@ namespace NativeWorldTextProbe
                 NativeToolsUiChecks.UiFrame(context,area*Main.UIScale,false,Array.Empty<Keys>(),120);
                 Require(!(bool)Get(panel,"OwnsPointer") && PlayerInput.ScrollWheelDeltaForUI==120,"off state releases wheel and hover");
                 click(0);poll();Draw("1440");
-                Require(settings.Value.Enabled && shown().SequenceEqual(featured.OrderBy(id=>id)),"independent button opens featured rows even with empty slot");
+                Require(settings.Value.Enabled && shown().SequenceEqual(featured) && (float)Get(Get(panel,"grid"),"Width")<300 && (float)Get(Get(panel,"grid"),"Height")<200,"six ordered rows, three choices each, compact even with empty slot");
                 var hints=(string[])Get(panel,"tips");
-                Require(!Equals(Get(cells.GetValue(81),"Text"),Get(cells.GetValue(84),"Text")) && hints[84].Contains("泰拉悠悠球") &&
+                Require((string)Get(cells.GetValue(81),"Text")=="传奇" && cells.GetValue(84)==null && hints[81].Contains("泰拉悠悠球") &&
                     hints[56].Contains("-20%") && hints[93].Contains("-25%") && hints[20]!=hints[43] && hints[42]!=hints[76] && hints[18]!=hints[75],"shared names are explained without raw IDs");
-                click(81);click(84);click(81);
+                click(81);click(81);click(81);
                 var seen=new HashSet<int>(featured);
                 for(int i=0;i<folds.Length;i++)
                 {
@@ -98,8 +101,9 @@ namespace NativeWorldTextProbe
                     }
                     click(cells.Length+i);Draw();
                 }
-                Require(seen.SetEquals(Enumerable.Range(1,97)) && shown().SequenceEqual(featured.OrderBy(id=>id)),"disclosures and wheel reach all 97 prefixes then restore featured choices");
-                Require(settings.Ready && settings.Value.Prefixes.OrderBy(i=>i).SequenceEqual(new[]{84,97}) && ((string)Get(panel,"summary")).Contains("1 项已折叠") && NativeReforgeChecks.Total(Main.LocalPlayer)==money,"rapid choices and folds keep all targets and never pay");
+                Require(seen.SetEquals(Enumerable.Range(1,97).Except(new[]{84})) && shown().SequenceEqual(featured),"disclosures reach all 96 choices including the joint Legendary control");
+                step(NativeToolsUiChecks.Point(folds.GetValue(3)),false,0);Draw("fold-hover");
+                Require(settings.Ready && settings.Value.Prefixes.OrderBy(i=>i).SequenceEqual(new[]{81,84,97}) && ((string)Get(Get(panel,"hint"),"text")).Contains("已选 1 项") && NativeReforgeChecks.Total(Main.LocalPlayer)==money,"rapid choices and folds keep all targets and never pay");
                 Main.reforgeItem=item;
                 NativeToolsUiChecks.UiFrame(context,new Vector2(40,120),false);
                 Draw("selected");
@@ -117,7 +121,7 @@ namespace NativeWorldTextProbe
                 }
                 finally{item.value=value;}
                 graphics.Pixels(draw,Main.UIScaleMatrix,size[0],size[1]);
-                var start=NativeToolsUiChecks.Point(Get(cells.GetValue(84),"Rect"));
+                var start=NativeToolsUiChecks.Point(Get(cells.GetValue(81),"Rect"));
                 var keyboard=PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard];
                 var inventory=keyboard.KeyStatus["Inventory"];
                 try
@@ -145,7 +149,7 @@ namespace NativeWorldTextProbe
                 click(0);poll();Draw("off-item");
                 Require(shown().Length==0 && !(bool)Call(panel,"Claims",start) && !settings.Value.Enabled,"turning off hides every old candidate and releases its region");
                 click(0);poll();Draw();
-                Require(shown().SequenceEqual(featured.OrderBy(id=>id)) && settings.Value.Prefixes.OrderBy(i=>i).SequenceEqual(new[]{84,97}) && NativeReforgeChecks.Total(Main.LocalPlayer)==money,"reenabling retains hidden choices, resets folds and never pays");
+                Require(shown().SequenceEqual(featured) && settings.Value.Prefixes.OrderBy(i=>i).SequenceEqual(new[]{81,84,97}) && NativeReforgeChecks.Total(Main.LocalPlayer)==money,"reenabling retains hidden choices, resets folds and never pays");
                 var bindings=(HotkeyBindings)Get(Get(shell,"hotkeys"),"Bindings");
                 Require(HotkeyChord.TryParse("J",out var chord,out var reason) && bindings.TrySet("processing.reforge",chord,null,out _,out reason),"isolated reforge hotkey "+reason);
                 NativeQuickItemChecks.Until(()=>{bindings.Poll();return !bindings.Busy;});
@@ -159,8 +163,10 @@ namespace NativeWorldTextProbe
                 Require(!settings.Value.Enabled && shown().Length==0 && !(bool)Call(panel,"Claims",start),"keyboard switch closes grid and retires old hit regions, dispatch="+Get(shell,"dispatchGameplay")+" enabled="+settings.Value.Enabled);
                 NativeToolsUiChecks.UiFrame(context,start*Main.UIScale,false);
                 NativeToolsUiChecks.UiFrame(context,start*Main.UIScale,false,Keys.J);poll();Draw();
-                Require(settings.Value.Enabled && shown().Length==21 && NativeReforgeChecks.Total(Main.LocalPlayer)==money,"released region accepts keyboard enable without click-through");
+                Require(settings.Value.Enabled && shown().Length==18 && NativeReforgeChecks.Total(Main.LocalPlayer)==money,"released region accepts keyboard enable without click-through");
                 NativeToolsUiChecks.UiFrame(context,free,false);
+
+                CheckPack(panel,settings,start,click,poll,step,Draw,output);
 
                 void Frame(Vector2 point,int button,bool keys,bool expectInventory)
                 {
@@ -181,11 +187,88 @@ namespace NativeWorldTextProbe
                 }
             }
             NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,new[]{"旧名称甲","旧名称乙","旧名称丙"}));
+            NativeToolsUiChecks.UiFrame(context,NativeToolsUiChecks.Point(Get(Get(panel,"toggle"),"Rect")),false);
             graphics.Image(Path.Combine(output,"processing-goblin-legacy.png"),draw,Main.UIScaleMatrix,Main.screenWidth,Main.screenHeight);
-            Require(((string)Get(panel,"unknown")).Contains("3 项") && settings.Value.Names.Count==3,"legacy footer identifies multiple retained names");
+            Require(((string)Get(Get(panel,"hint"),"text")).Contains("3 项") && settings.Value.Names.Count==3,"switch hover identifies multiple retained names");
             Main.reforgeItem=item;Call(panel,"Close");
             NativeReforgeChecks.Sample(input,false);
-            Console.WriteLine("PASS Goblin: slot switch, hidden off state, shared J binding, 21 featured choices, 97 via disclosures, short viewport navigation, homonyms, rapid gestures, physical mouse filtering, independent keys, no drag payment, native quotes reuse cells, legacy count.");
+            Console.WriteLine("PASS Goblin: slot switch, hidden off state, shared J binding, compact 6x3, 96 choices for 97 IDs, same-culture pack reload, short viewport navigation, homonyms, rapid gestures, physical mouse filtering, independent keys, no drag payment, native quotes reuse cells, legacy count.");
+        }
+        // Use the fixture's real ReLogic CPU font with synthetic metrics.
+        // This checks preparation and hit testing only, never the GPU result.
+        internal static void Catalog(object context,ProcessingSettings settings)
+        {
+            var manager=LanguageManager.Instance;
+            var host=Get(context,"Processing");
+            var panel=Activator.CreateInstance(Get(Get(context,"Shell"),"goblin").GetType(),BindingFlags.Instance|BindingFlags.NonPublic,null,new[]{host},null);
+            var culture=Language.ActiveCulture;
+            int width=Main.screenWidth,height=Main.screenHeight;
+            float scale=Main.UIScale;
+            try
+            {
+                Main.screenWidth=1440;Main.screenHeight=900;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1.5f;
+                manager.SetLanguage("zh-Hans");
+                NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,new[]{"悠悠球之王"}));
+                Call(panel,"PrepareLayout");
+                int[] expected={81,15,4,82,20,17,83,28,26,85,95,86,59,60,57,65,72,68};
+                var cells=(Array)Get(panel,"cells");var folds=(Array)Get(panel,"folds");
+                Require((int)Get(panel,"count")==18 && ((int[])Get(panel,"visible")).Take(18).SequenceEqual(expected),"six three-choice rows in agreed order");
+                foreach(var id in expected)
+                    Require((int)Call(panel,"Hit",NativeToolsUiChecks.Point(Get(cells.GetValue(id),"Rect")))==id,"cell hit "+id);
+                for(int i=0;i<6;i++)
+                    Require((int)Call(panel,"Hit",NativeToolsUiChecks.Point(folds.GetValue(i)))==cells.Length+i,"fold hit "+i);
+                int measured=(int)Get(panel,"CatalogBuilds");
+                LoadPack(Terraria.Program.SavePath);
+                Call(panel,"PrepareLayout");
+                Set(panel,"hover",81);Call(panel,"PrepareHint");
+                var hint=Get(panel,"hint");
+                Require((int)Get(panel,"CatalogBuilds")==measured+1 && ((string)Get(cells.GetValue(81),"Text")).EndsWith("…") &&
+                    ((string)Get(hint,"text")).Contains(LongName) && ((string)Get(hint,"text")).Contains("悠悠球之王") && (bool)Get(hint,"Visible"),
+                    "native same-culture pack changes measured names and both full spellings in hover");
+                Require(((ProcessingOptions)Get(panel,"selection")).Prefixes.OrderBy(i=>i).SequenceEqual(new[]{81,84}),"newly recognized legacy yoyo name maps both IDs");
+                manager.UseSources(new List<IContentSource>());Call(panel,"PrepareLayout");
+                Require((string)Get(cells.GetValue(81),"Text")=="传奇" && ((ProcessingOptions)Get(panel,"selection")).Prefixes.Count==2 &&
+                    settings.Value.Names.Single()=="悠悠球之王","pack removal keeps identified selection and never saves on read");
+                Console.WriteLine("PASS Goblin CPU: 18 ordered candidates, six disclosure hit regions, real same-language pack load and removal, ellipsis and dual Legendary hint. Synthetic metrics, no Draw.");
+            }
+            finally
+            {
+                manager.UseSources(new List<IContentSource>());manager.SetLanguage(culture);
+                Main.screenWidth=width;Main.screenHeight=height;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=scale;
+                Call(panel,"Close");
+            }
+        }
+        private const string LongName="非常非常长的自定义剑鞭前缀全称";
+        private static void LoadPack(string output)
+        {
+            var root=Path.Combine(output,"prefix-pack");
+            var dir=Directory.CreateDirectory(Path.Combine(root,"Localization","zh-Hans"));
+            File.WriteAllText(Path.Combine(dir.FullName,"Items.json"),"{\"Prefix\":{\"Legendary\":\""+LongName+"\",\"Legendary2\":\"悠悠球之王\",\"Rapid\":\"同名\",\"Deadly\":\"同名\"}}");
+            LanguageManager.Instance.UseSources(new List<IContentSource>{new FileSystemContentSource(root)});
+        }
+        private static void CheckPack(object panel,ProcessingSettings settings,Vector2 start,Action<int> click,Action poll,
+            Action<Vector2,bool,int> step,Action<string> draw,string output)
+        {
+            var manager=LanguageManager.Instance;
+            int measured=(int)Get(panel,"CatalogBuilds");
+            var cells=(Array)Get(panel,"cells");
+            try
+            {
+                step(start,true,0);
+                LoadPack(output);
+                draw(null);step(start,false,0);draw("pack");
+                string text=(string)Get(Get(panel,"hint"),"text");
+                Require((int)Get(panel,"CatalogBuilds")==measured+1 && ((string)Get(cells.GetValue(81),"Text")).EndsWith("…") &&
+                    (float)Get(cells.GetValue(81),"TextScale")>=.65f && text.Contains(LongName) && text.Contains("悠悠球之王") &&
+                    settings.Selection.Prefixes.Contains(81),"same-culture refresh remeasures, cancels old press and presents both full localized names");
+                click(81);click(20);poll();
+                Require(settings.Value.Prefixes.OrderBy(i=>i).SequenceEqual(new[]{20,97}) && Lang.prefix[17].Value==Lang.prefix[20].Value,"one Legendary button cancels both, unrelated renamed peers remain independent");
+                click(20);click(81);poll();
+            }
+            finally{manager.UseSources(new List<IContentSource>());}
+            draw(null);
+            Require((int)Get(panel,"CatalogBuilds")==measured+2 && (string)Get(cells.GetValue(81),"Text")=="传奇" &&
+                settings.Value.Prefixes.OrderBy(i=>i).SequenceEqual(new[]{81,84,97}),"removing pack restores names and keeps selected IDs");
         }
     }
 }

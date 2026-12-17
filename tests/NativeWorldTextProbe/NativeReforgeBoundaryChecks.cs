@@ -189,7 +189,29 @@ namespace NativeWorldTextProbe
                 Main.reforgeItem=new Item();Main.reforgeItem.SetDefaults(types[1]);
                 long switchFee=(long)Main.reforgeItem.value*Main.reforgeItem.stack/3;Press(owner,input,seeds[1]);
                 Require(empty-NativeReforgeChecks.Total(p)==switchFee && Main.reforgeItem.prefix==ids[1] && settings.Value.Names.SequenceEqual(new[]{names[1]}),"the same saved target becomes usable after switching items and stops on a native paid hit");
-                Console.WriteLine("PASS Reforge shared targets: mixed weapons, native debit/roll/hit stop, unreachable paid roll, unchanged list.");
+                // A former single-ID preference must also stop on the other
+                // Legendary, without rewriting the saved target on read.
+                foreach(int target in new[]{81,84})
+                {
+                    int other=target==81?84:81;
+                    NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,null,new[]{other}));
+                    Main.reforgeItem=new Item();Main.reforgeItem.SetDefaults(target==81?Terraria.ID.ItemID.NightsEdge:Terraria.ID.ItemID.Terrarian);
+                    int seed=0;
+                    for(;seed<4096;seed++)
+                    {
+                        var probe=Main.reforgeItem.Clone();Main.rand=new UnifiedRandom(seed);
+                        probe.Prefix(-2,out _);if(probe.prefix==target)break;
+                    }
+                    Require(seed<4096,"native Legendary fixture found "+target);
+                    long before=NativeReforgeChecks.Total(p),cost=(long)Main.reforgeItem.value/3;
+                    Press(owner,input,seed);
+                    Require(Main.reforgeItem.prefix==target && before-NativeReforgeChecks.Total(p)==cost,"one paid Legendary roll "+target);
+                    Call(owner,"Observe",true,120,310,15,(long)Main.reforgeItem.value/3);
+                    NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Update");
+                    Require(before-NativeReforgeChecks.Total(p)==cost && settings.Value.Prefixes.Single()==other &&
+                        !(bool)Call(owner,"NativePayment",p,cost,-1),"either singleton stops on the opposite real Legendary and keeps the original preference");
+                }
+                Console.WriteLine("PASS Reforge shared targets: mixed weapons, native debit/roll/hit stop, unreachable paid roll, both Legendary variants and unchanged list.");
             }
             finally{Main.rand=saved;NativeReforgeChecks.Sample(input,false);Call(owner,"Update");NativeProcessingUiChecks.Save(settings,new ProcessingOptions());}
         }

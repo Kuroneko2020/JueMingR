@@ -118,6 +118,6 @@ namespace JueMingR.TerrariaHost.Processing
         }
         internal void Report(string message){if(Error==message)return;Error=message;feedback=true;}
         internal void TakeFeedback(Action<string> display){foreach(var s in Settings)s.TakeFeedback(display);if(feedback){feedback=false;display(Error);}}
-        internal void Exit(object sender,EventArgs e){AppDomain.CurrentDomain.ProcessExit-=Exit;foreach(var s in Settings)s.Stop(750);}
+        internal void Exit(object sender,EventArgs e){AppDomain.CurrentDomain.ProcessExit-=Exit;Reforge.Targets.Detach();foreach(var s in Settings)s.Stop(750);}
     }
 }
