@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using JueMingR.Features.Blueprint;
 using JueMingR.TerrariaHost.Input;
+using Microsoft.Xna.Framework.Input;
 
 namespace JueMingR.TerrariaHost.Blueprint
 {
@@ -82,6 +83,11 @@ namespace JueMingR.TerrariaHost.Blueprint
         private bool projectionNeedsNeutral = true, projectionLeft = true, projectionRight = true, projectionBaseline, deletePending;
         private Guid deletedAsset;
         private string projectionFeedback;
+        private bool projectionWaitForKeyboard;
+        private Keys projectionBlockedKey;
+        internal string ProjectionWaitHint { get; private set; }
+        internal bool WaitingForPlacementRelease { get { return projectionNeedsNeutral &&
+            (ProjectionMode == BlueprintProjectionMode.Following || ProjectionMode == BlueprintProjectionMode.Moving); } }
         private const long ProjectionSceneWindowBudget = 32L * 1024 * 1024, ProjectionSceneCommandBudget = 64L * 1024 * 1024;
         private int projectionWindowCursor, projectionWindowAdmissions;
         internal long ProjectionWindowBytes { get { long n = 0; foreach (var item in projectionScene) foreach (var w in item.Windows.Values) n += w.EstimatedBytes; if (candidateProjection != null) foreach (var w in candidateProjection.Windows.Values) if (!ProjectionOwnsWindow(restoreProjection, w)) n += w.EstimatedBytes; return n; } }
@@ -249,7 +255,15 @@ namespace JueMingR.TerrariaHost.Blueprint
                         restoreProjection.SourceRanges = receipt.SourceRanges;
                         restoreProjection.MatchRanges = receipt.MatchRanges;
                     }
-                    if (ReferenceEquals(item, pendingProjection)) { candidateProjection = item; pendingProjection = null; ProjectionMode = BlueprintProjectionMode.Following; InterruptProjection(); Shell?.CloseAndSubmitPosition(); }
+                    if (ReferenceEquals(item, pendingProjection))
+                    {
+                        candidateProjection = item; pendingProjection = null; ProjectionMode = BlueprintProjectionMode.Following;
+                        // Discard input captured while opening. A normal open needs a
+                        // pointer release, not a stop to walking. A subsequent takeover
+                        // still requires trusted neutral keyboard and mouse together.
+                        InterruptProjection(); projectionWaitForKeyboard = false;
+                        Pointer.Cancel(); Shell?.CloseAndSubmitPosition();
+                    }
                     else RebuildProjectionMask(item);
                 }
                 else if (receipt.Kind == BlueprintProjectionReceiptKind.Window && receipt.Window != null && item.WindowGeneration == receipt.WindowGeneration)
@@ -362,7 +376,40 @@ namespace JueMingR.TerrariaHost.Blueprint
             item.Opened = item.WindowPending = item.HasRequestedWindow = false;
         }
         private void InterruptProjection() { InterruptProjectionGesture(false); }
-        private void InterruptProjectionGesture(bool retainTrimConfirmation) { InterruptProjectionEditorGesture(retainTrimConfirmation); projectionNeedsNeutral = true; projectionLeft = projectionRight = true; projectionBaseline = false; hoveredProjection = null; }
+        private void InterruptProjectionGesture(bool retainTrimConfirmation)
+        {
+            InterruptProjectionEditorGesture(retainTrimConfirmation);
+            projectionNeedsNeutral = projectionWaitForKeyboard = true;
+            projectionLeft = projectionRight = true; projectionBaseline = false; hoveredProjection = null;
+            projectionBlockedKey = Keys.None; ProjectionWaitHint = null;
+        }
+        internal void MissedProjectionDraw(bool pressed, bool left, bool right)
+        {
+            if (ProjectionMode != BlueprintProjectionMode.Following && ProjectionMode != BlueprintProjectionMode.Moving) return;
+            // Track both levels together. A later certified right hold also
+            // carries the left level and must not replay a missed press.
+            // No action, neutral transition or coordinate is authorized here.
+            projectionLeft = left; projectionRight = right;
+            if (pressed) projectionFeedback = "本次点击未能确认，请松开后重新点击。";
+        }
+        private bool AdmitProjection(BlueprintProjectionCommitRequest request)
+        {
+            var result = Library.AdmitProjectionCommit(request);
+            if (result == ProjectionAdmission.Accepted) return true;
+            if (result == ProjectionAdmission.Busy)
+            {
+                // Mirror and trim poll their pending operation. Only a manual
+                // placement needs another click and a one-shot explanation.
+                if (request.Kind == BlueprintProjectionEditKind.Place || request.Kind == BlueprintProjectionEditKind.Move)
+                    projectionFeedback = "正在处理上一份蓝图，请稍后重新点击。";
+                return false;
+            }
+            CancelProjection();
+            projectionFeedback = result == ProjectionAdmission.Stopped ? "蓝图库已停止处理，本次操作已取消。" :
+                result == ProjectionAdmission.TrimConflict ? "另一项修剪尚未结束，请稍后重新选择蓝图。" :
+                "当前蓝图已失效，请重新选择。";
+            return false;
+        }
         internal void ProjectionDrawFailed(string message) { if (CurrentProjection != null) ProjectionDrawFailed(CurrentProjection, message); }
         internal void ProjectionDrawFailed(BlueprintProjectionPlacement item, string message)
         {
@@ -376,8 +423,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             projectionFeedback = message ?? "这份世界蓝图暂时无法显示，原蓝图仍保留。";
         }
         internal void AcceptWorldPointer(bool trusted, bool left, bool right, int x, int y, int width, int height)
-        { AcceptProjectionPointer(trusted, left, right, x, y, width, height, .5f, .5f); }
-        internal void AcceptProjectionPointer(bool trusted, bool left, bool right, int x, int y, int width, int height, float subX, float subY)
+        { AcceptProjectionPointer(trusted, left, right, x, y, width, height, .5f, .5f, Input.KeyboardSample); }
+        internal void AcceptProjectionPointer(bool trusted, bool left, bool right, int x, int y, int width, int height, float subX, float subY, KeyboardState keyboard)
         {
             if (State.Active) State.Pointer(trusted, left, right, x, y, width, height);
             if (!ProjectionEditing) return; if (!trusted) { InterruptProjection(); return; }
@@ -387,8 +434,22 @@ namespace JueMingR.TerrariaHost.Blueprint
             { candidateProjection.OriginX = projectionBaseX + x - projectionMouseX; candidateProjection.OriginY = projectionBaseY + y - projectionMouseY; }
             if (projectionNeedsNeutral)
             {
-                if (!left && !right && !HostKeyboardActions.HasHeldOperationKey(Input.KeyboardSample))
-                { projectionNeedsNeutral = false; projectionLeft = projectionRight = false; if (ProjectionMode == BlueprintProjectionMode.Moving && !projectionBaseline) SetProjectionBaseline(x, y); }
+                Keys held = projectionWaitForKeyboard ? HostKeyboardActions.FirstHeldOperationKey(keyboard) : Keys.None;
+                if (held != Keys.None)
+                {
+                    if (held != projectionBlockedKey) ProjectionWaitHint = "请先松开 " + held + " 键，再点击放置。";
+                    projectionBlockedKey = held;
+                }
+                else if (left || right)
+                {
+                    projectionBlockedKey = Keys.None;
+                    ProjectionWaitHint = left ? "请松开鼠标左键，再点击放置。" : "请松开鼠标右键，再点击放置。";
+                }
+                else
+                {
+                    ProjectionWaitHint = null; projectionNeedsNeutral = projectionLeft = projectionRight = false;
+                    if (ProjectionMode == BlueprintProjectionMode.Moving && !projectionBaseline) SetProjectionBaseline(x, y);
+                }
                 return;
             }
             bool confirm = left && !projectionLeft, cancel = right && !projectionRight, released = !left && projectionLeft; projectionLeft = left; projectionRight = right;
@@ -421,7 +482,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             foreach (var old in projectionScene) if (!ReferenceEquals(old, restoreProjection) && Intersects(current, old))
             { if (!old.Opened) { projectionFeedback = "正在恢复蓝图，请稍后确认位置"; return; } previous.Add(old.Snapshot()); }
             commitSceneRevision = projectionSceneRevision;
-            if (Library.RequestProjectionCommit(new BlueprintProjectionCommitRequest(generation, projectionTransaction, projectionSceneRevision, current.Snapshot(), previous, projectionEditKind))) ProjectionMode = BlueprintProjectionMode.Committing;
+            if (AdmitProjection(new BlueprintProjectionCommitRequest(generation, projectionTransaction, projectionSceneRevision, current.Snapshot(), previous, projectionEditKind))) ProjectionMode = BlueprintProjectionMode.Committing;
         }
         private void BeginProjectionMove(BlueprintProjectionPlacement target, int x, int y)
         {

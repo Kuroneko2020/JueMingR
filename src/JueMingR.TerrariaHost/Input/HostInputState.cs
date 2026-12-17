@@ -68,7 +68,7 @@ namespace JueMingR.TerrariaHost.Input
         internal bool HotkeyCapture { get; set; }
         internal Func<bool> ClaimsHotkeyPointer { get; set; }
         internal Func<bool> ClaimsMapPointer { get; set; }
-        internal Func<int, int> ClaimsSmartFallMouse { get; set; }
+        internal Func<int, int> ClaimsUiMouse { get; set; }
         internal Func<int, int, int> ClaimsReadOnlyGesture { get; set; }
         internal Func<bool> ReadOnlyGestureDemand { get; set; }
         internal int ReadOnlyMouseMask { get; private set; }
@@ -100,11 +100,11 @@ namespace JueMingR.TerrariaHost.Input
             int pressed = down & ~previousMouse;
             if (claims) mouseTail |= pressed;
             int uiPresses = 0;
-            if (reliable && !claims && !HotkeyCapture && (pressed & 3) != 0 && ClaimsSmartFallMouse != null)
+            if (reliable && !claims && !HotkeyCapture && (pressed & 3) != 0 && ClaimsUiMouse != null)
             {
-                // Filter only this popup's physical source before the mapper
-                // merges bindings. The popup still reads its raw mouse sample.
-                uiPresses = ClaimsSmartFallMouse(pressed & 3) & pressed & 3;
+                // Filter only the control's physical source before the mapper
+                // merges bindings. The UI still reads its raw mouse sample.
+                uiPresses = ClaimsUiMouse(pressed & 3) & pressed & 3;
                 uiMouseTail |= uiPresses;
             }
             if (reliable && !claims && ClaimsReadOnlyGesture != null && (ReadOnlyGestureDemand == null || ReadOnlyGestureDemand()))

@@ -32,13 +32,13 @@ namespace JueMingR.TerrariaHost.F5
         EnableRare, DisableRare, EnableMerchant, DisableMerchant, EnableEquipment, DisableEquipment,
         EnableTreasure, DisableTreasure, SummonMerchant, ConfigureTreasure,
         ConfigureRare, ConfigureMerchant, DeathDetails, DeathConfigure, DeathEnable, DeathDisable,
-        MarkerManage, MarkerEnable, MarkerDisable, ExplorationDetails, ExplorationValue,
+        SpelunkerEnable, SpelunkerDisable, MarkerManage, MarkerEnable, MarkerDisable, ExplorationDetails, ExplorationValue,
         FootprintConfigure, FootprintEnable, FootprintDisable, AnnouncementEnable, AnnouncementDisable,
         AboutCopyGroup, AboutRevealHidden, EnableJourney, DisableJourney,
         CombatAutoClickOn, CombatAutoClickOff, CombatFlailOn, CombatFlailOff, CombatSwitchOn, CombatSwitchOff,
         CombatRevolverOn, CombatRevolverOff, CombatStringOn, CombatStringOff, CombatFacingOn, CombatFacingOff,
         CombatReportOn, CombatReportOff, CombatGoblinOn, CombatGoblinOff, CombatWhipAutoSwitchOn, CombatWhipAutoSwitchOff, CombatInterval, CombatWhipTagSlots,
-        ObservationPolicy,ObservationCenter,ObservationDummy,ObservationRadius,
+        ObservationPolicy,ObservationCenter,ObservationDummy,ObservationCritters,ObservationRadius,
         ObservationCollisionOn,ObservationCollisionOff,ObservationPathOn,ObservationPathOff,ObservationMarker,ObservationAimOn,ObservationAimOff,ObservationAimLock,
         EnableViewUnlock, DisableViewUnlock, ViewZoomMinus, ViewZoomTrack, ViewZoomPlus, ViewZoomValue,
         MovementJumpOn, MovementJumpOff, MovementDashOn, MovementDashOff, MovementTeleportOn, MovementTeleportOff, MovementDashMode,
@@ -99,9 +99,9 @@ namespace JueMingR.TerrariaHost.F5
         internal void SetMovementMode(Features.Movement.ContinuousDashMode value) { movementMode = value; }
         internal bool SetObservationOptions(Features.Combat.ObservationOptions value)
         {
-            // These three toggles now change only the underline. Signal stale
+            // These four toggles change only the underline. Signal stale
             // presses independently of label/geometry cache invalidation.
-            bool colorsChanged=observation.Dummy!=value.Dummy || observation.Marker!=value.Marker || observation.AimLock!=value.AimLock;
+            bool colorsChanged=observation.Dummy!=value.Dummy || observation.Critters!=value.Critters || observation.Marker!=value.Marker || observation.AimLock!=value.AimLock;
             if(observation.ClearLine!=value.ClearLine || observation.MouseCenter!=value.MouseCenter || observation.Aim!=value.Aim)observationRevision++;
             observation=value;
             return colorsChanged;

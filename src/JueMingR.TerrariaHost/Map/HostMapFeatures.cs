@@ -18,7 +18,9 @@ namespace JueMingR.TerrariaHost.Map
     {
         private readonly SingleFeatureRuntime runtime;
         private readonly Items.ItemSessionProbe probe;
-        private readonly PreferenceDocument<bool> markerPreference, dynamicPreference;
+        private readonly PreferenceDocument<bool> markerPreference, dynamicPreference, spelunker;
+        private readonly SpelunkerLighting lighting = new SpelunkerLighting();
+        private long reportedFailure = -1;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private Func<long> milliseconds;
         private readonly ExplorationMapHooks observation = new ExplorationMapHooks();
@@ -69,12 +71,20 @@ namespace JueMingR.TerrariaHost.Map
             history = new ExplorationHistory(key => new AtomicFileDocument(Path.Combine(data, "records", "exploration", key + ".json"), 65536, true), () => milliseconds());
             markerPreference = new PreferenceDocument<bool>(new AtomicFileDocument(Path.Combine(data, "config", "features", "map-markers.json"), 65536, true), new MarkerPreferenceCodec(), false);
             dynamicPreference = new PreferenceDocument<bool>(new AtomicFileDocument(Path.Combine(data, "config", "features", "exploration-dynamic.json"), 65536, true), new ExplorationPreferenceCodec(), false);
+            spelunker = new PreferenceDocument<bool>(new AtomicFileDocument(Path.Combine(data, "config", "features", "spelunker.json"), 65536, true), new SpelunkerCodec(), false);
+            lighting.Install();
             observation.Install(); Layer = new MapMarkerLayer(this, input); AppDomain.CurrentDomain.ProcessExit += OnExit;
         }
         public MarkerLibrary Markers { get; }
         public MarkerWorkspace Workspace { get; }
         public long Session { get { return runtime.IsSessionActive && !failed && !stopping ? runtime.Generation : -1; } }
         public bool ControlsEnabled { get { return Session >= 0 && markerPreference.Snapshot.IsLoaded && dynamicPreference.Snapshot.IsLoaded; } }
+        public bool SpelunkerAvailable => Session >= 0 && lighting.Ready && spelunker.Snapshot.IsLoaded;
+        public bool SpelunkerEnabled => SpelunkerLighting.Enabled;
+        public void SetSpelunker(bool value)
+        {
+            if (SpelunkerAvailable && spelunker.Set(value)) SpelunkerLighting.Enabled = value;
+        }
         public bool MarkersEnabled { get { return markerPreference.Snapshot.Value; } }
         public bool DynamicEnabled { get { return dynamicPreference.Snapshot.Value; } }
         public bool FastScan { get; set; }
@@ -123,13 +133,21 @@ namespace JueMingR.TerrariaHost.Map
             Markers.BeginSession(++assetGeneration, width, height); history.BeginSession(width, height); offeredRevision = -1; nextPublish = 0; MapGeneration++; shownPercent = shownStatus = -1; scanState = 0; ExplorationText = "统计中…";
         }
         public void OnSessionEnded()
-        { observation.Bind(null, null); Counter = null; map = null; token = null; pair = null; Markers.EndSession(); history.EndSession(); Workspace.Poll(); Layer.Invalidate(); MapGeneration++; }
+        { SpelunkerLighting.Enabled = false; observation.Bind(null, null); Counter = null; map = null; token = null; pair = null; Markers.EndSession(); history.EndSession(); Workspace.Poll(); Layer.Invalidate(); MapGeneration++; }
         public void FailClosed() { failed = true; OnSessionEnded(); feedback = "地图功能暂不可用；已有文件保留。"; }
         internal void PollPreferences()
-        { if (clock.ElapsedMilliseconds > 2000) { if (!markerPreference.Snapshot.IsLoaded) markerPreference.AbandonSlowLoad(); if (!dynamicPreference.Snapshot.IsLoaded) dynamicPreference.AbandonSlowLoad(); } }
+        { if (clock.ElapsedMilliseconds > 2000) { if (!markerPreference.Snapshot.IsLoaded) markerPreference.AbandonSlowLoad(); if (!dynamicPreference.Snapshot.IsLoaded) dynamicPreference.AbandonSlowLoad(); if (!spelunker.Snapshot.IsLoaded) spelunker.AbandonSlowLoad(); } }
         public void Update(ulong tick)
         {
             if (Session < 0 || !ReferenceEquals(token, probe.SessionIdentity)) return;
+            // This display preference has no map-library or world-key prerequisite.
+            var display = spelunker.Snapshot;
+            SpelunkerLighting.Enabled = lighting.Ready && display.IsLoaded && display.Value;
+            if (display.IsLoaded && display.IsProtected && reportedFailure != display.Revision)
+            {
+                reportedFailure = display.Revision;
+                Feedback(display.CommitUnconfirmed ? "无法确认洞穴探险原色高亮设置是否保存。" : "洞穴探险原色高亮设置文件不可用，更改仅在本次游戏生效。");
+            }
             if (pair == null) pair = LocalWorldIdentity.Observe();
             if (pair != null) { Markers.UsePair(pair); history.UsePair(pair); }
             Markers.Poll(); Workspace.Poll(); history.Poll(); Layer.Update();
@@ -207,8 +225,9 @@ namespace JueMingR.TerrariaHost.Map
         private void OnExit(object sender, EventArgs args)
         {
             if (stopping) return; stopping = true; AppDomain.CurrentDomain.ProcessExit -= OnExit;
-            Layer.Dispose(); observation.Dispose(); var elapsed = Stopwatch.StartNew();
+            lighting.Dispose(); Layer.Dispose(); observation.Dispose(); var elapsed = Stopwatch.StartNew();
             Markers.Stop(750); history.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
+            spelunker.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
             markerPreference.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds)); dynamicPreference.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
         }
     }

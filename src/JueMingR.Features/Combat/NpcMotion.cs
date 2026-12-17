@@ -12,6 +12,20 @@ namespace JueMingR.Features.Combat
     // phase and relationships; style alone never grants a modeled route.
     public static class NpcMotion
     {
+        // The host has established a flat, supported corridor and a walking
+        // prefix. Reuse the common horizontal law (including scale, distance
+        // and life), never advance a second combat/target/obstacle simulation.
+        public static bool StepDisplayWalk(ref NpcMotionState n,ref PredictionEnvironment e)
+        {
+            int type=n.EffectiveType;
+            if(n.Style!=3 || n.Vy!=0 || n.Vx*n.Direction<=0 || type==120 || type==166 || type==258 ||
+                NpcWallMotion.Ground(type) || NpcFighterFlightMotion.Known(type) ||
+                NpcFighterClockMotion.Shooter(type) || NpcFighterClockMotion.Waiting(type) ||
+                NpcFighterEntryMotion.Known(type) || !FighterHorizontalMotion.Step(ref n,e) || n.Vy!=0)return false;
+            n.X+=n.Vx;
+            return true;
+        }
+
         public static bool StepDisplayTwin(ref NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,out PredictionStop stop)
         {return NpcEyeBossMotion.StepDisplayTwin(ref n,e,terrain,out stop);}
 
@@ -479,7 +493,9 @@ namespace JueMingR.Features.Combat
         }
         private static bool Intersects(MotionRect a,MotionRect b){return a.X<b.X+b.Width && a.X+a.Width>b.X && a.Y<b.Y+b.Height && a.Y+a.Height>b.Y;}
         private static bool FlyingType(int t){return NpcFlyingMotion.Known(t);}
-        private static bool KnownEye(int t){return NpcEyeMotion.Known(t);}
+        // These motors also establish noGravity inside AI. SetDefaults
+        // alone does not tell the presentation whether a fresh eye can fly.
+        public static bool KnownEye(int t){return NpcEyeMotion.Known(t);}
         // The default route owns one player timeline. Choose the numbered
         // player actually read after the first modeled TargetClosest phase;
         // later changes to a different required player end the bounded route.

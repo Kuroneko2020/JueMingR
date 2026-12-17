@@ -22,13 +22,14 @@ namespace JueMingR.TerrariaHost.Combat
         private static readonly Color shadow=new Color(26,21,45);
 #if DEBUG
         internal int ProjectedRoutes {get;private set;}
+        internal int ProjectedArrows {get;private set;}
         internal readonly bool[] ProjectedSlots=new bool[Main.maxNPCs];
         internal readonly int[] ProjectedEnd=new int[Main.maxNPCs];
 #endif
         private void ProjectRoutes()
         {
 #if DEBUG
-            ProjectedRoutes=0;Array.Clear(ProjectedSlots,0,ProjectedSlots.Length);Array.Clear(ProjectedEnd,0,ProjectedEnd.Length);
+            ProjectedArrows=ProjectedRoutes=0;Array.Clear(ProjectedSlots,0,ProjectedSlots.Length);Array.Clear(ProjectedEnd,0,ProjectedEnd.Length);
 #endif
             var routes=host.Routes;
             if(preparedPath==null || !host.Path || routes.Revision!=preparedRevision)return;
@@ -36,12 +37,8 @@ namespace JueMingR.TerrariaHost.Combat
             // its roster (e.g. a repeated world entry with no production).
             if(routes.Shared)
             {
-                if(ReferenceEquals(preparedPath,host.DisplayPath))
-                {
-                    var single=routes.Count==0?default(CombatDisplayRoute):routes.Read(0);
-                    if(!ReferenceEquals(single.Path,preparedPath))single=CombatDisplayRoute.Single(preparedPath,single.Boss);
-                    ProjectRoute(single,1);
-                }
+                var single=routes.CurrentSingle(host);
+                if(ReferenceEquals(preparedPath,single.Path))ProjectRoute(single,1);
                 return;
             }
             if(routes.Tick!=Main.GameUpdateCount)return;
@@ -74,6 +71,16 @@ namespace JueMingR.TerrariaHost.Combat
             int period=route.Boss?18+path.Identity.Slot%3*3:30;
             float spacing=0;
             var from=Center(path,first);
+            // Place the first vane from the actual visible arc. Switching
+            // between an extended and a complete model must not move it.
+            float lead=0;
+            var prior=from;
+            for(int i=first+1;i<=route.Last && lead<44 && !path[i].NewSegment;i++)
+            {
+                var next=Center(path,i);
+                lead+=Vector2.Distance(prior,next);prior=next;
+            }
+            float firstVane=Math.Min(22,Math.Max(4,lead*.5f));
             for(int i=first+1;i<=route.Last && count<strokeLimit;i++)
             {
                 var point=path[i];
@@ -90,13 +97,24 @@ namespace JueMingR.TerrariaHost.Combat
                 if(!Finite(delta) || float.IsInfinity(length))break;
                 var axis=delta/length;
                 float t=(i-first)/(float)(route.Last-first);
-                float opacity=(1-.91f*t*t)*(1-(1-route.Confidence)*t);
-                bool arrow=feather && spacing>=24 || spacing>=132 || arrowCount==0 && i-first>=Math.Max(1,(route.Last-first)/2) && spacing>=12;
+                // Uncertainty changes brightness, never the presence of the
+                // core stroke. Keep the near vane at a fixed distance from the
+                // live body and later marks on absolute world-time milestones.
+                // The five overlaid strokes composite nonlinearly. Fade the
+                // entire stack to transparent and keep arrow tips out of
+                // the last faint portion instead of flooring their alpha.
+                float fade=Math.Min(1,(1-t)*2);
+                float opacity=fade*fade*(3-2*fade)*(.55f+.45f*route.Confidence);
+                if(route.Tangent && i>route.TangentFrom)
+                    opacity*=1-.28f*(i-route.TangentFrom)/(route.Last-route.TangentFrom);
+                // A long rest followed by one final movement still
+                // needs a visible stroke even when that sample is t=1.
+                if(route.Last-first<=2 || count==start && opacity<.65f)opacity=.65f;
                 spacing+=length;
+                bool arrow=arrowCount==0?spacing>=firstVane:feather && spacing>=24 || spacing>=132;
                 var a=from;var b=to;
                 from=to;
                 if(!Clip(ref a,ref b))continue;
-                if(i<route.Last && route.Confidence<.65f && t>.62f && (path.SampleTick+i)%5<2 && !arrow)continue;
                 var side=new Vector2(-axis.Y,axis.X);
                 // MagicPixel strokes use a top-left origin. Offset each width
                 // separately so the colored fringe stays centered at all zooms.
@@ -108,9 +126,11 @@ namespace JueMingR.TerrariaHost.Combat
                 Ribbon(a,b,side,shadow*(opacity*.83f),4);
                 Ribbon(a,b,side,hue*opacity,3);
                 Ribbon(a,b,side,core*opacity,1.5f);
-                if(arrow && arrowCount<arrows.Length && strokeLimit-count>20 && to.X>=0 && to.X<Main.screenWidth && to.Y>=0 && to.Y<Main.screenHeight)
+                if(arrow && t<.8f && arrowCount<arrows.Length && strokeLimit-count>20 && to.X>=0 && to.X<Main.screenWidth && to.Y>=0 && to.Y<Main.screenHeight)
                 {
-                    arrows[arrowCount++]=new Feather{Point=to,Axis=axis,Opacity=opacity};
+                    // Gradually set the four-pixel tip back on short lines.
+                    arrows[arrowCount++]=new Feather{Point=to-axis*Math.Max(0,4-lead*.12f),Axis=axis,
+                        Opacity=opacity};
                     spacing=0;
                 }
             }
@@ -128,6 +148,7 @@ namespace JueMingR.TerrariaHost.Combat
                 Ribbon(from-Vector2.UnitX*2,from+Vector2.UnitX*2,Vector2.UnitY,core*.8f,2);
             }
 #if DEBUG
+            ProjectedArrows+=arrowCount;
             if(count>start){ProjectedRoutes++;ProjectedSlots[path.Identity.Slot]=true;}
 #endif
         }

@@ -127,6 +127,9 @@ namespace Terraria
         private sealed class Owner : IMapControls, IDisposable
         {
             public long Session { get { return 1; } }
+            public bool SpelunkerAvailable => true;
+            public bool SpelunkerEnabled { get; private set; }
+            public void SetSpelunker(bool value) { SpelunkerEnabled = value; }
             public bool ControlsEnabled { get { return true; } }
             public bool MarkersEnabled { get; private set; }
             public bool DynamicEnabled { get; private set; }

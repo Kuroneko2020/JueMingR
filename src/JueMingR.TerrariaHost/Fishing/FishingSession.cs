@@ -32,7 +32,11 @@ namespace JueMingR.TerrariaHost.Fishing
         internal bool InLiquid {get;private set;}
         internal int Liquid {get;private set;}
         internal bool StorageSession {get{return Active && Identity() && player.statLife>=life && host.KeepsSession;}}
-        internal bool NeedsObservation {get{return Active?!Tools.Fishing.Active:host.NeedsSession && PendingCastIdentity();}}
+        // Update ends these phases without inspecting a bobber. Don't wake
+        // the full projectile scan once more on a failed or disabled setting.
+        // Already consumed casts and pulls retain their settlement path.
+        private bool StopForSettings => (Phase==FishingPhase.Waiting || Phase==FishingPhase.RecastReady) && !host.KeepsSession;
+        internal bool NeedsObservation {get{return Active?!StopForSettings && !Tools.Fishing.Active:host.NeedsSession && PendingCastIdentity();}}
         // FocusHelper asks before HandleInput. No world-step permission or
         // stale gamePaused may veto the demand needed to advance that world.
         internal bool WantsBackground {get{return host.KeepsSession && host.Settings.Value.Auto && (!host.Settings.Busy || host.Settings.Requested.Auto) &&
@@ -83,7 +87,7 @@ namespace JueMingR.TerrariaHost.Fishing
             }
             if(!Identity()){End(player!=null && !player.dead && ReferenceEquals(player,host.Player) && generation==Tools.Runtime.Generation);return;}
             if(player.statLife<life){Stop();return;}life=player.statLife;
-            if(!host.KeepsSession && Phase==FishingPhase.Waiting){Stop();return;}
+            if(StopForSettings){Stop();return;}
             bool borrowed=Tools.Fishing.Active;
             if(borrowed)
             {borrow=Tools.Fishing.Token;return;}
@@ -119,7 +123,7 @@ namespace JueMingR.TerrariaHost.Fishing
             {
                 if(!AnyOwned())
                 {
-                    if(!host.Settings.Value.Auto || host.Settings.Busy && !host.Settings.Requested.Auto){Stop();return;}
+                    if(!host.KeepsSession || !host.Settings.Value.Auto || host.Settings.Busy && !host.Settings.Requested.Auto){Stop();return;}
                     if(Phase==FishingPhase.Cutting && Tools.Use.Active && Tools.Use.Intent.Kind==ToolKind.FishingCut)Tools.Use.Cancel();
                     Phase=FishingPhase.RecastReady;entered=Tools.Tick;
                 }

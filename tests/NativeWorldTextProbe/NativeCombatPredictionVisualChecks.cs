@@ -43,6 +43,62 @@ namespace NativeWorldTextProbe
             }
             void Draw(){Call(layer,"Draw");}
             void Frame(){NativeCombatObservationChecks.Fresh(context,host);Call(layer,"Prepare");graphics.Render(Draw,Main.GameViewMatrix.ZoomMatrix);}
+            void Pressure(bool extra)
+            {
+                var eye=Spawn(2,2,720,510,4,0);
+                // Demon Eye establishes free flight during AI, not SetDefaults.
+                // Start the controlled constant-speed sequence after that step.
+                eye.UpdateNPC(2);eye.velocity=new Vector2(4,0);
+                Require(eye.noGravity && !eye.collideX && !eye.collideY,"a free mover has no pending collision");
+                if(extra)Spawn(4,125,1000,455,-4,-3);
+                var cache=(NpcPredictionCache)Get(Get(host,"Prediction"),"Cache");
+                var work=(CombatPredictionWork)Get(host,"PredictionWork");
+                var pixels=new Color[960*640];
+                NpcTrajectory Check(bool fresh,bool expected)
+                {
+                    if(fresh)
+                    {
+                        NativeQuickItemChecks.BeginWorldStep();
+                        Call(Get(context,"nativeNpcs"),"BeginTick");
+                        using(work.Enter(Main.GameUpdateCount))
+                            while(CombatPredictionWork.TryContinue())System.Threading.Thread.SpinWait(64);
+                    }
+                    Call(host,"Update",(ulong)Main.GameUpdateCount);Call(layer,"Prepare");
+                    graphics.Render(Draw,Main.GameViewMatrix.ZoomMatrix);
+                    bool projected=((bool[])Get(layer,"ProjectedSlots"))[2];
+                    Require(projected==expected && work.Exceeded,"live direction under pressure extra="+extra+" fresh="+fresh+" expected="+expected+
+                        " tick="+Main.GameUpdateCount+" requested="+Get(routes,"Requested")+" published="+Get(routes,"Count"));
+                    if(!expected)return null;
+                    var entry=Enumerable.Range(0,(int)Get(routes,"Count")).Select(i=>Call(routes,"Read",i))
+                        .Single(r=>((NpcTrajectory)Get(r,"Path")).Identity.Slot==2);
+                    var path=(NpcTrajectory)Get(entry,"Path");
+                    Require((bool)Get(entry,"Tangent") && path.BudgetPaused && path.SampleTick==Main.GameUpdateCount &&
+                        path[0].Bounds.X==eye.position.X && path[0].Bounds.Y==eye.position.Y &&
+                        !ReferenceEquals(cache.Read(0),path) && !ReferenceEquals(cache.Read(1),path) &&
+                        !ReferenceEquals(cache.Read(NativeCombatObservationChecks.IndependentReader),path),
+                        "only the current display gets the freshly anchored vector");
+                    graphics.ReadRenderedPixels(pixels);
+                    var at=eye.Center-Main.screenPosition;
+                    Require(Enumerable.Range(1,24).Any(dx=>pixels[(int)at.Y*960+(int)at.X+dx].A>0),"real ink ahead of the moving eye");
+                    return path;
+                }
+                cache.Demand(NativeCombatObservationChecks.IndependentReader,1,60);
+                int near=(int)Get(routes,"NearAttempts"),far=(int)Get(routes,"FarAttempts");
+                for(int i=0;i<3;i++)
+                {
+                    eye.position+=eye.velocity;
+                    var path=Check(true,true);
+                    Require(ReferenceEquals(path,Check(false,true)),"same-update reentry reuses one immutable presentation");
+                }
+                eye.velocity=-eye.velocity;Check(false,false);
+                eye.position.X+=160;Check(true,false);
+                eye.life=0;eye.active=false;Check(false,false);
+                Require(near==(int)Get(routes,"NearAttempts") && far==(int)Get(routes,"FarAttempts"),"no extra simulation on exhausted or duplicate entries");
+                cache.Release(NativeCombatObservationChecks.IndependentReader);
+                if(extra)Main.npc[4].active=false;
+                Frame();
+                Console.WriteLine("PASS pressure extra="+extra+" three consecutive exhausted updates, same-update reuse, reversal, teleport and retirement");
+            }
             void Window(string name,int[] slots,int frames=24,bool hits=false,bool native=false,Action<int> hand=null)
             {
                 int all=0;var best=new int[slots.Length];var blanks=new int[slots.Length];var worst=new int[slots.Length];
@@ -81,6 +137,14 @@ namespace NativeWorldTextProbe
                         if(first<0){first=frame;firstMs=clock.Elapsed.TotalMilliseconds-nativeMs;}
                         all++;
                     }
+                    if(hand!=null && (frame==0 || frame==36))
+                    {
+                        var shotPixels=new Color[960*640];graphics.ReadRenderedPixels(shotPixels);
+                        int active=shotPixels.Count(p=>p.A>0);
+                        Console.WriteLine("HELD DISPLAY frame="+frame+" projected="+projected+" ink="+active+" remaining="+string.Join("/",visible));
+                        graphics.Image(Path.Combine(output,name+"-"+frame+".png"),Draw,Main.GameViewMatrix.ZoomMatrix);
+                        Require(projected==slots.Length && active>0,"both native shots need all continuing movement directions on screen at "+frame);
+                    }
                     var target=(NpcIdentity)Get(selection,"Target");
                     for(int i=0;i<slots.Length;i++)
                     {
@@ -98,6 +162,8 @@ namespace NativeWorldTextProbe
                 }
                 Console.WriteLine("ROUTES "+name+" frames="+frames+" simultaneous="+all+" firstFrame="+first+" firstMs="+firstMs+" longestMissing="+string.Join("/",worst)+" bestFuture="+string.Join("/",best));
                 Require(all>0 && best.All(x=>x>0),name+" every expected line reaches actual Draw");
+                if(name=="ordinary" || name=="ordinary-native")
+                    Require(all==frames,name+" no blank frames from initial SetDefaults velocity through native flight");
                 for(int i=0;i<12 && (int)Get(layer,"ProjectedRoutes")!=slots.Length;i++)Frame();
                 Require((int)Get(layer,"ProjectedRoutes")==slots.Length,name+" simultaneous screenshot");
                 var pixels=new Color[960*640];graphics.ReadRenderedPixels(pixels);
@@ -202,6 +268,7 @@ namespace NativeWorldTextProbe
                 b.active=false;Window("survivors",new[]{6,8},8);
                 c.active=false;a.active=false;
                 Frame();Require((int)Get(routes,"Count")==0 && (int)Get(layer,"StrokeCount")==0,"no remaining target clears every route");
+                Pressure(false);Pressure(true);
                 NativeCombatObservationChecks.Save(host,new ObservationOptions());
                 int collects=(int)Get(routes,"Collections"),near=(int)Get(routes,"NearAttempts"),far=(int)Get(routes,"FarAttempts");
                 a.active=true;

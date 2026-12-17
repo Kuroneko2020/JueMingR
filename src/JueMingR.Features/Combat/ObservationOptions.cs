@@ -11,6 +11,7 @@ namespace JueMingR.Features.Combat
         public bool Path {get;}
         public bool ClearLine {get;}
         public bool MouseCenter {get;}
+        public bool Critters {get;}
         public bool Dummy {get;}
         public bool Marker {get;}
         public bool Aim {get;}
@@ -25,15 +26,17 @@ namespace JueMingR.Features.Combat
         public ObservationOptions(bool collision,bool path,bool clearLine,bool mouseCenter,bool dummy,int radius,bool marker,bool aim)
             :this(collision,path,clearLine,mouseCenter,dummy,radius,marker,aim,false){}
         public ObservationOptions(bool collision,bool path,bool clearLine,bool mouseCenter,bool dummy,int radius,bool marker,bool aim,bool aimLock)
+            :this(collision,path,clearLine,mouseCenter,dummy,radius,marker,aim,aimLock,false){}
+        public ObservationOptions(bool collision,bool path,bool clearLine,bool mouseCenter,bool dummy,int radius,bool marker,bool aim,bool aimLock,bool critters)
         {
             if(radius<0 || radius>50)throw new ArgumentOutOfRangeException(nameof(radius));
-            Collision=collision;Path=path;ClearLine=clearLine;MouseCenter=mouseCenter;Dummy=dummy;Radius=radius;Marker=marker;Aim=aim;AimLock=aimLock;
+            Collision=collision;Path=path;ClearLine=clearLine;MouseCenter=mouseCenter;Dummy=dummy;Radius=radius;Marker=marker;Aim=aim;AimLock=aimLock;Critters=critters;
         }
         public ObservationOptions Toggle(int field)
         {
-            if(field<0 || field>7)throw new ArgumentOutOfRangeException(nameof(field));
-            return new ObservationOptions(Collision^(field==0),Path^(field==1),ClearLine^(field==2),MouseCenter^(field==3),Dummy^(field==4),Radius,Marker^(field==5),Aim^(field==6),AimLock^(field==7));
+            if(field<0 || field>8)throw new ArgumentOutOfRangeException(nameof(field));
+            return new ObservationOptions(Collision^(field==0),Path^(field==1),ClearLine^(field==2),MouseCenter^(field==3),Dummy^(field==4),Radius,Marker^(field==5),Aim^(field==6),AimLock^(field==7),Critters^(field==8));
         }
-        public ObservationOptions WithRadius(int value){return new ObservationOptions(Collision,Path,ClearLine,MouseCenter,Dummy,value,Marker,Aim,AimLock);}
+        public ObservationOptions WithRadius(int value){return new ObservationOptions(Collision,Path,ClearLine,MouseCenter,Dummy,value,Marker,Aim,AimLock,Critters);}
     }
 }

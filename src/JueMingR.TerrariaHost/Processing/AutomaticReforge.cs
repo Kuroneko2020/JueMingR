@@ -88,7 +88,7 @@ namespace JueMingR.TerrariaHost.Processing
         {
             if(owned || tail || unknown || !pressReady || !Valid(true) || PlayerInput.MouseInfo.LeftButton!=ButtonState.Pressed)return;
             if(!Same() || !SamePress()){Stop();pressReady=false;return;}
-            if(!FreshQuote() || !Targets.HasTargets(item))return;
+            if(!FreshQuote())return;
             // A later quote may confirm an original press on this button, never
             // promote a held press that started outside and then slid onto it.
             int x=(int)(pressX*(1f/scale)),y=(int)(pressY*(1f/scale));
@@ -127,17 +127,15 @@ namespace JueMingR.TerrariaHost.Processing
         {
             if(!owned)return false;
             if(executing || spentFrame==host.Input.Frame || !Valid() || !Same() || Targets.Matches(item) || quote<0 || currency!=-1 || PlayerInput.MouseInfo.LeftButton!=ButtonState.Pressed)return false;
-            long before;if(!payment.Balance(p,out before) || before<quote){Stop();return false;}
             if(!payment.Capture(p))return false;
             session=host.Runtime.Generation;token=++nextToken;
             if(!host.Items.Ownership.TryBeginProcessing(session,payment.Slots,token))return false;
             executing=true;paid=false;spentFrame=host.Input.Frame;
             try
             {
-                if(!Valid() || !Same() || !payment.Unchanged(p)){Finish(false);return false;}
-                bool success=p.BuyItem(quote,currency);long after;
-                if(!payment.Balance(p,out after) || success && before-after!=quote || !success && before!=after){Fail(null);return false;}
-                if(!success){Stop();Finish(false);return false;}
+                // BuyItem alone decides affordability and makes change. A
+                // refusal consumes this hold, never an automatic retry.
+                if(!p.BuyItem(quote,currency)){Stop();Finish(false);return false;}
                 paid=true;return true;
             }
             catch(Exception error){Fail(error);return false;}

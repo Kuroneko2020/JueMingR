@@ -34,6 +34,8 @@ namespace JueMingR.TerrariaHost.Blueprint
                 {
                     int x = projection.OriginX + (projection.Summary.Width - 1) / 2, y = projection.OriginY + (projection.Summary.Height - 1) / 2;
                     Cross(x, y);
+                    if (host.WaitingForPlacementRelease && host.ProjectionWaitHint != null && host.CanRetainEdit && !Main.hideUI)
+                        DrawPlacementHint(x, y, host.ProjectionWaitHint);
                     Outline(projection.OriginX, projection.OriginY, projection.Summary.Width, projection.Summary.Height, view, Color.FromNonPremultiplied(255,210,75,220));
                 }
                 var trim = host.ProjectionEditTarget;
@@ -104,6 +106,22 @@ namespace JueMingR.TerrariaHost.Blueprint
                     FillPixels(x,(originY+edge.Start)*16f,x+1,(originY+edge.EndExclusive)*16f,edgeInk);
                 }
             }
+        }
+        private static void DrawPlacementHint(int x, int y, string text)
+        {
+            var font = FontAssets.MouseText?.Value;
+            if (font == null) return;
+            // The existing batch uses the game matrix. Clamp in screen space
+            // before undoing its zoom, keeping the prompt readable at the edges.
+            Matrix zoom = Main.GameViewMatrix.ZoomMatrix;
+            if (!(zoom.M11 > 0 && zoom.M22 > 0)) return;
+            Vector2 center = Main.ReverseGravitySupport(new Vector2(x * 16f + 8, y * 16f + 8) - Main.screenPosition);
+            Vector2 point = Vector2.Transform(center, zoom);
+            Vector2 size = font.MeasureString(text);
+            point.X = Math.Max(4, Math.Min(Main.screenWidth - size.X - 4, point.X - size.X / 2));
+            point.Y = Math.Max(4, Math.Min(Main.screenHeight - size.Y - 4, point.Y + 24));
+            point = Vector2.Transform(point, Matrix.Invert(zoom));
+            Utils.DrawBorderStringFourWay(Main.spriteBatch, font, text, point.X, point.Y, Color.Gold, Color.Black, Vector2.Zero, 1f / zoom.M11);
         }
         private static void Cross(int x, int y)
         {

@@ -47,8 +47,7 @@ namespace NativeWorldTextProbe
                 sample(); Require((bool)Call(host, "Place", (object)null), "fresh same-action cancellation admitted"); drain();
                 sample(); Require((bool)Call(host, "Place", entry), "new real projection admitted");
                 NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return Get(host, "ProjectionMode").ToString() == "Following"; });
-                Call(host, "AcceptWorldPointer", true, false, false, 20, 20, 120, 120);
-                Call(host, "AcceptWorldPointer", true, true, false, 20, 20, 120, 120);
+                PlacementProof(context, host, input, library, entry);
                 NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return Get(host, "ProjectionMode").ToString() == "Fixed"; });
                 foreach (string action in new[] { "MoveProjection", "RemoveProjection" })
                 {
@@ -63,9 +62,146 @@ namespace NativeWorldTextProbe
                 Require(((IEnumerable)Get(host, "ProjectionScene")).Cast<object>().Count() == 1, "RemoveAll retains scene when current Update lacks input permission");
                 sample(); Call(host, "RemoveAllProjections");
                 Require(!((IEnumerable)Get(host, "ProjectionScene")).Cast<object>().Any(), "fresh RemoveAll consumes the existing operation once");
+                sample(); Require((bool)Call(host,"Place",entry),"second follow admitted");
+                NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return Get(host,"ProjectionMode").ToString()=="Following";});
+                var candidate=Get(host,"ProjectionCandidate");
+                library.ReleaseProjection((BlueprintProjectionIdentity)Get(candidate,"Identity"));
+                Call(host,"AcceptWorldPointer",true,false,false,20,20,120,120);
+                Call(host,"AcceptWorldPointer",true,true,false,20,20,120,120);
+                Require(!(bool)Get(host,"ProjectionEditing") && ((string)Get(host,"projectionFeedback")).Contains("重新选择"),"retired reference ends draft with a selection path");
                 Console.WriteLine("PASS Blueprint input entries Open/Save/Move/Remove/Place including cancellations/RemoveAll reject skipped mapping+keyboard; no delayed action; fresh commands and duplicate-save guard.");
             }
             finally { clear(); }
+        }
+        private static void PlacementProof(object context, object host, object input, LibraryState library, LibraryEntry entry)
+        {
+            var pointer=Get(host,"Pointer");
+            const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Static;
+            var current=pointer.GetType().GetField("current",flags);
+            var original=current.GetValue(null);
+            var position=Main.screenPosition;var scale=PlayerInput.RawMouseScale;var zoom=Main.GameViewMatrix;
+            bool text=Main.mouseText,mouse=Main.LocalPlayer.mouseInterface,right=false,resources=true;
+            // Drive real mappings and observer callbacks. Only the UI pass
+            // itself is controlled here. No injected edge or certificate bits.
+            Action<string,object[]> hook=(name,args)=>pointer.GetType().GetMethod(name,flags).Invoke(null,args);
+            Action<bool,bool,int> frame=(left,w,passes)=>
+            {
+                Main.LocalPlayer.mouseInterface=Main.mouseText=false;
+                PlayerInput.MouseInfo=new MouseState(320,320,0,left?ButtonState.Pressed:ButtonState.Released,ButtonState.Released,right?ButtonState.Pressed:ButtonState.Released,ButtonState.Released,ButtonState.Released);
+                Main.mouseLeft=left;Main.mouseRight=right;
+                Call(input,"BeginUpdate");FocusHelper.IsSelectedApplication=true;
+                var buttons = new System.Collections.Generic.List<string>();
+                if (left) buttons.Add("Mouse1");
+                if (right) buttons.Add("Mouse2");
+                Call(input,"AfterNativeMouse",buttons);
+                PlayerInput.Triggers.Reset();PlayerInput.Triggers.Current.MouseLeft=left;PlayerInput.Triggers.Current.MouseRight=right;PlayerInput.Triggers.Current.Up=w;
+                Call(input,"AfterMapping");Main.keyState=w?new KeyboardState(Keys.W):new KeyboardState();Call(input,"AfterKeyboardRefresh");
+                Call(host,"ProcessInput");
+                for(int i=0;i<Math.Abs(passes);i++)
+                {
+                    hook("Begin",null);Main.mouseText=passes<0;hook("Boundary",null);if(resources)hook("Resources",new object[]{true});hook("End",new object[]{true});
+                    Main.mouseText=false;
+                    Require((bool)Get(pointer,"completed")==resources,"controlled native UI pass requires resource completion");
+                }
+            };
+            try
+            {
+                current.SetValue(null,pointer);
+                Main.screenPosition=Vector2.Zero;PlayerInput.RawMouseScale=Vector2.One;
+                Main.GameViewMatrix=new Terraria.Graphics.SpriteViewMatrix(null);
+                Main.GameViewMatrix.SetViewportOverride(new Microsoft.Xna.Framework.Graphics.Viewport(0,0,960,640));
+                frame(false,true,1);frame(true,true,0);
+                Require(!(bool)Get(host,"projectionNeedsNeutral"),"ordinary follow after mouse release does not block walking");
+                frame(true,true,1);frame(true,false,1);
+                var feedback=new System.Collections.Generic.List<string>();
+                Call(host,"TakeFeedback",(Action<string>)feedback.Add);Call(host,"TakeFeedback",(Action<string>)feedback.Add);
+                Require(feedback.Count(line=>line.Contains("重新点击"))==1 && Get(host,"ProjectionMode").ToString()=="Following","missing Draw never replays held press and reports once");
+                frame(false,false,-1);frame(false,true,1);frame(false,false,1);
+                Require(((string)Get(host,"ProjectionWaitHint")).Contains("W"),"after UI takeover the key from the frozen mouse mapping still blocks");
+                frame(false,true,1);
+                Require(GetOptional(host,"ProjectionWaitHint")==null && !(bool)Get(host,"projectionNeedsNeutral"),"certified neutral survives later movement");
+                right=true;frame(false,false,0);frame(false,false,1);
+                right=false;frame(false,false,1);
+                Require(Get(host,"ProjectionMode").ToString()=="Following","uncertified right press cannot cancel from a later hold");
+                foreach (bool rightFirst in new[] { false, true })
+                {
+                    right = true;
+                    if (rightFirst) frame(false, false, 0);
+                    frame(true, false, 0);
+                    frame(true, false, 1);
+                    right = false; frame(false, false, 1);
+                    Require(Get(host, "ProjectionMode").ToString() == "Following",
+                        "holding both buttons after missed Draw never replays an edge, rightFirst=" + rightFirst);
+                }
+                right = true; frame(false, false, 1);
+                right = false; frame(false, false, 0);
+                Require(Get(host, "ProjectionMode").ToString() == "None", "a new certified right click cancels once");
+                NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return !library.Snapshot.Busy; });
+                NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
+                Require((bool)Call(host, "Place", entry), "a canceled draft can be reopened");
+                NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return Get(host, "ProjectionMode").ToString() == "Following"; });
+                frame(false, false, 1);
+                resources=false;frame(true,false,1);resources=true;frame(false,false,1);
+                Require(((string)Get(host,"projectionFeedback")).Contains("未能确认") && (bool)Get(host,"projectionNeedsNeutral"),"partial UI pass explains lost press without placement");
+                frame(false,false,1);
+                var candidate=(BlueprintProjectionPlacement)Call(Get(host,"ProjectionCandidate"),"Snapshot");
+                var other=new BlueprintProjectionCommitRequest(candidate.Identity.SessionGeneration,1000000,1,candidate,Array.Empty<BlueprintProjectionPlacement>());
+                Require(library.RequestProjectionCommit(other),"occupy the real commit slot");
+                frame(true,true,2);frame(false,true,0);
+                Require(Get(host,"ProjectionMode").ToString()=="Following" && ((string)Get(host,"projectionFeedback")).Contains("上一份"),"busy worker retains draft and explains retry");
+                library.CancelProjectionCommit(other.SessionGeneration,other.TransactionId);
+                frame(true,true,2);frame(true,true,1);
+                Require(Get(host,"ProjectionMode").ToString()=="Committing","first fresh press after a skipped release reaches the worker exactly once");
+                NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return Get(host,"ProjectionMode").ToString()=="Fixed";});
+                // Finish a real older copy in the gap between the new certified
+                // press and its consumption. No scene or completion flag injection.
+                var old=((IEnumerable)Get(host,"ProjectionScene")).Cast<object>().Single();
+                int x=(int)Get(old,"OriginX"),y=(int)Get(old,"OriginY");
+                var priorTile=Main.tile[x,y];var priorWire=Main.tile[x+2,y+1];
+                try
+                {
+                    NativeBlueprintWorldMatchChecks.InitializeMetadata();
+                    // Native catalog admission advances once per real mapping.
+                    // Warm it before the next press instead of charging all its
+                    // preparation to the single frozen mapping below.
+                    Call(host,"SetMaterialViewDemand",true);
+                    try
+                    {
+                        NativeQuickItemChecks.Until(()=>{
+                            NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());
+                            NativeQuickItemChecks.BeginWorldStep();Call(context,"UpdateRuntime");
+                            return GetOptional(host,"MaterialCatalog")!=null;
+                        });
+                    }
+                    finally { Call(host,"SetMaterialViewDemand",false); }
+                    Main.tile[x,y]=new Tile();Main.tile[x,y].active(true);Main.tile[x,y].type=1;
+                    Main.tile[x+2,y+1]=new Tile();Main.tile[x+2,y+1].wire(true);
+                    Require(((IEnumerable)Get(host,"ProjectionScene")).Cast<object>().Any(),"old copy is still active before new press");
+                    NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());
+                    Require((bool)Call(host,"Place",entry),"next copy opens before old match");
+                    NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return Get(host,"ProjectionMode").ToString()=="Following";});
+                    frame(false,false,1);frame(true,false,1);
+                    // Advance the full owner chain, including the native
+                    // placement catalog. No additional input mapping is sampled.
+                    try { NativeQuickItemChecks.Until(()=>{NativeQuickItemChecks.BeginWorldStep();Call(context,"UpdateRuntime");return !((IEnumerable)Get(host,"ProjectionScene")).Cast<object>().Any();}); }
+                    catch
+                    {
+                        var match=GetOptional(old,"Match");
+                        Console.WriteLine("Retirement fixture catalog="+(GetOptional(host,"MaterialCatalog")!=null)+" qualified="+Call(host,"ProjectionQualificationCurrent",old)+" matches="+(match==null?"none":Get(match,"Matches").ToString()));
+                        throw;
+                    }
+                    Require((bool)Get(pointer,"pending") && !(bool)Get(host,"projectionNeedsNeutral"),"old completion preserves new certificate and neutral");
+                    frame(false,false,1);
+                    Require(Get(host,"ProjectionMode").ToString()=="Committing","fresh overlap snapshots the post-retirement scene");
+                }
+                finally { Main.tile[x,y]=priorTile;Main.tile[x+2,y+1]=priorWire; }
+                Console.WriteLine("PASS Blueprint follow proof, partial and skipped Draw, right and dual holds, fresh cancel, worker busy, old completion between capture and consume.");
+            }
+            finally
+            {
+                current.SetValue(null,original);Main.screenPosition=position;PlayerInput.RawMouseScale=scale;Main.GameViewMatrix=zoom;
+                Main.mouseText=text;Main.mouseRight=false;Main.LocalPlayer.mouseInterface=mouse;NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());
+            }
         }
 
         internal static void Visual(object context, ProbeGraphics graphics)

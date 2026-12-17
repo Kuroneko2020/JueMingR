@@ -87,8 +87,34 @@ namespace NativeWorldTextProbe
                 {
                     Require(path.Identity.Equals(id) && (int)Get(routes,"Count")==1,"Selected actor must own the current publication");
                     var route=Call(routes,"Read",0);int last=(int)Get(route,"Last");
-                    Require(ReferenceEquals(path,Get(route,"Path")) && last>0 && last<=Horizon && path.Quality==PredictionQuality.StructuredApproximation,"Only a modeled publication qualifies");
-                    frozen.Add((frame,path,last));published++;shared=Math.Max(shared,last);
+                    var visiblePath=(NpcTrajectory)Get(route,"Path");
+                    Require(last>0 && last<=Horizon && path.Quality==PredictionQuality.StructuredApproximation,"Only a modeled publication qualifies");
+                    // A visual coast has no predicted random goal. Keep the
+                    // full original-model comparison and additionally verify
+                    // the exact splice plus damping in the rendered values.
+                    if((bool)Get(route,"Tangent"))
+                    {
+                        int join=(int)Get(route,"TangentFrom");
+                        Require(ReferenceEquals(path,Get(route,"Source")) && !ReferenceEquals(path,visiblePath) &&
+                            path.Stop==PredictionStop.RandomDecision && join==path.Count-1 && last>join && last-join<=24 &&
+                            visiblePath.Quality==PredictionQuality.LimitedObservation,"only the visual continuation crosses a motor choice");
+                        for(int j=0;j<=join;j++)Require(Center(path,j)==Center(visiblePath,j),"unchanged modeled prefix");
+                        float inertia=n.aiStyle==65?59f/60:79f/80;
+                        for(int j=join+1;j<=last;j++)
+                        {
+                            var before=visiblePath[j-1];var after=visiblePath[j];
+                            // Compare stored single-precision components on
+                            // x86, not unrounded arithmetic register values.
+                            var expected=n.aiStyle==115 && n.ai[2]==1?
+                                new Vector2(before.Vx+(n.direction-before.Vx)*.05f,0):
+                                new Vector2(before.Vx*inertia,before.Vy*inertia);
+                            var next=new Vector2(before.Bounds.X+expected.X,before.Bounds.Y+expected.Y);
+                            Require(new Vector2(after.Vx,after.Vy)==expected && new Vector2(after.Bounds.X,after.Bounds.Y)==next,
+                                "only current grounded or inertial movement survives the random boundary "+type+" at "+frame+"+"+j);
+                        }
+                    }
+                    else Require(ReferenceEquals(path,visiblePath),"ordinary display retains the selected model");
+                    frozen.Add((frame,path,path.Count-1));published++;shared=Math.Max(shared,last);
                 }
                 if(frame%5!=0)continue;
                 var f=Call(predictor,"Predict",id,(long)Main.GameUpdateCount,Horizon);

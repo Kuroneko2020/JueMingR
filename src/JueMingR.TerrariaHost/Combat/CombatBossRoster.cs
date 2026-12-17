@@ -18,6 +18,23 @@ namespace JueMingR.TerrariaHost.Combat
         private readonly NpcIdentity[] tracked=new NpcIdentity[Capacity];
         internal readonly bool[] Excluded=new bool[Capacity];
         internal readonly NPC[] Targets=new NPC[Capacity];
+        // The existing roster visits even unselectable and offscreen actors.
+        // Keep just the damaging slots for this update. A cold butterfly
+        // without a forecast may need an immediate avoidance check.
+        private readonly int[] threats=new int[Capacity];
+        private int threatCount;
+        internal bool ClearForPulse(NPC actor,int steps)
+        {
+            var center=actor.Center;
+            for(int i=0;i<threatCount;i++)
+            {
+                var n=Main.npc[threats[i]];
+                if(n==actor)continue;
+                if(Math.Abs(n.Center.X-center.X)<=n.width*.5f+134+steps*Math.Abs(n.velocity.X) &&
+                    Math.Abs(n.Center.Y-center.Y)<=n.height*.5f+134+steps*Math.Abs(n.velocity.Y))return false;
+            }
+            return true;
+        }
         internal int Count {get;private set;}
         internal bool HasExtra {get;private set;}
 
@@ -25,7 +42,7 @@ namespace JueMingR.TerrariaHost.Combat
         {
             Array.Clear(tracked,0,Capacity);
             Array.Clear(Targets,0,Count);
-            Count=0;HasExtra=false;
+            Count=threatCount=0;HasExtra=false;
         }
         private static bool Eligible(NPC n)
         {
@@ -87,7 +104,7 @@ namespace JueMingR.TerrariaHost.Combat
         {
             Array.Clear(Excluded,0,Capacity);
             Array.Clear(Targets,0,Count);
-            Count=0;HasExtra=false;
+            Count=threatCount=0;HasExtra=false;
             var search=new Rectangle((int)Main.screenPosition.X,(int)Main.screenPosition.Y,Main.screenWidth,Main.screenHeight);
             search.Inflate(5000,5000);
             bool eater=false,twins=false,brain=false,wall=false,plant=false;
@@ -95,6 +112,7 @@ namespace JueMingR.TerrariaHost.Combat
             for(int i=0;i<npcs.Count;i++)
             {
                 var n=npcs.Active(i);
+                if(NpcPredictionSource.IsFlightNeighbor(65,n))threats[threatCount++]=i;
                 bool retained=n!=null && tracked[i].Equals(CombatSelection.Identity(n,session));
                 tracked[i]=default(NpcIdentity);
                 if(n==null || n.whoAmI!=i || !retained && !search.Intersects(n.Hitbox))continue;

@@ -36,7 +36,8 @@ namespace JueMingR.TerrariaHost.Combat
             day=Main.dayTime;queen=HeadDependencies.QueenActive();
         }
 
-        internal bool DependsOn(int slot){return flight.DependsOn(slot);}
+        internal bool DependsOn(int slot){return flight.DependsOn(slot,Path);}
+        internal FlightCondition Flight=>flight;
         internal bool WindCurrent=>flight.WindCurrent;
         internal bool Current(long tick)
         {
@@ -102,6 +103,14 @@ namespace JueMingR.TerrariaHost.Combat
                 deadline=Deadline(npc),avoidAfter=pulse?Math.Max(0,npc.localAI[1]):float.MaxValue,
                 neighbors=peers?census??NpcPredictionSource.ReadFlightCensus(npc,path.Identity.Session):null};
         }
+        // The eight-step pressure vector was checked against the current
+        // roster. No old neighbor contributed to its motion. A new packet
+        // can still bring one into range or change the applied wind.
+        internal static FlightCondition Direction(NPC npc)
+        {
+            return new FlightCondition{style=npc.aiStyle,wind=Main.windSpeedTarget,
+                neighbors=npc.aiStyle==65?Array.Empty<(NpcIdentity,MotionRect,float,float)>():null};
+        }
         private bool day,hallow;
         private static bool Hallow(NPC npc)
         {return npc.type==661 && npc.target>=0 && npc.target<Main.maxPlayers && Main.player[npc.target]?.ZoneHallow==true;}
@@ -115,12 +124,48 @@ namespace JueMingR.TerrariaHost.Combat
         // Consult both the frozen cohort and the post-packet qualification.
         // A departing, replaced or newly hostile peer may have changed the
         // next avoidance impulse. Unrelated route owners keep their leases.
-        internal bool DependsOn(int slot)
+        internal bool DependsOn(int slot,NpcTrajectory path)
         {
             if(neighbors==null || slot<0 || slot>=Main.maxNPCs)return false;
-            if(NpcPredictionSource.IsFlightNeighbor(style,Main.npc[slot]))return true;
-            for(int i=0;i<neighbors.Count;i++)if(neighbors[i].Id.Slot==slot)return true;
+            var peer=Main.npc[slot];
+            if(NpcPredictionSource.IsFlightNeighbor(style,peer) &&
+                Intersects(path,new MotionRect(peer.position.X,peer.position.Y,peer.width,peer.height),peer.velocity.X,peer.velocity.Y))return true;
+            for(int i=0;i<neighbors.Count;i++)
+            {
+                var old=neighbors[i];
+                if(old.Id.Slot==slot)return Intersects(path,old.Area,old.Vx,old.Vy);
+            }
             return false;
+        }
+        private bool Intersects(NpcTrajectory path,MotionRect rect,float vx,float vy)
+        {
+            // Fairies use a different repulsion rule. For pulse avoidance the
+            // entire old AND corrected sweeps must miss even the 160px moving-
+            // peer uncertainty region, not just today's 100px flee radius.
+            if(style==112)return true;
+            float endX=rect.X+vx*path.Count,endY=rect.Y+vy*path.Count;
+            float left=Math.Min(rect.X,endX)-162,right=Math.Max(rect.X,endX)+rect.Width+162;
+            float top=Math.Min(rect.Y,endY)-162,bottom=Math.Max(rect.Y,endY)+rect.Height+162;
+            for(int i=0;i<path.Count;i++)
+            {
+                var b=path[i].Bounds;
+                if(!(b.CenterX<left || b.CenterX>right || b.CenterY<top || b.CenterY>bottom))return true;
+            }
+            return false;
+        }
+        internal bool ClearForCoast(NPC npc,int span)
+        {
+            if(npc.aiStyle==115 || npc.aiStyle==64 && npc.type!=677 || npc.localAI[1]>=span)return true;
+            // Shimmerflies can also flee from nearby players. Never extend
+            // through a player check without a matching player census.
+            if(npc.type==677 || neighbors==null)return false;
+            foreach(var peer in neighbors)
+            {
+                var area=peer.Area;
+                if(Math.Abs(area.CenterX-npc.Center.X)<=area.Width/2+160+4*span+(span+NpcDisplayForecast.MaximumAge)*Math.Abs(peer.Vx) &&
+                    Math.Abs(area.CenterY-npc.Center.Y)<=area.Height/2+160+4*span+(span+NpcDisplayForecast.MaximumAge)*Math.Abs(peer.Vy))return false;
+            }
+            return true;
         }
         // A ladybug approaches a horizontal speed containing 0.8 * wind.
         // Bound the accumulated effect of small wind drift to two pixels

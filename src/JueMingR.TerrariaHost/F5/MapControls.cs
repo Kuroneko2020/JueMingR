@@ -9,6 +9,9 @@ namespace JueMingR.TerrariaHost.F5
     {
         long Session { get; }
         bool ControlsEnabled { get; }
+        bool SpelunkerAvailable { get; }
+        bool SpelunkerEnabled { get; }
+        void SetSpelunker(bool value);
         bool MarkersEnabled { get; }
         bool DynamicEnabled { get; }
         bool FastScan { get; set; }
@@ -28,6 +31,9 @@ namespace JueMingR.TerrariaHost.F5
     }
     internal sealed class MapControls
     {
+        internal const string SpelunkerId = "spelunker.toggle";
+        internal const string SpelunkerName = "洞穴探险原色高亮";
+        private static readonly F5RowDescription spelunker = new F5RowDescription(SpelunkerId, "使洞穴探险效果不辣眼睛");
         internal const string ActionId = "map-markers.toggle";
         private static readonly F5RowDescription markers = new F5RowDescription(ActionId, "大地图新按右键选点，选择图标创建标记；管理中可改名、定位或删除。");
         private static readonly F5RowDescription exploration = new F5RowDescription("exploration", "当前本地角色揭示的地图比例。详情中可暂停、重新统计或开启动态更新。");
@@ -36,6 +42,9 @@ namespace JueMingR.TerrariaHost.F5
         internal static void AddRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
         {
             var rows = new F5RowLayout(elements, measure);
+            rows.Row(ref y, 0, 522, SpelunkerName, new[] { "开启", "关闭", "键" }, text => text == "开启" ? F5Command.SpelunkerEnable : text == "关闭" ? F5Command.SpelunkerDisable : F5Command.None, spelunker);
+            var toggleKey = elements[elements.Count - 1];
+            elements[elements.Count - 1] = new F5Element(toggleKey.Kind, toggleKey.Rect, toggleKey.Text, toggleKey.TextSize, toggleKey.TextScale, F5Command.None, SpelunkerId);
             rows.Row(ref y, 0, 522, "地图标记", new[] { "管理", "开启", "关闭", "键" }, text => text == "管理" ? F5Command.MarkerManage : text == "开启" ? F5Command.MarkerEnable : text == "关闭" ? F5Command.MarkerDisable : F5Command.None, markers);
             var key = elements[elements.Count - 1]; elements[elements.Count - 1] = new F5Element(key.Kind, key.Rect, key.Text, key.TextSize, key.TextScale, F5Command.None, ActionId);
             int start = elements.Count;
@@ -46,10 +55,11 @@ namespace JueMingR.TerrariaHost.F5
             float left = label.Rect.Right + 16;
             elements.Add(new F5Element(F5ElementKind.Text, new F5Rect(left, panel.Rect.Y, action.Rect.X - left - 12, panel.Rect.Height), "", default(F5Size), .70f, F5Command.ExplorationValue));
         }
-        internal static bool Owns(F5Command command) { return command >= F5Command.MarkerManage && command <= F5Command.ExplorationValue; }
-        internal bool Available(F5Command command) { return host.ControlsEnabled && command != F5Command.ExplorationValue; }
-        internal Color? Selected(F5Command command) { return command == F5Command.MarkerEnable && host.MarkersEnabled ? (Color?)Color.LightGreen : command == F5Command.MarkerDisable && !host.MarkersEnabled ? (Color?)Color.IndianRed : null; }
-        internal void Execute(F5Command command) { if (Available(command) && (command == F5Command.MarkerEnable || command == F5Command.MarkerDisable)) host.SetMarkers(command == F5Command.MarkerEnable); }
+        internal static bool Owns(F5Command command) { return command >= F5Command.SpelunkerEnable && command <= F5Command.ExplorationValue; }
+        internal bool Available(F5Command command) { return IsSpelunker(command) ? host.SpelunkerAvailable : host.ControlsEnabled && command != F5Command.ExplorationValue; }
+        private static bool IsSpelunker(F5Command command) => command == F5Command.SpelunkerEnable || command == F5Command.SpelunkerDisable;
+        internal Color? Selected(F5Command command) { if (IsSpelunker(command)) return host.SpelunkerEnabled != (command == F5Command.SpelunkerEnable) ? null : (Color?)(host.SpelunkerEnabled ? Color.LightGreen : Color.IndianRed); return command == F5Command.MarkerEnable && host.MarkersEnabled ? (Color?)Color.LightGreen : command == F5Command.MarkerDisable && !host.MarkersEnabled ? (Color?)Color.IndianRed : null; }
+        internal void Execute(F5Command command) { if (IsSpelunker(command)) host.SetSpelunker(command == F5Command.SpelunkerEnable); else if (Available(command) && (command == F5Command.MarkerEnable || command == F5Command.MarkerDisable)) host.SetMarkers(command == F5Command.MarkerEnable); }
         internal string Value { get { return host.ExplorationText; } }
         internal string Hint(F5Command command) { return Owns(command) && !Available(command) ? "当前暂不可用。" : null; }
     }

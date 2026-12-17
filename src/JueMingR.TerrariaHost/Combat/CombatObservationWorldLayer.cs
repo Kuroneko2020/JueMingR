@@ -63,7 +63,7 @@ namespace JueMingR.TerrariaHost.Combat
             {
                 var routes=host.Routes;
                 preparedRevision=routes.Revision;
-                preparedPath=routes.Shared?host.DisplayPath:routes.Tick==Main.GameUpdateCount && routes.Count!=0?routes.Read(0).Path:null;
+                preparedPath=routes.Shared?routes.CurrentSingle(host).Path:routes.Tick==Main.GameUpdateCount && routes.Count!=0?routes.Read(0).Path:null;
                 Prediction.AimLightTrace.Presentation("prepared",preparedPath,count-eventEnd,eventEnd,false);
             }
 #if JMR_AIM_LIGHT
