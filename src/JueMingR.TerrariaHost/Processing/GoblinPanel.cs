@@ -260,7 +260,6 @@ namespace JueMingR.TerrariaHost.Processing
                 int id=visible[j];
                 bool picked=selection.Prefixes.Contains(id);
                 renderer.Button(cells[id],picked,CanClick(id),false,hover==id,armed==id);
-                if(picked)renderer.Selection(cells[id].Rect.Offset(2,-2));
             }
             float bottom=grid.Y+6+rows*rowHeight;
             if(maxTop>0)
