@@ -103,6 +103,14 @@ namespace JueMingR.TerrariaHost.Combat
                 deadline=Deadline(npc),avoidAfter=pulse?Math.Max(0,npc.localAI[1]):float.MaxValue,
                 neighbors=peers?census??NpcPredictionSource.ReadFlightCensus(npc,path.Identity.Session):null};
         }
+        // The eight-step pressure vector was checked against the current
+        // roster. No old neighbor contributed to its motion. A new packet
+        // can still bring one into range or change the applied wind.
+        internal static FlightCondition Direction(NPC npc)
+        {
+            return new FlightCondition{style=npc.aiStyle,wind=Main.windSpeedTarget,
+                neighbors=npc.aiStyle==65?Array.Empty<(NpcIdentity,MotionRect,float,float)>():null};
+        }
         private bool day,hallow;
         private static bool Hallow(NPC npc)
         {return npc.type==661 && npc.target>=0 && npc.target<Main.maxPlayers && Main.player[npc.target]?.ZoneHallow==true;}
@@ -145,17 +153,17 @@ namespace JueMingR.TerrariaHost.Combat
             }
             return false;
         }
-        internal bool ClearForCoast(NPC npc)
+        internal bool ClearForCoast(NPC npc,int span)
         {
-            if(npc.aiStyle==115 || npc.aiStyle==64 && npc.type!=677 || npc.localAI[1]>=12)return true;
+            if(npc.aiStyle==115 || npc.aiStyle==64 && npc.type!=677 || npc.localAI[1]>=span)return true;
             // Shimmerflies can also flee from nearby players. Never extend
             // through a player check without a matching player census.
             if(npc.type==677 || neighbors==null)return false;
             foreach(var peer in neighbors)
             {
                 var area=peer.Area;
-                if(Math.Abs(area.CenterX-npc.Center.X)<=area.Width/2+160+24*Math.Abs(peer.Vx) &&
-                    Math.Abs(area.CenterY-npc.Center.Y)<=area.Height/2+160+24*Math.Abs(peer.Vy))return false;
+                if(Math.Abs(area.CenterX-npc.Center.X)<=area.Width/2+160+4*span+(span+NpcDisplayForecast.MaximumAge)*Math.Abs(peer.Vx) &&
+                    Math.Abs(area.CenterY-npc.Center.Y)<=area.Height/2+160+4*span+(span+NpcDisplayForecast.MaximumAge)*Math.Abs(peer.Vy))return false;
             }
             return true;
         }

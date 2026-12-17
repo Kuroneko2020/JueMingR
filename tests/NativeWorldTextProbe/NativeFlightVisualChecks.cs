@@ -35,12 +35,28 @@ namespace NativeWorldTextProbe
                 Call(Get(context,"nativeNpcs"),"BeginTick");Call(host,"Update",(ulong)Main.GameUpdateCount);
                 Call(world,"Prepare");graphics.Render(Draw,Main.GameViewMatrix.ZoomMatrix);
             }
-            void Window(bool extra,bool model)
+            var failures=new List<string>();
+            var ends=new List<string>{"scene,frame,selected,requested,display,deadline,pulse,vx,vy,remaining,absolute,endX,endY,visibleX,visibleY,pressure,sourceLast"};
+            var fades=new List<string>{"type,extra,frame,arc,middle,shoulder,tail,visiblePixels"};
+            void Window(bool extra,bool model,int type=356,bool walkingBug=false)
             {
-                string scene=(model?"butterfly":"trend")+(extra?"-extra":"-single");
+                string scene=(walkingBug?"walker-"+type:model?type==356?"butterfly":"stinkbug":"trend")+(extra?"-extra":"-single");
                 NPC.ClearAll();Projectile.ClearAll();Main.dayTime=true;Main.rand=new UnifiedRandom(1886);
-                var n=Main.npc[2]=new NPC();n.SetDefaults(model?356:363);n.whoAmI=2;n.active=true;n.target=0;
+                var n=Main.npc[2]=new NPC();n.SetDefaults(model?type:363);n.whoAmI=2;n.active=true;n.target=0;
                 n.Center=new Vector2(3310,2250);n.velocity=Vector2.Zero;
+                if(type==669 || walkingBug)
+                {
+                    // AI 115, in open air with an already chosen horizontal motor.
+                    // Force only the initial choice at the longest native
+                    // countdown (Next(60,181)). The next turn is vanilla.
+                    n.Center=new Vector2(3060,2220);n.velocity=new Vector2(.9f,0);
+                    n.ai[0]=0;n.ai[1]=.9f;n.ai[2]=0;n.localAI[0]=180;
+                    if(walkingBug)
+                    {
+                        n.ai[2]=1;n.direction=1;
+                        n.position=new Vector2(3060,2400-n.height);
+                    }
+                }
                 // A deliberately unsupported motion has no structural model.
                 // Do not let its long action horizon become a full display.
                 if(!model){n.friendly=false;n.aiStyle=68;n.ai[0]=1;n.noGravity=n.noTileCollide=true;n.velocity=new Vector2(-2,1);}
@@ -49,7 +65,9 @@ namespace NativeWorldTextProbe
                     var boss=Main.npc[4]=new NPC();boss.SetDefaults(13);boss.whoAmI=4;boss.active=true;boss.target=0;
                     boss.Center=new Vector2(2900,2160);boss.velocity=new Vector2(3,1);p.ZoneCorrupt=true;
                 }
-                int frames=model?410:30,bridges=0,shown=0,longest=0,clipped=0,turned=0;bool saved=false;
+                int still=0,stalled=0,dark=0,unmoving=0,maxUnmoving=0,eligible=0;
+                Vector2 priorEnd=Vector2.Zero,priorInk=Vector2.Zero;
+                int frames=type==669 || walkingBug?215:model?410:30,bridges=0,shown=0,longest=0,clipped=0,turned=0;bool saved=false;
                 for(int frame=0;frame<frames;frame++)
                 {
                     NativeQuickItemChecks.BeginWorldStep();Main.EverLastingTicker++;
@@ -63,7 +81,79 @@ namespace NativeWorldTextProbe
                         var item=Call(routes,"Read",index);
                         if(((NpcTrajectory)Get(item,"Path")).Identity.Slot==2)route=item;
                     }
-                    if(model && frame>=90 && n.localAI[0]<=7)
+                    var selection=Get(host,"Selection");
+                    bool selected=(bool)Get(selection,"HasTarget") && ReferenceEquals(((NpcIdentity)Get(selection,"Target")).Token,n);
+                    // In these controlled original sequences only the
+                    // initial spawn protection excludes the sampled NPC.
+                    // Do not let selection or publication define the denominator.
+                    if(model && frame>=90)
+                    {
+                        Require(n.active && n.life>0 && !n.dontTakeDamage && !n.friendly && !n.immortal &&
+                            (int)Get(routes,"Requested")== (extra?2:1),scene+" expected current request at "+frame);
+                        var line=route==null?null:(NpcTrajectory)Get(route,"Path");
+                        int tail=line==null?0:(int)Get(route,"Last");
+                        int remaining=line==null?0:tail-(int)(Main.GameUpdateCount-line.SampleTick);
+                        var worldEnd=line==null?Vector2.Zero:new Vector2(line[tail].Bounds.CenterX,line[tail].Bounds.CenterY);
+                        // Read the last visible point on the curve in actual GPU output.
+                        // Use a stable alpha threshold so a vanished feather or a lone
+                        // very faint pixel cannot pass as advancing visible geometry.
+                        var inkEnd=Vector2.Zero;
+                        graphics.ReadRenderedPixels(pixels);
+                        for(int i=tail;i>tail-remaining && inkEnd==Vector2.Zero;i--)
+                        {
+                            var box=line[i].Bounds;
+                            var pos=Vector2.Transform(new Vector2(box.CenterX,box.CenterY)-Main.screenPosition,Main.GameViewMatrix.ZoomMatrix);
+                            for(int y=(int)pos.Y-1;y<=(int)pos.Y+1;y++)
+                            for(int x=(int)pos.X-1;x<=(int)pos.X+1;x++)
+                                if(x>=0 && x<960 && y>=0 && y<640 && pixels[y*960+x].A>=80)inkEnd=new Vector2(x,y);
+                        }
+                        var raw=route==null?null:(NpcTrajectory)GetOptional(route,"Source");
+                        ends.Add(string.Join(",",scene,frame,selected,Get(routes,"Requested"),visible[2],n.localAI[0],n.localAI[1],n.velocity.X,n.velocity.Y,
+                            remaining,Main.GameUpdateCount+remaining,worldEnd.X,worldEnd.Y,inkEnd.X,inkEnd.Y,((CombatPredictionWork)Get(host,"PredictionWork")).Exceeded,raw?.Count-1));
+                        eligible++;
+                        if(!visible[2] || inkEnd==Vector2.Zero)dark++;
+                        if(n.localAI[0]<=105 && n.localAI[0]>=1 && n.velocity.LengthSquared()>.04f)
+                        {
+                            still=Vector2.DistanceSquared(priorEnd,worldEnd)<.01f?still+1:0;
+                            stalled=Math.Max(stalled,still);
+                            unmoving=priorInk==inkEnd?unmoving+1:0;
+                            maxUnmoving=Math.Max(maxUnmoving,unmoving);
+                        }
+                        priorEnd=worldEnd;priorInk=inkEnd;
+                    }
+                    if(walkingBug && frame>=90 && frame<179)
+                    {
+                        Require(n.ai[2]==1 && n.velocity.Y==0 && n.velocity.X>0 && n.Bottom.Y==2400,
+                            "original remains grounded until the scheduled choice "+frame);
+                        if(n.localAI[0]==1)
+                        {
+                            var ground=route==null?null:(NpcTrajectory)Get(route,"Path");
+                            if(ground==null || !visible[2] || ground.Count<12)failures.Add(scene+" lost the last grounded step");
+                            else
+                            {
+                                Require(ground.Stop==PredictionStop.RandomDecision,"a ground decision is still undecided");
+                                for(int j=1;j<ground.Count;j++)
+                                    Require(ground[j].Vy==0 && ground[j].Vx>=ground[j-1].Vx &&
+                                        ground[j].Bounds.Y==ground[0].Bounds.Y,"a walk continues toward unit speed on support without flight damping");
+                                int x=(int)((n.position.X+n.width)/16)+1;
+                                var support=Main.tile[x,150];var ahead=Main.tile[x,149];
+                                try
+                                {
+                                    support.active(false);Observe();
+                                    Require(!visible[2],"no ground continuation across a pit");
+                                    support.active(true);ahead.active(true);ahead.type=1;Observe();
+                                    Require(!visible[2],"no ground continuation across a wall");
+                                    ahead.active(false);ahead.liquid=255;Observe();
+                                    Require(!visible[2],"no ground continuation into liquid");
+                                }
+                                finally{ahead.liquid=0;ahead.active(false);support.active(true);}
+                                Observe();Require(visible[2],"restore only after fresh support checks");
+                            }
+                        }
+                    }
+                    if(model && !walkingBug && type==669 && n.localAI[0]==1)
+                        Require(route!=null && (bool)Get(route,"Tangent") && visible[2],"stinkbug visible at native choice");
+                    if(model && type==356 && frame>=90 && n.localAI[0]<=7)
                     {
                         graphics.ReadRenderedPixels(pixels);
                         var at=Vector2.Transform(n.Center-Main.screenPosition,Main.GameViewMatrix.ZoomMatrix);
@@ -100,7 +190,9 @@ namespace NativeWorldTextProbe
                         last<path.Count && drawn==last && last>age,scene+" current identity and exact projected bound");
                     shown++;longest=Math.Max(longest,last-age);
                     int limit=path.Quality==PredictionQuality.LimitedObservation?12:path.Quality==PredictionQuality.ObservedTrend?24:120;
-                    Require(last<=limit && (limit==120 || confidence<.65f),scene+" no low-confidence tail inflation");
+                    if(!(bool)Get(route,"Tangent"))
+                        Require(last<=limit && (limit==120 || confidence<.65f),scene+" no low-confidence tail inflation");
+                    else Require(last<=120 && confidence<.65f,scene+" display-only tail stays bounded and qualified");
                     if(last+1<path.Count)clipped++;
                     var from=path[age];var end=path[last];
                     float bend=Vector2.Distance(new Vector2(end.Bounds.CenterX,end.Bounds.CenterY),
@@ -117,8 +209,14 @@ namespace NativeWorldTextProbe
                     }
                 }
                 Console.WriteLine("FLIGHT "+scene+" frames="+frames+" shown="+shown+" longest="+longest+" clipped="+clipped+" turned="+turned);
-                if(model)Require(bridges>=2,scene+" native sequence crosses multiple random motor rolls");
-                Require(shown>0 && (model?turned>0 && longest>24:clipped>0),scene+" observable model bend or bounded trend");
+                if(model)
+                {
+                    string report=scene+" eligible="+eligible+" dark="+dark+" stationaryEnd="+stalled+" stationaryInk="+maxUnmoving;
+                    Console.WriteLine(report);
+                    if(eligible!=frames-90 || dark!=0 || stalled>6 || maxUnmoving>10)failures.Add(report);
+                }
+                if(model && type==356)Require(bridges>=2,scene+" native sequence crosses multiple random motor rolls");
+                Require(shown>0 && (model?(turned>0 || type==669 || walkingBug) && longest>24:clipped>0),scene+" observable model bend or bounded trend");
             }
             var walking=new List<string>{"type,extra,frame,tick,x,vx,vy,requested,computed,last,age,quality,stop,arc,endpoint,projected,ink,arrows"};
             void Walk(int type,bool extra)
@@ -132,7 +230,9 @@ namespace NativeWorldTextProbe
                     boss.Center=new Vector2(2890,2150);boss.velocity=new Vector2(3,1);p.ZoneCorrupt=true;
                 }
                 string scene="walk-"+type+(extra?"-extra":"-single");
-                int moving=0,shortFrames=0,missing=0,advances=0;long previous=0;
+                int moving=0,shortFrames=0,missing=0,advances=0,faded=0,rolling=0;
+                float minimum=float.MaxValue;
+                long previous=0;
                 for(int frame=0;frame<84;frame++)
                 {
                     NativeQuickItemChecks.BeginWorldStep();Main.EverLastingTicker++;
@@ -167,14 +267,130 @@ namespace NativeWorldTextProbe
                     if(frame>=56 && n.velocity.X<-.45f && n.velocity.Y==0)
                     {
                         moving++;
+                        minimum=Math.Min(minimum,arc);
+                        int Alpha(float distance)
+                        {
+                            int x=(int)(at.X-distance*1.5f);
+                            return pixels[(int)at.Y*960+x].A;
+                        }
+                        int middle=Alpha(arc*.5f),shoulder=Alpha(arc*.85f),tail=Alpha(arc*.98f),reach=0;
+                        for(int dx=1;dx<=arc*1.5f;dx++)if(Alpha(dx/1.5f)>=80)reach=dx;
+                        fades.Add(string.Join(",",type,extra,frame,arc,middle,shoulder,tail,reach));
+                        if(middle>=160 && shoulder<middle && tail<80 && shoulder>tail)faded++;
+                        if(last-age>=90 && reach>=Math.Abs(n.velocity.X)*1.5f*70)rolling++;
                         if(!shown || drawn!=last)missing++;
                         if(arc<16 || ink==0)shortFrames++;
                         if(previous>0 && endpoint>previous)advances++;
                         previous=endpoint;
                     }
                 }
-                Console.WriteLine(scene+" moving="+moving+" short="+shortFrames+" missing="+missing+" advances="+advances);
-                Require(moving==28 && shortFrames==0 && missing==0 && advances>=2,scene+" every stable native step has ink beyond one tile and a rolling endpoint");
+
+                string report=scene+" moving="+moving+" short="+shortFrames+" missing="+missing+" advances="+advances+" long="+rolling+" minArc="+minimum+" faded="+faded;
+                Console.WriteLine(report);
+                if(moving!=28 || shortFrames!=0 || missing!=0 || advances<22 || rolling<26 || faded<25)failures.Add(report);
+            }
+            void Pressure(int type,bool extra)
+            {
+                NPC.ClearAll();Projectile.ClearAll();Main.rand=new UnifiedRandom(1886);
+                bool walk=type==78;
+                Main.dayTime=!walk;
+                var n=Main.npc[2]=new NPC();n.SetDefaults(type);n.whoAmI=2;n.active=true;n.target=0;
+                n.direction=-1;n.position=new Vector2(3408,walk?2400-n.height:2200);
+                n.velocity=new Vector2(-1,0);n.friendly=n.dontTakeDamage=false;
+                if(!walk){n.ai[0]=-1;n.ai[1]=1;n.ai[3]=1;n.localAI[0]=130;n.localAI[1]=0;}
+                if(extra)
+                {
+                    var boss=Main.npc[4]=new NPC();boss.SetDefaults(13);boss.whoAmI=4;boss.active=true;boss.target=0;
+                    boss.Center=new Vector2(2900,2160);boss.velocity=new Vector2(3,1);p.ZoneCorrupt=true;
+                }
+                var work=(CombatPredictionWork)Get(host,"PredictionWork");
+                var cache=(NpcPredictionCache)Get(Get(host,"Prediction"),"Cache");
+                var rowsBefore=(int)Get(routes,"NearAttempts")+(int)Get(routes,"FarAttempts");
+                bool Visible()=>((bool[])Get(world,"ProjectedSlots"))[2];
+                NpcTrajectory Line()
+                {
+                    for(int j=0;j<(int)Get(routes,"Count");j++)
+                    {
+                        var line=(NpcTrajectory)Get(Call(routes,"Read",j),"Path");
+                        if(line.Identity.Token==n)return line;
+                    }
+                    return null;
+                }
+                for(int i=0;i<3;i++)
+                {
+                    NativeQuickItemChecks.BeginWorldStep();
+                    if(!walk)n.velocity.Y+=.02f;
+                    n.position+=n.velocity;
+                    using(work.Enter(Main.GameUpdateCount))
+                        while(CombatPredictionWork.TryContinue())System.Threading.Thread.SpinWait(64);
+                    Observe();
+                    var line=Line();
+                    Require(Visible() && line!=null && line.BudgetPaused && line.SampleTick==Main.GameUpdateCount &&
+                        !ReferenceEquals(line,cache.Read(0)) && !ReferenceEquals(line,cache.Read(1)),
+                        "current observed movement survives pressure type="+type+" extra="+extra+" frame="+i);
+                    Observe();
+                    Require(Visible() && ReferenceEquals(line,Line()),"same update reuses the validated direction");
+                    if(i==0 && walk)
+                    {
+                        // The short ground vector has no forecast of its own,
+                        // but it did read player 0 as the pursuit boundary.
+                        Call(host,"ObservePlayerRelocation",Main.player[1]);
+                        graphics.Render(Draw,Main.GameViewMatrix.ZoomMatrix);
+                        Require(Visible(),"unrelated relocation cannot erase this walk");
+                        var position=p.position;
+                        try
+                        {
+                            p.Center=n.Center+new Vector2(48,0);
+                            Call(host,"ObservePlayerRelocation",p);
+                            graphics.Render(Draw,Main.GameViewMatrix.ZoomMatrix);
+                            Require(!Visible() && (!extra || ((bool[])Get(world,"ProjectedSlots"))[4]),
+                                "retire only the player-dependent direction before the next update");
+                        }
+                        finally{p.position=position;}
+                    }
+                }
+                Require(rowsBefore==(int)Get(routes,"NearAttempts")+(int)Get(routes,"FarAttempts"),
+                    "no extra forecast under pressure");
+                if(walk)
+                {
+                    var floor=Main.tile[211,150];
+                    try
+                    {
+                        floor.active(false);Observe();
+                        Require(!Visible(),"reentry withdraws walk vector at a pit");
+                    }
+                    finally{floor.active(true);}
+                }
+                else
+                {
+                    var wall=Main.tile[212,137];
+                    try
+                    {
+                        wall.type=1;wall.active(true);Observe();
+                        Require(!Visible(),"reentry withdraws a flight vector on changed terrain");
+                    }
+                    finally{wall.active(false);}
+                }
+                if(!walk)
+                {
+                    // Unselectable damage dealers still cause avoidance.
+                    var peer=Main.npc[3]=new NPC();peer.SetDefaults(3);peer.whoAmI=3;peer.active=true;
+                    peer.Center=n.Center+new Vector2(60,0);peer.dontTakeDamage=true;peer.damage=10;
+                    NativeQuickItemChecks.BeginWorldStep();n.position+=n.velocity;
+                    using(work.Enter(Main.GameUpdateCount))
+                        while(CombatPredictionWork.TryContinue())System.Threading.Thread.SpinWait(64);
+                    Observe();Require(!Visible(),"do not invent a path through an imminent avoidance pulse");
+                    peer.active=false;n.localAI[1]=15;
+                }
+                bool recovered=false;
+                for(int i=0;i<8;i++)
+                {
+                    NativeQuickItemChecks.BeginWorldStep();n.position+=n.velocity;
+                    Observe();var line=Line();
+                    if(Visible() && line!=null && !line.BudgetPaused && line.Count>16){recovered=true;break;}
+                }
+                Require(recovered,"pressure release restores modeled motion type="+type+" extra="+extra);
+                Console.WriteLine("PASS pressure, repeated entry, terrain withdrawal and recovery type="+type+" extra="+extra);
             }
             void Corrections(bool extra,bool wind)
             {
@@ -236,6 +452,18 @@ namespace NativeWorldTextProbe
                             }
                         }
                         Move(far);Move(far+Vector2.UnitX,false);Move(near);
+                        Move(far);
+                        // A pressure direction at the pulse has no source
+                        // lease. An incoming threat must still revoke it.
+                        Call(host,"OnSessionEnded");flyer.localAI[1]=0;
+                        NativeQuickItemChecks.BeginWorldStep();
+                        var work=(CombatPredictionWork)Get(host,"PredictionWork");
+                        using(work.Enter(Main.GameUpdateCount))
+                            while(CombatPredictionWork.TryContinue())System.Threading.Thread.SpinWait(64);
+                        Observe();
+                        Require(Sent(2) && (!extra || Sent(4)) && GetOptional(host,"DisplayPath")==null,
+                            "safe pulse under pressure before corrected peer arrives");
+                        Move(near);
                         peer.SetDefaults(3);peer.whoAmI=3;peer.active=true;peer.Center=near;peer.damage=30;
                         Withdraw();
                     }
@@ -320,14 +548,20 @@ namespace NativeWorldTextProbe
             {
                 NativeCombatObservationChecks.Save(host,new ObservationOptions(path:true));
                 Window(false,true);Window(true,true);Window(false,false);Window(true,false);
+                Window(false,true,669);Window(true,true,669);
+                Window(false,true,669,true);Window(true,true,604,true);
                 foreach(int type in new[]{78,140,489,3,132,186,187,188,189,200})Walk(type,false);
                 Walk(78,true);
+                Pressure(78,false);Pressure(78,true);Pressure(356,false);Pressure(356,true);
                 Corrections(false,false);Corrections(true,false);Corrections(false,true);Corrections(true,true);
                 WaterSurface(612,false);WaterSurface(613,true);
+                Require(failures.Count==0,string.Join(Environment.NewLine,failures));
                 Console.WriteLine("PASS actual single and secondary flight projection, endpoint, quality and real rendered pixels.");
             }
             finally
             {
+                File.WriteAllLines(Path.Combine(output,"endpoints.csv"),ends);
+                File.WriteAllLines(Path.Combine(output,"fades.csv"),fades);
                 File.WriteAllLines(Path.Combine(output,"decisions.csv"),decisions);
                 File.WriteAllLines(Path.Combine(output,"walking.csv"),walking);
                 File.WriteAllLines(Path.Combine(output,"flight-visual.csv"),rows);

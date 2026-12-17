@@ -71,6 +71,16 @@ namespace JueMingR.TerrariaHost.Combat
             int period=route.Boss?18+path.Identity.Slot%3*3:30;
             float spacing=0;
             var from=Center(path,first);
+            // Place the first vane from the actual visible arc. Switching
+            // between an extended and a complete model must not move it.
+            float lead=0;
+            var prior=from;
+            for(int i=first+1;i<=route.Last && lead<44 && !path[i].NewSegment;i++)
+            {
+                var next=Center(path,i);
+                lead+=Vector2.Distance(prior,next);prior=next;
+            }
+            float firstVane=Math.Min(22,Math.Max(4,lead*.5f));
             for(int i=first+1;i<=route.Last && count<strokeLimit;i++)
             {
                 var point=path[i];
@@ -90,10 +100,18 @@ namespace JueMingR.TerrariaHost.Combat
                 // Uncertainty changes brightness, never the presence of the
                 // core stroke. Keep the near vane at a fixed distance from the
                 // live body and later marks on absolute world-time milestones.
-                float opacity=(1-.58f*t*t)*(.55f+.45f*route.Confidence);
-                if(route.Tangent && i>route.TangentFrom)opacity*=.72f;
+                // The five overlaid strokes composite nonlinearly. Fade the
+                // entire stack to transparent and keep arrow tips out of
+                // the last faint portion instead of flooring their alpha.
+                float fade=Math.Min(1,(1-t)*2);
+                float opacity=fade*fade*(3-2*fade)*(.55f+.45f*route.Confidence);
+                if(route.Tangent && i>route.TangentFrom)
+                    opacity*=1-.28f*(i-route.TangentFrom)/(route.Last-route.TangentFrom);
+                // A long rest followed by one final movement still
+                // needs a visible stroke even when that sample is t=1.
+                if(route.Last-first<=2 || count==start && opacity<.65f)opacity=.65f;
                 spacing+=length;
-                bool arrow=feather && spacing>=24 || spacing>=132 || arrowCount==0 && spacing>=(route.Tangent?5:22);
+                bool arrow=arrowCount==0?spacing>=firstVane:feather && spacing>=24 || spacing>=132;
                 var a=from;var b=to;
                 from=to;
                 if(!Clip(ref a,ref b))continue;
@@ -108,13 +126,11 @@ namespace JueMingR.TerrariaHost.Combat
                 Ribbon(a,b,side,shadow*(opacity*.83f),4);
                 Ribbon(a,b,side,hue*opacity,3);
                 Ribbon(a,b,side,core*opacity,1.5f);
-                if(arrow && arrowCount<arrows.Length && strokeLimit-count>20 && to.X>=0 && to.X<Main.screenWidth && to.Y>=0 && to.Y<Main.screenHeight)
+                if(arrow && t<.8f && arrowCount<arrows.Length && strokeLimit-count>20 && to.X>=0 && to.X<Main.screenWidth && to.Y>=0 && to.Y<Main.screenHeight)
                 {
-                    // A very slow coast may only span a few screen pixels.
-                    // Set the vane back by its four-pixel tip so it cannot
-                    // extend the already uncertain endpoint.
-                    arrows[arrowCount++]=new Feather{Point=route.Tangent?to-axis*4:to,Axis=axis,
-                        Opacity=route.Tangent?Math.Max(.62f,opacity):opacity};
+                    // Gradually set the four-pixel tip back on short lines.
+                    arrows[arrowCount++]=new Feather{Point=to-axis*Math.Max(0,4-lead*.12f),Axis=axis,
+                        Opacity=opacity};
                     spacing=0;
                 }
             }

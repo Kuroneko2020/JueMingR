@@ -73,6 +73,10 @@ namespace JueMingR.TerrariaHost.Combat
             internal NpcDisplayForecast Forecast;
             internal CombatDisplayMotion Motion;
             internal CombatDisplayRoute Tangent;
+            internal FlightCondition TangentFlight;
+            // A flat pursuit can read a player even with no model lease.
+            // That direct dependency must survive until Draw or retirement.
+            internal Player WalkPlayer;
         }
         private readonly CombatBossRoster bosses=new CombatBossRoster();
         private readonly Entry[] leases=new Entry[Capacity];
@@ -93,17 +97,19 @@ namespace JueMingR.TerrariaHost.Combat
         internal bool Published(NpcTrajectory path)
         {
             var e=leases[path.Identity.Slot];
-            return e.Revision==Revision && (ReferenceEquals(e.Tangent.Path,path) && (e.Forecast==null || e.Forecast.WindCurrent) ||
+            return e.Revision==Revision && (ReferenceEquals(e.Tangent.Path,path) && e.TangentFlight.WindCurrent && (e.Forecast==null || e.Forecast.WindCurrent) ||
                 e.ValidTick==Tick && ReferenceEquals(e.Forecast?.Path,path) && e.Forecast.WindCurrent);
         }
         internal void InvalidateNpc(int slot,bool discontinuity)
         {
             if(!active || slot<0 || slot>=Capacity)return;
             leases[slot]=default(Entry);
-            if(!Shared)for(int i=0;i<requested;i++)
+            for(int i=0;i<requested;i++)
             {
                 int owner=slots[i];
-                if(leases[owner].Forecast?.DependsOn(slot)==true)leases[owner]=default(Entry);
+                ref var entry=ref leases[owner];
+                if(entry.Forecast?.DependsOn(slot)==true ||
+                    entry.Tangent.Path!=null && entry.TangentFlight.DependsOn(slot,entry.Tangent.Path))entry=default(Entry);
             }
             predictor?.ObserveNpcQueryUpdate(slot,discontinuity);
         }
@@ -111,12 +117,12 @@ namespace JueMingR.TerrariaHost.Combat
         {
             if(!active)return;
             predictor?.ObservePlayerRelocation(player);
-            if(Shared)return;
             for(int i=0;i<requested;i++)
             {
                 int slot=slots[i];
                 var path=leases[slot].Forecast?.Path;
-                if(path!=null && path.PlayerCondition.Kind!=PredictionPlayerConditionKind.None &&
+                if(player!=null && ReferenceEquals(leases[slot].WalkPlayer,player) ||
+                    path!=null && path.PlayerCondition.Kind!=PredictionPlayerConditionKind.None &&
                     ReferenceEquals(path.PlayerCondition.Sample.PlayerToken,player))leases[slot]=default(Entry);
             }
         }
@@ -267,16 +273,17 @@ namespace JueMingR.TerrariaHost.Combat
         {
             var id=entry.Identity;
             var npc=Main.npc[id.Slot];
-            int steps=entry.Motion.CoastSteps(npc,route,flight);
-            // The first entry owns production. A duplicate may only borrow
-            // this tick's exact tangent after the source, current pose and
-            // swept area pass again. An intervening invalidation is final.
+            int steps=entry.Motion.Prepare(npc,ref route,ref flight);
             var previous=entry.Tangent;
-            entry.Tangent=default(CombatDisplayRoute);
+            entry.Tangent=default(CombatDisplayRoute);entry.WalkPlayer=null;
             bool repeat=previous.Path?.SampleTick==Tick && ReferenceEquals(previous.Source,route.Path);
             bool pressure=steps==0 && route.Path==null && (exhausted || repeat && previous.Path.BudgetPaused);
-            if(pressure)steps=entry.Motion.DirectionSteps(npc);
-            if(steps>0 && (repeat || pressure || CombatPredictionWork.TryContinue()))
+            if(pressure)
+            {
+                steps=entry.Motion.DirectionSteps(npc,bosses);
+                flight=FlightCondition.Direction(npc);
+            }
+            if(steps>0)
             {
                 int age=route.Path==null?0:(int)(Tick-route.Path.SampleTick);
                 int start=route.Path==null?0:route.Last-age;
@@ -287,30 +294,49 @@ namespace JueMingR.TerrariaHost.Combat
                     position=new Vector2(end.Bounds.X,end.Bounds.Y);
                     velocity=new Vector2(end.Vx,end.Vy);
                 }
-                if(repeat)
+                var state=new NpcMotionState{Identity=id,Width=npc.width,Height=npc.height,Vx=velocity.X,Vy=velocity.Y,
+                    X=position.X,Y=position.Y,A0=npc.ai[0],NoTileCollide=npc.noTileCollide};
+                bool walk=npc.aiStyle==3 && !npc.noGravity || npc.aiStyle==115 && npc.ai[2]==1;
+                if(walk)
                 {
-                    if(previous.TangentFrom==start && previous.Last==start+steps &&
-                        CombatDisplayMotion.Clear(npc,position,velocity*steps))route=previous;
+                    steps=entry.Motion.AppendWalk(npc,ref state,tangent,start,steps,out var pursuit);
+                    if(steps>0)entry.WalkPlayer=pursuit;
                 }
-                else if(CombatDisplayMotion.Clear(npc,position,velocity*steps))
+                else
                 {
-                    var state=new NpcMotionState{Identity=id,Width=npc.width,Height=npc.height,Vx=velocity.X,Vy=velocity.Y,
-                        X=position.X,Y=position.Y,A0=npc.ai[0],NoTileCollide=npc.noTileCollide};
-                    for(int i=0;i<=start;i++)tangent[i]=route.Path==null?new NpcTrajectoryPoint(0,state):route.Path[age+i].AtOffset(i);
+                    // Across an unknown motor roll only the old velocity's
+                    // exponential contribution is known. Never add a future
+                    // goal, draw through a wall, or sample a native RNG.
+                    float damping=pressure?1f:npc.aiStyle==65?59f/60:79f/80;
                     for(int i=1;i<=steps;i++)
                     {
-                        state.X+=velocity.X;state.Y+=velocity.Y;
+                        state.Vx*=damping;state.Vy*=damping;
+                        state.X+=state.Vx;state.Y+=state.Vy;
                         tangent[start+i]=new NpcTrajectoryPoint(start+i,state);
                     }
-                    route.Source=route.Path;route.Tangent=true;route.TangentFrom=start;
-                    route.Last=start+steps;route.Confidence=pressure?.4f:.62f;
-                    route.Path=new NpcTrajectory(id,Tick,Tick,PredictionAssumption.ApproximateMechanism,
-                        pressure?PredictionStop.None:PredictionStop.RandomDecision,tangent,route.Last+1,
-                        PredictionStrategy.SegmentedTrend,quality:PredictionQuality.LimitedObservation,budgetPaused:pressure);
+                    if(!CombatDisplayMotion.Clear(npc,position,new Vector2(state.X,state.Y)-position))steps=0;
+                }
+                if(steps>0)
+                {
+                    if(repeat && previous.TangentFrom==start && previous.Last==start+steps &&
+                        previous.Path[0].Bounds.X==npc.position.X && previous.Path[0].Bounds.Y==npc.position.Y &&
+                        previous.Path[previous.Last].Bounds.X==state.X && previous.Path[previous.Last].Bounds.Y==state.Y)route=previous;
+                    else
+                    {
+                        for(int i=0;i<=start;i++)tangent[i]=route.Path==null?
+                            new NpcTrajectoryPoint(0,new NpcMotionState{Identity=id,Width=npc.width,Height=npc.height,
+                                Vx=npc.velocity.X,Vy=npc.velocity.Y,X=npc.position.X,Y=npc.position.Y,A0=npc.ai[0],NoTileCollide=npc.noTileCollide}):
+                            route.Path[age+i].AtOffset(i);
+                        route.Source=route.Path;route.Tangent=true;route.TangentFrom=start;
+                        route.Last=start+steps;route.Confidence=pressure?.4f:walk?.6f:.62f;
+                        route.Path=new NpcTrajectory(id,Tick,Tick,PredictionAssumption.ApproximateMechanism,
+                            pressure || npc.aiStyle==3?PredictionStop.None:PredictionStop.RandomDecision,tangent,route.Last+1,
+                            PredictionStrategy.SegmentedTrend,quality:PredictionQuality.LimitedObservation,budgetPaused:pressure);
+                    }
                 }
             }
-            if(route.Tangent)entry.Tangent=route;
-            entry.Motion.Present(ref route);
+            if(route.Tangent){entry.Tangent=route;entry.TangentFlight=flight;}
+            entry.Motion.Commit(npc,route);
             if(route.Path!=null)published[Count++]=route;
         }
 
@@ -323,15 +349,23 @@ namespace JueMingR.TerrariaHost.Combat
             if(Shared)
             {
                 var path=host.DisplayPath;
-                requested=1;
+                requested=1;slots[0]=selection.Target.Slot;
                 lastRound=tick;
                 ref var entry=ref leases[selection.Target.Slot];
                 if(entry.Revision!=Revision-1 || !entry.Identity.Equals(selection.Target) || entry.Forecast!=null)
                     entry=new Entry{Identity=selection.Target,NearAttempt=-1,FarAttempt=-1,ValidTick=-1};
                 entry.Revision=Revision;
                 entry.Motion.Observe(Main.npc[selection.Target.Slot],tick);
+                // The 2 ms producer slice can expire with time still on the
+                // 6 ms owner. Inspect that same cumulative slice here, not
+                // just the outer clock after Optional has unwound.
                 if(!host.TargetPredictionFailed)
-                    Present(ref entry,path==null?default(CombatDisplayRoute):CombatDisplayRoute.Single(path,bosses.Count!=0),freshTick && !CombatPredictionWork.TryContinue(),host.DisplayFlight);
+                using(CombatPredictionWork.Optional(3))
+                {
+                    bool exhausted;
+                    using(CombatPredictionWork.Optional(2))exhausted=freshTick && !CombatPredictionWork.TryContinue();
+                    Present(ref entry,path==null?default(CombatDisplayRoute):CombatDisplayRoute.Single(path,bosses.Count!=0),exhausted,host.DisplayFlight);
+                }
                 return;
             }
             using(CombatPredictionWork.Optional(3))

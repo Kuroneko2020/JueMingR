@@ -103,6 +103,16 @@ namespace NativeWorldTextProbe
                 Capture(refreshed);Advance(5);var expiredReplacement=PathAt(Main.GameUpdateCount,33);Capture(expiredReplacement);
                 Require(ReferenceEquals(Get(host,"DisplayPath"),expiredReplacement),"expired long display never earns a lease by its length");
 
+                // Only the last transition moves. A fade to zero at the
+                // last timestamp must not make the entire route invisible.
+                var rest=new NpcTrajectoryPoint[15];
+                for(int i=0;i<rest.Length;i++)
+                    rest[i]=new NpcTrajectoryPoint(i,new NpcMotionState{Identity=identity,Width=npc.width,Height=npc.height,
+                        X=npc.position.X+(i==rest.Length-1?4:0),Y=npc.position.Y,Vx=4,CanReceive=true});
+                Capture(new NpcTrajectory(identity,Main.GameUpdateCount,0,PredictionAssumption.NoNewHits,
+                    PredictionStop.PhaseBoundary,rest,rest.Length));
+                Require(Count(Draw(),(int)npc.Center.X,markerY-2,5,5)>0,"visible lone terminal stroke after rest");
+
                 var split=PathAt(Main.GameUpdateCount,70,segment:true);Capture(split);pixels=Draw();
                 int gapX=(int)(npc.position.X+npc.width*.5f+10*4+35);
                 Require(Count(pixels,gapX,markerY-2,100,5)==0,"real NewSegment leaves a pixel gap instead of connecting the teleport");Image("path-real-segment");

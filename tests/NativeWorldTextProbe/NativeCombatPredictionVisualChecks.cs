@@ -162,6 +162,8 @@ namespace NativeWorldTextProbe
                 }
                 Console.WriteLine("ROUTES "+name+" frames="+frames+" simultaneous="+all+" firstFrame="+first+" firstMs="+firstMs+" longestMissing="+string.Join("/",worst)+" bestFuture="+string.Join("/",best));
                 Require(all>0 && best.All(x=>x>0),name+" every expected line reaches actual Draw");
+                if(name=="ordinary" || name=="ordinary-native")
+                    Require(all==frames,name+" no blank frames from initial SetDefaults velocity through native flight");
                 for(int i=0;i<12 && (int)Get(layer,"ProjectedRoutes")!=slots.Length;i++)Frame();
                 Require((int)Get(layer,"ProjectedRoutes")==slots.Length,name+" simultaneous screenshot");
                 var pixels=new Color[960*640];graphics.ReadRenderedPixels(pixels);
