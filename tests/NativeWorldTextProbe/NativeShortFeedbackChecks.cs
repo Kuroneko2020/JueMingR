@@ -26,7 +26,7 @@ namespace NativeWorldTextProbe
             "information.infection.toggle", "information.luck.toggle", "information.angler.toggle",
             "information.full-fish.toggle", "information.filtered-fish.toggle",
             "rare-direction.toggle", "merchant-direction.toggle", "equipment-warning.toggle", "treasure-direction.toggle",
-            "view-unlock.toggle", "death-markers.toggle", "spelunker.toggle", "map-markers.toggle", "footprints.toggle", "announcement.toggle",
+            "view-unlock.toggle", "death-markers.toggle", "spelunker.toggle", "map-markers.toggle", "map-landmarks.toggle", "footprints.toggle", "announcement.toggle",
             "movement.simulated-jump", "movement.continuous-dash", "movement.teleport-correction", "movement.smart-fall-protection",
             "blueprint.toolbar", "blueprint.autobuild", "blueprint.substitution", "afk.toggle"
         };
@@ -74,11 +74,11 @@ namespace NativeWorldTextProbe
             var expected=ImmediateSwitchIds.Concat(CommittedSwitchIds).ToArray();
             Console.WriteLine("FEEDBACK REGISTRY switches="+actions.Length+" immediate="+ImmediateSwitchIds.Length+" committed="+CommittedSwitchIds.Length+
                 " qualification=locked ids="+string.Join(",",actions.Select(a=>a.Id).OrderBy(id=>id,StringComparer.Ordinal))+" once="+string.Join(",",once.Where(id=>registry.Find(id)!=null)));
-            Require(ImmediateSwitchIds.Length==38 && CommittedSwitchIds.Length==37 && expected.Distinct(StringComparer.Ordinal).Count()==75 &&
-                actions.Length==75 && actions.Select(a=>a.Id).Distinct(StringComparer.Ordinal).Count()==75 &&
+            Require(ImmediateSwitchIds.Length==39 && CommittedSwitchIds.Length==37 && expected.Distinct(StringComparer.Ordinal).Count()==76 &&
+                actions.Length==76 && actions.Select(a=>a.Id).Distinct(StringComparer.Ordinal).Count()==76 &&
                 actions.Select(a=>a.Id).OrderBy(id=>id,StringComparer.Ordinal).SequenceEqual(expected.OrderBy(id=>id,StringComparer.Ordinal)) &&
                 once.Length==17 && once.Distinct(StringComparer.Ordinal).Count()==17 && once.All(id=>registry.Find(id)!=null),
-                "75 unique registered switches match the independent 38 Immediate/37 Committed identities; seventeen distinct once-actions remain registered");
+                "76 unique registered switches match the independent 39 Immediate/37 Committed identities; seventeen distinct once-actions remain registered");
             CheckZoneReservation(context, registry);
             Require(ImmediateSwitchIds.Count(id=>id=="blueprint.substitution")==1 && !CommittedSwitchIds.Contains("blueprint.substitution") &&
                 !once.Contains("blueprint.substitution") && actions.Count(a=>a.Id=="blueprint.substitution")==1,
@@ -94,15 +94,28 @@ namespace NativeWorldTextProbe
                 bool beforeSubstitution=substitution && (bool)Get(blueprint,"SameTypeReplacementEnabled");
                 Call(display,"Clear");
                 NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return action.Invoke(HotkeyContext.SinglePlayer);});
+                object landmarks = action.Id == "map-landmarks.toggle" ? Get(Get(context,"MapFeatures"),"Landmarks") : null;
+                if (landmarks != null)
+                {
+                    Require((bool)Get(landmarks,"Enabled") && (bool)Get(landmarks,"Reading") &&
+                        !action.Invoke(HotkeyContext.SinglePlayer), "landmark hotkey starts one read and rejects another toggle while busy");
+                    Require(((HotkeyBindings)Get(Get(shell,"hotkeys"),"Bindings")).Get(action.Id) == null, "landmark hotkey has no default chord");
+                }
                 NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return Entries(display).Any(e=>(string)Get(e,"Id")==action.Id);});
                 string first=(string)Get(Entries(display).Single(),"Text");
                 string name=action.Name=="快捷宣告开关"?"快捷宣告":action.Name=="快捷物品开关"?"快捷物品":action.Name;
                 Require(first.StartsWith(name,StringComparison.Ordinal) && (first.EndsWith(" 已开启") || first.EndsWith(" 已关闭")),"result text: "+action.Id+" = "+first);
                 if(substitution)Require((bool)Get(blueprint,"SameTypeReplacementEnabled")!=beforeSubstitution &&
                     first=="同类替换 "+(beforeSubstitution?"已关闭":"已开启"),"new registered substitution command applies the real first state and exact feedback");
+                if (landmarks != null)
+                {
+                    Require(first == "地标定位 已开启", "accepted preference has its own immediate feedback");
+                    NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return !(bool)Get(landmarks,"Reading");});
+                }
                 Require(action.Invoke(HotkeyContext.SinglePlayer),"reverse command: "+action.Id);
                 NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return Entries(display).Any(e=>(string)Get(e,"Id")==action.Id && (string)Get(e,"Text")!=first);});
                 string second=(string)Get(Entries(display).Single(),"Text");
+                if (landmarks != null) Require(!(bool)Get(landmarks,"Enabled") && second == "地标定位 已关闭", "landmark master restored after completion");
                 Require(first.Substring(0,first.Length-3)==second.Substring(0,second.Length-3) && first.EndsWith("已开启")!=second.EndsWith("已开启"),"captured mode and latest result: "+action.Id);
                 if(substitution)Require((bool)Get(blueprint,"SameTypeReplacementEnabled")==beforeSubstitution &&
                     second=="同类替换 "+(beforeSubstitution?"已开启":"已关闭"),"new registered substitution reverse command restores the real state and exact feedback");
@@ -160,7 +173,7 @@ namespace NativeWorldTextProbe
             Require((int)Get(display,"Count")==0 && (int)Get(feedback,"PendingCount")==0,"session end releases all requests synchronously");
             Call(context,"UpdateRuntime");
             MapFailure(context,registry,display);
-            Console.WriteLine("PASS: 75 registered switch consumers (38 Immediate/37 Committed), seventeen once-actions classified separately in the ordinary locked composition, real bidirectional substitution state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
+            Console.WriteLine("PASS: 76 registered switch consumers (39 Immediate/37 Committed), seventeen once-actions classified separately in the ordinary locked composition, real bidirectional substitution and landmark state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
         }
         private static void CheckZoneReservation(object context, HotkeyRegistry registry)
         {
@@ -173,7 +186,8 @@ namespace NativeWorldTextProbe
             try
             {
                 Require(owner.TryReplace(entries, out _) && entries.All(a => registry.Find(a.Id) == a) &&
-                    registry.Find("companions.zones.edit") != null, "world controls preserve existing dynamic quick-item registration capacity");
+                    registry.Find("companions.zones.edit") != null && registry.Find("map-landmarks.toggle") != null,
+                    "world controls and landmarks preserve existing dynamic quick-item registration capacity");
             }
             finally { Require(owner.TryReplace(original, out _), "restore the original quick-item registrations"); }
         }

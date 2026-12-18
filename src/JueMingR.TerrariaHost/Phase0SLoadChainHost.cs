@@ -499,7 +499,7 @@ namespace JueMingR.TerrariaHost
                 // Trusted sampling and native postfix/finalizer returns survive
                 // a common failure. These callbacks are new business admission.
                 if (!context.RuntimeFailed)
-                { context.Browser?.Targets.ProcessInput(); context.Footprints?.Layer.ProcessInput(); context.Shell?.ProcessInput(); context.ProcessWorldGenPreviewInput(); context.MapFeatures?.Layer.ProcessInput(); context.Movement?.ObserveInput(); context.Combat?.Sample(); context.CombatObservation?.SampleMouse(); context.Blueprint?.ProcessInput(); context.Afk?.Sample(); }
+                { context.Browser?.Targets.ProcessInput(); context.MapFeatures?.LandmarkLayer.ProcessInput(); context.Footprints?.Layer.ProcessInput(); context.Shell?.ProcessInput(); context.ProcessWorldGenPreviewInput(); context.MapFeatures?.Layer.ProcessInput(); context.Movement?.ObserveInput(); context.Combat?.Sample(); context.CombatObservation?.SampleMouse(); context.Blueprint?.ProcessInput(); context.Afk?.Sample(); }
             }
 #if JMR_INPUT_DIAGNOSTIC
             if (Volatile.Read(ref hookCommitted) == 1 && context != null) context.Input.ObserveDiagnostics(3);
@@ -1009,6 +1009,7 @@ namespace JueMingR.TerrariaHost
                 if (deathPackage) { DeathRecords = new DeathHistory.HostDeathRecords(gameDirectory, runtime.SharedRuntime, itemProbe); runtime.SharedRuntime.AddFeature(DeathRecords); }
                 if (mapPackage) { MapFeatures = new Map.HostMapFeatures(gameDirectory, runtime.SharedRuntime, itemProbe, Input); runtime.SharedRuntime.AddFeature(MapFeatures); }
                 if (footprintPackage) { Footprints = new Footprints.HostFootprints(gameDirectory, runtime.SharedRuntime, itemProbe, Input); runtime.SharedRuntime.AddFeature(Footprints); }
+                MapFeatures?.LandmarkLayer.Attach(Footprints?.Layer, () => Shell.BlocksMapInput || MapFeatures.Layer.OwnsPointer);
                 notes = new Notes.HostNotes(gameDirectory);
                 if (PackageId.StartsWith("item-browser-", StringComparison.Ordinal) || quickPackage) Browser = new ItemBrowser.HostItemBrowser(gameDirectory, worldTiles, Input);
                 if (Companions != null)

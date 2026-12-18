@@ -49,6 +49,11 @@ namespace NativeWorldTextProbe
                 Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(host, "ControlsEnabled") && library.Loaded && GetOptional(host, "Counter") != null; });
                 Require(GetOptional(context, "DeathRecords") != null && GetOptional(context, "Guidance") != null && GetOptional(context, "WorldObjects") != null && GetOptional(context, "items") != null && GetOptional(context, "notes") != null, "complete map profile retains accepted feature chain");
                 Require(!(bool)Get(host, "MarkersEnabled") && !(bool)Get(host, "DynamicEnabled"), "both ordinary defaults off");
+                NativeLandmarkChecks.Run(host, root);
+                TerrainChecks.Run();
+                // The landmark lifecycle check actually ends and re-enters
+                // the map feature. Re-establish the same readiness as above.
+                Until(() => { Call(context, "UpdateRuntime"); return library.Loaded && GetOptional(host, "Counter") != null; });
                 var bindings = (JueMingR.Platform.Hotkeys.HotkeyBindings)Get(Get(Get(context, "Shell"), "hotkeys"), "Bindings"); Until(() => { bindings.Poll(); return bindings.Loaded; }); Require(bindings.Get("map-markers.toggle") == null, "common marker hotkey initially unbound");
                 Geometry(assembly);
                 NativeMapDrawOracle.Run(host);

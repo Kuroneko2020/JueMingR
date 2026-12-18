@@ -30,6 +30,8 @@
     <Compile Include="..\Hotkeys\*.cs" />
     <Compile Include="..\DeathHistory\DeathPopupChecks.cs" />
     <Compile Include="..\MapMarkers\MapPopupChecks.cs" />
+    <Compile Include="..\MapMarkers\LandmarkUiChecks.cs" />
+    <Compile Include="..\..\src\JueMingR.TerrariaHost\Map\LandmarkMapLayerLayout.cs" />
     <Compile Include="..\Footprints\FootprintPopupChecks.cs" />
     <Compile Include="..\..\src\JueMingR.TerrariaHost\F5\FootprintControls.cs" />
     <Compile Include="..\..\src\JueMingR.TerrariaHost\F5\AnnouncementControls.cs" />

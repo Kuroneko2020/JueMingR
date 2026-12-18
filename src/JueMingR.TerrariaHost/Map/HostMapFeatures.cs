@@ -26,6 +26,9 @@ namespace JueMingR.TerrariaHost.Map
         private readonly ExplorationMapHooks observation = new ExplorationMapHooks();
         private readonly ExplorationHistory history;
         internal readonly MapMarkerLayer Layer;
+        private readonly HostLandmarks landmarks;
+        internal readonly LandmarkMapLayer LandmarkLayer;
+        public ILandmarkControls Landmarks => landmarks;
         private object token;
         private WorldMap map;
         private string pair, feedback;
@@ -73,7 +76,10 @@ namespace JueMingR.TerrariaHost.Map
             dynamicPreference = new PreferenceDocument<bool>(new AtomicFileDocument(Path.Combine(data, "config", "features", "exploration-dynamic.json"), 65536, true), new ExplorationPreferenceCodec(), false);
             spelunker = new PreferenceDocument<bool>(new AtomicFileDocument(Path.Combine(data, "config", "features", "spelunker.json"), 65536, true), new SpelunkerCodec(), false);
             lighting.Install();
-            observation.Install(); Layer = new MapMarkerLayer(this, input); AppDomain.CurrentDomain.ProcessExit += OnExit;
+            observation.Install(); Layer = new MapMarkerLayer(this, input);
+            landmarks = new HostLandmarks(this, data);
+            LandmarkLayer = new LandmarkMapLayer(landmarks, input);
+            AppDomain.CurrentDomain.ProcessExit += OnExit;
         }
         public MarkerLibrary Markers { get; }
         public MarkerWorkspace Workspace { get; }
@@ -133,13 +139,18 @@ namespace JueMingR.TerrariaHost.Map
             Markers.BeginSession(++assetGeneration, width, height); history.BeginSession(width, height); offeredRevision = -1; nextPublish = 0; MapGeneration++; shownPercent = shownStatus = -1; scanState = 0; ExplorationText = "统计中…";
         }
         public void OnSessionEnded()
-        { SpelunkerLighting.Enabled = false; observation.Bind(null, null); Counter = null; map = null; token = null; pair = null; Markers.EndSession(); history.EndSession(); Workspace.Poll(); Layer.Invalidate(); MapGeneration++; }
+        {
+            landmarks.End(); LandmarkLayer.Invalidate();
+            SpelunkerLighting.Enabled = false; observation.Bind(null, null); Counter = null; map = null; token = null; pair = null;
+            Markers.EndSession(); history.EndSession(); Workspace.Poll(); Layer.Invalidate(); MapGeneration++;
+        }
         public void FailClosed() { failed = true; OnSessionEnded(); feedback = "地图功能暂不可用；已有文件保留。"; }
         internal void PollPreferences()
-        { if (clock.ElapsedMilliseconds > 2000) { if (!markerPreference.Snapshot.IsLoaded) markerPreference.AbandonSlowLoad(); if (!dynamicPreference.Snapshot.IsLoaded) dynamicPreference.AbandonSlowLoad(); if (!spelunker.Snapshot.IsLoaded) spelunker.AbandonSlowLoad(); } }
+        { if (clock.ElapsedMilliseconds > 2000) { landmarks.PollPreferences(); if (!markerPreference.Snapshot.IsLoaded) markerPreference.AbandonSlowLoad(); if (!dynamicPreference.Snapshot.IsLoaded) dynamicPreference.AbandonSlowLoad(); if (!spelunker.Snapshot.IsLoaded) spelunker.AbandonSlowLoad(); } }
         public void Update(ulong tick)
         {
             if (Session < 0 || !ReferenceEquals(token, probe.SessionIdentity)) return;
+            landmarks.Update();
             // This display preference has no map-library or world-key prerequisite.
             var display = spelunker.Snapshot;
             SpelunkerLighting.Enabled = lighting.Ready && display.IsLoaded && display.Value;
@@ -217,6 +228,8 @@ namespace JueMingR.TerrariaHost.Map
         public void TakeFeedback(Action<string> display)
         {
             if (feedback != null) { string value = feedback; feedback = null; display(value); return; }
+            string notice = landmarks.TakeFeedback();
+            if (notice != null) { display(notice); return; }
             // A retired world's failure must reach the player once without
             // becoming the current world's file status or being erased by it.
             if (Markers.TakeBackgroundError() != null) { display("先前世界的标记保存未完成；原文件已保护，请保留现场并反馈。"); return; }
@@ -225,10 +238,11 @@ namespace JueMingR.TerrariaHost.Map
         private void OnExit(object sender, EventArgs args)
         {
             if (stopping) return; stopping = true; AppDomain.CurrentDomain.ProcessExit -= OnExit;
-            lighting.Dispose(); Layer.Dispose(); observation.Dispose(); var elapsed = Stopwatch.StartNew();
+            LandmarkLayer.Dispose(); lighting.Dispose(); Layer.Dispose(); observation.Dispose(); var elapsed = Stopwatch.StartNew();
             Markers.Stop(750); history.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
             spelunker.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
             markerPreference.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds)); dynamicPreference.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
+            landmarks.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
         }
     }
 }

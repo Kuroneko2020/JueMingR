@@ -21,6 +21,7 @@ namespace Terraria
             new Main(); Main.blockInput = Main.drawingPlayerChat = Main.editSign = Main.editChest = false; Main.CurrentInputTextTakerOverride = null;
             using (var owner = new Owner())
             {
+                LandmarkUiChecks.Run(owner);
                 var d = new Driver(owner); d.Popup.Open(false); d.Prepare(); Require(d.Popup.Panel.Height < 260, "one row uses a compact management window"); d.Click(10); d.Click(10);
                 Require(d.Popup.Panel.Width <= 480, "marker window is narrower than the main feature content");
                 Require(owner.Workspace.Editor != null, "double click starts real name editor");
@@ -126,6 +127,7 @@ namespace Terraria
         { public string Composition { get; set; } = ""; public bool Candidates { get { return false; } } public void Toggle(bool enabled) { } }
         private sealed class Owner : IMapControls, IDisposable
         {
+            public ILandmarkControls Landmarks { get; } = new LandmarkUiChecks.Controls();
             public long Session { get { return 1; } }
             public bool SpelunkerAvailable => true;
             public bool SpelunkerEnabled { get; private set; }
