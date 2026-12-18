@@ -107,7 +107,7 @@ namespace JueMingR.TerrariaHost.Fishing
             if(mode==1)
             {
                 if(host.Tools.Items.Ownership.HasFallEquipment)return;
-                Plans++;int best=FishingEquipmentPlan.BestLoadout(player);
+                Plans++;int best=FishingEquipmentPlan.BestLoadout(player,host.Session.Liquid==3 && Combat.SocialEquipment.Enabled(player));
                 if(best!=player.CurrentLoadoutIndex)Switch(best,false);
             }
             else
@@ -140,7 +140,8 @@ namespace JueMingR.TerrariaHost.Fishing
             Item item=array[slot];if(item==null || host.Tools.Items.World.ManualMaterials.Contains(item) || (priorProtection?.Invoke(item)??false) || Protect(item))return false;
             if(ReferenceEquals(array,player.inventory))return slot<50 && !player.inventoryChestStack[slot] && !host.Tools.Items.Ownership.IsProtected(slot);
             if(ReferenceEquals(array,player.bank4.item))return player.useVoidBag() && !host.Tools.Items.Ownership.IsProtected(4,slot);
-            return ReferenceEquals(array,player.armor) && slot>=10 && player.IsItemSlotUnlockedAndUsable(slot);
+            return ReferenceEquals(array,player.armor) && slot>=10 && player.IsItemSlotUnlockedAndUsable(slot) &&
+                !Combat.SocialEquipment.Enabled(player);
         }
         private bool Apply(FishingEquipmentPlan.Move move)
         {
@@ -353,6 +354,7 @@ namespace JueMingR.TerrariaHost.Fishing
                 }
             }
             Value(player.CurrentLoadoutIndex);Value(player.extraAccessory?1:0);Value(Main.expertMode?1:0);Value(Main.masterMode?1:0);Value(host.Session.Liquid);Value(returning?1:0);Value(player.dead?1:0);Value(player.CCed?1:0);
+            Value(Combat.SocialEquipment.Enabled(player)?1:0);
             Array(player.armor,20);Array(player.inventory,50);bool voidAvailable=player.useVoidBag();Value(voidAvailable?1:0);if(voidAvailable)Array(player.bank4.item,40);
             foreach(var loadout in player.Loadouts)Array(loadout.Armor,20);return hash;
         }

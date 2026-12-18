@@ -631,12 +631,22 @@ try {
         @('tests/NativeWorldTextProbe/NativeDeathInputChecks.cs','native-DeathCpu'),
         @('tests/NativeWorldTextProbe/NativeFootprintChecks.cs','native-FootprintsCpu'),
         @('tests/NativeWorldTextProbe/NativeMapMarkerChecks.cs','native-ExplorationCpu'),
-        @('tests/NativeWorldTextProbe/NativeCombatExperimentHotkeyChecks.cs','native-CombatExperimentsCpu'),
+        @('tests/NativeWorldTextProbe/NativeSocialEquipmentChecks.cs','native-SocialEquipmentCpu'),
+        @('tests/NativeWorldTextProbe/NativeSocialConsumers.cs','native-SocialEquipmentCpu'),
         @('tests/NativeWorldTextProbe/NativeCombatExperimentChecks.cs','native-CombatExperimentsCpu'))){
         $route=Get-WorkloadRoute @($entry[0])
         $leafPlan=@(Get-WorkloadPlan $repositoryRoot (Join-Path $fixtureRoot 'checks') 'architecture.exe' @() $route.groups)
         Assert-Route ($route.unknown.Count -eq 0 -and $leafPlan.Count -eq 1 -and $leafPlan[0].name -ceq $entry[1]) ('task leaf retains its actual consumer '+$entry[0])
     }
+    foreach($fixture in @('NativeQuickItemChecks','NativeHiddenEntryChecks','NativeCombatWorkerAssetChecks','NativeCombatLiveContextChecks')){
+        $file='tests/NativeWorldTextProbe/'+$fixture+'.cs'
+        $before=[pscustomobject]@{inputs=@($file+':A')};$after=[pscustomobject]@{inputs=@($file+':B')}
+        Assert-Route ((Get-WorkloadCheckFingerprint $before 'native-SocialEquipmentCpu') -cne (Get-WorkloadCheckFingerprint $after 'native-SocialEquipmentCpu')) ('equipment fixture binds '+$fixture)
+    }
+    $hiddenKeys=Get-WorkloadRoute @('tests/NativeWorldTextProbe/NativeCombatExperimentHotkeyChecks.cs')
+    $hiddenKeyPlan=@(Get-WorkloadPlan $repositoryRoot (Join-Path $fixtureRoot 'checks') 'architecture.exe' @() $hiddenKeys.groups)
+    Assert-Route ($hiddenKeys.unknown.Count -eq 0 -and $hiddenKeyPlan.Count -eq 2 -and $hiddenKeyPlan.name -contains 'native-CombatExperimentsCpu' -and $hiddenKeyPlan.name -contains 'native-SocialEquipmentCpu') 'hidden action registration drives both native leaves'
+    Assert-Route ($all.name -contains 'native-SocialEquipmentCpu' -and (Get-WorkloadExpectedNativeLeaf 'native-SocialEquipmentCpu') -ceq 'social-equipment') 'social equipment has exact CPU scope'
     Assert-Route ($all.name -contains 'native-CombatExperimentsCpu' -and (Get-WorkloadExpectedNativeLeaf 'native-CombatExperimentsCpu') -ceq 'combat-experiments' -and (Get-WorkloadAssertionHost 'native-CombatExperimentsCpu') -ceq 'NativeWorldTextProbe.exe') 'hidden combat native leaf retains Full dispatch, exact completion and assertion protocol'
     Assert-Route ((Get-WorkloadAssertionHost 'native-ExplorationCpu') -ceq 'NativeWorldTextProbe.exe') 'map native assertions use the declared existing business failure protocol'
     foreach($path in @('tests/NativeWorldTextProbe/NativeMapVisualChecks.cs','tests/NativeWorldTextProbe/NativeMapSecondaryNavigationChecks.cs')){

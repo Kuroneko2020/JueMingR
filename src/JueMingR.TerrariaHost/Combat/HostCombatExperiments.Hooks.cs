@@ -17,6 +17,9 @@ namespace JueMingR.TerrariaHost.Combat
         {
             if(current!=null && !ReferenceEquals(current,this))throw new InvalidOperationException("Live combat experiments already installed.");
             current=this;
+            // Install once at host startup, before equipment methods can be
+            // inlined. The delegate stays inert until this process unlocks.
+            if(SocialEquipment==null)SocialEquipment=new SocialEquipment(()=>EquipmentEnabled);
             for(int field=0;field<3;field++)
             {
                 if(hooks[field]!=null)continue;
