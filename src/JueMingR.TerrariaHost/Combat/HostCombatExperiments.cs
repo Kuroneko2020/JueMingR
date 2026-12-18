@@ -105,18 +105,24 @@ namespace JueMingR.TerrariaHost.Combat
             else if(Settings.Value.Enabled(field)!=enabled)Settings.Set(Settings.Value.WithEnabled(field,enabled));
         }
         public bool Enabled {get{return EffectiveMask!=0 || EquipmentEnabled;}}
+        internal F5.F5FailureReport FaultReport { get; set; }
         internal void Poll()
         {
             Settings.Poll();AcceptModeEdge();
             // Delay even the file lease and worker until the process unlocks.
             // A failure here must not disable the existing attack experiments.
             if(!Access || equipmentFailed)return;
-            if(EquipmentSettings==null)
+            try
             {
-                try{EquipmentSettings=new SocialEquipmentSettings(new AtomicFileDocument(equipmentPath,65536));}
-                catch(Exception){equipmentFailed=true;return;}
+                if (EquipmentSettings == null)
+                    EquipmentSettings = new SocialEquipmentSettings(new AtomicFileDocument(equipmentPath,65536));
+                EquipmentSettings.Poll();
             }
-            EquipmentSettings.Poll();
+            catch (Exception error)
+            {
+                equipmentFailed = true;
+                FaultReport?.Report("social-equipment", "poll", error, "equipment-unavailable");
+            }
         }
         internal void AcceptModeEdge()
         {

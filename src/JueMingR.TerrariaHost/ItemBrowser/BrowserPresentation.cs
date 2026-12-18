@@ -254,6 +254,10 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal void Navigate(int type, bool uses)
         { RetireRecipeNotice(); locatorView = 0; host.Workspace.Navigate(type, uses); dirty = true; }
         private void RestoreQuery() { query = NewDraft(host.Workspace.Query); }
+        public void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = ConsumeWheel = false;
+        }
         public void Suspend() { RetireRecipeNotice(); ready = OwnsPointer = false; armed = Hovered = lastHint = null; HintLines.Clear(); TextInput.Release(false); editing = 0; dirty = true; }
         public void Prepare(bool active, Matrix transform)
         {

@@ -49,8 +49,13 @@ namespace JueMingR.TerrariaHost.Items
             if (!host.CanObserve || current != null || !ReferenceEquals(__3, host.World.Player) || __0 == null || __2 < 0 || __2 >= __0.Length) return;
             Item item = __0[__2];
             if (item == null || item.type <= 0 || item.type >= ItemID.Sets.OpenableBag.Length || !ItemID.Sets.OpenableBag[item.type]) return;
+            // A throwing bag owner must not leave a causal scope which no
+            // postfix can balance. Resolve ownership before publishing it.
+            bool manual;
+            try { manual = ReferenceEquals(__0, __3.inventory) && !(host.ControlledBag?.Invoke(__0,__2)??false); }
+            catch (Exception error) { host.SourceFailed("bag-owner", error); return; }
             __state = new Origin(__3, item, null); current = __state; host.World.CausalDepth++;
-            if (ReferenceEquals(__0, __3.inventory) && !(host.ControlledBag?.Invoke(__0,__2)??false)) { host.World.ManualSlot = __2; host.World.ManualItem = item; }
+            if (manual) { host.World.ManualSlot = __2; host.World.ManualItem = item; }
         }
         private static void GrantAfter(Item __0, Player __1, bool __result)
         { if (current != null && current.WorldItem == null && ReferenceEquals(current.Item, __0) && ReferenceEquals(current.Player, __1)) current.Opened = __result; }
@@ -95,7 +100,7 @@ namespace JueMingR.TerrariaHost.Items
             current.Touched.Add(identity);
             __state = new Gain(current, identity, Quantity(__instance, identity), incoming, reception, previous);
             }
-            catch { reception = null; host.FailClosed(); }
+            catch (Exception error) { reception = null; host.SourceFailed("get-before", error); }
         }
         private static void GetAfter(Player __instance, Gain __state,bool __runOriginal, Item __result)
         {
@@ -112,19 +117,19 @@ namespace JueMingR.TerrariaHost.Items
                 if (__state.Origin != null && ReferenceEquals(current, __state.Origin) && Quantity(__instance, __state.Identity) > __state.Before)
                     current.Gained.Add(__state.Identity);
             }
-            catch { host.FailClosed(); }
+            catch (Exception error) { host.SourceFailed("get-after", error); }
         }
         private static void Received(PlayerGetItemLogger __instance, Item[] __0, int __1, int __3)
         {
             // Observe the native branch even while its shared logger is disabled;
             // never enable, clear or consume vanilla's animation entries.
             if (reception == null || !ReferenceEquals(__instance, Player.GetItemLogger)) return;
-            try { host.Storage.Received(reception, __0, __1, __3); } catch { host.FailClosed(); }
+            try { host.Storage.Received(reception, __0, __1, __3); } catch (Exception error) { host.SourceFailed("receive", error); }
         }
         private static Exception GetFinalizer(Exception __exception, Gain __state)
         {
             try { if (__exception != null) host.Storage.EndReception(__state.Reception, false); }
-            catch { host.FailClosed(); }
+            catch (Exception error) { host.SourceFailed("get-finalizer", error); }
             finally { reception = __state.PreviousReception; }
             return __exception;
         }
@@ -138,10 +143,10 @@ namespace JueMingR.TerrariaHost.Items
             // An interrupted original grant may already have produced items.
             // Preserve those items and stop automation; do not reinterpret the
             // partially completed scope as ordinary sell/trash candidates.
-            if (!returned) { host.Storage.ConfirmReception(origin, false); HoldInterrupted(origin); return; }
-            if (origin.Cancelled) { host.Storage.ConfirmReception(origin, false); return; }
             try
             {
+            if (!returned) { try { host.Storage.ConfirmReception(origin, false); } finally { HoldInterrupted(origin); } return; }
+            if (origin.Cancelled) { host.Storage.ConfirmReception(origin, false); return; }
             if(origin.FishingToken!=0)
             {
                 host.Storage.ConfirmReception(origin, origin.Produced.Count != 0);
@@ -160,7 +165,7 @@ namespace JueMingR.TerrariaHost.Items
             // growth cannot fill a missing capture or add replacement members.
             host.Feature.RegisterAcquisitions(origin.Gained, inventory, host.Tick);
             }
-            catch { host.FailClosed(); }
+            catch (Exception error) { host.SourceFailed("source-finish", error); }
         }
         private static void HoldInterrupted(Origin origin)
         {
@@ -178,7 +183,7 @@ namespace JueMingR.TerrariaHost.Items
                 host.InterruptedProcessingSource?.Invoke(affected);
                 host.SourceMessage = "物品操作中断，相关物品已暂停自动处理；其他物品不受影响。";
             }
-            catch { host.FailClosed(); }
+            catch (Exception error) { host.SourceFailed("interrupted-source", error); }
         }
         private static int Quantity(Player player, ItemIdentity identity)
         {
@@ -192,8 +197,8 @@ namespace JueMingR.TerrariaHost.Items
             return quantity;
         }
         private static void MessageBefore(MessageBuffer __instance, int __0, int __1, out ItemNearbyStorage.Receipt __state)
-        { __state = default(ItemNearbyStorage.Receipt); try { __state = host.Storage.BeforeMessage(__instance, __0, __1); } catch { host.FailClosed(); } }
-        private static void MessageAfter(ItemNearbyStorage.Receipt __state) { try { host.Storage.AfterMessage(__state); } catch { host.FailClosed(); } }
+        { __state = default(ItemNearbyStorage.Receipt); try { __state = host.Storage.BeforeMessage(__instance, __0, __1); } catch (Exception error) { host.SourceFailed("message-before", error); } }
+        private static void MessageAfter(ItemNearbyStorage.Receipt __state) { try { host.Storage.AfterMessage(__state); } catch (Exception error) { host.SourceFailed("message-after", error); } }
         private static void PlayerBoundary(Player __instance)
         { if (ReferenceEquals(__instance, host.World.SessionPlayer)) host.DiscardUnsubmittedAcquisitions(); }
         private static void WorldBoundary() { host.Runtime.InvalidateSession(); }

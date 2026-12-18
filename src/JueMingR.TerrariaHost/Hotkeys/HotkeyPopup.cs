@@ -198,6 +198,10 @@ namespace JueMingR.TerrariaHost.Hotkeys
             if (HelpVisible) Layout.PrepareHelp(measure);
         }
         private void EndCapture() { if (Capturing) input.Hotkeys.SuppressHeld(); Capturing = input.HotkeyCapture = false; }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = BlockPointer = ConsumeWheel = entryTail = EntryGesture = false;
+        }
         internal void Close()
         { EndCapture(); Target = null; epoch++; armed = Hovered = HotkeyPopupCommand.None; lastClick = null; awaitingSaveSlot = HelpVisible = DetailsExpanded = false; DetailOffset = 0; candidate = null; OwnsPointer = BlockPointer = false; }
     }

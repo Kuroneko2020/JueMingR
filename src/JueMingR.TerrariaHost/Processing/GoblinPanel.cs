@@ -313,6 +313,10 @@ namespace JueMingR.TerrariaHost.Processing
                 Main.spriteBatch.Draw(TextureAssets.MagicPixel.Value,center+origin,new Rectangle(0,0,1,1),ink,0,Vector2.Zero,size,SpriteEffects.None,0);
             }
         }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = ConsumeWheel = false;
+        }
         internal void Close()
         {
             if(ready)renderer.Dispose();

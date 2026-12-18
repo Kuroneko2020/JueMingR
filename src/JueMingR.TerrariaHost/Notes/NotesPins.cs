@@ -250,6 +250,10 @@ namespace JueMingR.TerrariaHost.Notes
             hintText = text; hintWidth = width; hintFont = renderer.FontIdentity;
             hintLayout = renderer.Layout(text, width, 0.6f);
         }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = ConsumeWheel = false;
+        }
         internal void Suspend(bool focusLost = false)
         { if (focusLost) { CancelDrag(); previousLeft = true; } else EndDrag(); OwnsPointer = false; hover = null; armed = null; armedPin = null; }
         private void CancelDrag()

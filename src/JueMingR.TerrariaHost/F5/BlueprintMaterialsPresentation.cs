@@ -115,6 +115,10 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal bool Contains(float x, float y) { return Visible && (panel.Contains(x, y) || dropDown && scopePanel.Contains(x, y)); }
         internal bool Captured { get { return dragging || armed != null || leftTail || rightTail; } }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = ConsumeWheel = false;
+        }
         internal void Close()
         {
             if (Visible) host.SetMaterialViewDemand(false);

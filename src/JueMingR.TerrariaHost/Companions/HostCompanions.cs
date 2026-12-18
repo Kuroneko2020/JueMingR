@@ -242,13 +242,15 @@ namespace JueMingR.TerrariaHost.Companions
             profiles.RetryLoad();
         }
         public bool Enabled {get{return !failed;}}
+        internal F5.F5FailureReport FaultReport { get; set; }
+        internal Exception SetupError { get; private set; }
         internal HostCompanions(string gameDirectory, bool modelChatAvailable = true)
         {
             this.modelChatAvailable = modelChatAvailable;
             zoneGameDirectory = System.IO.Path.GetFullPath(gameDirectory);
             profiles=new CompanionProfiles(new FileCompanionArchive(gameDirectory));
             try{CompanionHooks.Install(this);CompanionProfiles.InstallSerializationHooks(CompanionHooks.Harmony);}
-            catch(Exception e){CompanionHooks.Uninstall();failed=true;Feedback="AI队友原生接口不可用："+e.GetBaseException().Message;}
+            catch(Exception e){SetupError=e;CompanionHooks.Uninstall();failed=true;Feedback="AI 队友暂不可用。";}
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }
         internal Player GetBody(Guid id)
@@ -365,6 +367,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal void CloseFaultedBody(Actor actor,Exception failure)
         {
+            FaultReport?.Report("companion", "body", failure, "actor-faulted");
             actor.Faulted=true;
             // Detach before vanilla's next NPC pass can select a body whose
             // update has stopped. The ordinary close keeps save retry intact.
@@ -400,7 +403,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // Its terminal cause remains independently visible after save.
                 return Result(true,a.TerminalFailure??"正在保存并收回人物。");
             }
-            catch(Exception e){a.Status=(a.TerminalFailure==null?"":a.TerminalFailure+"；")+"保存失败："+e.Message;return Result(false,a.Status);}
+            catch(Exception e){FaultReport?.Report("companion", "close", e, "capture-pending");a.Status=(a.TerminalFailure==null?"":a.TerminalFailure+"；")+"保存失败："+e.Message;return Result(false,a.Status);}
             finally
             {
                 // A terminal flow cannot stay alive while an archive retry is
@@ -545,7 +548,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (actor.Closing) continue;
                 string failure = null;
                 try { if (settleCraft) DrainWorldExitCraftReceipt(actor); }
-                catch (Exception error) { failure = error.Message; }
+                catch (Exception error) { FaultReport?.Report("companion", "exit-receipt", error, "unconfirmed"); failure = error.Message; }
                 CloseActor(actor, failure);
             }
             FinishArchiveRetirement();
@@ -625,7 +628,11 @@ namespace JueMingR.TerrariaHost.Companions
                         if(retainReceipts && (!DrainOwnerSwitchReceipts(actor) || TaskChestCanStillReply(actor)))readyToSwitch=false;
                         else CloseActor(actor,null);
                     }
-                    catch(Exception error){CloseActor(actor,error.Message);}
+                    catch(Exception error)
+                    {
+                        FaultReport?.Report("companion", "owner-switch", error, "actor-closing");
+                        CloseActor(actor,error.Message);
+                    }
                 }
                 if(!readyToSwitch)return;
                 FinishArchiveRetirement();
@@ -713,7 +720,11 @@ namespace JueMingR.TerrariaHost.Companions
                         !TaskChestPreparingArchive(a) && !profiles.SaveFailed(a.Profile.Id) && Main.GameUpdateCount>=a.NextSave)
                     {CaptureActorState(a);ItemCaptureSucceeded(a.Profile.Id);a.Dirty=false;a.NextSave=Main.GameUpdateCount+300;}
                 }
-                catch(Exception e){CloseActor(a,e.Message);}
+                catch(Exception e)
+                {
+                    FaultReport?.Report("companion", "update", e, "actor-closing");
+                    CloseActor(a,e.Message);
+                }
             }
         }
         private CompanionOwnerTrail ObserveFollowOwner()

@@ -64,6 +64,10 @@ namespace JueMingR.TerrariaHost.EntityLabels
         internal bool ContainsPointer(float x, float y) { return Visible && Layout.Panel.Contains(x, y); }
         internal void BeforeInput(bool active) { TextInput.BeforeInput(active && Visible); }
         internal void YieldTextToEntry() { if (ActiveSlider < 0 && armed == StylePopupCommand.None) TextInput.End(true); }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = BlockPointer = ConsumeWheel = false;
+        }
         internal void Close()
         {
             if (!Visible && Editor == null && !HasCapture) return;

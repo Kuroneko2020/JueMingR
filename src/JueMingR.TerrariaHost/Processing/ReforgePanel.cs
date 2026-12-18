@@ -113,6 +113,10 @@ namespace JueMingR.TerrariaHost.Processing
                 }
             });
         }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = false;
+        }
         internal void Suspend(){if(!ready)return;ready=false;armed=null;OwnsPointer=false;Parts.Clear();renderer.Dispose();}
     }
 }

@@ -268,6 +268,15 @@ namespace JueMingR.TerrariaHost.F5
             // Keep already owned physical tails until the shared trusted sample
             // observes release, including close, lost focus and world departure.
         }
+        internal void RetireFailedInput()
+        {
+            // Unlike normal Close, the failed window no longer receives
+            // Process samples. Its actual held tail moved to HostInputState.
+            Close();
+            leftTail=rightTail=autoTeleportLeftTail=autoTeleportRightTail=false;
+            OwnsPointer=ConsumeLeft=ConsumeRight=ConsumeWheel=false;
+            previousLeft=previousRight=true;
+        }
         internal void PrepareLayout(Matrix transform, Vector2 physical) { PrepareCore(transform, physical, false); }
         internal void Prepare(Matrix transform, Vector2 physical) { PrepareCore(transform, physical, true); }
         private void PrepareCore(Matrix transform, Vector2 physical, bool resources)
@@ -719,7 +728,7 @@ namespace JueMingR.TerrariaHost.F5
             if (!Visible || !ready || !renderer.ResourcesCurrent) return;
             if (PasswordPromptVisible) { DrawPassword(); return; }
             if (page == 0)
-            { ownerPreview.Prepare(Main.LocalPlayer); companionPreview.Prepare(host.GetBody(selected)); resourceDisplay.Prepare(); }
+            { ownerPreview.Prepare(Main.LocalPlayer,CreationShell,"owner",renderer.Generation); companionPreview.Prepare(host.GetBody(selected),CreationShell,"companion",renderer.Generation); resourceDisplay.Prepare(); }
 
             renderer.Pass(matrix, panel, () =>
             {
@@ -750,7 +759,7 @@ namespace JueMingR.TerrariaHost.F5
                     }
                     else renderer.ItemButton(c.Rect, c.Enabled, hover);
                     if(c.IsSlot)DrawWeaponMarkers(c);
-                    if (c.Portrait != null) {CompanionPreview head;if(!railPreviews.TryGetValue(c.ProfileId,out head))railPreviews[c.ProfileId]=head=new CompanionPreview();head.Prepare(c.Portrait);head.DrawHead(portraits,c.Rect,matrix,renderer.Generation);}
+                    if (c.Portrait != null) {CompanionPreview head;if(!railPreviews.TryGetValue(c.ProfileId,out head))railPreviews[c.ProfileId]=head=new CompanionPreview();head.Prepare(c.Portrait,CreationShell,"roster",renderer.Generation);head.DrawHead(portraits,c.Rect,matrix,renderer.Generation);}
                     if(c.ProfileId!=Guid.Empty) { if(c.Selected) DrawAvatarSelection(c.Rect); if(c.Joined) DrawJoinedUnderline(c.Rect); }
                     else if (c.Selected && c.Element == null) renderer.Selection(c.Rect);
                     if(c.Placeholder!=null) DrawCentered(c.Placeholder,c.Rect,new Color(160,180,210),.7f);

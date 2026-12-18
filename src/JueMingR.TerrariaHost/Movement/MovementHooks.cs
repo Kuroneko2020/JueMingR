@@ -38,16 +38,22 @@ namespace JueMingR.TerrariaHost.Movement
                 owner = value;
                 // This new consumer is optional for the new rescue only. Its
                 // ABI cannot withdraw the twelve established protection paths.
-                var sticky = AccessTools.DeclaredMethod(typeof(Player), "StickyMovement");
+                MethodInfo sticky = null;
                 try
                 {
+                    sticky = AccessTools.DeclaredMethod(typeof(Player), "StickyMovement");
                     Patch(harmony, sticky, "BeforeSticky", "AfterSticky", null, null);
                     value.FallHost.EnableCobwebObservation(true);
                 }
-                catch
+                catch (Exception error)
                 {
-                    if (sticky != null) { harmony.Unpatch(sticky, HarmonyPatchType.All, Id); targets.Remove(sticky); }
                     value.FallHost.EnableCobwebObservation(false);
+                    value.FallHost.CobwebSetupError = error;
+                    // Keep a failed removal in the owner's exit list. Failure
+                    // here cannot unpatch all the unrelated movement hooks.
+                    if (sticky != null)
+                        try { harmony.Unpatch(sticky, HarmonyPatchType.All, Id); targets.Remove(sticky); }
+                        catch (Exception cleanup) { value.FallHost.CobwebCleanupError = cleanup; }
                 }
             }
             catch { foreach (var target in targets) harmony.Unpatch(target, HarmonyPatchType.All, Id); targets.Clear(); throw; }

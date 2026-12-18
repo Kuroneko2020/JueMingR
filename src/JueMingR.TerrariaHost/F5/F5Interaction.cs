@@ -299,6 +299,15 @@ namespace JueMingR.TerrariaHost.F5
             FinishTitleDrag(); CancelTitleGesture();
             capture = 0; armed = null; Command = F5Command.None; ClickedControl = null; ClickedHotkey = null;
         }
+        internal void RetireFailedInput()
+        {
+            // HostInputState retains the physical gesture across cleanup. The
+            // next trusted F5 pulse must not inherit a previous logical toggle.
+            Close();
+            leftTail=rightTail=ConsumeLeft=ConsumeRight=ConsumeWheel=false;
+            previousF5=false; previousLeft=true;
+            ClickedControl=null; ClickedHotkey=null;
+        }
         internal void CancelForFocusLoss()
         {
             // An interrupted gesture has no release command. Keep the last

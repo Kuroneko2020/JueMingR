@@ -21,6 +21,7 @@ namespace JueMingR.TerrariaHost.Footprints
         private readonly FullscreenMapDrawing drawing;
         internal readonly FootprintPlayback Playback = new FootprintPlayback();
         internal Func<bool> UiOwnsInput;
+        internal Func<bool> InputPaused;
         private MapView visible, projectedView;
         private FootprintQuery query, requestedPrevious;
         private FootprintOverviewSnapshot overview;
@@ -61,7 +62,7 @@ namespace JueMingR.TerrariaHost.Footprints
             drawing.Routes += DrawRoutes; drawing.Overlay += DrawBar; drawing.Completed += Completed; drawing.Begin += Begin;
             input.ClaimsMapPointer = ClaimsPointer;
         }
-        private bool Active { get { return host.Session >= 0 && host.Display && !host.Clearing && Main.mapFullscreen && !Main.gameMenu && !Main.hideUI && !Main.dedServ && !CaptureManager.Instance.Active && !CaptureManager.Instance.UsingMap; } }
+        private bool Active { get { return InputPaused?.Invoke() != true && host.Session >= 0 && host.Display && !host.Clearing && Main.mapFullscreen && !Main.gameMenu && !Main.hideUI && !Main.dedServ && !CaptureManager.Instance.Active && !CaptureManager.Instance.UsingMap; } }
         private bool InputAvailable { get { return Active && !PlayerInput.UsingGamepad && !input.HotkeyCapture && !Main.blockInput && !PlayerInput.WritingText && Main.CurrentInputTextTakerOverride == null && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && (UiOwnsInput == null || !UiOwnsInput()); } }
         private bool GeometryCurrent { get { return visible != null && ReferenceEquals(font, FontAssets.MouseText?.Value) && visibleSession == host.Session && visibleArchive == host.Generation && visible.MatchesScreen() && visible.MatchesMap(); } }
         private bool ClaimsPointer()

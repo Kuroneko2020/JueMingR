@@ -240,7 +240,7 @@ namespace JueMingR.TerrariaHost.Combat
             // Preferred demand records desired coverage, not this synchronous
             // call's work. Actual action prefixes run before optional tails.
             if(Path && !beforeNpc)Prediction.Cache.Demand(0,1,NpcPredictionCache.Horizon);else Prediction.Cache.Release(0);
-            try{Selection.Update(Options,Session,Marker || SharedSelectionDemand || !pathFailed && Prediction.Cache.Required>0,Collision?Geometry:null);}catch(Exception error){AimTrace.Fault("host-selection",error,(long)tick);selectionFailed=true;CollisionFailed();pathFailed=true;Selection.RetireTarget();Prediction.Stop();World.Clear();return;}
+            try{Selection.Update(Options,Session,Marker || SharedSelectionDemand || !pathFailed && Prediction.Cache.Required>0,Collision?Geometry:null);}catch(Exception error){World.Report?.Report("combat", "selection", error, "selection-stopped");AimTrace.Fault("host-selection",error,(long)tick);selectionFailed=true;CollisionFailed();pathFailed=true;Selection.RetireTarget();Prediction.Stop();World.Clear();return;}
             // The final-consumer edge already retired our producer. Collision
             // observation can remain active without clearing inactive Source
             // arrays on every empty update. Independent readers still retire
@@ -468,8 +468,8 @@ namespace JueMingR.TerrariaHost.Combat
             if(!Selection.HasTarget || TargetPredictionFailed)return;
             if(!pathFailed && Prediction.Cache.Required>0 && advanceTo>0)try{if(beforeNpc)Prediction.PrepareActionPrefix(Selection.Target,sampleTick,advanceTo,NpcPredictionCache.Horizon);else Prediction.PreparePrefix(Selection.Target,sampleTick,advanceTo,NpcPredictionCache.Horizon);}
             catch(CombatPredictionBudgetExceededException){ }
-            catch(NpcObservationFailure error){AimTrace.Fault("host-npc-observation",error,(long)tick);failedTargets[Selection.Target.Slot]=Selection.Target;Prediction.Clear();}
-            catch(Exception error){AimTrace.Fault("host-prepare",error,(long)tick);pathFailed=true;Prediction.Stop();}
+            catch(NpcObservationFailure error){World.Report?.Report("combat", "npc-observation", error, "target-skipped");AimTrace.Fault("host-npc-observation",error,(long)tick);failedTargets[Selection.Target.Slot]=Selection.Target;Prediction.Clear();}
+            catch(Exception error){World.Report?.Report("combat", "prediction", error, "path-stopped");AimTrace.Fault("host-prepare",error,(long)tick);pathFailed=true;Prediction.Stop();}
         }
         internal bool ExpandActionPrediction()
         {return ExpandControlPrediction(true);}

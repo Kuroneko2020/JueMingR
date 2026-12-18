@@ -27,7 +27,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         // Material/manual guards belong to shared Items, independently of its
         // automation preference. Missing installation is a capability failure.
         private readonly bool hooksReady;
-        internal bool Available { get { return hooksReady && Items.Available && Items.World.AdditionalProtection != null; } }
+        internal bool Available { get { return hooksReady && !Runtime.IsFeatureFailed(this) && Items.Available && Items.World.AdditionalProtection != null; } }
         internal Exception SetupError { get; private set; }
         internal string Status { get; private set; } = "已关闭";
         internal string Detail { get; private set; }

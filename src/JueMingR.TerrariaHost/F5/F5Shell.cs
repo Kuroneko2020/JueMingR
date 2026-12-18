@@ -213,7 +213,7 @@ namespace JueMingR.TerrariaHost.F5
             }
             return escape || smartFallPopup.OwnsPointer;
         }
-        internal bool CanMovementInput { get { return CompanionUi?.Visible != true && !failed && !NativeJourneyInputBusy && !inputState.HotkeyCapture &&
+        internal bool CanMovementInput { get { return CompanionUi?.Visible != true && (!failed || CanUseGameplay) && !NativeJourneyInputBusy && !inputState.HotkeyCapture &&
             BlueprintMaterialsUi?.Visible != true && BlueprintReplacementPopup?.Visible != true &&
             !(HotkeyPopup != null && HotkeyPopup.Visible) && !(StylePopup != null && StylePopup.Visible) && !(DeathPopup != null && DeathPopup.Visible) &&
             !(MapPopup != null && MapPopup.Visible) && !(FootprintPopup != null && FootprintPopup.Visible) && !(information != null && information.Adjustment.Active) && !adjustmentPending; } }
@@ -241,9 +241,10 @@ namespace JueMingR.TerrariaHost.F5
             if (!opens) { ExecuteJourneyCommand(command, hotkey); return; }
             if (State.Visible && State.Page == 4)
             {
-                journeyLeavePending = true;
+                journeyLeavePending = true; long generation=leaveGeneration;
                 if (!notes.RequestSafeLeave(success =>
                 {
+                    if(generation!=leaveGeneration)return;
                     journeyLeavePending = false;
                     if (!success || failed || !CanPresentNow) return;
                     // Notes completes its safe save/navigation first. Restore the
@@ -277,7 +278,7 @@ namespace JueMingR.TerrariaHost.F5
             {
                 string message = journey.LastFailure ?? journey.UnavailableReason;
                 if (!string.IsNullOrEmpty(message))
-                    try { ShortFeedback?.Show("journey.failure", message, false, () => journey.LastFailure == message || journey.UnavailableReason == message, ShortFeedback.Capture()); } catch { }
+                    try { ShortFeedback?.Show("journey.failure", message, false, () => journey.LastFailure == message || journey.UnavailableReason == message, ShortFeedback.Capture()); } catch(Exception error) { FailureReport?.Report("journey","feedback",error,"notice-skipped"); }
                 return;
             }
             if (journey.IsMenuOpen)
@@ -391,7 +392,8 @@ namespace JueMingR.TerrariaHost.F5
         }
         private void ToggleCompanionWindow(HotkeyChord chord)
         {
-            if(CompanionUi==null)return;
+            if(CompanionUi==null || failed)return;
+            companionDisabled=false;
             if(CompanionUi.Visible){CompanionUi.ToggleIndependent(chord);return;}
             CloseBlueprintReplacementConfiguration();CaptureUi?.Close();FishingUi?.CloseOverlay();RecoveryUi?.PotionPopup.Close();
             smartFallPopup?.Close();
@@ -399,8 +401,12 @@ namespace JueMingR.TerrariaHost.F5
             renderer.RefreshResources();
             renderer.Prepare(State,PlayerInput.OriginalScreenSize.X,PlayerInput.OriginalScreenSize.Y,Main.UIScaleMatrix.M11);
             State.CancelControlCapture();
-            CompanionUi.ToggleIndependent(chord);
-            CompanionUi.Prepare(Main.UIScaleMatrix,PlayerInput.OriginalScreenSize);
+            try
+            {
+                CompanionUi.ToggleIndependent(chord);
+                CompanionUi.Prepare(Main.UIScaleMatrix,PlayerInput.OriginalScreenSize);
+            }
+            catch(Exception error) { CloseFailedCompanion("input",error); }
         }
         private MiscAutomationPanel EnsureMiscUi()
         {
@@ -507,7 +513,8 @@ namespace JueMingR.TerrariaHost.F5
             onboardingOverlap = OverlapsOnboarding;
             State.Layout.About.Attach(new NotesClipboard(() => Main.instance.Window.Handle).TryCopy);
             this.hotkeys = hotkeys;
-            admitHotkey = AdmitHotkey;
+            admitHotkey = AdmitHotkey; hotkeyFailure=OnHotkeyFailure;
+            renderer.AboutFailure=(phase,error)=>FailureReport?.Report("about",phase,error,"fallback");
             this.labels = labels;
             this.worldTargets = worldTargets;
             this.worldObjects = worldObjects;
@@ -590,8 +597,10 @@ namespace JueMingR.TerrariaHost.F5
             // its primary until release, even if Notes postpones navigation.
             if (gesture != null) inputState.ConsumeUiCommand(gesture.MainKey);
             else inputState.ConsumeHotkeyActions();
+            long generation=leaveGeneration;
             Action<bool> open = success =>
             {
+                if(generation!=leaveGeneration)return;
                 blueprintPlacedLeavePending = false;
                 if (!success || failed || !ReferenceEquals(owner, blueprint) || !owner.HasSession || owner.UiSession != session || !owner.CanOpenPlacedList || !CanPresentNow) return;
                 BlueprintUi?.RequestLeave(); BlueprintMaterialsUi?.Close(); CloseBlueprintReplacementConfiguration();
@@ -625,7 +634,7 @@ namespace JueMingR.TerrariaHost.F5
         // Only the exact already-owned ItemSlot preparation asks this gate.
         // Native inventory hover is not proof about mouseInterface's writer;
         // retain every real shell/text/overlay owner and grant no gameplay use.
-        internal bool CanInventoryPreparationInput {get{return (CanProcessingActions(false) || CanInventoryReturnAfterFailure) && !OwnsPointer &&
+        internal bool CanInventoryPreparationInput {get{return (!failed && CanProcessingActions(false) || CanInventoryReturnAfterFailure) && !OwnsPointer &&
             Main.CurrentInputTextTakerOverride==null && !PlayerInput.WritingText && !notes.OtherTextOwner &&
             !(HotkeyPopup?.Visible??false) && !(StylePopup?.Visible??false) && !(DeathPopup?.Visible??false) &&
             !(MapPopup?.Visible??false) && !(FootprintPopup?.Visible??false) &&
@@ -638,12 +647,13 @@ namespace JueMingR.TerrariaHost.F5
                 // its exact Returning receipt. Rendering readiness and a
                 // closed shell cannot strand that native inverse duty; every
                 // real UI/text owner still vetoes it, including failed cleanup.
-                return biome.SharedRuntime.HasFailed && biome.SharedRuntime.HasRetainedSession && NativePresentationAvailable(false,false) &&
+                return (biome.SharedRuntime.HasFailed && biome.SharedRuntime.HasRetainedSession ||
+                    failed && CanUseGameplay) && NativePresentationAvailable(false,false) &&
                     !State.Visible && !State.OwnsPointer && !OtherPointerOwner && !NativeJourneyInputBusy && !inputState.HotkeyCapture &&
                     !(information!=null && information.Adjustment.Active) && !adjustmentPending && !Main.clothesWindow && !Main.hairWindow;
             }
         }
-        private bool CanProcessingActions(bool requireFocus){return !failed && LayersReady && biome.SharedRuntime.IsSessionActive && CanPresent(false,requireFocus) && !NativeJourneyInputBusy &&
+        private bool CanProcessingActions(bool requireFocus){return CanUseGameplay && CanPresent(false,requireFocus) && !NativeJourneyInputBusy &&
             !inputState.HotkeyCapture && !(information!=null && information.Adjustment.Active) && !adjustmentPending && !Main.clothesWindow && !Main.hairWindow;}
         // Opening F5 is not a gameplay barrier. Only its actual text/gesture
         // owners may conflict. While focused, automatic work may coexist with
@@ -665,12 +675,12 @@ namespace JueMingR.TerrariaHost.F5
                     (player.mouseInterface && !(ReferenceEquals(leasedPlayer, player) && !priorMouseInterface) || player.lastMouseInterface && !State.Visible));
             }
         }
-        internal bool CanStartJourneyItemOperation { get { return !failed && biome.SharedRuntime.IsSessionActive && !NativeJourneyInputBusy; } }
+        internal bool CanStartJourneyItemOperation { get { return biome.SharedRuntime.IsSessionActive && (!failed || CanUseGameplay) && !NativeJourneyInputBusy; } }
         private bool CanFishingEquipmentInput {get{return CanAutomaticProcessingInput;}}
         internal bool CanAutomaticBuff {get{return CanAutomaticTargetInput;}}
         private bool CanTargetActions(bool requireFocus)
-        { return !failed && LayersReady && biome.SharedRuntime.IsSessionActive && CanPresent(false,requireFocus) && !NativeJourneyInputBusy && !Main.blockInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText && !inputState.HotkeyCapture && Main.LocalPlayer != null && Main.LocalPlayer.talkNPC < 0 && Main.LocalPlayer.sign < 0 && Main.npcShop == 0 && string.IsNullOrEmpty(Main.npcChatText) && !Main.clothesWindow && !Main.hairWindow && !(information != null && information.Adjustment.Active) && !adjustmentPending; }
-        internal bool BlocksMapInput { get { return failed || State.Visible || BlueprintMaterialsUi?.Visible == true || notes.OwnsPointer || HotkeyPopup != null && HotkeyPopup.Visible || StylePopup != null && StylePopup.Visible || MapPopup != null && MapPopup.Visible; } }
+        { return CanUseGameplay && CanPresent(false,requireFocus) && !NativeJourneyInputBusy && !Main.blockInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText && !inputState.HotkeyCapture && Main.LocalPlayer != null && Main.LocalPlayer.talkNPC < 0 && Main.LocalPlayer.sign < 0 && Main.npcShop == 0 && string.IsNullOrEmpty(Main.npcChatText) && !Main.clothesWindow && !Main.hairWindow && !(information != null && information.Adjustment.Active) && !adjustmentPending; }
+        internal bool BlocksMapInput { get { return (failed && !CanUseGameplay) || State.Visible || BlueprintMaterialsUi?.Visible == true || notes.OwnsPointer || HotkeyPopup != null && HotkeyPopup.Visible || StylePopup != null && StylePopup.Visible || MapPopup != null && MapPopup.Visible; } }
         internal void CloseForMapLocate() { CloseBlueprintReplacementConfiguration(); smartFallPopup?.Close(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); BlueprintMaterialsUi?.Close(); BlueprintPlacedUi?.Close(); BlueprintUi?.Suspend(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); CompanionUi?.Close(); MiningUi?.Suspend(); MapPopup?.Suspend(); State.Close(); notes.Suspend(); items?.Suspend(); RecoveryUi?.Suspend(); ReforgeUi?.Suspend(); Browser?.Suspend(); }
         internal void OpenHotkey(string id, F5Rect rect)
         {
@@ -751,7 +761,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             get
             {
-                if (failed || !CanPresentNow) return true;
+                if (failed && !CanUseGameplay || !CanPresentNow) return true;
                 Vector2 raw = new Vector2(PlayerInput.MouseInfo.X * PlayerInput.RawMouseScale.X, PlayerInput.MouseInfo.Y * PlayerInput.RawMouseScale.Y);
                 Vector2 point = Vector2.Transform(raw, Matrix.Invert(Main.UIScaleMatrix));
                 return TargetPointOwned(point, raw, false);
@@ -762,7 +772,9 @@ namespace JueMingR.TerrariaHost.F5
         internal bool TargetPointOwned(Vector2 point) { return TargetPointOwned(point, Vector2.Transform(point, Main.UIScaleMatrix), true); }
         private bool TargetPointOwned(Vector2 point, Vector2 physical, bool pure)
         {
-                if (failed || !CanPresentNow) return true;
+                if (failed && !CanUseGameplay || !CanPresentNow) return true;
+                if(failed)return inputState.HotkeyPointerOwned ||
+                    (pure ? blueprint?.Toolbar.OwnsPoint(point)==true : blueprint?.Toolbar.HitCurrent()==true);
                 Vector2 screen = PlayerInput.OriginalScreenSize;
                 // Page hover getters describe the previous ProcessInput point.
                 // Their rectangles live inside the fresh main window above;
@@ -875,7 +887,43 @@ namespace JueMingR.TerrariaHost.F5
         }
 
         internal void BeforeInput()
-        { if (biome.SharedRuntime.HasFailed) { FailClosed(); return; } try { CompanionUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); hotkeys?.PollHiddenRegistration(); CheckLabelSession(); BlueprintUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText && BlueprintMaterialsUi?.Visible != true); FishingUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); MapPopup?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); StylePopup?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); notes.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); MiscUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText && !SecondaryModalVisible); items?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); Browser?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); } catch (Exception exception) { FailClosed("before-input",exception); } }
+        {
+            if(biome.SharedRuntime.HasFailed) { FailClosed();return; }
+            if(failed)return;
+            try
+            {
+                if(!companionDisabled)
+                    try { CompanionUi?.BeforeInput(CanPresentNow && inputState.CanPrepareText); }
+                    catch(Exception error) { CloseFailedCompanion("before-input",error);return; }
+                hotkeys?.PollHiddenRegistration();
+                CheckLabelSession();
+                if(Available(Part.Blueprints))
+                    try { BlueprintUi?.BeforeInput(CanPresentNow && inputState.CanPrepareText && BlueprintMaterialsUi?.Visible!=true); }
+                    catch(Exception error) { ClosePart(Part.Blueprints,"before-input",error);return; }
+                if(Available(Part.Fishing))
+                    try { FishingUi?.BeforeInput(CanPresentNow && inputState.CanPrepareText); }
+                    catch(Exception error) { ClosePart(Part.Fishing,"before-input",error);return; }
+                if(Available(Part.Map))
+                    try { MapPopup?.BeforeInput(CanPresentNow && inputState.CanPrepareText); }
+                    catch(Exception error) { ClosePart(Part.Map,"before-input",error);return; }
+                if(Available(Part.Style))
+                    try { StylePopup?.BeforeInput(CanPresentNow && inputState.CanPrepareText); }
+                    catch(Exception error) { ClosePart(Part.Style,"before-input",error);return; }
+                if(Available(Part.Notes))
+                    try { notes.BeforeInput(CanPresentNow && inputState.CanPrepareText); }
+                    catch(Exception error) { ClosePart(Part.Notes,"before-input",error);return; }
+                if(Available(Part.Misc))
+                    try { MiscUi?.BeforeInput(CanPresentNow && inputState.CanPrepareText && !SecondaryModalVisible); }
+                    catch(Exception error) { ClosePart(Part.Misc,"before-input",error);return; }
+                if(Available(Part.Items))
+                    try { items?.BeforeInput(CanPresentNow && inputState.CanPrepareText); }
+                    catch(Exception error) { ClosePart(Part.Items,"before-input",error);return; }
+                if(Available(Part.Browser))
+                    try { Browser?.BeforeInput(CanPresentNow && inputState.CanPrepareText); }
+                    catch(Exception error) { ClosePart(Part.Browser,"before-input",error);return; }
+            }
+            catch(Exception exception) { FailClosed("before-input",exception); }
+        }
 
         internal void ProcessInput()
         {
@@ -883,6 +931,13 @@ namespace JueMingR.TerrariaHost.F5
             {
                 RestoreLeases();
                 if (biome.SharedRuntime.HasFailed) { FailClosed(); return; }
+                if (consumeFailedSample)
+                {
+                    consumeFailedSample=false;
+                    inputState.RetainNativeUiTail();
+                    return;
+                }
+                if (failed && !CanUseGameplay)return;
                 if (EditingZones) { ProcessZoneInput(); return; }
                 // A committed native inventory button keeps its real raw click
                 // for DrawInventory, while vanilla's own mouseInterface gate
@@ -896,6 +951,7 @@ namespace JueMingR.TerrariaHost.F5
                     nativeControlPriorInterface = nativeControlPlayer.mouseInterface;
                     nativeControlPlayer.mouseInterface = true;
                 }
+                if (failed && !TryReopen()) { DispatchWhileClosed();return; }
                 RestorePositionWhenLoaded();
                 State.Layout.SetHiddenFeaturesVisible(hiddenAccess != null && hiddenAccess.IsUnlocked);
                 if (worldObjects != null) State.Layout.SetWorldObjectSettings(worldObjects.Preferences.Value);
@@ -912,6 +968,7 @@ namespace JueMingR.TerrariaHost.F5
                 // become a new press when Busy clears. Do not suppress F5's
                 // held tail here: that global native-input barrier also eats W.
                 bool f5 = !(TargetGestureBusy?.Invoke() ?? false) && inputState.Hotkeys.IsNew((int)Keys.F5) && !(HotkeyPopup != null && HotkeyPopup.Capturing);
+                if (f5 && !State.Visible && inputState.CanUseInput && CanPresentNow) ResetLocalFailures();
                 if (f5 && !State.Visible && inputState.CanUseInput && journey != null && journey.IsMenuOpen)
                     journey.CloseMenu();
                 // Map/camera requests precede their modal flags and draw layers.
@@ -934,7 +991,9 @@ namespace JueMingR.TerrariaHost.F5
                 bool inventoryCloseBlocked = State.Visible && SecondaryModalVisible;
                 bool materialsParentEntry=materialsWasVisible && BlueprintMaterialsUi.Captured==false && !BlueprintMaterialsUi.Contains(pointer.X,pointer.Y) &&
                     (BlueprintUi?.MaterialsEntryAt(pointer)==true || BlueprintPlacedUi?.MaterialsEntryAt(pointer)==true);
-                BlueprintMaterialsUi?.Process(inputActive, pointer, inputState.SampleFocused, PlayerInput.ScrollWheelDeltaForUI, f5);
+                if(Available(Part.Materials))
+                    try { BlueprintMaterialsUi?.Process(inputActive, pointer, inputState.SampleFocused, PlayerInput.ScrollWheelDeltaForUI, f5); }
+                    catch(Exception error) { ClosePart(Part.Materials,"input",error);return; }
                 if (materialsWasVisible && BlueprintMaterialsUi?.Visible != true) BlueprintPlacedUi?.ResumeAfterMaterials();
                 if (materialsWasVisible && f5) { inputState.Hotkeys.SuppressKey((int)Keys.F5); f5 = false; }
                 bool adjusting = information != null && information.Adjustment.Active;
@@ -956,11 +1015,16 @@ namespace JueMingR.TerrariaHost.F5
                     RefreshBlueprintPageState();
                     renderer.Prepare(State,screen.X,screen.Y,matrix.M11);
                     PrepareBlueprintReplacement(matrix, screen, false);
-                    if(State.Page==0)items?.Prepare(CanPresentNow && LayersReady,matrix,screen);
-                    if(State.Page==1)PrepareMisc(CanPresentNow && LayersReady,matrix,screen);
+                    if(Available(Part.Items))
+                        try { if(State.Page==0)items?.Prepare(CanPresentNow && LayersReady,matrix,screen); }
+                        catch(Exception error) { ClosePart(Part.Items,"input",error);return; }
+                    if(Available(Part.Misc))
+                        try { if(State.Page==1)PrepareMisc(CanPresentNow && LayersReady,matrix,screen); }
+                        catch(Exception error) { ClosePart(Part.Misc,"input",error);return; }
                 }
                 if (StylePopup != null && StylePopup.Visible || DeathPopup != null && DeathPopup.Visible || MapPopup != null && MapPopup.Visible || FootprintPopup != null && FootprintPopup.Visible) renderer.RefreshResources();
                 if (StylePopup != null && StylePopup.Visible)
+                try
                 {
                     // Resource/viewport changes invalidate an in-flight gesture
                     // before its release can submit against stale geometry.
@@ -968,24 +1032,44 @@ namespace JueMingR.TerrariaHost.F5
                     StylePopup.Process(inputActive && State.Visible, State.Page, pointer.X, pointer.Y,
                         StylePopup.Layout.Matches(screen.X / matrix.M11, screen.Y / matrix.M11, matrix.M11, renderer.FontIdentity, renderer.SkinGeneration, StyleAnchor()), PlayerInput.ScrollWheelDeltaForUI);
                 }
-                if (companionHotkeyPopup && HotkeyPopup.Visible) CompanionUi?.Prepare(matrix, screen);
-                bool companionPopupWasVisible = ProcessHotkeyPopupInput(inputActive, pointer,
+                catch(Exception error) { ClosePart(Part.Style,"input",error);return; }
+                if (companionHotkeyPopup && HotkeyPopup.Visible)
+                    try { CompanionUi?.Prepare(matrix,screen); }
+                    catch(Exception error) { CloseFailedCompanion("input",error);return; }
+                bool companionPopupWasVisible=false;
+                if(Available(Part.Hotkey))
+                    try { companionPopupWasVisible = ProcessHotkeyPopupInput(inputActive, pointer,
                     HotkeyPopup?.Layout.Matches(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.SkinGeneration) == true,
                     PlayerInput.ScrollWheelDeltaForUI, secondaryEntry?.HotkeyTarget != null || dynamicEntry);
+                    } catch(Exception error) { ClosePart(Part.Hotkey,"input",error);return; }
                 if (companionPopupWasVisible) f5 = false;
                 RefreshPopupAnchors();
-                DeathPopup?.Process(inputActive && State.Visible, State.Page, pointer.X, pointer.Y,
-                    DeathPopup.Matches(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.SkinGeneration), PlayerInput.ScrollWheelDeltaForUI);
-                MapPopup?.Process(inputActive && State.Visible, pointer.X, pointer.Y, MapPopup.Matches(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.SkinGeneration), PlayerInput.ScrollWheelDeltaForUI);
-                FootprintPopup?.Process(inputActive && State.Visible, State.Page, pointer.X, pointer.Y, FootprintPopup.Matches(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.SkinGeneration));
-                RecoveryUi?.PotionPopup.Process(inputActive && State.Visible && State.Page==10,keySample,pointer,matrix,screen,inputState.SampleFocused,PlayerInput.ScrollWheelDeltaForUI);
-                BlueprintReplacementPopup?.Process(inputActive && State.Visible && State.Page == 6, keySample, pointer, matrix, screen, inputState.SampleFocused, PlayerInput.ScrollWheelDeltaForUI);
-                if (!companionPopupWasVisible || !inputActive)
-                    CompanionUi?.Process(inputActive && (CompanionUi.Independent || CompanionUi.PasswordPromptVisible || State.Visible && State.Page==1),keySample,pointer,matrix,screen,inputState.SampleFocused,PlayerInput.ScrollWheelDeltaForUI);
+                if(Available(Part.Death))
+                    try { DeathPopup?.Process(inputActive && State.Visible, State.Page, pointer.X, pointer.Y, DeathPopup.Matches(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.SkinGeneration), PlayerInput.ScrollWheelDeltaForUI); }
+                    catch(Exception error) { ClosePart(Part.Death,"input",error);return; }
+                if(Available(Part.Map))
+                    try { MapPopup?.Process(inputActive && State.Visible, pointer.X, pointer.Y, MapPopup.Matches(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.SkinGeneration), PlayerInput.ScrollWheelDeltaForUI); }
+                    catch(Exception error) { ClosePart(Part.Map,"input",error);return; }
+                if(Available(Part.Footprint))
+                    try { FootprintPopup?.Process(inputActive && State.Visible, State.Page, pointer.X, pointer.Y, FootprintPopup.Matches(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.SkinGeneration)); }
+                    catch(Exception error) { ClosePart(Part.Footprint,"input",error);return; }
+                if(Available(Part.Recovery))
+                    try { RecoveryUi?.PotionPopup.Process(inputActive && State.Visible && State.Page==10,keySample,pointer,matrix,screen,inputState.SampleFocused,PlayerInput.ScrollWheelDeltaForUI); }
+                    catch(Exception error) { ClosePart(Part.Recovery,"input",error);return; }
+                if(Available(Part.Blueprints))
+                    try { BlueprintReplacementPopup?.Process(inputActive && State.Visible && State.Page == 6, keySample, pointer, matrix, screen, inputState.SampleFocused, PlayerInput.ScrollWheelDeltaForUI); }
+                    catch(Exception error) { ClosePart(Part.Blueprints,"input",error);return; }
+                if (!companionDisabled && (!companionPopupWasVisible || !inputActive))
+                    try { CompanionUi?.Process(inputActive && (CompanionUi.Independent || CompanionUi.PasswordPromptVisible || State.Visible && State.Page==1),keySample,pointer,matrix,screen,inputState.SampleFocused,PlayerInput.ScrollWheelDeltaForUI); }
+                    catch(Exception error) { CloseFailedCompanion("input",error);return; }
                 if (EditingZones) { ProcessZoneInput(); return; }
                 ValidateCompanionHotkeyAnchor();
-                CaptureUi?.Process(inputActive && State.Visible && State.Page==1,keySample,pointer,matrix,screen,inputState.SampleFocused);
-                FishingUi?.ProcessPopup(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,PlayerInput.ScrollWheelDeltaForUI);
+                if(Available(Part.Misc))
+                    try { CaptureUi?.Process(inputActive && State.Visible && State.Page==1,keySample,pointer,matrix,screen,inputState.SampleFocused); }
+                    catch(Exception error) { ClosePart(Part.Misc,"input",error);return; }
+                if(Available(Part.Fishing))
+                    try { FishingUi?.ProcessPopup(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,PlayerInput.ScrollWheelDeltaForUI); }
+                    catch(Exception error) { ClosePart(Part.Fishing,"input",error);return; }
                 bool higherPointer = CompanionUi?.Visible == true || CompanionUi?.Captured == true || BlueprintReplacementPopup?.BlockPointer == true || materialsWasVisible || BlueprintMaterialsUi?.BlockPointer == true || FishingUi!=null && FishingUi.BlockPointer || CaptureUi!=null && (CaptureUi.OwnsPointer || CaptureUi.ConsumeLeft || CaptureUi.ConsumeRight) || RecoveryUi != null && RecoveryUi.PotionPopup.OwnsPointer || HotkeyPopup != null && HotkeyPopup.BlockPointer || StylePopup != null && StylePopup.BlockPointer || DeathPopup != null && DeathPopup.BlockPointer || MapPopup != null && MapPopup.BlockPointer || FootprintPopup != null && FootprintPopup.BlockPointer;
                 bool popupPointer=higherPointer || inputState.HotkeyPointerOwned;
                 bool cancelGesture=inputState.Hotkeys.IsNew((int)Keys.Escape);
@@ -1038,7 +1122,9 @@ namespace JueMingR.TerrariaHost.F5
                 // Inventory first receives the real edge for a mouse binding.
                 // Then claim only the owned native mouse sources for future
                 // mappings; ConsumeSample covers both current button tails.
-                goblin?.Process(inputActive && !State.Visible && !f5 && !popupPointer && !adjusting && CompanionUi?.Visible!=true && !Main.blockInput,pointer,PlayerInput.ScrollWheelDeltaForUI); if (smartFallPopup?.ConsumeLeft == true) inputState.ClaimUiMousePress(256);
+                if(Available(Part.Goblin))
+                    try { goblin?.Process(inputActive && !State.Visible && !f5 && !popupPointer && !adjusting && CompanionUi?.Visible!=true && !Main.blockInput,pointer,PlayerInput.ScrollWheelDeltaForUI); if (smartFallPopup?.ConsumeLeft == true) inputState.ClaimUiMousePress(256); }
+                    catch(Exception error) { ClosePart(Part.Goblin,"input",error);return; }
                 if (smartFallPopup?.ConsumeRight == true) inputState.ClaimUiMousePress(257);
                 State.Update(new F5Input
                 {
@@ -1059,24 +1145,44 @@ namespace JueMingR.TerrariaHost.F5
                 // distinguishes focus suspension from an explicit departure.
                 // Repeating Suspend here would cancel its accepted read job.
                 if (!State.Visible) { secondaryNavigation++; CloseBlueprintReplacementConfiguration(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); CompanionUi?.CloseWithParent(); MiningUi?.Suspend(); if (!companionHotkeyPopup) HotkeyPopup?.Close(); StylePopup?.Close(); DeathPopup?.Close(); MapPopup?.Suspend(); FootprintPopup?.Close(); }
-                notes.ProcessInput(inputActive, matrix, screen, raw, inputState.SampleFocused, popupPointer, keySample);
+                if(Available(Part.Notes))
+                    try { notes.ProcessInput(inputActive, matrix, screen, raw, inputState.SampleFocused, popupPointer, keySample); }
+                    catch(Exception error) { ClosePart(Part.Notes,"input",error);return; }
                 if(items!=null)items.SecondaryOnly=popupPointer && dynamicEntry;
-                items?.ProcessInput(inputActive, keySample, pointer, State.Layout.Matches(screen.X, screen.Y, matrix.M11, State.Page), inputState.SampleFocused, popupPointer && !dynamicEntry);
+                if(Available(Part.Items))
+                    try { items?.ProcessInput(inputActive, keySample, pointer, State.Layout.Matches(screen.X, screen.Y, matrix.M11, State.Page), inputState.SampleFocused, popupPointer && !dynamicEntry); }
+                    catch(Exception error) { ClosePart(Part.Items,"input",error);return; }
                 if(RecoveryUi!=null)RecoveryUi.SecondaryOnly=popupPointer && dynamicEntry;
-                RecoveryUi?.ProcessInput(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !dynamicEntry);
+                if(Available(Part.Recovery))
+                    try { RecoveryUi?.ProcessInput(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !dynamicEntry); }
+                    catch(Exception error) { ClosePart(Part.Recovery,"input",error);return; }
                 if(ReforgeUi!=null)ReforgeUi.SecondaryOnly=popupPointer && dynamicEntry;
-                ReforgeUi?.ProcessInput(inputActive,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !dynamicEntry);
+                if(Available(Part.Misc))
+                    try { ReforgeUi?.ProcessInput(inputActive,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !dynamicEntry); }
+                    catch(Exception error) { ClosePart(Part.Misc,"input",error);return; }
                 if(MiningUi!=null)MiningUi.SecondaryOnly=popupPointer && dynamicEntry;
-                MiningUi?.ProcessInput(inputActive,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !dynamicEntry);
+                if(Available(Part.Misc))
+                    try { MiningUi?.ProcessInput(inputActive,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !dynamicEntry); }
+                    catch(Exception error) { ClosePart(Part.Misc,"input",error);return; }
                 if(MiscUi!=null)MiscUi.SecondaryOnly=popupPointer && dynamicEntry;
-                MiscUi?.ProcessInput(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !dynamicEntry);
+                if(Available(Part.Misc))
+                    try { MiscUi?.ProcessInput(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !dynamicEntry); }
+                    catch(Exception error) { ClosePart(Part.Misc,"input",error);return; }
                 if(BlueprintUi!=null)BlueprintUi.SecondaryOnly=materialsWasVisible;
-                BlueprintUi?.ProcessInput(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !materialsParentEntry);
+                if(Available(Part.Blueprints))
+                    try { BlueprintUi?.ProcessInput(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !materialsParentEntry); }
+                    catch(Exception error) { ClosePart(Part.Blueprints,"input",error);return; }
                 if(BlueprintPlacedUi!=null)BlueprintPlacedUi.SecondaryOnly=materialsWasVisible;
-                BlueprintPlacedUi?.ProcessInput(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !materialsParentEntry);
+                if(Available(Part.Blueprints))
+                    try { BlueprintPlacedUi?.ProcessInput(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !materialsParentEntry); }
+                    catch(Exception error) { ClosePart(Part.Blueprints,"input",error);return; }
                 if(FishingUi!=null)FishingUi.SecondaryOnly=popupPointer && dynamicEntry;
-                FishingUi?.ProcessInput(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !dynamicEntry,PlayerInput.ScrollWheelDeltaForUI);
-                Browser?.Process(inputActive, pointer, popupPointer, State.Layout.Matches(screen.X, screen.Y, matrix.M11, State.Page));
+                if(Available(Part.Fishing))
+                    try { FishingUi?.ProcessInput(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,popupPointer && !dynamicEntry,PlayerInput.ScrollWheelDeltaForUI); }
+                    catch(Exception error) { ClosePart(Part.Fishing,"input",error);return; }
+                if(Available(Part.Browser))
+                    try { Browser?.Process(inputActive, pointer, popupPointer, State.Layout.Matches(screen.X, screen.Y, matrix.M11, State.Page)); }
+                    catch(Exception error) { ClosePart(Part.Browser,"input",error);return; }
                 if (information != null)
                 {
                     var adjustment = information.Adjustment; bool wasActive = adjustment.Active;
@@ -1156,7 +1262,7 @@ namespace JueMingR.TerrariaHost.F5
                             State.Layout.SetHiddenFeaturesVisible(true);
                             hotkeys?.PollHiddenRegistration();
                             try { ShortFeedback?.Show("hidden-entry.revealed", "隐藏功能已显示", true, () => hiddenAccess.IsUnlocked, ShortFeedback.Capture()); }
-                            catch { /* A presentation failure cannot revoke access or repeat the gesture. */ }
+                            catch(Exception error) { FailureReport?.Report("hidden-entry","feedback",error,"notice-skipped"); }
                         }
                     }
                     else State.Layout.About.Execute(State.Command);
@@ -1198,7 +1304,7 @@ namespace JueMingR.TerrariaHost.F5
                 // a bound Mouse1 cannot both confirm a preview and start a drag.
                 hotkeys?.CompanionSettings?.Refresh(companions, hotkeys.Bindings, CompanionUi?.HotkeyProfile ?? Guid.Empty);
                 hotkeys?.Bindings.Dispatch(inputState.Hotkeys, Main.netMode == 0 ? HotkeyContext.SinglePlayer : HotkeyContext.Multiplayer,
-                    gameplay, admit: admitHotkey);
+                    gameplay, admit: admitHotkey, onFailure: hotkeyFailure);
                 QuickItems?.AfterDispatch(gameplay && !EditingZones);
                 if (EditingZones)
                 {
@@ -1208,7 +1314,7 @@ namespace JueMingR.TerrariaHost.F5
                     ProcessZoneInput();
                 }
             }
-            catch (Exception exception) { FailClosed("input",exception); ConsumeSample(); }
+            catch (Exception exception) { FailClosed("input",exception); }
         }
 
         // The world editor remains suspended while F5 is visible. Only an
@@ -1280,42 +1386,45 @@ namespace JueMingR.TerrariaHost.F5
             try
             {
                 RestoreLeases();
+                ShowFailureNotice();
+                if(failed)
+                {
+                    if(CanUseGameplay)
+                    {
+                        PollBindings();
+                        if(!Main.gameMenu && !Main.hideUI)PollFeedback();
+                    }
+                    return;
+                }
                 if (!State.Visible || State.Page != 5) State.Layout.About.Leave();
                 RestorePositionWhenLoaded();
                 if (EditingZones && !zoneEditor.Draft.Valid) ExitZoneEditor();
                 CheckLabelSession();
-                BlueprintMaterialsUi?.CheckSession(); BlueprintReplacementPopup?.CheckSession(); DeathPopup?.CheckSession(); MapPopup?.CheckSession(); FootprintPopup?.CheckSession();
+                if(Available(Part.Materials))
+                    try { BlueprintMaterialsUi?.CheckSession(); }
+                    catch(Exception error) { ClosePart(Part.Materials,"prepare",error);return; }
+                if(Available(Part.Blueprints))
+                    try { BlueprintReplacementPopup?.CheckSession(); }
+                    catch(Exception error) { ClosePart(Part.Blueprints,"prepare",error);return; }
+                if(Available(Part.Death))
+                    try { DeathPopup?.CheckSession(); }
+                    catch(Exception error) { ClosePart(Part.Death,"prepare",error);return; }
+                if(Available(Part.Map))
+                    try { MapPopup?.CheckSession(); }
+                    catch(Exception error) { ClosePart(Part.Map,"prepare",error);return; }
+                if(Available(Part.Footprint))
+                    try { FootprintPopup?.CheckSession(); }
+                    catch(Exception error) { ClosePart(Part.Footprint,"prepare",error);return; }
                 if (deaths != null) State.Layout.SetDeathInformation(deaths.CountText, deaths.DaysText);
                 if (worldObjects != null) State.Layout.SetWorldObjectSettings(worldObjects.Preferences.Value);
-                hotkeys?.Bindings.Poll();
-                hotkeys?.CompanionSettings?.PollDeletions(companions, hotkeys.Bindings, CompanionUi?.HotkeyProfile ?? Guid.Empty);
+                PollBindings();
                 SubmitPosition();
                 // Do not consume a required alert while normal game text is hidden.
                 if (!Main.gameMenu && !Main.hideUI)
                 {
-                    preferences.TakeFeedback(displayPreferenceFeedback); hostItems?.TakeFeedback(displayPreferenceFeedback); labels?.TakeFeedback(displayPreferenceFeedback); worldTargets?.TakeFeedback(displayPreferenceFeedback); worldObjects?.TakeFeedback(displayPreferenceFeedback); information?.TakeFeedback(displayPreferenceFeedback);
-                    guidance?.TakeFeedback(displayPreferenceFeedback); view?.TakeFeedback(displayPreferenceFeedback); movement?.TakeFeedback(displayPreferenceFeedback);
-                    deaths?.TakeFeedback(displayPreferenceFeedback); maps?.TakeFeedback(displayPreferenceFeedback); footprints?.TakeFeedback(displayPreferenceFeedback);
-                    QuickItems?.TakeFeedback(displayPreferenceFeedback); coinDeposit?.TakeFeedback(displayPreferenceFeedback); recovery?.TakeFeedback(displayPreferenceFeedback); processing?.TakeFeedback(displayPreferenceFeedback);
-                    tools?.TakeFeedback(displayPreferenceFeedback);
-                    blueprint?.TakeFeedback(displayPreferenceFeedback);
-                    CompanionZones.TakeFeedback(displayPreferenceFeedback);
-                    fishing?.TakeFeedback(displayPreferenceFeedback);
-                    combat?.Settings.TakeFeedback(displayPreferenceFeedback);
-                    combatExperiments?.TakeFeedback(displayPreferenceFeedback);
-                    combatObservation?.TakeFeedback(displayPreferenceFeedback);
-                    Onboarding?.State.TakeFeedback(displayPreferenceFeedback);
+                    PollFeedback();
                     if (StylePopup?.Failure != null && StylePopup.FailureKey != reportedStyleFailure)
                     { reportedStyleFailure = StylePopup.FailureKey; displayPreferenceFeedback(StylePopup.Failure); }
-                }
-                if (failed)
-                {
-                    if (!failureNotified && !Main.gameMenu)
-                    {
-                        failureNotified = true;
-                        Main.NewText("F5 界面出现问题，已关闭；设置已保留。", 255, 180, 90);
-                    }
-                    return;
                 }
                 if (PresentationUnavailable)
                 { CloseForUnavailablePresentation(); notes.Prepare(false, matrix, PlayerInput.OriginalScreenSize); renderer.Dispose(); return; }
@@ -1334,27 +1443,57 @@ namespace JueMingR.TerrariaHost.F5
                     PrepareSmartFallPopup(matrix, screen);
                     PrepareBlueprintReplacement(matrix, screen, true);
                     if (State.Page == 2) renderer.PrepareMapValue();
-                    HotkeyPopup?.Prepare(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.PopupMeasure, renderer.SkinGeneration);
-                    StylePopup?.Prepare(screen.X / matrix.M11, screen.Y / matrix.M11, matrix.M11, renderer.FontIdentity, renderer.PopupMeasure, renderer.SkinGeneration, StyleAnchor());
+                    if(Available(Part.Hotkey))
+                        try { HotkeyPopup?.Prepare(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.PopupMeasure, renderer.SkinGeneration); }
+                        catch(Exception error) { ClosePart(Part.Hotkey,"prepare",error);return; }
+                    if(Available(Part.Style))
+                        try { StylePopup?.Prepare(screen.X / matrix.M11, screen.Y / matrix.M11, matrix.M11, renderer.FontIdentity, renderer.PopupMeasure, renderer.SkinGeneration, StyleAnchor()); }
+                        catch(Exception error) { ClosePart(Part.Style,"prepare",error);return; }
                     RefreshPopupAnchors();
-                    DeathPopup?.Prepare(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.PopupMeasure, renderer.SkinGeneration);
-                    MapPopup?.Prepare(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.PopupMeasure, renderer.SkinGeneration);
-                    FootprintPopup?.Prepare(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.PopupMeasure, renderer.SkinGeneration);
+                    if(Available(Part.Death))
+                        try { DeathPopup?.Prepare(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.PopupMeasure, renderer.SkinGeneration); }
+                        catch(Exception error) { ClosePart(Part.Death,"prepare",error);return; }
+                    if(Available(Part.Map))
+                        try { MapPopup?.Prepare(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.PopupMeasure, renderer.SkinGeneration); }
+                        catch(Exception error) { ClosePart(Part.Map,"prepare",error);return; }
+                    if(Available(Part.Footprint))
+                        try { FootprintPopup?.Prepare(screen.X / matrix.M11, screen.Y / matrix.M11, renderer.FontIdentity, renderer.PopupMeasure, renderer.SkinGeneration); }
+                        catch(Exception error) { ClosePart(Part.Footprint,"prepare",error);return; }
 
                     // Emote Bubbles runs before the modal early-return layers.
                     // Clear only the old pointer-triggered NPC bubble at update end.
                     if (OwnsPointer) Main.instance.currentNPCShowingChatBubble = -1;
                 }
-                notes.Prepare(CanPresentNow && LayersReady, matrix, PlayerInput.OriginalScreenSize);
-                items?.Prepare(CanPresentNow && LayersReady, matrix, PlayerInput.OriginalScreenSize);
-                if(State.Page!=1)RecoveryUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize);
-                BlueprintUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize);
-                BlueprintPlacedUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize);
-                BlueprintMaterialsUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize);
-                FishingUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize);
-                PrepareMisc(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize);
-                CompanionUi?.Prepare(matrix,PlayerInput.OriginalScreenSize);
-                Browser?.Prepare(CanPresentNow && LayersReady, matrix);
+                if(Available(Part.Notes))
+                    try { notes.Prepare(CanPresentNow && LayersReady, matrix, PlayerInput.OriginalScreenSize); }
+                    catch(Exception error) { ClosePart(Part.Notes,"prepare",error);return; }
+                if(Available(Part.Items))
+                    try { items?.Prepare(CanPresentNow && LayersReady, matrix, PlayerInput.OriginalScreenSize); }
+                    catch(Exception error) { ClosePart(Part.Items,"prepare",error);return; }
+                if(Available(Part.Recovery))
+                    try { if(State.Page!=1)RecoveryUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize); }
+                    catch(Exception error) { ClosePart(Part.Recovery,"prepare",error);return; }
+                if(Available(Part.Blueprints))
+                    try { BlueprintUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize); }
+                    catch(Exception error) { ClosePart(Part.Blueprints,"prepare",error);return; }
+                if(Available(Part.Blueprints))
+                    try { BlueprintPlacedUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize); }
+                    catch(Exception error) { ClosePart(Part.Blueprints,"prepare",error);return; }
+                if(Available(Part.Materials))
+                    try { BlueprintMaterialsUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize); }
+                    catch(Exception error) { ClosePart(Part.Materials,"prepare",error);return; }
+                if(Available(Part.Fishing))
+                    try { FishingUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize); }
+                    catch(Exception error) { ClosePart(Part.Fishing,"prepare",error);return; }
+                if(Available(Part.Misc))
+                    try { PrepareMisc(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize); }
+                    catch(Exception error) { ClosePart(Part.Misc,"prepare",error);return; }
+                if(!companionDisabled)
+                    try { CompanionUi?.Prepare(matrix,PlayerInput.OriginalScreenSize); }
+                    catch(Exception error) { CloseFailedCompanion("prepare",error);return; }
+                if(Available(Part.Browser))
+                    try { Browser?.Prepare(CanPresentNow && LayersReady, matrix); }
+                    catch(Exception error) { ClosePart(Part.Browser,"prepare",error);return; }
             }
             catch (Exception exception) { FailClosed("prepare",exception); }
         }
@@ -1365,6 +1504,7 @@ namespace JueMingR.TerrariaHost.F5
             {
                 RestoreLeases();
                 companionSlotHover = null;
+                if(failed || pointerDisabled)return true;
                 if (PresentationUnavailable) { CloseForUnavailablePresentation(); return true; }
                 if (OwnsPointer || blueprint?.Toolbar.HitCurrent() == true)
                 {
@@ -1375,12 +1515,15 @@ namespace JueMingR.TerrariaHost.F5
                     // can claim the no-override cache. The game's last draw
                     // still owns its font, rarity, full text and edge fitting.
                     Main.ClearHoverItem();
-                    if (!companionHotkeyPopup && inputState.CanPrepareText)
-                        companionSlotHover = CompanionUi?.PrepareNativeSlotHover();
+                    if (!companionHotkeyPopup && !slotHoverDisabled && inputState.CanPrepareText)
+                    {
+                        try { companionSlotHover = CompanionUi?.PrepareNativeSlotHover(); }
+                        catch(Exception error) { slotHoverDisabled=true; ReportHover("slot-hover",error); }
+                    }
                     if (companionSlotHover == null) Main.instance.MouseTextNoOverride(null);
                 }
             }
-            catch (Exception exception) { FailClosed("pointer-layer",exception); }
+            catch (Exception exception) { pointerDisabled=true; companionSlotHover=null; ReportHover("pointer-layer",exception); }
             return true;
         }
 
@@ -1388,9 +1531,9 @@ namespace JueMingR.TerrariaHost.F5
         {
             // The toolbar contributes only its current visible UI rectangle;
             // capture mode must never become a shell-wide pointer owner.
-            if (!OwnsPointer && blueprint?.Toolbar.HitCurrent() != true) return true;
             try
             {
+                if (failed || hoverDisabled || !OwnsPointer && blueprint?.Toolbar.HitCurrent() != true) return true;
                 // Immediately after Mouse Item / NPC Head: its reset must have
                 // already run. Preserve until Interact Item Icon has consumed it.
                 LeaseMouseInterface();
@@ -1398,12 +1541,13 @@ namespace JueMingR.TerrariaHost.F5
                 hoverLease = true;
                 Main.mouseText = true;
             }
-            catch (Exception exception) { FailClosed("hover-layer",exception); }
+            catch (Exception exception) { hoverDisabled=true; RestoreLeases(); ReportHover("hover-layer",exception); }
             return true;
         }
 
         internal bool AllowNpcHover()
         {
+            if (failed || npcHoverDisabled)return true;
             if (!OwnsPointer && blueprint?.Toolbar.HitCurrent() != true) return true;
             // DrawMouseOver already resets HoveringOverAnNPC immediately before
             // this call. The skipped body never acquires noThrow or frees the
@@ -1414,49 +1558,105 @@ namespace JueMingR.TerrariaHost.F5
 
         internal bool DrawLayer()
         {
-            Onboarding?.ConfirmNativeDraw();
-            ShortFeedback?.Draw();
+            if(!onboardingDisabled)
+                try { Onboarding?.ConfirmNativeDraw(); }
+                catch(Exception error) { onboardingDisabled=true; FailureReport?.Report("onboarding","draw",error,"suspended"); }
+            if(!shortFeedbackDisabled)
+                try { ShortFeedback?.Draw(); }
+                catch(Exception error) { shortFeedbackDisabled=true; FailureReport?.Report("short-feedback","draw",error,"suspended"); }
+            if(failed)return true;
             try
             {
                 if (PresentationUnavailable) { CloseForUnavailablePresentation(); RestoreLeases(); }
                 else if (!failed)
                 {
-                    if(!State.Visible && !EditingZones && CompanionUi?.Visible!=true)goblin?.Draw();else goblin?.Close(); notes.DrawPins();
+                    if(Available(Part.Goblin))
+                        try { if(!State.Visible && !EditingZones && CompanionUi?.Visible!=true)goblin?.Draw();else goblin?.Close(); }
+                        catch(Exception error) { ClosePart(Part.Goblin,"draw",error);return true; }
+                    if(Available(Part.Notes))
+                        try { notes.DrawPins(); }
+                        catch(Exception error) { ClosePart(Part.Notes,"draw",error);return true; }
                     if (EditingZones) { DrawZoneToolbar(); return true; }
                     if (State.Visible && State.Ready)
                     {
                         renderer.Draw(State, matrix, biome.FeatureEnabled, !biome.CanObserveLocalPlayer || biome.FeatureFailed || !preferences.BiomeLoaded);
                         renderer.DrawSmartFallPopup();
-                        notes.DrawCards();
+                        if(Available(Part.Notes))
+                            try { notes.DrawCards(); }
+                            catch(Exception error) { ClosePart(Part.Notes,"draw",error);return true; }
                         // FrameSkip.Off can draw after an outer Update with no
                         // HandleInput call. That revokes actions, not a focused
                         // hover's read-only text; focus quarantine still applies.
                         bool hintsBlocked = CompanionUi?.Visible == true || !inputState.CanPrepareText || BlueprintMaterialsUi?.Visible == true || HotkeyPopup != null && HotkeyPopup.Visible || StylePopup != null && StylePopup.Visible || DeathPopup != null && DeathPopup.Visible || MapPopup != null && MapPopup.Visible || FootprintPopup != null && FootprintPopup.Visible;
-                        items?.Draw(drawKeyboard);
-                        RecoveryUi?.Draw(drawKeyboard,!hintsBlocked && State.CanShowHint);
-                        ReforgeUi?.Draw(drawKeyboard);
-                        MiningUi?.Draw(drawKeyboard);
-                        MiscUi?.Draw(drawKeyboard,!hintsBlocked && State.CanShowHint && !(CaptureUi?.Visible??false));
-                        BlueprintUi?.Draw();
-                        BlueprintPlacedUi?.Draw();
-                        FishingUi?.Draw(drawKeyboard);
-                        Browser?.Draw();
-                        RecoveryUi?.PotionPopup.Draw();
-                        BlueprintReplacementPopup?.Draw();
-                        CaptureUi?.Draw();
-                        FishingUi?.DrawPopup(drawKeyboard);
-                        renderer.DrawHints(State, matrix, items, hintsBlocked,
-                            !biome.CanObserveLocalPlayer || biome.FeatureFailed || !preferences.BiomeLoaded);
-                        if (HotkeyPopup != null && !companionHotkeyPopup) renderer.DrawPopup(HotkeyPopup);
-                        if (StylePopup != null) renderer.DrawStylePopup(StylePopup);
-                        if (DeathPopup != null) renderer.DrawDeathPopup(DeathPopup);
-                        if (MapPopup != null) renderer.DrawMapPopup(MapPopup);
-                        if (FootprintPopup != null) renderer.DrawFootprintPopup(FootprintPopup);
+                        if(Available(Part.Items))
+                            try { items?.Draw(drawKeyboard); }
+                            catch(Exception error) { ClosePart(Part.Items,"draw",error);return true; }
+                        if(Available(Part.Recovery))
+                            try { RecoveryUi?.Draw(drawKeyboard,!hintsBlocked && State.CanShowHint); }
+                            catch(Exception error) { ClosePart(Part.Recovery,"draw",error);return true; }
+                        if(Available(Part.Misc))
+                            try { ReforgeUi?.Draw(drawKeyboard); }
+                            catch(Exception error) { ClosePart(Part.Misc,"draw",error);return true; }
+                        if(Available(Part.Misc))
+                            try { MiningUi?.Draw(drawKeyboard); }
+                            catch(Exception error) { ClosePart(Part.Misc,"draw",error);return true; }
+                        if(Available(Part.Misc))
+                            try { MiscUi?.Draw(drawKeyboard,!hintsBlocked && State.CanShowHint && !(CaptureUi?.Visible??false)); }
+                            catch(Exception error) { ClosePart(Part.Misc,"draw",error);return true; }
+                        if(Available(Part.Blueprints))
+                            try { BlueprintUi?.Draw(); }
+                            catch(Exception error) { ClosePart(Part.Blueprints,"draw",error);return true; }
+                        if(Available(Part.Blueprints))
+                            try { BlueprintPlacedUi?.Draw(); }
+                            catch(Exception error) { ClosePart(Part.Blueprints,"draw",error);return true; }
+                        if(Available(Part.Fishing))
+                            try { FishingUi?.Draw(drawKeyboard); }
+                            catch(Exception error) { ClosePart(Part.Fishing,"draw",error);return true; }
+                        if(Available(Part.Browser))
+                            try { Browser?.Draw(); }
+                            catch(Exception error) { ClosePart(Part.Browser,"draw",error);return true; }
+                        if(Available(Part.Recovery))
+                            try { RecoveryUi?.PotionPopup.Draw(); }
+                            catch(Exception error) { ClosePart(Part.Recovery,"draw",error);return true; }
+                        if(Available(Part.Blueprints))
+                            try { BlueprintReplacementPopup?.Draw(); }
+                            catch(Exception error) { ClosePart(Part.Blueprints,"draw",error);return true; }
+                        if(Available(Part.Misc))
+                            try { CaptureUi?.Draw(); }
+                            catch(Exception error) { ClosePart(Part.Misc,"draw",error);return true; }
+                        if(Available(Part.Fishing))
+                            try { FishingUi?.DrawPopup(drawKeyboard); }
+                            catch(Exception error) { ClosePart(Part.Fishing,"draw",error);return true; }
+                        if(!hintsDisabled)
+                            try { renderer.DrawHints(State,matrix,items,hintsBlocked,
+                                !biome.CanObserveLocalPlayer || biome.FeatureFailed || !preferences.BiomeLoaded); }
+                            catch(Exception error) { hintsDisabled=true; ReportHover("hints",error); }
+                        if(Available(Part.Hotkey))
+                            try { if (HotkeyPopup != null && !companionHotkeyPopup) renderer.DrawPopup(HotkeyPopup); }
+                            catch(Exception error) { ClosePart(Part.Hotkey,"draw",error);return true; }
+                        if(Available(Part.Style))
+                            try { if (StylePopup != null) renderer.DrawStylePopup(StylePopup); }
+                            catch(Exception error) { ClosePart(Part.Style,"draw",error);return true; }
+                        if(Available(Part.Death))
+                            try { if (DeathPopup != null) renderer.DrawDeathPopup(DeathPopup); }
+                            catch(Exception error) { ClosePart(Part.Death,"draw",error);return true; }
+                        if(Available(Part.Map))
+                            try { if (MapPopup != null) renderer.DrawMapPopup(MapPopup); }
+                            catch(Exception error) { ClosePart(Part.Map,"draw",error);return true; }
+                        if(Available(Part.Footprint))
+                            try { if (FootprintPopup != null) renderer.DrawFootprintPopup(FootprintPopup); }
+                            catch(Exception error) { ClosePart(Part.Footprint,"draw",error);return true; }
                     }
-                    BlueprintMaterialsUi?.Draw();
-                    CompanionUi?.Draw();
+                    if(Available(Part.Materials))
+                        try { BlueprintMaterialsUi?.Draw(); }
+                        catch(Exception error) { ClosePart(Part.Materials,"draw",error);return true; }
+                    if(!companionDisabled)
+                        try { CompanionUi?.Draw(); }
+                        catch(Exception error) { CloseFailedCompanion("draw",error);return true; }
                     ValidateCompanionHotkeyAnchor();
-                    if (companionHotkeyPopup) renderer.DrawPopup(HotkeyPopup);
+                    if(Available(Part.Hotkey))
+                        try { if (companionHotkeyPopup) renderer.DrawPopup(HotkeyPopup); }
+                        catch(Exception error) { ClosePart(Part.Hotkey,"draw",error);return true; }
                 }
             }
             catch (Exception exception) { FailClosed("draw",exception); }
@@ -1470,7 +1670,9 @@ namespace JueMingR.TerrariaHost.F5
             // cache is claimed. DrawPendingMouseText reads the clone *after*
             // all interface layers, so restore this frame's actual hovered item.
             if (companionSlotHover != null) { Main.HoverItem = companionSlotHover; companionSlotHover = null; }
-            if (information != null && information.Adjustment.Active) information.Pointer.End();
+            if (!failed && !pointerEndDisabled && information != null && information.Adjustment.Active)
+                try {information.Pointer.End();}
+                catch(Exception error) {pointerEndDisabled=true;ReportHover("pointer-end",error);}
             return true;
         }
 
@@ -1646,7 +1848,7 @@ namespace JueMingR.TerrariaHost.F5
 
         internal void CancelForFocusLoss()
         {
-            secondaryNavigation++; SuspendForTemporaryUnavailability(true); }
+            if(!failed){secondaryNavigation++; SuspendForTemporaryUnavailability(true);} }
         private void SuspendForTemporaryUnavailability(bool focusLost)
         {
             if(focusLost)CompanionUi?.CancelForFocusLoss();
@@ -1668,7 +1870,25 @@ namespace JueMingR.TerrariaHost.F5
         {
             string snapshot=primary==null?null:$"shellFailed={failed};managerVisible={CompanionUi?.Visible==true};"+CompanionCreationSession.DescribeFor(this);
             failed = true; State.Ready = false;
-            if (failureCleanupAttempted) return;
+            if (primary==null || biome.SharedRuntime.HasFailed) terminalFailure=true;
+            if (failureCleanupAttempted)
+            {
+                if(primary!=null)FailureReport?.Report("f5",phase,primary,"already-closed");
+                return;
+            }
+            if(primary is PreviewRestoreFailure restore)
+            {
+                CleanupFailure=restore.Cleanup;
+                primary=restore.InnerException;
+            }
+            companionSlotHover=null; companionHotkeyPopup=false;
+            secondaryNavigation++; blueprintLeaveRequest++; leaveGeneration++;
+            blueprintLeavePending=blueprintPlacedLeavePending=journeyLeavePending=false; blueprintLeaveAction=null;
+            if(phase=="before-input")consumeFailedSample=true;
+            // State.Close alone leaves the old click and the previous F5 pulse
+            // alive. Move physical tails to the trusted host input owner first.
+            if(phase=="input")AttemptFailureCleanup(inputState.RetainNativeUiTail);
+            else if(primary!=null)inputState.Hotkeys.SuppressHeld();
             failureCleanupAttempted = true;
             // Each UI owner may still hold text, pointer or an accepted submit.
             // Close them independently; one renderer/editor exception cannot
@@ -1689,7 +1909,7 @@ namespace JueMingR.TerrariaHost.F5
                 Exception creationCleanup=CompanionCreationSession.DisposeFor(this);
                 if(CleanupFailure==null)CleanupFailure=creationCleanup;
             });
-            AttemptFailureCleanup(() => CompanionUi?.Close());
+            AttemptFailureCleanup(() => CompanionUi?.RetireFailedInput());
             AttemptFailureCleanup(() => CaptureUi?.Close());
             AttemptFailureCleanup(() => MiningUi?.Suspend());
             AttemptFailureCleanup(() => CancelInformationAdjustment(false));
@@ -1698,7 +1918,7 @@ namespace JueMingR.TerrariaHost.F5
             AttemptFailureCleanup(() => DeathPopup?.Close());
             AttemptFailureCleanup(() => MapPopup?.Suspend());
             AttemptFailureCleanup(() => FootprintPopup?.Close());
-            AttemptFailureCleanup(State.Close);
+            AttemptFailureCleanup(State.RetireFailedInput);
             AttemptFailureCleanup(() => notes.Suspend());
             AttemptFailureCleanup(() => items?.Suspend());
             AttemptFailureCleanup(() => RecoveryUi?.Suspend());
@@ -1707,8 +1927,11 @@ namespace JueMingR.TerrariaHost.F5
             AttemptFailureCleanup(SubmitPosition);
             AttemptFailureCleanup(RestoreLeases);
             AttemptFailureCleanup(notes.FailClosed);
+            AttemptFailureCleanup(RetireAllFailedPointers);
             AttemptFailureCleanup(renderer.Dispose);
-            FailureReport?.Record(false,phase,primary,CleanupFailure,snapshot);
+            failureNotified=false;
+            FailureReport?.Record(false,phase,primary,CleanupFailure,snapshot,
+                CleanupFailure!=null?"cleanup-failed":terminalFailure?"stopped":"waiting-for-f5");
         }
         private void AttemptFailureCleanup(Action cleanup)
         {

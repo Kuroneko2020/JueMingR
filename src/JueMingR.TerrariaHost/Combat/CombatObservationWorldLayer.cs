@@ -29,6 +29,7 @@ namespace JueMingR.TerrariaHost.Combat
         // Presentation owns its latch, never prediction/operation state. Only
         // an explicit retry, replaced borrowed resources or a new session
         // clears it; clearing a frame does not. Never read Asset.Value to retry.
+        internal F5.F5FailureReport Report { get; set; }
         internal void DisplayFailed(){Clear();Failed=true;failedPixel=TextureAssets.MagicPixel;failedBatch=Main.spriteBatch;}
         internal void Recover(){Clear();Failed=false;failedPixel=failedBatch=null;Impact.Reset();}
         internal void PollResources()
@@ -47,6 +48,7 @@ namespace JueMingR.TerrariaHost.Combat
                 // existing Harmony observation seam (its emitter lacks filters).
                 if(error is OutOfMemoryException || error is AccessViolationException)throw;
                 DisplayFailed();
+                Report?.Report("combat-markers", "prepare", error, "display-suspended");
             }
         }
         private void PrepareCore()

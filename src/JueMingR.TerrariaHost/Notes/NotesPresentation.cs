@@ -214,6 +214,11 @@ namespace JueMingR.TerrariaHost.Notes
             if (!ready || !shell.Visible || shell.Page != 4) return;
             renderer.Pass(matrix, shell.Layout.Viewport.Offset(shell.X, shell.Y), () => cards.Draw(shell));
         }
+        internal void RetireFailedPointer()
+        {
+            textLeftTail = textRightTail = ConsumeLeft = ConsumeRight = false;
+            pins.RetireFailedPointer();
+        }
         internal void Suspend(bool focusLost = false)
         { CompleteLeave(false); input.Release(false); pins.Suspend(focusLost); cards.Suspend(); if (wasActive) workspace.Suspend(); wasActive = false;
             if (focusLost) previousLeft = true; }

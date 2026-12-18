@@ -196,6 +196,12 @@ F5 主窗可使用 Terraria 当前键鼠配置中的背包键关闭。Shell 让�
 
 mouseInterface/mouseText lease 保存进入时值，在有限消费区间后恢复；绘制前置门不横跨其它原版 UI 的合法 mouseInterface 写入。下一次采样及故障路径兜底收回自身 lease。手柄/fast-use 模式不开放 F5 键鼠窗口，不交换库存以处理该模式。
 
+### 界面故障与输入归还（#222）
+
+单项快捷键的准入或执行抛错，只退休该次主键动作，保留其他键的独立分派。禁止重放可能已执行的操作。失效的提示、设置反馈源和功能浮窗分别停用。页面异常先取消对应编辑、捕获和未提交草稿，收起相关浮窗，当前主页面退到关于页。玩家可重新进入该页。AI 管理窗单独收起，人物、宠物和贴图测量优先在更小范围处理。
+
+公共输入准备、输入、布局或绘制无法继续时，壳层逐项归还临借状态、废弃旧回调与按键尾部并关闭。清理成功且会话仍有效时，独立业务及材料归还沿用原有身份、原版界面、文本和指针门禁。F5 持续按住不会重试。新按下时重新检查焦点、图层和资源，至多尝试打开一次，不恢复故障前的点击或编辑。公共运行环境已失败或无法确认清理完成时，禁止借重新打开界面绕过停用。保留原始异常和独立清理异常，记录所属组件、阶段和处置结果，界面提示不承诺报告已落盘。
+
 ## 字体、材质与成本边界
 
 字体使用 `FontAssets.MouseText.Value`；窗口、内容和按钮使用当前 `InventoryBack` 的自带颜色及 alpha，辅以中性明暗区分层次，普通与未接入控件文字均保持可读。`MagicPixel` 用于少量几何。原版将 `InventoryBack` 用于物品格；在固定九宫格中复用为 F5 大表面是本任务的受控重用，不声称原版菜单本来如此。原版 `SettingsPanel` 是左右 2 像素的横向条，`InventoryBack13` 是需要原版蓝 tint 的底板，均不再以白 tint 错用为大面板。不固定暗色主题、不按材质包名分支、不复制游戏资源或以纹理尺寸改变几何。资源不可用时局部降级为有限中性色块；游戏资产不由 F5 Dispose。
@@ -210,7 +216,7 @@ mouseInterface/mouseText lease 保存进入时值，在有限消费区间后恢�
 
 图标来自项目所有者明确授权的十二项 Legacy 自制几何，来源、固定 commit、数值图形、离线导出方式和哈希见 [图标来源说明](../../src/JueMingR.TerrariaHost/F5/Icons/NOTICE.md)。构建直接嵌入已提交 alpha 资产和说明，不依赖 Legacy、Python 或 SVG 库；离线导出脚本只供人工维护资产时使用。未引入第三方图标集或字体，也不扩张 Legacy 的整仓许可。
 
-绘制在自身批次中使用冻结 matrix，内容裁切只施加于 viewport。finally 恢复实际 ScissorRectangle、RasterizerState、BlendState、DepthStencilState、SamplerState 及原版 layer 的 SpriteBatch Begin 契约。F5 局部异常关闭窗口、收回自身状态，在后续更新给出一次普通文字提示，不卸载整个 Harmony owner，不拆核心 handoff 或群系功能。
+绘制在自身批次中使用冻结 matrix，内容裁切只施加于 viewport。finally 恢复实际 ScissorRectangle、RasterizerState、BlendState、DepthStencilState、SamplerState 及原版 layer 的 SpriteBatch Begin 契约。F5 公共故障关闭窗口、收回自身状态，在后续更新给出一次普通文字提示，不卸载整个 Harmony owner，不拆核心 handoff 或群系功能。
 
 
 嵌套头像、人物／宠物及像素图 pass 返回文字时，由建立该文字批次的 owner 恢复其明确状态。Deferred Begin 未 flush 前的设备 sampler 不能当作逻辑父批次；仅看到外层声明 LinearClamp 也不足以证明后续正文仍使用它。原版像素图可保局部 Point 采样，字体不据此切整窗策略；字形、实际批次和分数矩阵须在具体入口验证。相关已知局部方案与判别方法见[绘制经验](../AI经验笔记/绘制分层与图形资源.md#r复用控件仍须核小字描边与实际批次)。

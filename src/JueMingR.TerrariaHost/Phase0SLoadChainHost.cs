@@ -196,7 +196,7 @@ namespace JueMingR.TerrariaHost
         }
     }
 
-    internal static class Phase0SHarmonyWorker
+    internal static partial class Phase0SHarmonyWorker
     {
         private static int hookCommitted;
         private static int postfixGate;
@@ -478,31 +478,33 @@ namespace JueMingR.TerrariaHost
 #if JMR_INPUT_DIAGNOSTIC
             context.Input.DiagnosticGameplayActive=context.DiagnosticGameplayActive;
 #endif
-            context.Input.BeginUpdate();
-            if (!context.Input.IsFocused && context.Shell != null) context.Shell.CancelForFocusLoss();
+            try { context.Input.BeginUpdate(); }
+            catch (Exception error) { context.Input.RejectSample("begin", error); }
+            if (!context.Input.IsFocused && context.Shell != null)
+            {
+                try { context.Shell.CancelForFocusLoss(); }
+                catch (Exception error) { context.Shell.FailClosed("focus-loss", error); }
+            }
         }
 
         private static void InputPrefix()
         {
             PostfixContext context = postfixContext;
-            if (Volatile.Read(ref hookCommitted) == 1 && context != null && !context.RuntimeFailed && context.Shell != null)
-                context.Shell.BeforeInput();
+            if (Volatile.Read(ref hookCommitted) != 1 || context == null || context.RuntimeFailed || context.Shell == null) return;
+            try { context.Shell.BeforeInput(); }
+            catch (Exception error) { context.Shell.FailClosed("before-input", error); }
         }
 
         private static void InputPostfix()
         {
             PostfixContext context = postfixContext;
-            if (Volatile.Read(ref hookCommitted) == 1 && context != null)
-            {
-                context.Input.AfterKeyboardRefresh();
-                context.ProcessNativeCompanionCreationInput();
-                // Trusted sampling and native postfix/finalizer returns survive
-                // a common failure. These callbacks are new business admission.
-                if (!context.RuntimeFailed)
-                { context.Browser?.Targets.ProcessInput(); context.MapFeatures?.LandmarkLayer.ProcessInput(); context.Footprints?.Layer.ProcessInput(); context.Shell?.ProcessInput(); context.ProcessWorldGenPreviewInput(); context.MapFeatures?.Layer.ProcessInput(); context.Movement?.ObserveInput(); context.Combat?.Sample(); context.CombatObservation?.SampleMouse(); context.Blueprint?.ProcessInput(); context.Afk?.Sample(); }
-            }
+            if (Volatile.Read(ref hookCommitted) != 1 || context == null || context.Input.SampleFaulted) return;
+            try { context.Input.AfterKeyboardRefresh(); }
+            catch (Exception error) { context.Input.RejectSample("keyboard", error); return; }
+            // Trusted samples still retire native tails after a common failure.
+            if (!context.RuntimeFailed) context.DispatchInput();
 #if JMR_INPUT_DIAGNOSTIC
-            if (Volatile.Read(ref hookCommitted) == 1 && context != null) context.Input.ObserveDiagnostics(3);
+            context.Input.ObserveDiagnostics(3);
 #endif
         }
 
@@ -511,7 +513,7 @@ namespace JueMingR.TerrariaHost
             PostfixContext context = postfixContext;
             F5Shell shell = context == null ? null : context.Shell;
             try { return Volatile.Read(ref hookCommitted) != 1 || context == null || context.RuntimeFailed || shell == null || shell.AllowNpcHover(); }
-            catch (Exception exception) { if (shell != null) shell.FailClosed("npc-hover",exception); return true; }
+            catch (Exception exception) { if (shell != null) shell.DisableNpcHover(exception); return true; }
         }
 
         private static void Postfix(List<GameInterfaceLayer> ____gameInterfaceLayers)
@@ -545,7 +547,7 @@ namespace JueMingR.TerrariaHost
                     // the rest of the shared composition from initializing.
                     try { EnsureBiomeLayerForHandoff(____gameInterfaceLayers); }
                     catch (Exception exception) { DisableBiomeFeature("BIOME_LAYER", exception); }
-                    EnsureF5Layers(____gameInterfaceLayers);
+                    if (____gameInterfaceLayers?.Count > 0) EnsureF5Layers(____gameInterfaceLayers);
                     EnsureEntityLayer(____gameInterfaceLayers, false);
                     context.InitializeRuntime(Volatile.Read(ref biomeFeatureFailed) == 0);
                     EvidenceWriter.AppendEvent(
@@ -564,6 +566,7 @@ namespace JueMingR.TerrariaHost
             {
                 HandlePostfixFailure(context, stage, exception);
             }
+            context?.ShowFailureNotices();
         }
 
         private static void HandlePostfixFailure(
@@ -576,6 +579,7 @@ namespace JueMingR.TerrariaHost
             {
                 // Handoff/shared update failure is wider than one renderer.
                 context.FailRuntimeClosed();
+                context.Report.Report("runtime", stage, exception, "stopped", cleanup: context.RuntimeCleanupFailure ?? context.Runtime?.SharedRuntime.CleanupFailure);
                 Phase0SLoadChainHost.TryRecordPrimaryError(
                     context.EvidencePath,
                     context.PackageId,
@@ -613,12 +617,16 @@ namespace JueMingR.TerrariaHost
                 InsertF5Layer(layers, "JueMingR: Entity Labels", "Vanilla: Ingame Options", DrawEntityLabels, InterfaceScaleType.Game);
                 entityLayerStatus = Rendering.WorldLayerStatus.Ready;
             }
-            catch
+            catch (Exception error)
             {
                 // First Update can arrive before native SetupDrawInterfaceLayers.
                 // Its catch-up attempt is not proof that drawing is broken. Only
                 // a completed native setup can turn Pending into Unavailable.
-                if (setupComplete) entityLayerStatus = Rendering.WorldLayerStatus.Unavailable;
+                if (setupComplete)
+                {
+                    entityLayerStatus = Rendering.WorldLayerStatus.Unavailable;
+                    context.Report.Report("world-labels", "install", error, "layer-unavailable");
+                }
             }
             if (context.Labels != null) context.Labels.LayerStatus = entityLayerStatus;
             if (context.WorldTargets != null) context.WorldTargets.LayerStatus = entityLayerStatus;
@@ -631,37 +639,54 @@ namespace JueMingR.TerrariaHost
         {
             // Returning false would stop all later native interface layers.
             if (postfixContext?.RuntimeFailed == true) return true;
-            try { postfixContext?.Labels?.World.Draw(); } catch { postfixContext?.Labels?.FailClosed(); }
-            try { postfixContext?.WorldTargets?.World.Draw(); } catch { postfixContext?.WorldTargets?.FailClosed(); }
-            try { postfixContext?.WorldObjects?.World.Draw(); } catch { postfixContext?.WorldObjects?.FailClosed(); }
-            try { postfixContext?.Guidance?.World.Draw(); } catch { postfixContext?.Guidance?.World.DisplayFailed(); }
-            try { postfixContext?.CombatObservation?.World.Draw(); } catch { postfixContext?.CombatObservation?.World.DisplayFailed(); }
-            try { if(entityLayerStatus==Rendering.WorldLayerStatus.Ready)postfixContext?.Tools?.Mining.Draw(); } catch { postfixContext?.Tools?.Mining.DisplayFailed(); }
-            try { if (entityLayerStatus == Rendering.WorldLayerStatus.Ready) postfixContext?.Browser?.Locator.Draw(); } catch { postfixContext?.Browser?.Locator.Clear(); }
-            try { if (entityLayerStatus == Rendering.WorldLayerStatus.Ready) postfixContext?.Blueprint?.World.Draw(); } catch { postfixContext?.Blueprint?.State.Interrupt(); }
+            postfixContext?.DrawWorldLayers();
             return true;
         }
 
         private static void EnsureF5Layers(List<GameInterfaceLayer> layers)
         {
-            if (layers == null) return;
+            // The first Update can precede native layer setup. An empty list at
+            // that point is pending, not a failure. Never leave half a pointer
+            // transaction when one of the other anchors is missing or ambiguous.
+            var context = postfixContext;
             try
             {
+                if (layers == null) throw new InvalidOperationException("Missing interface layers.");
+                ValidateLayer(layers, "JueMingR: F5 Pointer Begin", "Vanilla: Achievement Complete Popups");
+                ValidateLayer(layers, "JueMingR: F5 Window", "Vanilla: Cursor");
+                ValidateLayer(layers, "JueMingR: F5 Hover Gate", "Vanilla: Mouse Over");
+                ValidateLayer(layers, "JueMingR: F5 Pointer End", "Vanilla: Interface Logic 4");
                 InsertF5Layer(layers, "JueMingR: F5 Pointer Begin", "Vanilla: Achievement Complete Popups", F5PointerBegin);
                 InsertF5Layer(layers, "JueMingR: F5 Window", "Vanilla: Cursor", F5Window);
                 InsertF5Layer(layers, "JueMingR: F5 Hover Gate", "Vanilla: Mouse Over", F5HoverGate);
                 InsertF5Layer(layers, "JueMingR: F5 Pointer End", "Vanilla: Interface Logic 4", F5PointerEnd);
                 f5LayersReady = true;
-                if (postfixContext != null && postfixContext.Shell != null) postfixContext.Shell.LayersReady = true;
+                if (context != null) context.PendingLayerFailure = null;
+                if (context?.Shell != null) context.Shell.LayersReady = true;
             }
-            catch (Exception exception)
+            catch (Exception error)
             {
                 f5LayersReady = false;
-                if (postfixContext != null && postfixContext.Shell != null) postfixContext.Shell.FailClosed("install-layers",exception);
+                if (context?.Shell != null)
+                {
+                    context.Shell.LayersReady = false;
+                    context.Shell.FailClosed("install-layers", error);
+                }
+                else if (context != null)
+                {
+                    context.PendingLayerFailure = error;
+                    context.Report.Report("interface", "install-layers", error, "layers-unavailable");
+                }
             }
         }
 
         private static void InsertF5Layer(List<GameInterfaceLayer> layers, string name, string anchor, GameInterfaceDrawMethod draw, InterfaceScaleType scale = InterfaceScaleType.UI)
+        {
+            int index = ValidateLayer(layers, name, anchor);
+            if (index >= 0) layers.Insert(index, new LegacyGameInterfaceLayer(name, draw, scale));
+        }
+
+        private static int ValidateLayer(List<GameInterfaceLayer> layers, string name, string anchor)
         {
             int anchorIndex = -1, ownIndex = -1, anchors = 0, own = 0;
             for (int i = 0; i < layers.Count; i++)
@@ -673,11 +698,11 @@ namespace JueMingR.TerrariaHost
             // Names alone are insufficient: pointer gates depend on these exact neighboring layers.
             if (anchors != 1 || own > 1 || (own == 1 && ownIndex + 1 != anchorIndex))
                 throw new InvalidOperationException("F5 interface layer anchor is unavailable or ambiguous.");
-            if (own == 0) layers.Insert(anchorIndex, new LegacyGameInterfaceLayer(name, draw, scale));
+            return own == 0 ? anchorIndex : -1;
         }
 
         private static bool F5PointerBegin() { return postfixContext == null || postfixContext.RuntimeFailed || postfixContext.Shell == null || postfixContext.Shell.BeginPointerLayer(); }
-        private static bool F5Window() { if (postfixContext?.RuntimeFailed == true) return true; try { postfixContext?.Blueprint?.Toolbar.Draw(); } catch { postfixContext?.Blueprint?.Toolbar.Cancel(); } return postfixContext == null || postfixContext.Shell == null || postfixContext.Shell.DrawLayer(); }
+        private static bool F5Window() { if (postfixContext?.RuntimeFailed == true) return true; postfixContext?.DrawToolbar(); return postfixContext == null || postfixContext.Shell == null || postfixContext.Shell.DrawLayer(); }
         private static bool F5HoverGate() { return postfixContext == null || postfixContext.RuntimeFailed || postfixContext.Shell == null || postfixContext.Shell.HoverGateLayer(); }
         private static bool F5PointerEnd() { return postfixContext == null || postfixContext.Shell == null || postfixContext.Shell.EndPointerLayer(); }
 
@@ -768,20 +793,7 @@ namespace JueMingR.TerrariaHost
             // One shared consumer replaces the former fixed-position biome
             // drawing. All native observation and layout finish before Draw.
             if (postfixContext?.RuntimeFailed == true) return true;
-            try
-            {
-                var information = postfixContext?.Information;
-                if (information != null)
-                {
-                    if (information.Adjustment.Active) information.Pointer.Begin(information.Tick, information.Session);
-                    information.Hud.Draw(Terraria.Main.spriteBatch, information.Adjustment.Active);
-                }
-            }
-            catch (Exception exception)
-            {
-                postfixContext?.Information?.DisplayFailed(exception);
-            }
-
+            postfixContext?.DrawInformation();
             return true;
         }
 
@@ -806,7 +818,7 @@ namespace JueMingR.TerrariaHost
             }
         }
 
-        private sealed class PostfixContext
+        private sealed partial class PostfixContext
         {
             internal readonly Input.HostInputState Input = new Input.HostInputState();
             private Phase0TBiomeRuntime runtime;
@@ -836,6 +848,8 @@ namespace JueMingR.TerrariaHost
                 :this(packageId,evidencePath,gameDirectory,predictionHostHash,false){}
             internal PostfixContext(string packageId, string evidencePath, string gameDirectory,string predictionHostHash,bool exactPredictionComparison)
             {
+                Report = new F5FailureReport(gameDirectory);
+                Input.Report = (phase, error) => Report.Report("input", phase, error, phase == "focus" ? "unfocused" : "await-neutral");
                 PackageId = packageId;
                 EvidencePath = evidencePath;
                 this.gameDirectory = gameDirectory;
@@ -910,6 +924,7 @@ namespace JueMingR.TerrariaHost
                     if (pendingBiomeError == null) { pendingBiomeErrorStage = stage; pendingBiomeError = exception; }
                     return;
                 }
+                Report.Report("host", stage, exception, "local-failure");
                 Phase0SLoadChainHost.TryRecordPrimaryError(EvidencePath, PackageId, stage, "FEATURE_FAILED", exception);
             }
 
@@ -948,6 +963,7 @@ namespace JueMingR.TerrariaHost
                 var itemProbe = itemPackage ? new Items.ItemSessionProbe() : null;
                 runtime = itemPackage ? Phase0TBiomeRuntime.Create(enabled, preferences.BiomeLoaded && preferences.BiomeEnabled, itemProbe) :
                     Phase0TBiomeRuntime.Create(enabled, preferences.BiomeLoaded && preferences.BiomeEnabled);
+                runtime.SharedRuntime.FailureReporter = ReportFeatureFailure;
                 if (itemPackage)
                 {
                     items = new Items.HostItems(gameDirectory, runtime.SharedRuntime,
@@ -1049,7 +1065,7 @@ namespace JueMingR.TerrariaHost
                     informationPackage ? Information : null, () => Shell != null && Shell.CanAdjustInformation, () => Shell?.RequestInformationAdjustment(), Guidance, DeathRecords, MapFeatures, Footprints, Browser == null ? (Func<bool>)null : Browser.CanAnnounce, Browser == null ? (Action<HotkeyChord>)null : Browser.Announce, Browser == null ? (Func<bool>)null : Browser.CanQuery, Browser == null ? (Action<HotkeyChord>)null : Browser.Query, Browser?.Announcements, QuickItems, CoinDeposit, Recovery, Processing, ShortFeedback, Tools, Fishing, Combat, CombatObservation, Journey, hiddenAccess, () => Shell?.ToggleJourneyFromHotkey(), Movement, Blueprint, View, CombatExperiments, Afk, Companions == null ? (Func<bool>)null : () => Shell != null && Shell.CanToggleCompanionsFromHotkey, Companions == null ? (Action<HotkeyChord>)null : chord => Shell?.ToggleCompanionsFromHotkey(chord)) : null;
                 hotkeyFeedback = hotkeys?.Feedback;
                 Shell = new F5Shell(runtime, preferences, notes, items, Input, hotkeys, Labels, WorldTargets, WorldObjects, Information, Guidance, DeathRecords, MapFeatures, Footprints, Browser?.Announcements, hiddenAccess, showCompanionAiPages: false)
-                { LayersReady = f5LayersReady, FailureReport = new F5FailureReport(gameDirectory) };
+                { LayersReady = f5LayersReady, FailureReport = Report };
                 if (Blueprint != null) { Blueprint.Shell = Shell; Shell.AttachBlueprint(Blueprint); }
                 if (Journey != null) Shell.AttachJourney(Journey);
                 if (View != null) Shell.AttachView(View);
@@ -1086,8 +1102,13 @@ namespace JueMingR.TerrariaHost
                     // The zone editor is modal, including the blank brush and
                     // release tails. Blueprint capture itself remains nonmodal.
                     var previousMapPointer = Input.ClaimsMapPointer;
-                    Input.ClaimsMapPointer = () => Shell.ZonePointerOwned || (previousMapPointer?.Invoke() ?? false) || Blueprint.Toolbar.HitCurrent();
+                    Input.ClaimsMapPointer = () => Shell.ZonePointerOwned || (previousMapPointer?.Invoke() ?? false) || (!runtime.SharedRuntime.IsFeatureFailed(Blueprint) && Blueprint.Toolbar.HitCurrent());
+                    var mapping = Input.BlueprintMapping;
+                    Action<Blueprint.HostBlueprint> observe = _ => mapping?.Invoke();
+                    Input.BlueprintMapping = () => FeatureCall(Blueprint, "mapping", observe);
                 }
+                BindReports();
+                if (PendingLayerFailure != null) Shell.FailClosed("install-layers", PendingLayerFailure);
             }
 
             internal void UpdateRuntime()
@@ -1109,28 +1130,8 @@ namespace JueMingR.TerrariaHost
                     return;
                 }
 
-                preferences.Update();
-                notes.Update();
-                onboarding?.Poll();
-                items?.PollPreferences();
-                QuickItems?.Poll();
-                CoinDeposit?.Poll();
-                Recovery?.Poll();
-                Processing?.Poll();
-                Blueprint?.Poll();
-                Tools?.Poll();
-                Fishing?.Poll();
-                Combat?.Poll();
-                Afk?.Poll();
-                CombatObservation?.Poll();
-                CombatExperiments?.Poll();
-                Labels?.PollPreferences();
-                WorldTargets?.PollPreferences();
-                WorldObjects?.PollPreferences();
-                Information?.PollPreferences();
-                Guidance?.PollPreferences();
-                DeathRecords?.PollPreferences(); MapFeatures?.PollPreferences(); Footprints?.PollPreferences();
-                current.SetFeatureEnabled(preferences.BiomeLoaded && preferences.BiomeEnabled);
+                items?.DrainSourceFailure();
+                PollOwners();
                 worldTiles?.BeginTick();
                 nativeNpcs?.BeginCompleted((long)Terraria.Main.GameUpdateCount);
                 current.Update(updateTick);
@@ -1140,8 +1141,9 @@ namespace JueMingR.TerrariaHost
                     updateTick = unchecked(updateTick + 1);
                     return;
                 }
-                Browser?.Update(unchecked((long)updateTick));
-                hotkeyFeedback?.Poll();
+                Browser?.BeginGeneration(current.SharedRuntime.Generation);
+                Optional("browser", "update", c => c.Browser?.Update(unchecked((long)c.updateTick)), (c, e) => c.Browser?.Suspend());
+                Optional("hotkey-feedback", "poll", c => c.hotkeyFeedback?.Poll(), (c, e) => c.hotkeyFeedback?.Clear());
                 updateTick = unchecked(updateTick + 1);
             }
 
@@ -1152,6 +1154,7 @@ namespace JueMingR.TerrariaHost
                 else current.SharedRuntime.FailClosed();
                 if (failureResourcesRetired) return;
                 failureResourcesRetired = true;
+                pendingFailureNotice = "决明因运行异常已停止，未确认的操作不会自动重试。";
                 // Runtime is the sole common terminal owner and covers every
                 // registered feature (including Journey). These are composition
                 // resources outside that feature list; one throwing cleanup
@@ -1167,7 +1170,11 @@ namespace JueMingR.TerrariaHost
             private void AttemptFailureCleanup(Action cleanup)
             {
                 try { cleanup(); }
-                catch (Exception exception) { if (RuntimeCleanupFailure == null) RuntimeCleanupFailure = exception; }
+                catch (Exception exception)
+                {
+                    if (RuntimeCleanupFailure == null) RuntimeCleanupFailure = exception;
+                    Report.Report("runtime", "resource-cleanup", exception, "cleanup-incomplete");
+                }
             }
 
             internal void ProcessNativeCompanionCreationInput()
@@ -1181,7 +1188,9 @@ namespace JueMingR.TerrariaHost
             internal void UpdateShell()
             {
                 if (RuntimeFailed) { FailRuntimeClosed(); return; }
-                Shell?.AfterUpdate(); Information?.PrepareHud(); Guidance?.World.Prepare(); CombatObservation?.World.Prepare();
+                try { Shell?.AfterUpdate(); }
+                catch (Exception error) { Shell?.FailClosed("prepare", error); }
+                PrepareDisplays();
             }
         }
     }

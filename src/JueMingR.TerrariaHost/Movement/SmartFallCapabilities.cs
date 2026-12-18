@@ -14,7 +14,9 @@ namespace JueMingR.TerrariaHost.Movement
         private static Func<Mount.MountData[]> readMounts;
         internal static void Bind()
         {
-            if (readMounts != null || MountsField == null) return;
+            if (readMounts != null) return;
+            if (MountsField == null || MountsField.FieldType != typeof(Mount.MountData[]))
+                throw new MissingFieldException("Mount.mounts");
             var read = new DynamicMethod("SmartFallNativeMountData", typeof(Mount.MountData[]), Type.EmptyTypes, typeof(Mount), true);
             var il = read.GetILGenerator(); il.Emit(OpCodes.Ldsfld, MountsField); il.Emit(OpCodes.Ret);
             readMounts = (Func<Mount.MountData[]>)read.CreateDelegate(typeof(Func<Mount.MountData[]>));

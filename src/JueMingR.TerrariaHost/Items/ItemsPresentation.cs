@@ -155,6 +155,10 @@ namespace JueMingR.TerrariaHost.Items
             if (selection.Active) CancelPicker();
             else { QuickPanel.Suspend(); revealRow = -1; armed = null; dirty = true; }
         }
+        internal void RetireFailedPointer()
+        {
+            ownPointer = leftTail = rightTail = ConsumeLeft = ConsumeRight = ConsumeWheel = false;
+        }
         internal void Suspend()
         { ready = false; ownPointer = false; CancelPicker(); QuickPanel?.Suspend(); commandMessage = null; controls.Clear(); elements.Clear(); renderer.Dispose(); }
         internal void Prepare(bool active, Matrix transform, Vector2 screen)

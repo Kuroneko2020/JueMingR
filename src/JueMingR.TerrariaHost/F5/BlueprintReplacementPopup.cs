@@ -53,6 +53,10 @@ namespace JueMingR.TerrariaHost.F5
             bool same = Visible; Close(); if (same || !host.ControlsEnabled) return;
             Visible = true; anchor = button; FirstRow = 0; session = host.UiSession;
         }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = ConsumeWheel = false;
+        }
         internal void Close()
         {
             Visible = ready = false; armed = -1; cells.Clear(); renderer.Dispose();

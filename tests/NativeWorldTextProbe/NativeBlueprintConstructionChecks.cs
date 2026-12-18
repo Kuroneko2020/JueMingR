@@ -140,6 +140,7 @@ namespace NativeWorldTextProbe
                     if(family==null || family=="Special")check("exact native object chosen before start",()=>ConstructionExactChoiceRepair(context,host,tools,input));
                     if(family==null)check("moving mixed lanes and paint recovery",()=>ConstructionMovingMixed(context,host,tools,input));
                     }
+                    if(preparationOnly && first==null)check("clean shell failure during real material return",()=>ShellFailureReturn(context,host,tools,input));
                     if(first==null)check("native inventory manual takeover",()=>ConstructionPreparationManualTakeover(context,host,tools,input));
                     if(first!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
                 }
@@ -156,6 +157,39 @@ namespace NativeWorldTextProbe
                 Lighting.Clear();Lighting.Mode=lightingMode;
                 if(suppliesMain)Main.instance=previousMain;
             }
+        }
+
+        private static void ShellFailureReturn(object context,object host,object tools,object input)
+        {
+            var p=Reset(context,host,tools,input);
+            var shell=Get(context,"Shell");var preparation=Get(host,"buildMaterialPreparation");
+            p.inventory[12].SetDefaults(ItemID.RedPaint);p.inventory[12].stack=2;var desired=p.inventory[12];
+            p.inventory[54].SetDefaults(ItemID.BluePaint);p.inventory[54].stack=7;var priority=p.inventory[54];
+            var identity=new BlueprintProjectionIdentity(Guid.NewGuid(),Guid.NewGuid(),"shell-only", (long)Get(Get(tools,"Runtime"),"Generation"),1);
+            Step(context,input);
+            Call(preparation,"TryPrepare",p,12,54,identity,-1);
+            Require((bool)Get(preparation,"HasWork"),"the new shell return case starts with a real admitted preparation");
+            Until(context,input,()=>(bool)Get(preparation,"Ready"));
+            Require(ReferenceEquals(p.inventory[54],desired) && !Main.playerInventory,"real priority material is in use before retirement");
+            Call(preparation,"RequestReturn");
+            Call(shell,"FailClosed","draw",new InvalidOperationException("shell-only"));
+            Require((bool)Get(shell,"Failed") && GetOptional(shell,"CleanupFailure")==null &&
+                (bool)Get(Get(tools,"Runtime"),"IsSessionActive") && (bool)Get(preparation,"Returning"),
+                "only the display failed while the exact inverse receipt remains active");
+            long clicks=(long)Get(preparation,"NativeClicks");
+            Set(input,"HotkeyCapture",true);
+            try
+            {
+                for(int n=0;n<3;n++)Step(context,input);
+                Require((long)Get(preparation,"NativeClicks")==clicks && ReferenceEquals(p.inventory[54],desired),
+                    "a real UI owner still vetoes even the old return");
+            }
+            finally { Set(input,"HotkeyCapture",false); }
+            Until(context,input,()=>!(bool)Get(preparation,"HasWork"));
+            Require((bool)Get(shell,"Failed") && (long)Get(preparation,"NativeClicks")>clicks &&
+                ReferenceEquals(p.inventory[12],desired) && ReferenceEquals(p.inventory[54],priority) &&
+                Main.mouseItem.IsAir && desired.stack==2 && priority.stack==7,
+                "native inverse operation returns both exact stacks without reopening the failed shell");
         }
 
         private static void ConstructionMaterialPreparation(object context,object host,object tools,object input)
