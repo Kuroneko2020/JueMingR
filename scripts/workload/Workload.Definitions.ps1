@@ -373,7 +373,9 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCombatIntegrationChecks.cs'=@('native-CombatIntegrationCpu')
         'tests/NativeWorldTextProbe/NativeCombatAimLockChecks.cs'=@('native-CombatIntegrationCpu')
         'tests/NativeWorldTextProbe/NativeCombatExperimentChecks.cs'=@('native-CombatExperimentsCpu')
-        'tests/NativeWorldTextProbe/NativeCombatExperimentHotkeyChecks.cs'=@('native-CombatExperimentsCpu')
+        'tests/NativeWorldTextProbe/NativeCombatExperimentHotkeyChecks.cs'=@('native-CombatExperimentsCpu','native-SocialEquipmentCpu')
+        'tests/NativeWorldTextProbe/NativeSocialEquipmentChecks.cs'=@('native-SocialEquipmentCpu')
+        'tests/NativeWorldTextProbe/NativeSocialConsumers.cs'=@('native-SocialEquipmentCpu')
         'tests/NativeWorldTextProbe/NativeDeathInputChecks.cs'=@('native-DeathCpu')
         'tests/NativeWorldTextProbe/NativeFootprintChecks.cs'=@('native-FootprintsCpu')
         'tests/NativeWorldTextProbe/NativeMapMarkerChecks.cs'=@('native-ExplorationCpu')
@@ -789,6 +791,12 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeHiddenEntryChecks.cs')){
         $leaves[$path]=@($leaves[$path] | Where-Object {$_})+@('native-CombatWhipSwitchCpu')
     }
+    # These prerequisites already have explicit leaf routing, so group
+    # membership alone cannot invalidate the equipment fixture on changes.
+    foreach($path in @('tests/NativeWorldTextProbe/NativeQuickItemChecks.cs','tests/NativeWorldTextProbe/NativeHiddenEntryChecks.cs',
+        'tests/NativeWorldTextProbe/NativeCombatWorkerAssetChecks.cs')){
+        $leaves[$path]+=@('native-SocialEquipmentCpu')
+    }
     return $leaves
 }
 function Get-WorkloadNativeScopes {
@@ -894,6 +902,7 @@ function Get-WorkloadNativeScopes {
         'DirectionalControl'=@('combat-host','quick-items-host','tools-host'); 'NpcSelectedContinuation'=@('combat-host','quick-items-host','tools-host'); 'TerrainLine'=@('combat-host','quick-items-host','tools-host');
         'CombatIntegrationCpu'=@('combat-host');
         'CombatExperimentsCpu'=@('combat-host','quick-items-host');
+        'SocialEquipmentCpu'=@('combat-host','quick-items-host','movement-host','fishing-host','guidance','hotkeys');
         # The narrow bodies use NativeQuickItemChecks' real initialization;
         # bind that fixture owner without executing its feature matrices.
         'CombatInputGeometryCpu'=@('combat-host','quick-items-host');
