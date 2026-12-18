@@ -32,7 +32,8 @@ namespace JueMingR.TerrariaHost.F5
         EnableRare, DisableRare, EnableMerchant, DisableMerchant, EnableEquipment, DisableEquipment,
         EnableTreasure, DisableTreasure, SummonMerchant, ConfigureTreasure,
         ConfigureRare, ConfigureMerchant, DeathDetails, DeathConfigure, DeathEnable, DeathDisable,
-        SpelunkerEnable, SpelunkerDisable, MarkerManage, MarkerEnable, MarkerDisable, ExplorationDetails, ExplorationValue,
+        SpelunkerEnable, SpelunkerDisable, MarkerManage, MarkerEnable, MarkerDisable,
+        LandmarkEnable, LandmarkDisable, LandmarkReading, ExplorationDetails, ExplorationValue,
         FootprintConfigure, FootprintEnable, FootprintDisable, AnnouncementEnable, AnnouncementDisable,
         AboutCopyGroup, AboutRevealHidden, EnableJourney, DisableJourney,
         CombatAutoClickOn, CombatAutoClickOff, CombatFlailOn, CombatFlailOff, CombatSwitchOn, CombatSwitchOff,
@@ -110,6 +111,10 @@ namespace JueMingR.TerrariaHost.F5
         private long informationRevision, builtInformationRevision;
         private string deathCount = "正在读取…", worldDays = "正在读取…";
         private long deathRevision, builtDeathRevision;
+        // Replacing the switch by a disabled reading button also retires the
+        // old press. A release after completion must not toggle the new row.
+        internal bool LandmarkReading { get; set; }
+        private bool builtLandmarkReading;
         private float announcementWidth=120, builtAnnouncementWidth;
         internal void SetAnnouncementWidth(float width){announcementWidth=width;}
         internal void SetDeathInformation(string count, string days)
@@ -166,7 +171,7 @@ namespace JueMingR.TerrariaHost.F5
         // Qualification changes affect both pages that own hidden names. A
         // stable qualification remains a cache hit even while the pointer moves.
         internal bool Matches(float width, float height, float scale, int currentPage)
-        { return Generation > 0 && width == screenWidth && height == screenHeight && scale == uiScale && page == currentPage && (currentPage != 6 || builtBlueprintActive == blueprintActive && builtBlueprintOperation == blueprintOperation && builtBlueprintPreviewRevision == blueprintPreviewRevision && builtBlueprintAttached == BlueprintAttached && builtBlueprintLibraryVisible == blueprintLibraryVisible) && (currentPage != 11 || builtMovementMode == movementMode) && (currentPage != 1 && currentPage != 8 || builtHiddenVisible == hiddenVisible) && (currentPage != 8 || builtObservationRevision == observationRevision) && (currentPage != 9 || builtInformationRevision == informationRevision) && (currentPage != 2 || builtDeathRevision == deathRevision && builtAnnouncementWidth == announcementWidth) && (currentPage != 5 || builtAboutRevision == About.Revision); }
+        { return Generation > 0 && width == screenWidth && height == screenHeight && scale == uiScale && page == currentPage && (currentPage != 6 || builtBlueprintActive == blueprintActive && builtBlueprintOperation == blueprintOperation && builtBlueprintPreviewRevision == blueprintPreviewRevision && builtBlueprintAttached == BlueprintAttached && builtBlueprintLibraryVisible == blueprintLibraryVisible) && (currentPage != 11 || builtMovementMode == movementMode) && (currentPage != 1 && currentPage != 8 || builtHiddenVisible == hiddenVisible) && (currentPage != 8 || builtObservationRevision == observationRevision) && (currentPage != 9 || builtInformationRevision == informationRevision) && (currentPage != 2 || builtLandmarkReading == LandmarkReading && builtDeathRevision == deathRevision && builtAnnouncementWidth == announcementWidth) && (currentPage != 5 || builtAboutRevision == About.Revision); }
 
         internal void Ensure(float width, float height, float scale, int currentPage,
             object font, Func<string, F5Size> measureText)
@@ -230,7 +235,7 @@ namespace JueMingR.TerrariaHost.F5
             if (currentPage == 1) JourneyControls.AddRows(elements, TextSize, ref y, hiddenVisible);
             if (currentPage == 2) DeathControls.AddRows(elements, DynamicTextSize, ref y, deathCount, worldDays);
             if (currentPage == 2) ViewControls.AddRows(elements, TextSize, ref y);
-            if (currentPage == 2) MapControls.AddRows(elements, TextSize, ref y);
+            if (currentPage == 2) MapControls.AddRows(elements, TextSize, ref y, LandmarkReading);
             if (currentPage == 2) FootprintControls.AddRows(elements, TextSize, ref y);
             if (currentPage == 2) AnnouncementControls.AddRows(elements, TextSize, ref y, announcementWidth);
             if (currentPage == 11 && MovementAttached) MovementControls.AddRows(elements, TextSize, ref y, movementMode);
@@ -246,6 +251,7 @@ namespace JueMingR.TerrariaHost.F5
             screenWidth = width; screenHeight = height; uiScale = scale; page = currentPage;
             builtInformationRevision = informationRevision;
             builtDeathRevision = deathRevision; builtAnnouncementWidth = announcementWidth;
+            builtLandmarkReading = LandmarkReading;
             builtAboutRevision = About.Revision;
             builtHiddenVisible = hiddenVisible;
             builtObservationRevision=observationRevision;

@@ -1185,7 +1185,7 @@ namespace JueMingR.TerrariaHost.F5
                 // do not evaluate the new native observation gate for them.
                 bool targetHotkey = Browser != null && CanTargetInput && !TargetPointerOwned;
                 // Fullscreen map owns native mouseInterface. Admit only its
-                // registered master switch, through the same binding engine.
+                // registered master switches, through the same binding engine.
                 bool mapHotkey = !failed && maps != null && Main.mapFullscreen && CanPresent(true) && inputState.CanUseInput &&
                     !PlayerInput.Triggers.Current.MapFull && !PlayerInput.Triggers.Current.ToggleCameraMode && !Main.blockInput &&
                     Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText && !inputState.HotkeyCapture;
@@ -1249,7 +1249,8 @@ namespace JueMingR.TerrariaHost.F5
             if (dispatchGameplay) return true;
             if (dispatchJourneyClose && action.Id == JourneyControls.ActionId) return true;
             if (dispatchTarget && (action.Id == AnnouncementControls.SendActionId || action.Id == "item-browser.query")) return true;
-            return dispatchMap && (action.Id == MapControls.ActionId || footprints != null && action.Id == FootprintControls.ActionId);
+            return dispatchMap && (action.Id == MapControls.ActionId || action.Id == MapControls.LandmarkId ||
+                footprints != null && action.Id == FootprintControls.ActionId);
         }
 
         private void ConsumeSample()

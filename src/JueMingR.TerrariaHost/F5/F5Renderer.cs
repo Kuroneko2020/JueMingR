@@ -272,7 +272,12 @@ namespace JueMingR.TerrariaHost.F5
             if (BlueprintControls != null) { state.Layout.SetBlueprintMode(BlueprintControls.Active); state.Layout.SetBlueprintOperation(BlueprintControls.OperationMode); state.Layout.SetBlueprintPreviewRevision(BlueprintControls.PreviewRevision); }
             if(CombatObservationControls!=null && state.Layout.SetObservationOptions(CombatObservationControls.Options))
                 state.CancelObservationTogglePress();
-            if(state.Page==2){PrepareMapValue();state.Layout.SetAnnouncementWidth(sendFieldWidth);}
+            if (state.Page == 2)
+            {
+                PrepareMapValue();
+                state.Layout.SetAnnouncementWidth(sendFieldWidth);
+                state.Layout.LandmarkReading = MapControls?.Reading == true;
+            }
             state.Layout.Ensure(width, height, scale, state.Page, font, measure);
             if (state.Page == 2 && ViewZoom != null) PrepareZoomValue(state.Layout);
             if(state.Page==8 && !ReferenceEquals(intervalFont,font))
@@ -455,7 +460,7 @@ namespace JueMingR.TerrariaHost.F5
                         F5ControlRenderer.Button(batch, pixel, button, font, element, hovered, enabled,
                             experiment ? CombatExperimentControls?.Selected(element.Command) : blueprint ? BlueprintControls?.Selected(element.Command) : F5.MovementControls.Owns(element.Command) ? MovementControls?.Selected(element.Command) : F5.ViewControls.Owns(element.Command) ? ViewControls?.Selected(element.Command) : journey ? JourneyControls?.Selected(element.Command) : entity ? EntityControls?.Selected(element.Command) : world ? WorldControls?.Selected(element.Command) : objects ? ObjectControls?.Selected(element.Command) :
                             observation ? CombatObservationControls?.Selected(element.Command) : combat ? CombatControls?.Selected(element.Command) : information && !legacyBiome ? InformationControls?.Selected(element.Command) : guidance ? GuidanceControls?.Selected(element.Command) : F5.FootprintControls.Owns(element.Command) ? FootprintControls?.Selected(element.Command) : F5.MapControls.Owns(element.Command) ? MapControls?.Selected(element.Command) : F5.AnnouncementControls.Owns(element.Command) ? AnnouncementControls?.Selected(element.Command) : F5.DeathControls.Owns(element.Command) ? DeathControls?.Selected(element.Command) : F5Layout.IsSelected(element, biomeEnabled, biomeFailed) ? (Color?)(biomeEnabled ? Color.LightGreen : Color.IndianRed) : null,
-                            view.X, view.Y - state.Scroll, subduedWhenDisabled: blueprint, transform: matrix);
+                            view.X, view.Y - state.Scroll, subduedWhenDisabled: blueprint || element.Command == F5Command.LandmarkReading, transform: matrix);
                     }
                 }
                 batch.End();

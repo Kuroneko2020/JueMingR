@@ -97,6 +97,21 @@ namespace JueMingR.TerrariaHost.Hotkeys
                     throw new InvalidOperationException(error);
             }
             if (maps != null) RegisterSwitch(F5.MapControls.ActionId, "地图标记", () => maps.ControlsEnabled, () => maps.SetMarkers(!maps.MarkersEnabled), () => maps.MarkersEnabled ? 1 : 0);
+            if (maps?.Landmarks != null)
+            {
+                var owner = maps.Landmarks;
+                // The accepted preference takes effect immediately. Reading
+                // prevents a second command, not the first command's feedback.
+                Action toggle = () => owner.SetEnabled(!owner.Enabled);
+                if (Feedback != null) toggle = Feedback.Immediate(F5.MapControls.LandmarkId, F5.MapControls.LandmarkName,
+                    toggle, () => owner.Enabled ? 1 : 0, () => owner.Available || owner.Reading);
+                // Reserve one slot separately, as for spelunker, so upgrading
+                // never displaces an existing full quick-item binding list.
+                var action = new HotkeyAction(F5.MapControls.LandmarkId, F5.MapControls.LandmarkName,
+                    HotkeyContext.Gameplay, () => owner.Available && !owner.Reading, toggle);
+                if (!Registry.CreateDynamicOwner("map-landmarks.", 1).TryReplace(new[] { action }, out string error))
+                    throw new InvalidOperationException(error);
+            }
             if (footprints != null) RegisterSwitch(F5.FootprintControls.ActionId, "足迹", () => footprints.ControlsEnabled, () => footprints.SetDisplay(!footprints.Display), () => footprints.Display ? 1 : 0);
             if (canAnnounce != null && announce != null) Registry.Register(new HotkeyAction(F5.AnnouncementControls.SendActionId, "宣告指向内容", HotkeyContext.Gameplay, canAnnounce, announce));
             // Preserve existing send bindings. The switch is a distinct shared

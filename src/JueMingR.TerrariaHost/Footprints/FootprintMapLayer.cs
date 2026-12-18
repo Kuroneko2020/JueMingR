@@ -43,6 +43,7 @@ namespace JueMingR.TerrariaHost.Footprints
         private F5Rect panel, play, track, speed, latest;
         private DynamicSpriteFont font;
         private int layoutWidth, layoutHeight;
+        private float leftBarReserve;
         private long shownSecond = -1, totalSecond = -1;
         private string timeText = "0:00:00 / 0:00:00";
         private static readonly string[] speedLabels = { "1×", "10×", "60×", "300×", "1800×" };
@@ -278,16 +279,23 @@ namespace JueMingR.TerrariaHost.Footprints
         }
         private static bool ClipSide(double p, double q, ref double from, ref double to)
         { if (p == 0) return q >= 0; double t = q / p; if (p < 0) { if (t > to) return false; if (t > from) from = t; } else { if (t < from) return false; if (t < to) to = t; } return true; }
+        internal F5Rect PrepareBar(MapView frame, DynamicSpriteFont nextFont)
+        {
+            if (!Active || !shown) return default(F5Rect);
+            Layout(frame, nextFont);
+            return panel;
+        }
         private void Layout(MapView frame, DynamicSpriteFont nextFont)
         {
-            if (layoutWidth == frame.Width && layoutHeight == frame.Height && ReferenceEquals(font, nextFont)) return;
+            if (layoutWidth == frame.Width && layoutHeight == frame.Height && leftBarReserve == frame.LeftBarReserve && ReferenceEquals(font, nextFont)) return;
+            leftBarReserve = frame.LeftBarReserve;
             layoutWidth = frame.Width; layoutHeight = frame.Height; font = nextFont; geometry++; pressed = -1; dragging = false;
             playSize = font.MeasureString("播放") * .70f; pauseSize = font.MeasureString("暂停") * .70f; latestSize = font.MeasureString("最新") * .70f;
             for (int i = 0; i < speedSizes.Length; i++) speedSizes[i] = font.MeasureString(speedLabels[i]) * .70f;
             shownHint = null;
-            float textHeight = font.MeasureString("测试Ag").Y * .70f, row = Math.Max(32, textHeight + 10), width = Math.Min(900, frame.Width - 24);
-            panel = new F5Rect((frame.Width - width) / 2, frame.Height - row * 3 - 26, width, row * 3 + 14);
+            float textHeight = font.MeasureString("测试Ag").Y * .70f, row = Math.Max(32, textHeight + 10);
             float pw = Math.Max(54, font.MeasureString("播放").X * .70f + 20), sw = Math.Max(64, font.MeasureString("1800×").X * .70f + 20), lw = Math.Max(54, font.MeasureString("最新").X * .70f + 20);
+            panel = LandmarkMapLayerLayout.FootprintPanel(frame.Width, frame.Height, row, leftBarReserve, Math.Max(400, pw + sw + lw + 180));
             play = new F5Rect(panel.X + 8, panel.Y + 6, pw, row); latest = new F5Rect(panel.Right - lw - 8, play.Y, lw, row); speed = new F5Rect(latest.X - sw - 8, play.Y, sw, row); track = new F5Rect(play.Right + 12, play.Y, Math.Max(16, speed.X - play.Right - 24), row);
         }
         private void DrawBar(MapView frame)
