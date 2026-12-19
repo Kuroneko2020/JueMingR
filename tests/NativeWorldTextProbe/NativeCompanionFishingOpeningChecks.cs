@@ -468,6 +468,9 @@ namespace NativeWorldTextProbe
             for (int y = 38; y < 48; y++) NativeToolsChecks.Tile(wallX, y, TileID.Stone);
             var priorNear = Main.npc[nearSlot];
             var priorDistant = Main.npc[distantSlot];
+            var priorBunny = Main.npc[117];
+            var priorNet = actor.inventory[18];
+            var priorTexture = Terraria.GameContent.TextureAssets.Item[ItemID.BugNet];
             var nearby = Main.npc[nearSlot] = new NPC();
             var distant = Main.npc[distantSlot] = new NPC();
             int ammo = actor.inventory[arrowSlot].stack;
@@ -575,6 +578,15 @@ namespace NativeWorldTextProbe
                 bool shotInDaily = false;
                 Func<Projectile, bool> actorArrow = p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.WoodenArrowFriendly;
                 nearby.velocity = new Vector2(8, 0);
+                settings.AutoCaptureEnabled = true;
+                Require((bool)Call(host,"SetBehavior",profile.Id,settings),"enable capture during the enemy opening");
+                actor.inventory[18] = new Item(ItemID.BugNet);
+                Terraria.GameContent.TextureAssets.Item[ItemID.BugNet] = NativeTargetMotionInputChecks.CpuTexture(24,24);
+                // The same opportunity as the successful passive net test,
+                // except the immediate enemy can now reach the companion.
+                var bunny = Main.npc[117] = new NPC { whoAmI=117, active=true, life=5, lifeMax=5, friendly=true,
+                    type=NPCID.Bunny, width=28, height=28, catchItem=ItemID.Bunny };
+                bunny.Center = actor.Center + new Vector2(14,-10);
                 bytes = allocated?.Invoke() ?? 0;
                 started = Stopwatch.GetTimestamp();
                 int attackFrames = 0;
@@ -582,6 +594,7 @@ namespace NativeWorldTextProbe
                 {
                     step();
                     RecordGroup();
+                    Require(actor.HeldItem.type != ItemID.BugNet && bunny.active, "actual self-defense never yields to the net");
                     if (Main.projectile.Any(actorArrow))
                         shotInDaily |= actor.CurrentLoadoutIndex == daily && ReferenceEquals(actor.armor[0], dailyArmor);
                 }
@@ -592,6 +605,7 @@ namespace NativeWorldTextProbe
                     actor.inventory[arrowSlot].stack < ammo && other.CurrentLoadoutIndex == peerLoadout,
                     "opening commits the actor's real bow, daily native armor, arrow debit and nearby NPC hit only: " + Trace());
 
+                bunny.active = false;
                 nearby.active = false;
                 for (int frame = 0; frame < 320; frame++)
                 {
@@ -630,6 +644,9 @@ namespace NativeWorldTextProbe
             {
                 Main.npc[nearSlot] = priorNear;
                 Main.npc[distantSlot] = priorDistant;
+                Main.npc[117] = priorBunny;
+                actor.inventory[18] = priorNet;
+                Terraria.GameContent.TextureAssets.Item[ItemID.BugNet] = priorTexture;
                 Require((bool)Call(host, "SetBehavior", profile.Id, oldSettings), "restore the neighboring stop and death scenarios' settings");
             }
         }

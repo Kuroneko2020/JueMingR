@@ -110,13 +110,25 @@ namespace JueMingR.ArchitectureTests
             foreach(int feature in Enumerable.Range(0,6))Require(options.Toggle(feature).AnglerContinuous,"old toggles preserve continuous turn-ins");
             Require(!new FishingOptions().AnglerContinuous && options.State(10)==1 && !options.Toggle(10).AnglerContinuous && options.Toggle(10).Toggle(10).AnglerContinuous,"continuous feature defaults off and toggles independently");
             Require(options.Change(10,0).Auto && options.Change(10,0).Loadout && options.Change(10,0).StoreMode==2,"continuous command retains other settings");
-            Reject(()=>options.Change(10,2));Reject(()=>options.Change(10,-1));Reject(()=>options.Change(11,0));
+            Reject(()=>options.Change(10,2));Reject(()=>options.Change(10,-1));Reject(()=>options.Change(12,0));Reject(()=>options.Change(11,2));Reject(()=>options.Change(11,-1));
             var codec=new FishingCodec();
             Require(codec.Encode(codec.Decode(codec.Encode(options))).SequenceEqual(codec.Encode(options)),"v2 roundtrip retains enabled switch and every scoped list/preset");
             string v2=Encoding.UTF8.GetString(codec.Encode(options.Change(10,0)));
             Require(v2.Contains("\"version\":2") && v2.Contains("\"anglerContinuous\":false"),"writer emits explicit v2 boolean");
             string legacy=v2.Replace("\"version\":2","\"version\":1").Replace(",\"anglerContinuous\":false","");
             var read=codec.Decode(Encoding.UTF8.GetBytes(legacy));
+            Require(!read.Chum && !codec.Decode(Encoding.UTF8.GetBytes(v2)).Chum && !new FishingOptions().Chum,
+                "legacy v1/v2 and new fishing defaults do not spend chum");
+            var chum=options.Toggle(11).WithList(1,0,options.List(1,0)).SavePreset(1,0).Change(10,0).Toggle(0);
+            string v3=Encoding.UTF8.GetString(codec.Encode(chum));
+            var restored=codec.Decode(Encoding.UTF8.GetBytes(v3));
+            Require(restored.State(11)==1 && !restored.Auto && !restored.AnglerContinuous &&
+                restored.Presets.Count==chum.Presets.Count && restored.Toggle(11).State(11)==0 &&
+                v3.Contains("\"version\":3") && v3.Contains("\"chum\":true"),"chum survives scoped edits, other switches and reload");
+            foreach(string invalid in new[]{v3.Replace(",\"chum\":true",""),v3.Replace("\"chum\":true","\"chum\":1"),
+                v3.Replace("\"version\":3","\"version\":4"),v3.Replace("\"chum\":true","\"chum\":true,\"chum\":false"),
+                v3.Replace("\"version\":3","\"version\":2")})
+            {try{codec.Decode(Encoding.UTF8.GetBytes(invalid));throw new InvalidOperationException("Malformed chum settings accepted.");}catch(PreferenceFormatException){}}
             Require(!read.AnglerContinuous && codec.Encode(read).SequenceEqual(codec.Encode(options.Change(10,0))),"strict v1 migration retains all switches, modes, four lists and scoped presets");
             foreach(string invalid in new[]{legacy.Replace("\"version\":1","\"version\":2"),legacy.Replace("\"auto\":true","\"auto\":true,\"anglerContinuous\":false"),
                 legacy.Replace("\"auto\":true","\"auto\":true,\"future\":false"),legacy.Replace("\"auto\":true","\"auto\":true,\"auto\":false"),

@@ -33,7 +33,7 @@ namespace JueMingR.Features.Processing
             if(domain<0 || domain>2)throw new ArgumentOutOfRangeException(nameof(domain));
             string identity="JueMingR."+new[]{"ContinuousBags","Extraction","Reforge"}[domain];
             reforge=domain==2;
-            worker=new DocumentWorker<ProcessingOptions>(storage,bytes=>Decode(bytes,identity,domain==2,retainLegacy),value=>Encode(value,identity,domain==2),Value);
+            worker=new DocumentWorker<ProcessingOptions>(storage,bytes=>Decode(bytes,identity,domain,retainLegacy),value=>Encode(value,identity,domain),Value);
         }
         public bool Set(ProcessingOptions value)
         {
@@ -67,9 +67,9 @@ namespace JueMingR.Features.Processing
         public void TakeFeedback(Action<string> display){if(feedback){feedback=false;display(Message);}}
         public bool Stop(int milliseconds){var next=latest;return worker.Stop(milliseconds,current=>next??current);}
         public void Dispose(){if(!Stop(3000))throw new TimeoutException("Processing settings worker is still active.");}
-        private static ProcessingOptions Decode(byte[] bytes,string identity,bool list,Action retainLegacy)
+        private static ProcessingOptions Decode(byte[] bytes,string identity,int domain,Action retainLegacy)
         {
-            if(!list)return new ProcessingOptions(Enabled(PreferenceJson.Read(bytes,identity,"format","version","enabled")));
+            if(domain==0)return new ProcessingOptions(Enabled(PreferenceJson.Read(bytes,identity,"format","version","enabled")));
             try
             {
                 if(bytes==null || bytes.Length==0 || bytes.Length>PreferenceJson.MaximumBytes)throw PreferenceJson.Invalid();
@@ -82,7 +82,15 @@ namespace JueMingR.Features.Processing
                     var format=PreferenceJson.Required(root,"format","string");
                     if((string)root.Attribute("type")!="object" || format.HasElements || format.Value!=identity)throw PreferenceJson.Invalid();
                     int version=PreferenceJson.Integer(PreferenceJson.Required(root,"version","number"));
-                    if(version!=1 && version!=2)throw new PreferenceFormatException(PreferenceStatus.UnsupportedVersion,"Unsupported reforge version.");
+                    if(version!=1 && version!=2)throw new PreferenceFormatException(PreferenceStatus.UnsupportedVersion,"Unsupported processing version.");
+                    if(domain==1)
+                    {
+                        PreferenceJson.ExactFields(root,version==1?new[]{"format","version","enabled"}:new[]{"format","version","enabled","materials"});
+                        int mask=version==1?ProcessingOptions.DefaultMaterials:PreferenceJson.Integer(PreferenceJson.Required(root,"materials","number"));
+                        var extraction=new ProcessingOptions(Enabled(root),materials:mask);
+                        if(version==1)retainLegacy?.Invoke();
+                        return extraction;
+                    }
                     PreferenceJson.ExactFields(root,version==1?new[]{"format","version","enabled","names"}:new[]{"format","version","enabled","names","prefixes"});
                     var names=Rows(root,"names","string").Select(e=>e.Value);
                     var ids=version==1?null:Rows(root,"prefixes","number").Select(PreferenceJson.Integer);
@@ -107,11 +115,13 @@ namespace JueMingR.Features.Processing
             if(enabled.HasElements || enabled.Value!="true" && enabled.Value!="false")throw PreferenceJson.Invalid();
             return enabled.Value=="true";
         }
-        private static byte[] Encode(ProcessingOptions value,string identity,bool list)
+        private static byte[] Encode(ProcessingOptions value,string identity,int domain)
         {
+            bool list=domain==2;
             string names=list?",\"names\":["+string.Join(",",value.Names.Select(s=>"\""+s.Replace("\\","\\\\").Replace("\"","\\\"")+"\""))+"]":"";
             if(list)names+=",\"prefixes\":["+string.Join(",",value.Prefixes)+"]";
-            var bytes=new UTF8Encoding(false,true).GetBytes("{\"format\":\""+identity+"\",\"version\":"+(list?"2":"1")+",\"enabled\":"+(value.Enabled?"true":"false")+names+"}\n");
+            if(domain==1)names=",\"materials\":"+value.Materials.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var bytes=new UTF8Encoding(false,true).GetBytes("{\"format\":\""+identity+"\",\"version\":"+(domain==0?"1":"2")+",\"enabled\":"+(value.Enabled?"true":"false")+names+"}\n");
             if(bytes.Length>PreferenceJson.MaximumBytes)throw PreferenceJson.Invalid();return bytes;
         }
     }

@@ -445,6 +445,9 @@ try {
         $path = 'src/JueMingR.TerrariaHost/Tools/' + $name + '.cs'
         $cases[$path] = 'tools-host'; $exactGroups[$path] = $exactGroups['src/JueMingR.TerrariaHost/Tools/AutoCapture.cs']
     }
+    $exactGroups['src/JueMingR.TerrariaHost/Tools/NetGeometry.cs'] += 'companion-host'
+    $cases['src/JueMingR.TerrariaHost/Fishing/FishingChum.cs'] = 'fishing-host'
+    $exactGroups['src/JueMingR.TerrariaHost/Fishing/FishingChum.cs'] = @('core','fishing-host','companion-host')
     foreach ($name in @('NativeCaptureWorkloadChecks','NativeToolsCacheChecks','NativeToolsWorkloadChecks','NativeCaptureChecks')) {
         $path = 'tests/NativeWorldTextProbe/' + $name + '.cs'
         $cases[$path] = 'tools-host'; $exactGroups[$path] = $exactGroups['src/JueMingR.TerrariaHost/Tools/AutoCapture.cs']

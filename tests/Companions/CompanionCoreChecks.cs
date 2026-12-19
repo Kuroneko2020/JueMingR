@@ -679,6 +679,31 @@ namespace JueMingR.ArchitectureTests
                 Require(!profile.Behavior.AutoRespawn&&profile.Behavior.MainWeapons[0].Type==39&&profile.Behavior.ExcludedHealingTypes[0]==28 &&
                     profile.SettingValue(CompanionSetting.AutoTeleportDistanceTiles)==Int32.MaxValue,
                     "caller's edits cannot mutate the stored profile or its arrays");
+                var preferences=profile.Behavior;
+                Require(!preferences.AutoCaptureEnabled && !preferences.Fishing.Chum, "v8 has neither new automation enabled");
+                preferences.AutoCaptureEnabled=true;
+                preferences.Fishing=preferences.Fishing.Change(11,1);
+                preferences.PathLineEnabled=false;
+                archive.SaveExisting(profile.Revise(profile.NativeData,preferences,craftResultUnconfirmed:true));
+            }
+            using(var archive=new FileCompanionArchive(game))
+            {
+                var profile=archive.LoadOwner("creator").Profiles.Single();
+                Require(profile.SettingValue(CompanionSetting.AutoCapture)==1 && profile.SettingValue(CompanionSetting.FishingChum)==1 &&
+                    profile.Fishing.List(1,1).Keywords.SequenceEqual(new[]{"鲈鱼"}) && !profile.Behavior.PathLineEnabled &&
+                    profile.NativeData.SequenceEqual(new byte[]{7,9}) && profile.CraftResultUnconfirmed &&
+                    profile.FishingDepositUnconfirmedSlots==((1UL<<9)|(1UL<<49)),
+                    "v11 round trip keeps both automations, sidecar display, filters, native data and quarantined slots");
+                var preferences=profile.Behavior;
+                preferences.AutoCaptureEnabled=false;
+                archive.SaveExisting(profile.Revise(profile.NativeData,preferences));
+            }
+            using(var archive=new FileCompanionArchive(game))
+            {
+                var profile=archive.LoadOwner("creator").Profiles.Single();
+                Require(!profile.Behavior.AutoCaptureEnabled && profile.Fishing.Chum &&
+                    profile.CraftResultUnconfirmed && !profile.Behavior.PathLineEnabled,
+                    "turning off nearby capture leaves chum, crafting evidence and path-line choices untouched");
             }
         }
         private static void TerminalArchive(string root)

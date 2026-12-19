@@ -64,7 +64,7 @@ namespace JueMingR.TerrariaHost.Items
         { ValidateSession(); QuickPanel?.BeforeInput(active); }
         internal bool SecondaryOnly;
         internal bool SecondaryEntryAt(Vector2 point)
-        { return ready && !dirty && shell.Visible && shell.Page==0 && layoutGeneration==shell.Layout.Generation && laidOutScroll==shell.Scroll && view.Contains(point.X,point.Y) && controls.Exists(c=>c.Enabled && c.Element.HotkeyTarget!=null && c.Rect.Contains(point.X,point.Y)); }
+        { return ready && !dirty && shell.Visible && shell.Page==0 && layoutGeneration==shell.Layout.Generation && laidOutScroll==shell.Scroll && view.Contains(point.X,point.Y) && controls.Exists(c=>c.Enabled && (c.Element.HotkeyTarget!=null || c.Command==ItemUiCommand.ConfigureExtraction) && c.Rect.Contains(point.X,point.Y)); }
         internal void ProcessInput(bool active, KeyboardState sample, Vector2 pointer, bool geometryCurrent = true, bool focused = true, bool blockPointer = false)
         {
             bool secondaryOnly=SecondaryOnly;SecondaryOnly=false;
@@ -93,7 +93,7 @@ namespace JueMingR.TerrariaHost.Items
                 if (left) leftTail = true; if (right) rightTail = true;
                 if (blockPointer) armed = null;
                 ItemUiControl hit = dirty || blockPointer ? null : Hit(pointer);
-                if(secondaryOnly && hit?.Element.HotkeyTarget==null)hit=null;
+                if(secondaryOnly && hit?.Element.HotkeyTarget==null && hit?.Command!=ItemUiCommand.ConfigureExtraction)hit=null;
                 if (left && !previousLeft) { armed = hit; armedGeneration = shell.Layout.Generation; }
                 if (!left && previousLeft && armed != null && hit != null && armedGeneration == shell.Layout.Generation && Same(armed, hit)) Execute(hit);
             }
@@ -115,6 +115,7 @@ namespace JueMingR.TerrariaHost.Items
         { return a.Command == b.Command && a.Argument == b.Argument && a.Type == b.Type && a.Generation == b.Generation && SameRect(a.Rect, b.Rect); }
         private void Execute(ItemUiControl c)
         {
+            if (c.Command == ItemUiCommand.ConfigureExtraction) { CancelPicker(); ProcessingPanel?.Configure?.Invoke(c.Rect); return; }
             if (c.Command == ItemUiCommand.Processing) { ProcessingPanel?.Execute(c); dirty=true;return; }
             if (c.Command == ItemUiCommand.Hotkey || c.Command == ItemUiCommand.QuickHotkey) { HotkeyClicked?.Invoke(c.Element.HotkeyTarget, c.Rect); return; }
             if (c.Command == ItemUiCommand.Quick) { CancelPicker(); QuickPanel?.Execute(c); dirty = true; return; }

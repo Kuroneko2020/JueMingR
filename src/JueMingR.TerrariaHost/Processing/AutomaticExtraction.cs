@@ -32,13 +32,13 @@ namespace JueMingR.TerrariaHost.Processing
         internal AutomaticExtraction(HostProcessing host){this.host=host;host.Items.World.SaleRestored+=interrupted.FollowClone;}
         private bool Admitted(Player p,bool retain=false)
         {
-            return host.Value(1) && (retain?host.RetainAutomatic(p):host.AdmitAutomatic(p)) && p.chest==-1 && p.talkNPC<0 && p.sign<0 && Main.npcShop==0 &&
+            return host.Value(1) && host.Settings[1].Value.Materials!=0 && (retain?host.RetainAutomatic(p):host.AdmitAutomatic(p)) && p.chest==-1 && p.talkNPC<0 && p.sign<0 && Main.npcShop==0 &&
                 Main.mouseItem!=null && Main.mouseItem.IsAir && !p.selectedItemState.HasBufferedChange &&
                 !PlayerInput.Triggers.Current.SmartSelect && ((host.HeldUsePermit?.Invoke()??false) ||
                 !PlayerInput.Triggers.Current.MouseLeft && !PlayerInput.Triggers.Current.MouseRight &&
                 (!host.Input.IsFocused || PlayerInput.MouseInfo.LeftButton==ButtonState.Released && PlayerInput.MouseInfo.RightButton==ButtonState.Released)) && !host.Items.World.HasManualOperation;
         }
-        private static bool Eligible(Item item){return item!=null && item.stack>0 && item.type>0 && item.type<ItemID.Sets.ExtractinatorMode.Length && ItemID.Sets.ExtractinatorMode[item.type]>=0;}
+        private bool Eligible(Item item){return item!=null && item.stack>0 && item.type>0 && item.type<ItemID.Sets.ExtractinatorMode.Length && ItemID.Sets.ExtractinatorMode[item.type]>=0 && host.Settings[1].Value.AllowsExtraction(item.type);}
         private bool Candidate(Player p,int i,bool afterYield=false){return i>=0 && i<50 && Eligible(p.inventory[i]) && !interrupted.Contains(p.inventory[i]) && !host.Items.Ownership.IsProtected(i) &&
             !p.inventoryChestStack[i] && !host.Items.World.ManualMaterials.Contains(p.inventory[i]) && !((afterYield?host.ToolsYieldProtection??host.Items.World.AdditionalProtection:host.Items.World.AdditionalProtection)?.Invoke(p.inventory[i])??false);}
         internal bool Ready()
@@ -82,7 +82,9 @@ namespace JueMingR.TerrariaHost.Processing
             machineCached=ExtractionMachine.Find(p,source,out machine);
             machinePosition=p.position;machineReach=reach;machineTiles=Main.tile;return machineCached;
         }
-        private bool SameSource(){return player!=null && session==host.Runtime.Generation && ReferenceEquals(player.inventory[slot],material) && material.type==type && material.stack==expected && expected>0;}
+        // A config edit can commit between selection and a later native use.
+        // Recheck the material before each use even if no busy frame was seen.
+        private bool SameSource(){return player!=null && session==host.Runtime.Generation && ReferenceEquals(player.inventory[slot],material) && material.type==type && material.stack==expected && Eligible(material);}
         internal void BeforeSync(Player p)
         {
             if(!ReferenceEquals(p,player))return;

@@ -153,8 +153,10 @@ namespace NativeWorldTextProbe
                 finally{Main.rand=priorRandom;}
                 NativeFishingOutcomeChecks.Run(context);
                 Truffle(context,host,tools,input);
+                NativeFishingChumChecks.Run(context,host,tools,input);
                 NativeFishingStorageChecks.Run(context);
                 NativeFishingEquipmentChecks.Run(context);
+
             }
             finally{Save(host,new FishingOptions());foreach(var method in audit.GetPatchedMethods().ToArray())audit.Unpatch(method,HarmonyPatchType.All,audit.Id);}
         }

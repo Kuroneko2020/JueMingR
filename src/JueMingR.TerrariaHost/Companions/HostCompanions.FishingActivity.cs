@@ -146,6 +146,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             internal readonly FishingThreats Threats = new FishingThreats();
             internal bool Defending;
+            internal bool CheckedChum;
             internal uint LastDefenseThreat;
             internal string Status;
             internal readonly Func<int, int, Tile> ReadWaterTile;

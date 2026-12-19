@@ -35,6 +35,38 @@ namespace NativeWorldTextProbe
             Call(state,"Navigate",0);var items=Get(shell,"items");Call(renderer,"Prepare",state,960f,760f,1f);Call(items,"Prepare",true,Matrix.Identity,new Vector2(960,760));
             graphics.LoadItemTextures(((System.Collections.IEnumerable)Get(items,"controls")).Cast<object>().Select(p=>(int)Get(p,"Type")).Where(t=>t>0));
             graphics.Image(Path.Combine(output,"processing-items.png"),()=>{Call(renderer,"Draw",state,Matrix.Identity,false,false);Call(items,"Draw",Get(shell,"drawKeyboard"));},Matrix.Identity,960,760);
+            var row=((Array)Get(Get(items,"ProcessingPanel"),"rows")).GetValue(1);
+            var config=((System.Collections.IEnumerable)row).Cast<object>().Single(e=>Get(e,"Kind").ToString()=="Button" && (string)Get(e,"Text")=="配置");
+            Call(state,"ScrollTo",Math.Max(0,(float)Get(Get(config,"Rect"),"Y")-12));
+            var screenSize=new Vector2(960,760);
+            Call(items,"Prepare",true,Matrix.Identity,screenSize);
+            var entry=NativeToolsUiChecks.Controls(items).Single(c=>Get(c,"Command").ToString()=="ConfigureExtraction");
+            var point=NativeToolsUiChecks.Point(Get(entry,"Rect"));
+            foreach(bool down in new[]{false,true,false})
+            {
+                NativeToolsUiChecks.Mouse(point,down);
+                Call(items,"ProcessInput",true,new Microsoft.Xna.Framework.Input.KeyboardState(),point,true,true,false);
+            }
+            var popup=Get(shell,"CaptureUi");
+            Call(items,"Prepare",true,Matrix.Identity,screenSize);Call(shell,"PrepareExtractionWindow",Matrix.Identity,screenSize,true);
+            Require((bool)Get(popup,"Visible") && (bool)Get(popup,"Extraction"),"real extraction button opens its grid");
+            graphics.Image(Path.Combine(output,"processing-materials.png"),()=>{Call(renderer,"Draw",state,Matrix.Identity,false,false);Call(items,"Draw",Get(shell,"drawKeyboard"));Call(popup,"Draw");},Matrix.Identity,960,760);
+            var extraction=((ProcessingSettings[])Get(Get(context,"Processing"),"Settings"))[1];
+            int old=extraction.Value.Materials;
+            var cells=(Array)Get(popup,"cells");
+            for(int i=0;i<9;i++)
+            {
+                point=NativeToolsUiChecks.Point(cells.GetValue(i));
+                foreach(bool down in new[]{false,true,false})
+                {
+                    NativeToolsUiChecks.Mouse(point,down);
+                    Call(popup,"Process",true,new Microsoft.Xna.Framework.Input.KeyboardState(),point,Matrix.Identity,screenSize,true);
+                }
+                NativeQuickItemChecks.Until(()=>{extraction.Poll();return !extraction.Busy;});
+                Require(extraction.Value.Materials==(old^((1<<(i+1))-1)),"one material group per click "+i);
+                Call(shell,"PrepareExtractionWindow",Matrix.Identity,screenSize,true);
+            }
+            Call(popup,"Close");NativeProcessingUiChecks.Save(extraction,new ProcessingOptions(extraction.Value.Enabled,materials:old));
             Call(state,"Close");Call(ui,"Suspend");Call(items,"Suspend");
             NativeSpelunkerChecks.Run(context,graphics);
             NativeReforgeOuterChecks.Run(context,graphics,output);

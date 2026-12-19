@@ -87,6 +87,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal Dictionary<string,TargetTile> TaskTiles;
             internal Vector2? TaskLastFeet;
             internal readonly CompanionFishingLine FishingLine = new CompanionFishingLine();
+            internal NearbyCapture Capture;
+            internal uint? LastCaptureThreat;
+            internal BorrowedTool Tool;
             internal readonly ActorEnvironment Environment = new ActorEnvironment();
             internal FurnitureRecovery Furniture;
             internal int DyeSwapCounter;

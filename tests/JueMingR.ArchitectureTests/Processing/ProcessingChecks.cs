@@ -33,10 +33,11 @@ namespace JueMingR.ArchitectureTests
                     }
                     using(var s=new ProcessingSettings(new AtomicFileDocument(path,65536),domain))
                     {Until(()=>{s.Poll();return s.Loaded;});Require(s.Ready && s.Value.Enabled && s.Value.Names.SequenceEqual(names),"reload preserves full Unicode list identities, not comma splitting");}
-                    var original=File.ReadAllBytes(path);string invalid=Encoding.UTF8.GetString(original).Replace("\"version\":"+(domain==2?"2":"1"),"\"version\":99");File.WriteAllText(path,invalid,new UTF8Encoding(false));
+                    var original=File.ReadAllBytes(path);string invalid=Encoding.UTF8.GetString(original).Replace("\"version\":"+(domain==0?"1":"2"),"\"version\":99");File.WriteAllText(path,invalid,new UTF8Encoding(false));
                     using(var s=new ProcessingSettings(new AtomicFileDocument(path,65536),domain))
                     {Until(()=>{s.Poll();return s.Loaded;});Require(!s.Ready && s.Protected && !s.Set(new ProcessingOptions(true)),"future domain stays protected, not silently reset");Require(File.ReadAllText(path)==invalid,"protected original stays unchanged");}
                 }
+                Extraction(root);
                 var legacy=Path.Combine(root,"legacy.json");
                 var source=Encoding.UTF8.GetBytes("{\"format\":\"JueMingR.Reforge\",\"version\":1,\"enabled\":true,\"names\":[\"虚弱\",\"旧名\"]}\n");
                 File.WriteAllBytes(legacy,source);
@@ -59,6 +60,44 @@ namespace JueMingR.ArchitectureTests
                 string full=Path.GetFullPath(root),temp=Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
                 if(!full.StartsWith(temp,StringComparison.OrdinalIgnoreCase) || !Path.GetFileName(full).StartsWith("JueMingR-processing-settings-",StringComparison.Ordinal))throw new InvalidOperationException("unsafe isolated fixture cleanup");
                 Directory.Delete(full,true);
+            }
+        }
+        private static void Extraction(string root)
+        {
+            var groups=new[]{new[]{424},new[]{1103},new[]{3347},new[]{2337,2338,2339},new[]{4354,4377,4378,4389,5127,5128},new[]{5395},new[]{1124},new[]{4090},new[]{173}};
+            for(int i=0;i<groups.Length;i++)
+            {
+                var single=new ProcessingOptions(true,materials:1<<i);
+                for(int j=0;j<groups.Length;j++)foreach(int type in groups[j])
+                    Require(single.AllowsExtraction(type)==(i==j),"one independently selected material group "+i+" input "+type);
+                Require(!single.AllowsExtraction(753) && !single.AllowsExtraction(11),"no pet seaweed or chlorophyte exchange");
+            }
+            string path=Path.Combine(root,"old-extraction.json");
+            const string original="{\"format\":\"JueMingR.Extraction\",\"version\":1,\"enabled\":true}";
+            File.WriteAllText(path,original,new UTF8Encoding(false));
+            var file=new AtomicFileDocument(path,65536,true,".schema1-original");
+            using(var s=new ProcessingSettings(file,1,file.RetainLoadedSource))
+            {
+                Until(()=>{s.Poll();return s.Loaded;});
+                Require(s.Ready && s.Value.Enabled && s.Value.Materials==255 && File.ReadAllText(path)==original && !File.Exists(path+".schema1-original"),"v1 enabled preserved in memory, only obsidian off");
+                Require(s.Set(new ProcessingOptions(true,materials:0)) && !s.Ready,"pending selection revokes consumption");
+                Until(()=>{s.Poll();return !s.Busy;});
+                Require(s.Ready && File.ReadAllText(path+".schema1-original")==original,"v1 protected on first change");
+            }
+            using(var s=new ProcessingSettings(new AtomicFileDocument(path,65536),1))
+            {
+                Until(()=>{s.Poll();return s.Loaded;});
+                Require(s.Ready && s.Value.Enabled && s.Value.Materials==0,"all unchecked survives restart");
+            }
+            foreach(var field in new[]{"",",\"materials\":-1",",\"materials\":512",",\"materials\":true",",\"materials\":1,\"materials\":2"})
+            {
+                var invalid=original.Replace("\"version\":1","\"version\":2").Replace("}",field+"}");
+                File.WriteAllText(path,invalid,new UTF8Encoding(false));
+                using(var s=new ProcessingSettings(new AtomicFileDocument(path,65536),1))
+                {
+                    Until(()=>{s.Poll();return s.Loaded;});
+                    Require(!s.Ready && s.Protected && File.ReadAllText(path)==invalid,"invalid v2 cannot silently grant permission");
+                }
             }
         }
         private static void Ownership()

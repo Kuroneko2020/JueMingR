@@ -228,7 +228,7 @@ namespace NativeWorldTextProbe
                 click("once-cancel/");
                 click("configuration/");
                 var bindingIds = Controls(window).Cast<object>().Select(c => (string)GetOptional(c, "HotkeyId")).Where(key => key != null).ToArray();
-                var generalActions = new[] { "attack", "life", "mana", "nurse", "buff", "furniture", "growth", "respawn" };
+                var generalActions = new[] { "attack", "life", "mana", "nurse", "buff", "furniture", "growth", "respawn", "capture" };
                 Require(Get(window,"panel").Equals(panel) && bindingIds.Length == generalActions.Length &&
                     generalActions.All(action => bindingIds.Any(key => key.EndsWith("." + action, StringComparison.Ordinal))) &&
                     !Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("config-tab:",StringComparison.Ordinal)),
@@ -355,8 +355,8 @@ namespace NativeWorldTextProbe
                 click("profile:" + id + "/");
                 click("configuration-fishing/");
                 Require(Get(window,"panel").Equals(panel) &&
-                    Controls(window).Cast<object>().Count(c=>GetOptional(c,"HotkeyId")!=null)==6,
-                    "six actual fishing bindings render inside the same companion envelope");
+                    Controls(window).Cast<object>().Count(c=>GetOptional(c,"HotkeyId")!=null)==7,
+                    "seven actual fishing bindings render inside the same companion envelope");
                 image("companion-config-fishing");
                 click("configuration-general/");
                 CheckNursePaymentUnderline(window, graphics, click, frame, matrix, screen);
@@ -376,6 +376,9 @@ namespace NativeWorldTextProbe
                 click("config-Follow/关闭/");Require(!Profile(host,id).Behavior.Follow,"real follow setting preserves stationary behavior");
                 click("configuration-general/");
                 click("config-Respawn/关闭/");Require(!Profile(host,id).Behavior.AutoRespawn,"real auto-respawn setting uses its existing owner");
+                Require(!Profile(host,id).Behavior.AutoCaptureEnabled, "nearby capture is initially off");
+                click("config-AutoCapture/开启/");Require(Profile(host,id).Behavior.AutoCaptureEnabled,"real capture toggle enables only automatic mode");
+                click("config-AutoCapture/关闭/");Require(!Profile(host,id).Behavior.AutoCaptureEnabled,"real capture toggle can disable opportunistic swings");
                 supplyMenus.CheckWide(body);
                 scrollTo("request-reset/");
                 long beforeConfirmation=Profile(host,id).DataEpoch;click("request-reset/");scrollTo("cancel-reset/");

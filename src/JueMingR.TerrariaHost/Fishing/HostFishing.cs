@@ -78,20 +78,28 @@ namespace JueMingR.TerrariaHost.Fishing
         internal void Set(int feature,int value){if(CanSet(feature) && Settings.Value.State(feature)!=value){if(feature==10 && value==0)Angler.Clear();Settings.Set(Settings.Value.Change(feature,value));}}
         internal static string ModeName(int feature,int value)
         {return value==0?(feature==5?"关闭过滤":"关闭"):feature==3?(value==1?"所有":"任务鱼"):feature==5?(value==1?"白名单":"黑名单"):"开启";}
+        internal const string ChumAction="fishing.chum.toggle";
+        internal const string ChumName="自动撒诱饵桶";
+        internal const string ChumHelp="在合适的情况下自动使用背包里的诱饵桶。";
         internal const string AnglerAction="fishing.angler-continuous.toggle";
         internal const string AnglerName="渔夫任务连续提交";
         internal const string AnglerHelp="可以不关渔夫窗口连续提交多次任务，玩家名会自动变更";
-        internal static string ActionFor(int feature){return feature==10?AnglerAction:Actions[feature];}
+        internal static string ActionFor(int feature){return feature==10?AnglerAction:feature==11?ChumAction:Actions[feature];}
         internal void Register(HotkeyRegistry registry,Hotkeys.HotkeyStateFeedback feedback)
         {
             // Filter remains an on-page cycle. Stable public action identities
             // do not depend on the private numeric feature ids or array order.
-            foreach(int feature in new[]{0,1,2,3,4,10})
+            foreach(int feature in new[]{0,1,2,3,4,10,11})
             {
-                int id=feature;string action=ActionFor(id),name=id==10?AnglerName:Names[id];
+                int id=feature;string action=ActionFor(id),name=id==10?AnglerName:id==11?ChumName:Names[id];
                 Action command=()=>{if(CanSet(id)){if(id==10 && Settings.Value.AnglerContinuous)Angler.Clear();Settings.Set(Settings.Value.Toggle(id));}};
                 if(feedback!=null)command=feedback.Committed(action,name,command,()=>Settings.Value.State(id),()=>CanSet(id),()=>Settings.AcceptedCommandId,()=>Settings.CompletedCommandId,()=>Settings.CompletionSucceeded,value=>ModeName(id,value));
-                registry.Register(new HotkeyAction(action,name,HotkeyContext.Gameplay,()=>CanSet(id),command));
+                var binding=new HotkeyAction(action,name,HotkeyContext.Gameplay,()=>CanSet(id),command);
+                // A new public switch must not consume a previously available
+                // quick-item registration slot in an existing full loadout.
+                if(id!=11)registry.Register(binding);
+                else if(!registry.CreateDynamicOwner("fishing.chum.",1).TryReplace(new[]{binding},out string error))
+                    throw new InvalidOperationException(error);
             }
         }
         internal void Report(string message){if(Error==message)return;Error=message;feedback=true;}
@@ -102,7 +110,7 @@ namespace JueMingR.TerrariaHost.Fishing
             if(endedNotice!=null){string notice=endedNotice;endedNotice=null;display(notice);if(Error==notice)feedback=false;}
             if(feedback){feedback=false;display(Error);}
         }
-        public void OnSessionStarted(){Angler.Clear();Session.Reset();Observation.Clear();Catalog.Clear();Display?.Clear();Rename.Clear();Equipment.StartSession();Error=endedNotice;feedback=false;}
+        public void OnSessionStarted(){FishingChum.Clear();Angler.Clear();Session.Reset();Observation.Clear();Catalog.Clear();Display?.Clear();Rename.Clear();Equipment.StartSession();Error=endedNotice;feedback=false;}
         public void OnSessionEnded()
         {
             // SaveAndQuit enters gameMenu before UI feedback can run. Retain
@@ -110,7 +118,7 @@ namespace JueMingR.TerrariaHost.Fishing
             // retain item objects or an old character's restoration journal.
             bool pending=Equipment.Active;Equipment.EndSession();
             if(pending){endedNotice="上一会话的部分钓鱼装备未归还，已保留在角色实际物品格中；请手动检查。";Error=endedNotice;}
-            Angler.Clear();Session.Reset();Observation.Clear();Catalog.Clear();Display?.Clear();Rename.Clear();
+            FishingChum.Clear();Angler.Clear();Session.Reset();Observation.Clear();Catalog.Clear();Display?.Clear();Rename.Clear();
         }
         public void Update(ulong tick)
         {

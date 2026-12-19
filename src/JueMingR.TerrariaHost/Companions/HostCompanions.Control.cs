@@ -34,6 +34,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (p.altFunctionUse == 1) p.altFunctionUse = 0; // Staged, not an active alt-use animation.
             actor.Mobility.Prepared = actor.Mobility.HandPressed = false;
             actor.FishingLine.Gear.ManualLoadout = -1;
+            ReturnBorrowedTool(actor);
             actor.Combat.ResetHand();
             actor.Combat.Armed = default;
             actor.WasUsing = false;
@@ -64,6 +65,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             bool mobilityHand=FinishMobilityHand(a);
+            ReturnBorrowedTool(a);
             if((p.selectedItem<0 || p.selectedItem>=CompanionBehavior.MainInventorySlots) && FreeHand(p))p.selectedItemState.Select(0);
             p.controlLeft=p.controlRight=p.controlJump=p.controlDown=p.controlUp=p.controlUseItem=p.controlUseTile=p.controlHook=p.controlThrow=false;
             if(p.dead || !p.active){RetireTaskForBodyChange(a,"队友死亡或身体已失效。");a.TaskLastFeet=null;CancelCompanionItemOnce(a);a.Combat.ResetHand();a.Status="等待复活";return;}
@@ -190,6 +192,21 @@ namespace JueMingR.TerrariaHost.Companions
             bool attackHand = valid && !finishingNativeReel &&
                 (fishing == null || fishing.Defending && !a.FishingLine.Gear.Active && !a.TileReachPending && !occupiedHand);
 
+            // This is an opportunistic hand only. Navigation, already staged
+            // maintenance, native bites and live combat keep their decision.
+            if (behavior.AutoCaptureEnabled)
+            {
+                if (valid || movementTarget != null || combat.StartedAttack || frame.TemporaryGoal ||
+                    frame.EmergencyHand || fishing?.Defending == true || fishing?.Threats.Danger == true ||
+                    attackEnabled && TargetCurrent(a,combat.InspectSwing.Target,combat.InspectSwing.TargetGeneration))
+                    a.LastCaptureThreat = Main.GameUpdateCount;
+            }
+            else a.Capture = null;
+            bool catching = behavior.AutoCaptureEnabled && !fishingHand && !preemptFishing &&
+                !handless && !attackHand && !valid && movementTarget == null && !frame.EmergencyHand &&
+                frame.Activation == CompanionMovementActivation.None && (fishing == null || fishingReady) &&
+                TryCaptureNearby(a);
+
             // A pending exclusive maintenance action owns the release edge.
             // ItemCheck and live projectiles finish their normal animation and
             // channel; no other policy may reassert use during that interval.
@@ -209,7 +226,7 @@ namespace JueMingR.TerrariaHost.Companions
                     else TryCompanionBuff(a);
                 }
             }
-            else if(fishingHand)combat.ResetHand();
+            else if(fishingHand || catching)combat.ResetHand();
             else if(attackEnabled && !finishingNativeReel && !occupiedHand && fishing == null && !handless && FreeHand(p) && p.releaseUseItem &&
                 combat.InspectSwing.SameWeapon(p) && TargetCurrent(a, combat.InspectSwing.Target, combat.InspectSwing.TargetGeneration))
             {
@@ -250,7 +267,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (p.channel && continuing.SameWeapon(p) && TargetCurrent(a, continuing.Target, continuing.TargetGeneration))
                     SetAttackTarget(a, continuing.Target);
                 else SetAttackTarget(a,null);
-                if(!fishingHand && FreeHand(p) && a.Supplies.HeldOnce == null)IdleAim(a);
+                if(!fishingHand && !catching && FreeHand(p) && a.Supplies.HeldOnce == null)IdleAim(a);
             }
             a.Status=frame.Status;
             if(frame.Status=="停留" && attackEnabled && combat.NearbyCount>0)
@@ -390,6 +407,7 @@ namespace JueMingR.TerrariaHost.Companions
             // The manual item's captured actor-local aim also owns delayed
             // native effects until the real hand returns its selected slot.
             if(a.Supplies.HeldOnce!=null || a.Supplies.RestoreSelection>=0)return;
+            if(PrepareBorrowedTool(a))return;
             if(PrepareFishingUse(a))return;
             var hand=a.Combat.Hand;
             if(p.controlUseItem && hand.Weapon!=null)
@@ -547,6 +565,9 @@ namespace JueMingR.TerrariaHost.Companions
                 CancelItemGestureForActor(a);CloseActor(a,"已永久死亡");return;
             }
             if(!a.Body.dead || a.DeathObserved)return;a.DeathObserved=true;
+            a.Tool=null;
+            a.Capture=null;
+            a.LastCaptureThreat=null;
             pendingNurse.Remove(a.Profile.Id);
             a.AutoTeleport?.ResetObservation();
             a.AutoTeleportDelay=0;
