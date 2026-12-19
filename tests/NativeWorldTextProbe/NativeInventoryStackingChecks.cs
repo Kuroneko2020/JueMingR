@@ -49,6 +49,8 @@ namespace NativeWorldTextProbe
                 Terraria.UI.ItemSorting.SetupWhiteLists();
                 NativeQuickItemChecks.Until(() => { Call(items, "PollPreferences"); return (bool)Get(Get(items, "Preferences"), "IsLoaded"); });
                 settings = ((JueMingR.Platform.Settings.PreferenceSnapshot<ItemAutomationSettings>)Get(items, "Preferences")).Value;
+                InterruptedDiscard(context, tools, input, items, world, ownership);
+                InterruptedSale(context, tools, input, items, world, ownership);
                 var gapFailures = new List<Exception>();
                 foreach (string gap in new[] { "growth", "first", "late" })
                 {
@@ -73,14 +75,29 @@ namespace NativeWorldTextProbe
                     int source = scenario == "ammo" ? 54 : selected ? 3 : 12;
                     p.inventory[source].SetDefaults(type); p.inventory[source].stack = scenario == "limit" ? p.inventory[source].maxStack - 1 : 100;
                     int original = p.inventory[source].stack;
-                    if (scenario == "partial") { p.inventory[14].SetDefaults(type); p.inventory[14].stack = 20; original += 20; }
+                    int banked = scenario == "partial" ? 5 : 0;
+                    if (banked != 0)
+                    {
+                        p.inventory[14].SetDefaults(type); p.inventory[14].stack = 20; original += 20;
+                        p.inventory[15].SetDefaults(type); p.inventory[15].stack = banked;
+                        p.bank.item[0].SetDefaults(type); p.bank.item[0].stack = 1;
+                        for (int x = 0; x < 2; x++)
+                        {
+                            var tile = Main.tile[36+x,40]; tile.active(true); tile.type = TileID.PiggyBank;
+                            tile.frameX = (short)(x*18); tile.frameY = 0;
+                        }
+                    }
                     Call(world, "InvalidateObservation");
                     object[] observation = { null };
                     Require((bool)Call(world, "TryObserveAcquisition", observation), "native source observation is available");
                     var inventory = (ItemInventoryObservation)observation[0];
-                    var sources = inventory.Slots.Where(s => s.Slot == source || scenario == "partial" && s.Slot == 14).ToArray();
+                    var sources = inventory.Slots.Where(s => s.Slot == source || banked != 0 && (s.Slot == 14 || s.Slot == 15)).ToArray();
                     packets.Clear();
-                    var result = (ItemOperationResult)Call(storage, "Execute", new StoreItemsRequest(inventory.Session, sources));
+                    var result = (ItemOperationResult)Call(storage, "Execute", new StoreItemsRequest(inventory.Session, sources, true, banked == 0 ? 0UL : 1UL << 15));
+                    if (banked != 0)
+                        Require(p.inventory[15].IsAir && p.bank.item[0].stack == 1 + banked && !p.inventoryChestStack[15] &&
+                            !ownership.IsProtected(15) && ownership.IsProtected(14) && ownership.IsProtected(source),
+                            "personal bank completes and immediately releases its slot while both world sources remain protected");
                     Require(result.State == ItemOperationState.Executing && p.inventoryChestStack[source], "real client request locks original source");
                     byte[][] requestFrames = packets.ToArray();
                     // A preserved sentinel proves the observer does not clear or
@@ -163,7 +180,12 @@ namespace NativeWorldTextProbe
                     else if (scenario == "partial")
                     {
                         Reply(source, type, remaining);
-                        Require(p.inventory[fragment].stack == gained && ownership.StoreBlocked, "first authoritative source cannot complete a two-source batch");
+                        Require(p.inventory[fragment].stack == gained && ownership.StoreBlocked && !ownership.IsProtected(source) &&
+                            ownership.IsProtected(14) && p.HasLockedInventory(), "only the outstanding source keeps a real slot and native lock");
+                        Item returned = p.inventory[source];
+                        Reply(source, type, original);
+                        Require(ReferenceEquals(returned, p.inventory[source]) && returned.stack == remaining && ownership.IsProtected(14),
+                            "a repeated net5 cannot overwrite an already released slot under another source's global native lock");
                         Reply(14, 0, 0);
                     }
                     else
@@ -241,10 +263,12 @@ namespace NativeWorldTextProbe
                             ownership.StoreResult.ConfirmedQuantity == original - remaining &&
                             ((IDictionary)Get(feature, "acquisitions")).Count == 0, "changed policy retires only local work, with no slot updates or revived opportunities");
                     bool skipped = cancelled || new[] { "favorite", "replace", "manual", "foreign", "unknown", "death" }.Contains(scenario);
-                    if (scenario == "unknown") Require(ownership.StoreResult.State == ItemOperationState.Unconfirmed && ownership.StoreBlocked, "unknown identity retains exact ownership and no consolidation");
+                    if (scenario == "unknown") Require(ownership.StoreResult.State == ItemOperationState.Unconfirmed && !ownership.StoreBlocked &&
+                        !ownership.SaleBlocked && GetOptional(storage, "pending") == null && p.inventory[fragment].stack == gained &&
+                        !p.HasLockedInventory(), "applied wrong identity cannot confirm a transfer or strand a completed native slot");
                     else
                     {
-                        Require(!ownership.StoreBlocked && ownership.StoreResult.ConfirmedQuantity == original - remaining, "sealed server transfer result excludes later acquisitions");
+                        Require(!ownership.StoreBlocked && ownership.StoreResult.ConfirmedQuantity == banked + original - remaining, "sealed server transfer result excludes later acquisitions");
                         if (scenario == "all" || scenario == "server-all") Require(p.inventory[source].IsAir && p.inventory[fragment].stack == gained, "all stored old items leave the original slot empty");
                         else if (skipped) Require(p.inventory[source].stack == remaining && !p.inventory[fragment].IsAir, "taken over or protected fragment remains where its owner left it");
                         else
@@ -274,7 +298,7 @@ namespace NativeWorldTextProbe
                             }
                         }
                         int total = p.inventory.Where(x => x.type == type).Sum(x => x.stack);
-                        Require(total + ownership.StoreResult.ConfirmedQuantity == original + gained + (scenario == "foreign" ? 2 : 0), "client inventory and sealed server movement conserve all accepted quantities");
+                        Require(total + ownership.StoreResult.ConfirmedQuantity == banked + original + gained + (scenario == "foreign" ? 2 : 0), "client inventory and sealed server movement conserve all accepted quantities");
                         int beforePackets = packets.Count; Call(storage, "Update");
                         Require(packets.Count == beforePackets, "completed batch cannot consolidate or explicitly sync twice");
                     }
@@ -317,6 +341,120 @@ namespace NativeWorldTextProbe
                 foreach (MethodBase method in audit.GetPatchedMethods().ToArray()) audit.Unpatch(method, HarmonyPatchType.All, audit.Id);
                 Call(context, "UpdateRuntime"); packets.Clear();
             }
+        }
+        private static bool interruptedSale;
+        private static void ThrowAfterCredit()
+        {
+            if (Main.cursorOverride != 10) return;
+            interruptedSale = true;
+            throw new InvalidOperationException("injected after native credit, before source removal");
+        }
+        private static void InterruptedSale(object context, object tools, object input, object items, object world, ItemOperationOwnership ownership)
+        {
+            var p = NativeToolExecutionChecks.Reset(context, tools, input, ItemID.CopperPickaxe, 0, 0);
+            var port = (IItemOperationPort)Get(items, "Operations");
+            ItemOperationResult Sell(int slot)
+            {
+                ItemInventoryObservation inventory;
+                Require(((IItemObservationSource)world).TryObserve(out inventory), "sale observes native source");
+                return port.Execute(new SellItemRequest(inventory.Session, inventory.ShopIdentity, inventory.Slots[slot]));
+            }
+            var patch = new Harmony("JueMingR.Tests.InventorySaleFault");
+            var transfer = AccessTools.Method(typeof(Terraria.UI.ItemSlot), "AnnounceTransfer");
+            var originalWorld = Main.ActiveWorldFileData;
+            var observations = (IItemObservationSource)world;
+            var selling = ItemAutomationSettings.Default.WithTypes(ItemListKind.Sell, new[] { (int)ItemID.IronBar }).WithEnabled(ItemActionKind.Sell, true);
+            NativeProcessingFlowChecks.InitializeShop(); p.SetTalkNPC(0); Main.playerInventory = true; Main.SetNPCShopIndex(1);
+            try
+            {
+                p.inventory[12].SetDefaults(ItemID.IronBar); p.inventory[12].stack = 3;
+                Item source = p.inventory[12]; interruptedSale = false;
+                long before = NativeReforgeChecks.Total(p);
+                patch.Patch(transfer, prefix: new HarmonyMethod(typeof(NativeInventoryStackingChecks), nameof(ThrowAfterCredit)));
+                try
+                {
+                    Require(Sell(12).State == ItemOperationState.Unconfirmed && interruptedSale && ReferenceEquals(source, p.inventory[12]) &&
+                        source.stack == 3 && NativeReforgeChecks.Total(p) > before && !ownership.SaleBlocked,
+                        "native credit survives a real mid-sale interruption without retaining the 58-slot execution range");
+                }
+                finally { patch.Unpatch(transfer, HarmonyPatchType.All, patch.Id); }
+                long credited = NativeReforgeChecks.Total(p);
+                Require(Sell(12).State == ItemOperationState.Rejected && NativeReforgeChecks.Total(p) == credited, "no second credit");
+                Configure(items, selling);
+                long generation = observations.SessionGeneration;
+                Main.ActiveWorldFileData = null; Call(context, "UpdateRuntime");
+                Main.ActiveWorldFileData = originalWorld; Call(context, "UpdateRuntime");
+                Require(observations.SessionGeneration > generation && ReferenceEquals(source, p.inventory[12]) && source.stack == 3 &&
+                    Sell(12).State == ItemOperationState.Rejected && NativeReforgeChecks.Total(p) == credited,
+                    "a real session rescan after a missing world cannot sell the credited stack twice");
+                generation = observations.SessionGeneration;
+                p.inventory[13] = source; p.inventory[12] = source.Clone();
+                p.active = false; Call(context, "UpdateRuntime");
+                p.active = true; Call(context, "UpdateRuntime");
+                Require(observations.SessionGeneration > generation && p.inventory[12].IsAir && NativeReforgeChecks.Total(p) > credited &&
+                    ReferenceEquals(source, p.inventory[13]) && source.stack == 3 && Sell(13).State == ItemOperationState.Rejected,
+                    "resuming a body sells a fresh equivalent stack but preserves the moved source across generations");
+                Configure(items, ItemAutomationSettings.Default);
+                p.inventory[12] = source; p.inventory[13] = new Item();
+                for (int i = 0; i < 54; i++) if (i != 12) p.inventory[i].SetDefaults(ItemID.StoneBlock);
+                Require(!p.SellItem(new Item(ItemID.IronBar)) && !ReferenceEquals(source, p.inventory[12]) && Sell(12).State == ItemOperationState.Rejected,
+                    "manual full-pack sale executes the real rollback and the restored interrupted source cannot replay");
+                p.inventory[53].TurnToAir(); p.inventory[52].TurnToAir(); p.inventory[51].TurnToAir();
+                Require(p.SellItem(new Item(ItemID.IronBar)), "manual sale is not blocked by the interrupted source");
+                p.inventory[13] = p.inventory[12]; p.inventory[12] = source.Clone();
+                Require(Sell(12).State == ItemOperationState.Completed && p.inventory[12].IsAir && p.inventory[13].stack == 3 &&
+                    Sell(13).State == ItemOperationState.Rejected, "independent clone may sell while the moved original remains ineligible");
+                Main.ActiveWorldFileData = new WorldFileData(Path.Combine(Terraria.Program.SavePath, "sale-new-world.wld"), false) { UniqueId = Guid.NewGuid() };
+                Call(context, "UpdateRuntime");
+                Require(Sell(13).State == ItemOperationState.Completed && p.inventory[13].IsAir, "confirmed different world retires the old retry restriction");
+                Console.WriteLine("PASS native credited sale interruption, temporary identity gaps, full rollback clones, manual sale, replacement and world change.");
+            }
+            finally
+            {
+                Main.SetNPCShopIndex(0); Main.playerInventory = false; p.SetTalkNPC(-1);
+                p.active = true; Main.ActiveWorldFileData = originalWorld; Configure(items, ItemAutomationSettings.Default); Call(context, "UpdateRuntime");
+            }
+        }
+        private static bool interruptedTrash;
+        private static void ThrowDuringTransfer()
+        {
+            if (Main.cursorOverride != 6) return;
+            interruptedTrash = true;
+            throw new InvalidOperationException("injected after native trash clone, before source removal");
+        }
+        private static void InterruptedDiscard(object context, object tools, object input, object items, object world, ItemOperationOwnership ownership)
+        {
+            Main.netMode = 0; Call(context, "UpdateRuntime");
+            var p = NativeToolExecutionChecks.Reset(context, tools, input, ItemID.CopperPickaxe, 0, 0);
+            var port = (IItemOperationPort)Get(items, "Operations");
+            var observations = (IItemObservationSource)world;
+            ItemOperationResult Discard(int slot)
+            {
+                ItemInventoryObservation inventory;
+                Require(observations.TryObserve(out inventory), "discard observes native source");
+                return port.Execute(new DiscardItemRequest(inventory.Session, inventory.Slots[slot]));
+            }
+            var patch = new Harmony("JueMingR.Tests.InventoryDiscardFault");
+            var transfer = AccessTools.Method(typeof(Terraria.UI.ItemSlot), "AnnounceTransfer");
+            p.inventory[12].SetDefaults(ItemID.DirtBlock); p.inventory[12].stack = 7;
+            Item source = p.inventory[12]; interruptedTrash = false;
+            patch.Patch(transfer, prefix: new HarmonyMethod(typeof(NativeInventoryStackingChecks), nameof(ThrowDuringTransfer)));
+            try
+            {
+                Require(Discard(12).State == ItemOperationState.Unconfirmed && interruptedTrash && ReferenceEquals(source, p.inventory[12]) &&
+                    source.stack == 7 && p.trashItem.type == source.type && !ownership.SaleBlocked && !ownership.DiscardBlocked,
+                    "interrupted native trash keeps actual side effects, releases sale and trash ownership");
+            }
+            finally { patch.Unpatch(transfer, HarmonyPatchType.All, patch.Id); }
+            Item trash = p.trashItem;
+            Terraria.UI.ItemSorting.SortInventory();
+            int moved = Array.IndexOf(p.inventory, source);
+            Require(moved >= 0 && moved != 12 && Discard(moved).State == ItemOperationState.Rejected &&
+                ReferenceEquals(trash, p.trashItem) && source.stack == 7, "manual sorting is available and moved stack cannot be discarded twice");
+            p.inventory[12] = source.Clone();
+            Require(Discard(12).State == ItemOperationState.Completed && p.inventory[12].IsAir && source.stack == 7,
+                "fresh equivalent stack in the old slot can be discarded independently");
+            Console.WriteLine("PASS native discard fault, manual sorting, no retry, independent equivalent replacement.");
         }
         private static void Configure(object items, ItemAutomationSettings settings)
         {

@@ -82,12 +82,19 @@ namespace JueMingR.TerrariaHost.Input
         internal bool NativeUseTileRequest { get; private set; }
         internal bool NativeUiTransitionRequest { get; private set; }
         internal Action BlueprintMapping;
+        // Armed only by a pending/claimed gesture. These receivers just retire
+        // its state, even when runtime dispatch and owner cleanup have stopped.
+        internal Action ProcessingLeftRelease, ProcessingRightRelease;
         internal int OwnedMouseMask { get; private set; }
         internal bool MapPointerOwned { get { return OwnedMouseMask != 0 || mapWheelOwned; } }
         private int mouseTail, previousMouse;
-        private bool mapWheelOwned;
+        private bool mapWheelOwned, mouseSampleDenied;
         internal void AfterNativeMouse(List<string> mouseKeys)
         {
+            // MouseInput already used RestrictNativePermission with the prior
+            // focus. Regaining the window in this postfix cannot turn its
+            // synthetic all-up snapshot into proof of release or neutrality.
+            mouseSampleDenied = !IsFocused || !FocusHelper.IsSelectedApplication;
             RefreshFocus(); MouseState sample = PlayerInput.MouseInfo;
             MouseSample++;
             RawMouseLeft = sample.LeftButton == ButtonState.Pressed;
@@ -95,7 +102,7 @@ namespace JueMingR.TerrariaHost.Input
             PhysicalMapX = (int)(sample.X * PlayerInput.RawMouseScale.X); PhysicalMapY = (int)(sample.Y * PlayerInput.RawMouseScale.Y);
             int down = (sample.LeftButton == ButtonState.Pressed ? 1 : 0) | (sample.RightButton == ButtonState.Pressed ? 2 : 0) |
                 (sample.MiddleButton == ButtonState.Pressed ? 4 : 0) | (sample.XButton1 == ButtonState.Pressed ? 8 : 0) | (sample.XButton2 == ButtonState.Pressed ? 16 : 0);
-            bool reliable = IsFocused && FocusHelper.IsSelectedApplication && !rearming && !ExternalModalBusy;
+            bool reliable = !mouseSampleDenied && IsFocused && !rearming && !ExternalModalBusy;
             bool claims = reliable && ClaimsMapPointer != null && ClaimsMapPointer();
             int pressed = down & ~previousMouse;
             if (claims) mouseTail |= pressed;
@@ -120,19 +127,32 @@ namespace JueMingR.TerrariaHost.Input
             }
             OwnedMouseMask = mouseTail; mapWheelOwned = claims;
             ReadOnlyMouseMask = readOnlyTail;
-            // MouseInput only staged these tokens; keyboard and gamepad mappings
-            // have not merged yet. Filtering here preserves shared keyboard binds.
-            int excludedMouse = OwnedMouseMask | ReadOnlyMouseMask | uiMouseTail;
-            for (int i = mouseKeys.Count - 1; i >= 0; i--)
-            {
-                string key = mouseKeys[i];
-                if (key.Length == 6 && key.StartsWith("Mouse", StringComparison.Ordinal) && key[5] >= '1' && key[5] <= '5' && (excludedMouse & 1 << (key[5] - '1')) != 0) mouseKeys.RemoveAt(i);
-            }
+            FilterOwnedMouseSources(mouseKeys);
             // The delayed keyboard press must leave an independent live
             // mouse source for the same action available to vanilla.
             if (consumeInventoryOnNextMapping && GetInventoryBindings() is List<string> bindings)
                 foreach (string token in mouseKeys) inventoryHasUnownedMouseMapping |= bindings.Contains(token);
             if (reliable) { mouseTail &= down; readOnlyTail &= down; uiMouseTail &= down; previousMouse = down; }
+        }
+        internal void FilterOwnedMouseSources(List<string> mouseKeys)
+        {
+            // MouseInput only staged these tokens; keyboard and gamepad mappings
+            // have not merged yet. Consult the live tails, even if a claim
+            // threw before this sample's public masks were published.
+            int excludedMouse = mouseTail | readOnlyTail | uiMouseTail;
+            if (mouseKeys == null || excludedMouse == 0) return;
+            for (int i = mouseKeys.Count - 1; i >= 0; i--)
+            {
+                string key = mouseKeys[i];
+                if (key != null && key.Length == 6 && key.StartsWith("Mouse", StringComparison.Ordinal) && key[5] >= '1' && key[5] <= '5' && (excludedMouse & 1 << (key[5] - '1')) != 0) mouseKeys.RemoveAt(i);
+            }
+        }
+        internal void RetainFailedMousePress(int key)
+        {
+            // Dispatch already consumed this exact edge. Do not require a
+            // second edge or let ordinary controls claim arbitrary held keys.
+            if (key >= 256 && key < HotkeyChord.KeyCount && Hotkeys.Reliable && Hotkeys.IsDown(key))
+                uiMouseTail |= 1 << (key - 256);
         }
         internal void ClaimUiMousePress(int key)
         {
@@ -205,8 +225,28 @@ namespace JueMingR.TerrariaHost.Input
             ReadOnlyKeyboardSource = () => Main.keyState;
         }
 
+        internal Action<string, Exception> Report { get; set; }
+        internal bool SampleFaulted { get; private set; }
+
+        // Never reconstruct a partial sample or return a consumed edge. An
+        // authentic neutral refresh must retire the old gesture before rearming.
+        internal void RejectSample(string phase, Exception error)
+        {
+            RetireSample();
+            Report?.Invoke(phase, error);
+        }
+
+        internal void RetireSample()
+        {
+            SampleFaulted = rearming = quarantine = true;
+            mapped = finalized = nativePermission = false;
+            Hotkeys.SuppressHeld();
+        }
+
         internal void BeginUpdate()
         {
+            SampleFaulted = false;
+            mouseSampleDenied = false;
             Frame++;
             worldAtBegin = Main.GameUpdateCount;
             UseGesture.BeginUpdate();
@@ -232,7 +272,7 @@ namespace JueMingR.TerrariaHost.Input
         {
             bool focused;
             try { IntPtr window = gameWindow(); focused = window != IntPtr.Zero && foregroundWindow() == window; }
-            catch { focused = false; }
+            catch (Exception error) { focused = false; Report?.Invoke("focus", error); }
             if (observed && focused != IsFocused) FocusGeneration++;
             if (!focused || observed && !IsFocused && focused) rearming = true;
             IsFocused = focused; observed = true;
@@ -254,7 +294,7 @@ namespace JueMingR.TerrariaHost.Input
             bool keyboardPress = false;
             foreach (string token in bindings)
             {
-                if (!keyboardCodes.TryGetValue(token, out Keys key) || key == Keys.None || (int)key >= 256 ||
+                if (string.IsNullOrEmpty(token) || !keyboardCodes.TryGetValue(token, out Keys key) || key == Keys.None || (int)key >= 256 ||
                     (f5Only && key != Keys.F5) || !Hotkeys.IsNew((int)key) || token == Main.blockKey) continue;
                 // Terraria reserves Alt+Tab and Steam's Shift+Tab before binding lookup.
                 if (key == Keys.Tab && (KeyboardSample.IsKeyDown(Keys.LeftAlt) || KeyboardSample.IsKeyDown(Keys.RightAlt) ||
@@ -298,7 +338,7 @@ namespace JueMingR.TerrariaHost.Input
         private static List<string> GetInventoryBindings()
         {
             var profile = PlayerInput.CurrentProfile;
-            return profile != null && profile.InputModes.TryGetValue(InputMode.Keyboard, out var keyboard) &&
+            return profile != null && profile.InputModes.TryGetValue(InputMode.Keyboard, out var keyboard) && keyboard != null &&
                 keyboard.KeyStatus.TryGetValue("Inventory", out var bindings) ? bindings : null;
         }
 
@@ -320,7 +360,7 @@ namespace JueMingR.TerrariaHost.Input
             // may have inlined it before patching. Mapping is independently
             // guarded below; this native field only distinguishes its synthetic
             // mouse sample from a focused physical sample for release proof.
-            nativePermission = FocusHelper.IsSelectedApplication;
+            nativePermission = !mouseSampleDenied && FocusHelper.IsSelectedApplication;
             if (consumeInventoryOnNextMapping)
             {
                 consumeInventoryOnNextMapping = false;
@@ -380,6 +420,11 @@ namespace JueMingR.TerrariaHost.Input
             if (UseGesture.HasTail) UseGesture.AfterSample(physical, SampleFocused,
                 CanUseInput && !HotkeyPointerOwned && (ClaimsHotkeyPointer == null || !ClaimsHotkeyPointer()));
             if (HotkeyCapture || Hotkeys.HasSuppressedKeys) ConsumeHotkeyActions();
+            if (SampleFocused)
+            {
+                if (physicalMouse.LeftButton == ButtonState.Released) ProcessingLeftRelease?.Invoke();
+                if (physicalMouse.RightButton == ButtonState.Released) ProcessingRightRelease?.Invoke();
+            }
             if (!quarantine)
             {
 #if JMR_INPUT_DIAGNOSTIC
@@ -396,9 +441,9 @@ namespace JueMingR.TerrariaHost.Input
                 !heldOperationKey && ExternalModalState != ExternalModalPhase.ModalOwned)
             {
                 // The early mapping still ran inside the rearm barrier. This
-                // trusted neutral sample retires the old UI mouse sources so
-                // the next physical press cannot be filtered as their tail.
-                uiMouseTail = 0;
+                // trusted neutral sample retires every held source and the
+                // press history. Leave the release frame's public masks intact.
+                mouseTail = readOnlyTail = uiMouseTail = previousMouse = 0;
                 rearming = false;
                 if (ExternalModalState == ExternalModalPhase.AwaitFocusedNeutral)
                 { ExternalModalState = ExternalModalPhase.None; externalModalRequest = Guid.Empty; }

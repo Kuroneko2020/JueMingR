@@ -58,7 +58,6 @@ namespace JueMingR.TerrariaHost.Processing
             catch(Exception e){SetupError=e;ProcessingHooks.Uninstall();ReforgeHooks.Uninstall();Report("连续加工暂不可用，原版操作不受影响。");}
             Items.ControlledBag=Bags.Controls;
             Items.ObservesProcessing=()=>Bags.Executing;
-            Items.InterruptedProcessingSource=Bags.RetainInterruptedSource;
             Items.AllowsOwnedProcessing=(array,slot)=>Bags.Owns(array,slot) || Extraction.Owns(array,slot);
             Items.AllowsProcessingPayment=()=>Reforge.Executing;
             Items.World.ProcessingProtection=Bags.ProtectIntent;
@@ -100,21 +99,21 @@ namespace JueMingR.TerrariaHost.Processing
         public void OnSessionStarted()
         {
             object socket=Main.netMode==1?Netplay.Connection.Socket:null;
-            bool fresh=!ReferenceEquals(identityPlayer,Main.LocalPlayer) || !ReferenceEquals(identityWorld,Main.ActiveWorldFileData) || !ReferenceEquals(identitySocket,socket) || identityMode!=Main.netMode;
-            identityPlayer=Main.LocalPlayer;identityWorld=Main.ActiveWorldFileData;identitySocket=socket;identityMode=Main.netMode;
+            bool fresh=!ReferenceEquals(identityPlayer,Main.LocalPlayer) || Main.ActiveWorldFileData!=null && !ReferenceEquals(identityWorld,Main.ActiveWorldFileData) ||
+                socket!=null && !ReferenceEquals(identitySocket,socket) || identityMode!=Main.netMode;
+            identityPlayer=Main.LocalPlayer;if(Main.ActiveWorldFileData!=null)identityWorld=Main.ActiveWorldFileData;if(socket!=null || Main.netMode==0)identitySocket=socket;identityMode=Main.netMode;
             if(fresh && Available){Error=null;feedback=false;}
             Bags.StartSession(fresh);
             Extraction.Reset(fresh);
             Reforge.Reset(fresh);
         }
-        public void OnSessionEnded(){Bags.EndSession();Extraction.Reset(false);Reforge.Reset(false);}
-        public void Update(ulong tick){Bags.RestoreUnknown();Items.World.RefreshManualRelease();Extraction.Update();Reforge.Update();if(Value(0))Bags.Update();else Bags.ReleaseIntent();}
+        public void OnSessionEnded(){if(Main.gameMenu)identityPlayer=null;Bags.EndSession();Extraction.Reset(false);Reforge.Reset(false);}
+        public void Update(ulong tick){Items.World.RefreshManualRelease();Extraction.Update();Reforge.Update();if(Value(0))Bags.Update();else Bags.ReleaseIntent();}
         public void FailClosed(){Available=false;Bags.ReleaseIntent();Extraction.Cancel();Report("连续加工已停止；结果未确认的操作不会重试。");}
         public void UpdateFailureCleanup(ulong tick)
         {
-            // These paths only retain unknown-source protection and return an
-            // already selected extraction lease. Bag/reforge planners stay off.
-            Bags.RestoreUnknown();Items.World.RefreshManualRelease();Extraction.Update();
+            // Return an active selection without starting new work.
+            Items.World.RefreshManualRelease();Extraction.Update();
         }
         internal void Report(string message){if(Error==message)return;Error=message;feedback=true;}
         internal void TakeFeedback(Action<string> display){foreach(var s in Settings)s.TakeFeedback(display);if(feedback){feedback=false;display(Error);}}

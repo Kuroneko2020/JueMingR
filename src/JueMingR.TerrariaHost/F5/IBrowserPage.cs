@@ -13,6 +13,7 @@ namespace JueMingR.TerrariaHost.F5
         bool ConsumeWheel { get; }
         bool RequestFinish();
         void Suspend();
+        void RetireFailedPointer();
         void BeforeInput(bool active);
         bool Wheel(float x, float y, int delta);
         void Process(bool active, Vector2 pointer, bool blocked, bool geometryCurrent);

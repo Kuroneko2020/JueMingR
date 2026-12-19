@@ -331,6 +331,11 @@ namespace JueMingR.TerrariaHost.Fishing
             }
             dirty=true;armed=null;
         }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = ConsumeWheel = BlocksPageWheel = leftTail = rightTail = entryTail = framePopup = false;
+            entryArmed = armed = null;
+        }
         internal void Suspend()
         {if(!ready && !Visible && Editor==null)return;CloseOverlay();ready=false;OwnsPointer=false;Parts.Clear();pageParts.Clear();listParts.Clear();popupParts.Clear();renderer.Dispose();}
         public void Dispose(){LanguageManager.Instance.OnLanguageChanged-=LanguageChanged;Suspend();}

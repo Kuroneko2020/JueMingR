@@ -38,22 +38,27 @@ namespace JueMingR.TerrariaHost.Input
 #if DEBUG
                 SourceChecks++;
 #endif
-                gamepad[i] |= configuration.KeyStatus[actions[i]].Contains(token);
+                // UI and gameplay profiles need not publish the same actions.
+                // A missing binding contributes no physical ownership.
+                if (configuration.KeyStatus.TryGetValue(actions[i], out var bindings) && bindings != null)
+                    gamepad[i] |= bindings.Contains(token);
             }
         }
         internal void AfterMapping() { mappedKeyboard = Main.keyState; }
         internal void Claim(HotkeyChord chord, HotkeyInput input, bool[] physical)
         {
             if (chord == null || !input.IsNew(chord.MainKey)) return;
+            var current = PlayerInput.CurrentProfile;
+            if (current == null || !current.InputModes.TryGetValue(InputMode.Keyboard, out var profile) || profile == null) return;
             owned[chord.MainKey] = active = true;
-            var profile = PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard];
             for (int i = 0; i < 6; i++)
             {
                 int key = HotkeyChord.ModifierCode(i);
                 if (((int)chord.Modifiers & 1 << i) == 0) continue;
                 // A modifier that was already driving an attack remains foreign.
                 // Default Shift's SmartSelect may be borrowed by this new chord.
-                if (previousUse && !input.IsNew(key) && profile.KeyStatus["MouseLeft"].Contains(HotkeyChord.KeyName(key))) continue;
+                if (previousUse && !input.IsNew(key) && profile.KeyStatus.TryGetValue("MouseLeft", out var use)
+                    && use != null && use.Contains(HotkeyChord.KeyName(key))) continue;
                 owned[key] = true;
             }
             Consume(physical);
@@ -71,33 +76,38 @@ namespace JueMingR.TerrariaHost.Input
         {
             // SteamDeck's UI trigger can set MouseLeft without source metadata.
             // It belongs to native UI, never to a gameplay shortcut's tail.
-            if (Main.gameMenu || Main.LocalPlayer.talkNPC != -1 || Main.LocalPlayer.sign != -1 ||
+            if (Main.gameMenu || Main.player == null || Main.myPlayer < 0 || Main.myPlayer >= Main.player.Length ||
+                Main.LocalPlayer == null || Main.LocalPlayer.talkNPC != -1 || Main.LocalPlayer.sign != -1 ||
                 Terraria.UI.IngameFancyUI.CanCover() ||
                 Terraria.UI.Gamepad.UILinkPointNavigator.Available && !PlayerInput.InBuildingMode) return;
             var pack = PlayerInput.Triggers;
-            var profile = PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard];
+            var current = PlayerInput.CurrentProfile;
+            if (current == null || !current.InputModes.TryGetValue(InputMode.Keyboard, out var profile) || profile == null) return;
             for (int i = 0; i < actions.Length; i++)
             {
                 string action = actions[i];
                 bool ours = false, foreign = false;
-                foreach (string token in profile.KeyStatus[action])
+                if (!profile.KeyStatus.TryGetValue(action, out var bindings) || bindings == null ||
+                    !pack.Current.KeyStatus.TryGetValue(action, out bool before) ||
+                    !pack.Old.KeyStatus.TryGetValue(action, out bool wasHeld)) continue;
+                foreach (string token in bindings)
                 {
+                    if (string.IsNullOrEmpty(token)) continue;
 #if DEBUG
                     SourceChecks++;
 #endif
                     int key;
-                    if (!codes.TryGetValue(token, out key)) { foreign |= pack.Current.KeyStatus[action]; continue; }
+                    if (!codes.TryGetValue(token, out key)) { foreign |= before; continue; }
                     ours |= owned[key];
                     foreign |= (key < 256 ? !PlayerInput.WritingText && token != Main.blockKey && mappedKeyboard.IsKeyDown((Keys)key) : physical[key]) && !owned[key];
                 }
                 if (!ours) continue;
-                bool before = pack.Current.KeyStatus[action];
                 // Only subtract from the actual mapped action. In particular,
                 // never revive an action cleared by focus or modal ownership.
                 foreign = before && (foreign || gamepad[i]);
                 pack.Current.KeyStatus[action] = foreign;
-                pack.JustPressed.KeyStatus[action] = foreign && !pack.Old.KeyStatus[action];
-                pack.JustReleased.KeyStatus[action] = !foreign && pack.Old.KeyStatus[action];
+                pack.JustPressed.KeyStatus[action] = foreign && !wasHeld;
+                pack.JustReleased.KeyStatus[action] = !foreign && wasHeld;
                 // Main's mouse flags are mapped actions, not raw MouseInfo.
                 // Preserve an independently injected flag with no mapped source.
                 if (action == "MouseLeft" && (before || foreign)) Main.mouseLeft = foreign;

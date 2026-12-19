@@ -27,6 +27,7 @@ namespace JueMingR.TerrariaHost.Map
         private MapView visible;
         private long session;
         private bool drewBar;
+        internal Func<bool> InputPaused;
         private Texture2D dashes;
         private static readonly Color[] Colors = { new Color(236, 141, 255), new Color(255, 219, 90), new Color(90, 215, 255), new Color(255, 136, 85) };
 
@@ -53,7 +54,7 @@ namespace JueMingR.TerrariaHost.Map
         }
         private bool Active => Main.mapFullscreen && !Main.hideUI && !Main.gameMenu && !Main.dedServ &&
             host.Visible && !CaptureManager.Instance.Active && !CaptureManager.Instance.UsingMap;
-        private bool Ready => visible != null && Active && session == host.Session && visible.MatchesMap() &&
+        private bool Ready => visible != null && InputPaused?.Invoke() != true && Active && session == host.Session && visible.MatchesMap() &&
             visible.MatchesScreen() && ReferenceEquals(font, FontAssets.MouseText?.Value) && !blocked() &&
             !PlayerInput.UsingGamepad && !input.HotkeyCapture && !Main.blockInput && !PlayerInput.WritingText &&
             Main.CurrentInputTextTakerOverride == null && !Main.drawingPlayerChat && !Main.editChest && !Main.editSign;
@@ -82,7 +83,7 @@ namespace JueMingR.TerrariaHost.Map
         private void Begin() { drewBar = false; }
         private void Completed(MapView frame)
         {
-            visible = drewBar && frame != null && Active ? frame : null;
+            visible = drewBar && frame != null && InputPaused?.Invoke() != true && Active ? frame : null;
             session = host.Session;
             if (visible == null) layout.Cancel();
         }
@@ -96,7 +97,9 @@ namespace JueMingR.TerrariaHost.Map
 
         private void DrawBar(MapView frame)
         {
-            if (!Active || blocked()) return;
+            // Keep independent map boxes, but do not publish a dead control
+            // or reserve space in the adjacent playback bar.
+            if (InputPaused?.Invoke() == true || !Active || blocked()) return;
             font = FontAssets.MouseText?.Value;
             var pixel = TextureAssets.MagicPixel?.Value;
             if (font == null || pixel == null || pixel.IsDisposed) return;

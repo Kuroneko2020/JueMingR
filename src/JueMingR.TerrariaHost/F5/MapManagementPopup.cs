@@ -53,6 +53,10 @@ namespace JueMingR.TerrariaHost.F5
         internal void Open(bool exploration)
         { mode = exploration ? 2 : 1; session = host.Session; scroll = 0; dirty = true; }
         internal void BeforeInput(bool active) { TextInput.BeforeSample(active && Visible && mode == 1); }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeWheel = false;
+        }
         internal void Suspend()
         { TextInput.Release(false); host.Workspace.Suspend(); mode = 0; Pressed = Hovered = -1; OwnsPointer = false; dirty = true; Hint.Clear(); }
         internal bool TryLeave(Action continuation)

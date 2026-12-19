@@ -1,4 +1,5 @@
 using System;
+using JueMingR.TerrariaHost.Items;
 using System.Runtime.CompilerServices;
 using JueMingR.Features.CoinDeposit;
 using Terraria;
@@ -10,16 +11,24 @@ namespace JueMingR.TerrariaHost.CoinDeposit
     {
         private readonly HostCoinDeposit host;
         private long token;
-        private ulong currentSources;
-        internal ulong UnconfirmedSources { get; private set; }
-        internal void BeginSession() { UnconfirmedSources = 0; }
+        private readonly ItemRetryGuard interrupted = new ItemRetryGuard();
+        internal void BeginSession() { interrupted.Clear(); }
+        internal bool HasInterruptedSource(Player p)
+        {
+            for (int i=0;i<58;i++)
+            {
+                var item=p.inventory[i];
+                if (!item.favorited && item.stack>0 && CoinRules.IsCoin(item.type) && interrupted.Contains(item)) return true;
+            }
+            return false;
+        }
         internal bool Executing { get; private set; }
         internal CoinOutcome Outcome { get; private set; }
         internal long Amount { get; private set; }
 #if DEBUG
         internal long NativeCalls, Snapshots, SeedCalls;
 #endif
-        internal CoinTransfer(HostCoinDeposit host) { this.host = host; }
+        internal CoinTransfer(HostCoinDeposit host) { this.host = host; host.Items.World.SaleRestored += interrupted.FollowClone; }
         internal CoinOutcome Execute(CoinRange.Entrance entrance, long generation)
         {
             Amount = 0;
@@ -37,7 +46,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             catch { return Outcome = CoinOutcome.Rejected; }
             if (!before.Unchanged() || !host.Admit(entrance, generation, out sources) || sources != before.SourceMask ||
                 !host.Items.Ownership.TryBeginCoins(host.Runtime.Generation, sources, ++token)) return Outcome = CoinOutcome.Cancelled;
-            currentSources = sources; Executing = true; Outcome = CoinOutcome.Executing;
+            Executing = true; Outcome = CoinOutcome.Executing;
             host.Items.World.AutomaticOperation = true;
             CoinSnapshot seedBasis = null;
             long nativeRuntime = host.Runtime.Generation, nativeSession = host.Session, nativeLease = token;
@@ -49,10 +58,10 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                 NativeCalls++;
 #endif
                 long nativeResult = ChestUI.MoveCoins(player.inventory, entrance.Bank);
-                if (host.Runtime.Generation != nativeRuntime || host.Session != nativeSession || !ReferenceEquals(host.Player, player) || !before.NativeEnvelope()) return Unknown();
+                if (host.Runtime.Generation != nativeRuntime || host.Session != nativeSession || !ReferenceEquals(host.Player, player) || !before.NativeEnvelope()) return Unknown(player);
                 long afterWallet = CoinSnapshot.Total(player.inventory, 58), afterBank = CoinSnapshot.Total(entrance.Bank.item, entrance.Bank.maxItems);
                 Amount = CoinRules.Conserved(before.WalletTotal, afterWallet, before.TargetTotal, afterBank);
-                if (Amount < 0) return Unknown();
+                if (Amount < 0) return Unknown(player);
                 if (Amount > 0) return Outcome = host.HasMovableCoins(player) ? CoinOutcome.Partial : CoinOutcome.Completed;
                 // Admit binds the actual one of four personal accounts to a
                 // current legal entrance; the same strict zero-path proof
@@ -66,16 +75,15 @@ namespace JueMingR.TerrariaHost.CoinDeposit
 #if DEBUG
                     Snapshots++;
 #endif
-                    if (!before.EmptyNormalization() || !seedBasis.Unchanged()) return Unknown();
+                    if (!before.EmptyNormalization() || !seedBasis.Unchanged()) return Unknown(player);
                 }
                 Outcome = CoinOutcome.None;
             }
-            catch { return Unknown(); }
+            catch { return Unknown(player); }
             finally
             {
                 host.Items.World.AutomaticOperation = false; Executing = false;
-                host.Items.Ownership.EndCoins(nativeRuntime, nativeLease, Outcome == CoinOutcome.Unconfirmed);
-                currentSources = 0;
+                host.Items.Ownership.EndCoins(nativeRuntime, nativeLease);
                 host.Items.World.InvalidateObservation();
             }
             // The old lease grants no seed permission. A new admission/lease
@@ -103,7 +111,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             long runtime = host.Runtime.Generation, session = host.Session;
             ulong selected = 1UL << source; long lease = ++token;
             if (!host.Items.Ownership.TryBeginCoins(runtime, selected, lease)) return Outcome = CoinOutcome.Cancelled;
-            currentSources = selected; Executing = true; Outcome = CoinOutcome.Executing; host.Items.World.AutomaticOperation = true;
+            Executing = true; Outcome = CoinOutcome.Executing; host.Items.World.AutomaticOperation = true;
             try
             {
 #if DEBUG
@@ -111,10 +119,10 @@ namespace JueMingR.TerrariaHost.CoinDeposit
 #endif
                 WriteSeed(fresh, source, target, empty);
                 if (host.Runtime.Generation != runtime || host.Session != session || !ReferenceEquals(host.Player, player) ||
-                    !host.Intent.Allows(session, generation) || !host.Items.Ownership.OwnsCoins(runtime, selected, lease) || !fresh.SeedEnvelope(source, target, empty, true)) return Unknown();
+                    !host.Intent.Allows(session, generation) || !host.Items.Ownership.OwnsCoins(runtime, selected, lease) || !fresh.SeedEnvelope(source, target, empty, true)) return Unknown(player);
                 Amount = CoinRules.Conserved(fresh.WalletTotal, CoinSnapshot.Total(fresh.Wallet, 58), 0, CoinSnapshot.Total(fresh.Target, 40));
                 long expected;
-                if (!CoinRules.TryValue(fresh.WalletValues[source].type, fresh.WalletValues[source].stack, out expected) || Amount != expected || Amount <= 0) return Unknown();
+                if (!CoinRules.TryValue(fresh.WalletValues[source].type, fresh.WalletValues[source].stack, out expected) || Amount != expected || Amount <= 0) return Unknown(player);
                 return Outcome = host.HasMovableCoins(player) ? CoinOutcome.Partial : CoinOutcome.Completed;
             }
             catch
@@ -136,13 +144,13 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                     }
                 }
                 catch { }
-                return Unknown();
+                return Unknown(player);
             }
             finally
             {
                 host.Items.World.AutomaticOperation = false; Executing = false;
-                host.Items.Ownership.EndCoins(runtime, lease, Outcome == CoinOutcome.Unconfirmed);
-                currentSources = 0; host.Items.World.InvalidateObservation();
+                host.Items.Ownership.EndCoins(runtime, lease);
+                host.Items.World.InvalidateObservation();
             }
         }
         // Two-phase exact reference move: an interrupted first write does not
@@ -154,7 +162,20 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void RestoreSeed(CoinSnapshot fresh, int source, int target)
         { fresh.Target[target] = fresh.TargetRefs[target]; fresh.Wallet[source] = fresh.WalletRefs[source]; }
-        private CoinOutcome Unknown()
-        { UnconfirmedSources |= currentSources; host.Intent.Unconfirmed(); return Outcome = CoinOutcome.Unconfirmed; }
+        private CoinOutcome Unknown(Player player)
+        {
+            // MoveCoins reads the full movable wallet, including the original
+            // zero pass before a seed. Retire that instruction and remember
+            // only the surviving movable money, never the now-empty slots.
+            host.Intent.Unconfirmed();
+            interrupted.Clear();
+            Item[] items=player.inventory;
+            for(int i=0;items!=null && i<58 && i<items.Length;i++)
+            {
+                var item=items[i];
+                if(item!=null && item.stack>0 && !item.favorited && CoinRules.IsCoin(item.type))interrupted.Hold(item);
+            }
+            return Outcome=CoinOutcome.Unconfirmed;
+        }
     }
 }

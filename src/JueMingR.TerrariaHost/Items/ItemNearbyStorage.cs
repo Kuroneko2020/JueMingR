@@ -17,6 +17,7 @@ namespace JueMingR.TerrariaHost.Items
         private NativeChestStack nativeStack;
         private readonly object receiptGate = new object();
         private Pending pending;
+        internal bool AwaitingReplies { get { lock (receiptGate) return pending != null; } }
         private readonly Dictionary<ItemIdentity, CapacityWait> capacityWaits = new Dictionary<ItemIdentity, CapacityWait>();
         private ulong nextCapacityExpiry;
         private Vector2 capacityPosition;
@@ -144,7 +145,13 @@ namespace JueMingR.TerrariaHost.Items
                 List<Chest> targets = null; long beforeTarget = 0;
                 if (Main.netMode == 1)
                 {
-                    lock (receiptGate) pending = new Pending(worldRequest, player, originalQuantity - bankMoved, bankMoved, Tick, consolidationRevision);
+                    lock (receiptGate)
+                    {
+                        pending = new Pending(worldRequest, player, originalQuantity - bankMoved, bankMoved, Tick, consolidationRevision);
+                        // Fully banked sources will never receive net5. They
+                        // leave the lease before the world request is sent.
+                        ownership.RetainStoreSources(request.Session, pending.Outstanding);
+                    }
                 }
                 else
                 {
@@ -173,7 +180,33 @@ namespace JueMingR.TerrariaHost.Items
             }
             catch { result = Result(ItemOperationState.Unconfirmed, "storage-interrupted-after-admission"); }
             finally { world.AutomaticOperation = false; }
-            ownership.FinishStore(request.Session, result);
+            if (result.State == ItemOperationState.Unconfirmed)
+            {
+                lock (receiptGate)
+                {
+                    // Vanilla locks each slot before sending. An exception may
+                    // interrupt that loop. Never release an actual in-flight
+                    // slot or wait for one that never reached the sender.
+                    if (pending != null)
+                    {
+                        for (int i = 0; i < pending.Received.Length; i++)
+                        {
+                            int slot = pending.Request.Sources[i].Slot;
+                            if (!pending.Received[i] && !player.inventoryChestStack[slot])
+                            {
+                                pending.Outstanding &= ~(1UL << slot);
+                                world.Interrupted.Hold(player.inventory[slot]);
+                                pending.Invalid = true;
+                            }
+                        }
+                        if (pending.Outstanding == 0 && pending.Invalid) pending = null;
+                        else ownership.RetainStoreSources(request.Session, pending.Outstanding);
+                    }
+                    else foreach (Item item in items) world.Interrupted.Hold(item);
+                    world.InvalidateObservation();
+                }
+            }
+            ownership.FinishStore(request.Session, result, AwaitingReplies);
             if (result.State == ItemOperationState.NotApplicable) RememberNoCapacity(identity, player.position);
             return result;
         }
@@ -204,13 +237,20 @@ namespace JueMingR.TerrariaHost.Items
                 if (Main.netMode == 1 && start >= 0 && length > 0 && start < buffer.readBuffer.Length && buffer.readBuffer[start] == 32) Interlocked.Exchange(ref capacityChanged, 1);
                 Pending current = pending;
                 if (current == null || Main.netMode != 1 || Main.ServerSideCharacter || current.Request.Session != world.SessionGeneration ||
-                    !ReferenceEquals(world.SessionPlayer, current.Player) || start < 0 || length < 10 || start > buffer.readBuffer.Length - 10) return default(Receipt);
+                    !ReferenceEquals(world.SessionPlayer, current.Player) || !ReferenceEquals(current.Socket, Netplay.Connection?.Socket) || start < 0 || length < 10 || start > buffer.readBuffer.Length - 10) return default(Receipt);
                 byte[] data = buffer.readBuffer;
                 if (data[start] != 5 || data[start + 1] != current.Player.whoAmI) return default(Receipt);
                 int slot = Signed(data, start + 2) - PlayerItemSlotID.Inventory0;
                 for (int i = 0; i < current.Request.Sources.Count; i++)
                 {
-                    if (current.Request.Sources[i].Slot != slot || current.Received[i] || !current.Player.inventoryChestStack[slot]) continue;
+                    if (current.Request.Sources[i].Slot != slot) continue;
+                    // Vanilla checks HasLockedInventory for the whole player.
+                    // While another source is locked a duplicate could replace
+                    // an already returned slot. Never filter a fresh native
+                    // lock, a crafting/mouse action, another player or SSC.
+                    if (current.Received[i] && !current.Player.inventoryChestStack[slot] &&
+                        !Main.LocalPlayerHasPendingInventoryActions()) return new Receipt(true);
+                    if (current.Received[i] || !current.Player.inventoryChestStack[slot]) continue;
                     return new Receipt(current, i, Signed(data, start + 7), data[start + 6], Signed(data, start + 4));
                 }
                 return default(Receipt);
@@ -226,10 +266,16 @@ namespace JueMingR.TerrariaHost.Items
                     !ReferenceEquals(world.SessionPlayer, current.Player) || Main.netMode != 1) return;
                 int slot = current.Request.Sources[receipt.Index].Slot;
                 Item actual = current.Player.inventory[slot];
-                if (current.Player.inventoryChestStack[slot] || actual == null || actual.type != receipt.Type || actual.stack != receipt.Quantity || actual.prefix != receipt.Prefix) return;
-                ItemIdentity identity = current.Request.Sources[0].Identity;
-                if (receipt.Quantity < 0 || (receipt.Type != 0 && (receipt.Type != identity.Type || receipt.Prefix != identity.Prefix))) current.Invalid = true;
-                current.Received[receipt.Index] = true; current.Remaining[receipt.Index] = receipt.Type == 0 ? 0 : receipt.Quantity;
+                if (current.Received[receipt.Index] || current.Player.inventoryChestStack[slot] ||
+                    !ReferenceEquals(current.Socket, Netplay.Connection?.Socket)) return;
+                var source = current.Request.Sources[receipt.Index];
+                bool valid = actual != null && actual.type == receipt.Type && actual.stack == receipt.Quantity && actual.prefix == receipt.Prefix &&
+                    (receipt.Type == 0 ? receipt.Quantity == 0 : receipt.Type == source.Identity.Type &&
+                        receipt.Prefix == source.Identity.Prefix && receipt.Quantity > 0 && receipt.Quantity <= source.Stack);
+                if (!valid) { current.Invalid = true; current.Unconfirmed |= 1UL << slot; }
+                current.Received[receipt.Index] = true;
+                current.Outstanding &= ~(1UL << slot);
+                current.Remaining[receipt.Index] = valid ? receipt.Quantity : 0;
                 current.RepliedItems[receipt.Index] = actual;
                 current.Changed = true;
             }
@@ -258,14 +304,27 @@ namespace JueMingR.TerrariaHost.Items
                 if (current.Changed)
                 {
                     current.Changed = false;
-                    bool all = true; int remaining = 0;
-                    for (int i = 0; i < current.Received.Length; i++) { all &= current.Received[i]; remaining = checked(remaining + current.Remaining[i]); }
+                    // Only the game thread publishes ownership. No inventory
+                    // replay or forced unlock follows a malformed applied reply.
+                    ownership.RetainStoreSources(current.Request.Session, current.Outstanding);
+                    world.InvalidateObservation();
+                    int remaining = 0;
+                    for (int i = 0; i < current.Received.Length; i++)
+                    {
+                        remaining = checked(remaining + current.Remaining[i]);
+                        ulong bit = 1UL << current.Request.Sources[i].Slot;
+                        if ((current.Unconfirmed & bit) == 0) continue;
+                        world.Interrupted.Hold(current.RepliedItems[i]);
+                        current.Unconfirmed &= ~bit;
+                    }
                     if (current.Invalid || remaining > current.OriginalQuantity)
                     {
-                        ownership.FinishStore(current.Request.Session, Result(ItemOperationState.Unconfirmed, "unexpected-source-reply"));
+                        ownership.FinishStore(current.Request.Session, Result(ItemOperationState.Unconfirmed, "unexpected-source-reply"), current.Outstanding != 0);
                         current.Invalid = true;
+                        if (current.Outstanding == 0) pending = null;
+                        return;
                     }
-                    else if (all)
+                    else if (current.Outstanding == 0)
                     {
                         int moved = current.BankQuantity + current.OriginalQuantity - remaining;
                         ownership.FinishStore(current.Request.Session, new ItemOperationResult(moved == 0 ? ItemOperationState.NotApplicable :
@@ -290,7 +349,7 @@ namespace JueMingR.TerrariaHost.Items
                 if (!current.Invalid && !current.TimedOut && unchecked(Tick - current.Started) >= 600)
                 {
                     current.TimedOut = true;
-                    ownership.FinishStore(current.Request.Session, Result(ItemOperationState.TimedOut, "source-replies-not-complete"));
+                    ownership.FinishStore(current.Request.Session, Result(ItemOperationState.TimedOut, "source-replies-not-complete"), waitingForReplies: true);
                     // Stop deadline work. Keep only this finite source group for
                     // actual late replies; no resend and no forced native unlock.
                 }
@@ -330,14 +389,18 @@ namespace JueMingR.TerrariaHost.Items
         internal readonly struct Receipt
         {
             internal readonly Pending Batch;
+            internal readonly bool Duplicate;
+            internal Receipt(bool duplicate) : this() { Duplicate = duplicate; }
             internal readonly int Index, Type, Quantity;
             internal readonly byte Prefix;
             internal Receipt(Pending batch, int index, int type, byte prefix, int quantity)
-            { Batch = batch; Index = index; Type = type; Prefix = prefix; Quantity = quantity; }
+            { Duplicate = false; Batch = batch; Index = index; Type = type; Prefix = prefix; Quantity = quantity; }
         }
         internal sealed class Pending
         {
             internal readonly StoreItemsRequest Request;
+            internal readonly object Socket = Netplay.Connection?.Socket;
+            internal ulong Outstanding, Unconfirmed;
             internal readonly Player Player;
             internal readonly int OriginalQuantity;
             internal readonly int BankQuantity;
@@ -353,6 +416,7 @@ namespace JueMingR.TerrariaHost.Items
             internal Pending(StoreItemsRequest request, Player player, int originalQuantity, int bankQuantity, ulong started, long consolidationRevision)
             { Request = request; Player = player; OriginalQuantity = originalQuantity; BankQuantity = bankQuantity; Started = started; Position = player.position;
                 ConsolidationRevision = consolidationRevision;
+                foreach (var source in request.Sources) Outstanding |= 1UL << source.Slot;
                 Received = new bool[request.Sources.Count]; Remaining = new int[request.Sources.Count]; RepliedItems = new Item[request.Sources.Count]; }
         }
     }

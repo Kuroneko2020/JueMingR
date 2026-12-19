@@ -36,14 +36,16 @@ namespace JueMingR.TerrariaHost.Guidance
         private void ResourcesChanged(Terraria.Localization.LanguageManager manager) { System.Threading.Interlocked.Exchange(ref resourcesChanged, 1); }
         internal void Stop() { Terraria.Localization.LanguageManager.Instance.OnLanguageChanged -= ResourcesChanged; }
         internal int Failures { get { return failed; } }
+        internal bool DisplaySuspended => failed == 15 && System.Threading.Volatile.Read(ref resourcesChanged) == 0;
         internal void Recover(GuidanceKind kind)
         { failed &= ~(1 << (int)kind); if (kind == GuidanceKind.Rare) RareText.Invalidate(); else if (kind == GuidanceKind.Merchant) MerchantText.Invalidate(); else if (kind == GuidanceKind.Equipment) EquipmentText.Invalidate(); else if (kind == GuidanceKind.Treasure) TreasureText.Invalidate(); }
+        internal F5.F5FailureReport Report { get; set; }
         internal void DisplayFailed(){Clear();failed=15;}
         internal void Reset(){Clear();failed=0;}
         internal void Clear()
         {
             rareVisible = rareOutside = merchantVisible = equipmentVisible = treasureVisible = treasureTextVisible = false; Occupancy.Clear();
-            if (arrow != null) { try { arrow.Dispose(); } catch { } arrow = null; }
+            if (arrow != null) { try { arrow.Dispose(); } catch (Exception error) { Report?.Report("guidance", "dispose", error, "cleanup-incomplete"); } arrow = null; }
         }
         internal static Vector2 Project(Vector2 world, Matrix zoom)
         {
@@ -58,6 +60,7 @@ namespace JueMingR.TerrariaHost.Guidance
             {
                 if(error is OutOfMemoryException || error is AccessViolationException)throw;
                 DisplayFailed();
+                Report?.Report("guidance", "prepare", error, "display-suspended");
             }
         }
         private void PrepareCore()
@@ -122,7 +125,7 @@ namespace JueMingR.TerrariaHost.Guidance
                     }
                 }
             }
-            catch { failed |= 8; treasureVisible = treasureTextVisible = false; }
+            catch (Exception error) { Report?.Report("guidance-8", "prepare", error, "part-suspended"); failed |= 8; treasureVisible = treasureTextVisible = false; }
             try
             {
                 if ((failed & 1) == 0 && host.Rare.Visible && Current(host.Rare.Target))
@@ -148,7 +151,7 @@ namespace JueMingR.TerrariaHost.Guidance
                     }
                 }
             }
-            catch { failed |= 1; rareVisible = rareOutside = false; }
+            catch (Exception error) { Report?.Report("guidance-1", "prepare", error, "part-suspended"); failed |= 1; rareVisible = rareOutside = false; }
             try
             {
                 if ((failed & 2) == 0 && host.Merchant.Visible && Current(host.Merchant.Target) && font != null)
@@ -167,7 +170,7 @@ namespace JueMingR.TerrariaHost.Guidance
                     }
                 }
             }
-            catch { failed |= 2; merchantVisible = false; }
+            catch (Exception error) { Report?.Report("guidance-2", "prepare", error, "part-suspended"); failed |= 2; merchantVisible = false; }
             try
             {
                 alpha = host.Equipment.Alpha;
@@ -183,7 +186,7 @@ namespace JueMingR.TerrariaHost.Guidance
                 }
                 else Occupancy.Clear();
             }
-            catch { failed |= 4; equipmentVisible = false; }
+            catch (Exception error) { Report?.Report("guidance-4", "prepare", error, "part-suspended"); failed |= 4; equipmentVisible = false; }
             if (!rareOutside && !treasureTextVisible) return;
             // Reserve the final physical bounds, not the unzoomed world
             // positions. Text may move, but a bearing must never be clamped.
@@ -257,16 +260,16 @@ namespace JueMingR.TerrariaHost.Guidance
                 if (rareVisible) batch.Draw(Arrow(batch), rarePoint, null, rareColor, rotation, new Vector2(10), new Vector2(inverse.M11, inverse.M22) * arrowScale, SpriteEffects.None, 0);
                 if (rareOutside) RareText.Draw(batch, rareLabel, inverse, rareColor);
             }
-            catch { failed |= 1; rareVisible = rareOutside = false; }
+            catch (Exception error) { Report?.Report("guidance-1", "draw", error, "part-suspended"); failed |= 1; rareVisible = rareOutside = false; }
             try
             {
                 if (treasureVisible) batch.Draw(Arrow(batch), treasurePoint, null, treasureColor, treasureRotation,
                     new Vector2(10), new Vector2(inverse.M11, inverse.M22), SpriteEffects.None, 0);
                 if (treasureTextVisible) TreasureText.Draw(batch, treasureLabel, inverse, treasureColor);
             }
-            catch { failed |= 8; treasureVisible = treasureTextVisible = false; }
-            try { if (merchantVisible) MerchantText.Draw(batch, merchantLabel, inverse, merchantColor); } catch { failed |= 2; merchantVisible = false; }
-            try { if (equipmentVisible) EquipmentText.Draw(batch, equipmentLabel, inverse, gold * alpha); } catch { failed |= 4; equipmentVisible = false; }
+            catch (Exception error) { Report?.Report("guidance-8", "draw", error, "part-suspended"); failed |= 8; treasureVisible = treasureTextVisible = false; }
+            try { if (merchantVisible) MerchantText.Draw(batch, merchantLabel, inverse, merchantColor); } catch (Exception error) { Report?.Report("guidance-2", "draw", error, "part-suspended"); failed |= 2; merchantVisible = false; }
+            try { if (equipmentVisible) EquipmentText.Draw(batch, equipmentLabel, inverse, gold * alpha); } catch (Exception error) { Report?.Report("guidance-4", "draw", error, "part-suspended"); failed |= 4; equipmentVisible = false; }
             return true;
         }
         private static bool Current(JueMingR.Platform.Guidance.GuidanceNpc target)

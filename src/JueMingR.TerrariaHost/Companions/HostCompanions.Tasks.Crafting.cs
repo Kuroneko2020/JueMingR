@@ -559,9 +559,9 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool CraftWaitExpired(NativeTaskCraft work) => unchecked((int)(Main.GameUpdateCount - work.Deadline)) >= 0;
 
-        private static void FreezeCraftReceivePrefix(NativeTaskCraft work, bool retiring = false)
+        private static void FreezeCraftReceivePrefix(NativeTaskCraft work)
         {
-            if (work.ReceiveRemaining < 0 && (retiring || CraftWaitExpired(work)))
+            if (work.ReceiveRemaining < 0 && CraftWaitExpired(work))
                 work.ReceiveRemaining = work.Connection.BufferedReceiveCount;
         }
 
@@ -572,33 +572,6 @@ namespace JueMingR.TerrariaHost.Companions
             // full budget delays only this prefix, not later incoming bytes.
             FreezeCraftReceivePrefix(work);
             return work.ReceiveRemaining >= 0 ? work : null;
-        }
-
-        private void SealWorldExitCraftReceipts()
-        {
-            foreach (var work in taskCrafts.Values)
-            {
-                if (!CraftReceiptCurrent(work)) continue;
-                // Seal the game thread's eligible FIFO prefix at entry. A
-                // prior deadline may already have fixed a shorter prefix.
-                FreezeCraftReceivePrefix(work, retiring: true);
-                work.SettlingOnExit = true;
-            }
-        }
-
-        private void DrainWorldExitCraftReceipt(Actor actor)
-        {
-            if (!taskCrafts.TryGetValue(actor, out var work) || !work.SettlingOnExit || !CraftReceiptCurrent(work)) return;
-            // Input and task continuation are retired. Only this receipt can
-            // change the bag. The transport's capped FIFO bounds the scan,
-            // and the borrow suppresses even a native overflow drop request.
-            // Keep the transport available for the independent death tail.
-            for (int index = 0; index < work.ReceiveRemaining && work.Sent; index++)
-            {
-                var packet = work.Connection.Receive();
-                if (packet == null || packet[0] == MessageID.Kick) break;
-                ConsumeTaskCraftResponse(actor, work.Connection, packet, index);
-            }
         }
 
         private void PumpTaskCraftReceipts(Actor actor, NativeTaskCraft frozen, int framesRead)

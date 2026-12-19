@@ -9,6 +9,10 @@ namespace JueMingR.TerrariaHost.F5
 {
     internal sealed class F5Renderer : IDisposable
     {
+        internal Action<string,Exception> AboutFailure
+        {
+            set { aboutPainter.ReportFailure = value; sponsorImages.ReportFailure = value; }
+        }
         private DynamicSpriteFont font;
         private Texture2D background, row, button, pixel;
         private readonly Func<string, F5Size> measure;

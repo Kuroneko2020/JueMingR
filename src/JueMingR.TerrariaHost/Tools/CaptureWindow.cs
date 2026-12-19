@@ -34,6 +34,10 @@ namespace JueMingR.TerrariaHost.Tools
         internal Action Opened;
         internal CaptureWindow(HostTools host,Func<string,float,F5Size> measure){this.host=host;this.measure=measure;}
         internal void Open(F5Rect button){bool was=Visible;Close();if(was)return;Visible=true;layoutDirty=true;anchor=button;session=host.Runtime.Generation;Opened?.Invoke();}
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = false;
+        }
         internal void Close(){Visible=false;armed=-1;CanHint=false;renderer.Dispose();}
         internal bool Contains(float x,float y){return Visible && Panel.Contains(x,y);}
         internal void MoveAnchor(F5Rect current,int generation)

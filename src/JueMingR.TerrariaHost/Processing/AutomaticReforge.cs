@@ -12,8 +12,9 @@ namespace JueMingR.TerrariaHost.Processing
     {
         private readonly HostProcessing host;
         private readonly ReforgePayment payment;
+        private readonly Action release;
         internal readonly ReforgeTargets Targets;
-        private bool down,owned,tail,manual,executing,unknown,paid,pressReady;
+        private bool down,owned,tail,manual,executing,prefixApplied,paid,pressReady;
         private Item item;
         private NPC npc;
         private GameCulture culture;
@@ -25,10 +26,9 @@ namespace JueMingR.TerrariaHost.Processing
         private Item quotedItem;
         private int quotedType,quotedPrefix,quotedValue,quotedStack,cx,cy,radius,width,height;
         private float quoteAdjustment,scale;
-        private readonly ulong[] unknownSlots=new ulong[5];
         internal Exception Failure {get;private set;}
         internal bool Executing {get{return executing;}}
-        internal AutomaticReforge(HostProcessing host){this.host=host;payment=new ReforgePayment(host);Targets=new ReforgeTargets(host);}
+        internal AutomaticReforge(HostProcessing host){this.host=host;payment=new ReforgePayment(host);Targets=new ReforgeTargets(host);release=ReleasePress;}
         private bool Valid(bool retain=false)
         {
             Player p=host.Player;
@@ -38,17 +38,25 @@ namespace JueMingR.TerrariaHost.Processing
         }
         private bool Same(){return ReferenceEquals(item,Main.reforgeItem) && item.type==type && item.stack==stack && host.Settings[2].Revision==revision &&
             ReferenceEquals(culture,Language.ActiveCulture) && host.Player!=null && host.Player.talkNPC>=0 && ReferenceEquals(npc,Main.npc[host.Player.talkNPC]);}
+        // The payment hook remains installed after a local or common failure.
+        // Only the focused native release ends the old press. Never roll, pay
+        // or depend on session admission from this input-only callback.
+        private void ReleasePress()
+        {
+            host.Input.ProcessingLeftRelease=null;
+            down=owned=tail=manual=pressReady=false;item=null;npc=null;pressMapping=-1;
+        }
         internal void Update()
         {
-            if(unknown)host.Items.Ownership.HoldProcessing(host.Runtime.Generation,unknownSlots);
             bool now=PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed;
             // Focus-loss pseudo releases cannot create another manual allowance.
-            if(!now && host.Input.CanStartActions){down=owned=tail=manual=pressReady=false;item=null;npc=null;pressMapping=-1;return;}
+            if(!now && host.Input.CanStartActions){down=false;return;}
             if(!down && host.Input.CanStartActions)
             {
-                down=true;pressMapping=host.Input.Mapping;pressReady=now && !unknown && Valid();
+                down=true;pressMapping=host.Input.Mapping;pressReady=now && Valid();
                 if(pressReady)
                 {
+                    host.Input.ProcessingLeftRelease=release;
                     // Freeze the press identity before Draw supplies its first
                     // quote. A late observation must not adopt a changed target.
                     item=Main.reforgeItem;type=item.type;stack=item.stack;pressPrefix=item.prefix;pressValue=item.value;
@@ -61,7 +69,7 @@ namespace JueMingR.TerrariaHost.Processing
             if(pressReady && !SamePress()){Stop();pressReady=false;}
             // Quotes/manual ownership may arrive from Draw while paused. Only
             // the repeated paid action requires this epoch's actual world step.
-            if(!now || tail || unknown || !Valid() || !FreshQuote() || !host.Input.CanRunAutomaticActions)return;
+            if(!now || tail || !Valid() || !FreshQuote() || !host.Input.CanRunAutomaticActions)return;
             OwnPress();
             if(!owned)return;
             // Vanilla's top-tier pause belongs to its manual button. This owned
@@ -86,7 +94,7 @@ namespace JueMingR.TerrariaHost.Processing
         }
         private void OwnPress()
         {
-            if(owned || tail || unknown || !pressReady || !Valid(true) || PlayerInput.MouseInfo.LeftButton!=ButtonState.Pressed)return;
+            if(owned || tail || !pressReady || !Valid(true) || PlayerInput.MouseInfo.LeftButton!=ButtonState.Pressed)return;
             if(!Same() || !SamePress()){Stop();pressReady=false;return;}
             if(!FreshQuote())return;
             // A later quote may confirm an original press on this button, never
@@ -130,27 +138,52 @@ namespace JueMingR.TerrariaHost.Processing
             if(!payment.Capture(p))return false;
             session=host.Runtime.Generation;token=++nextToken;
             if(!host.Items.Ownership.TryBeginProcessing(session,payment.Slots,token))return false;
-            executing=true;paid=false;spentFrame=host.Input.Frame;
+            executing=true;paid=prefixApplied=false;spentFrame=host.Input.Frame;
             try
             {
                 // BuyItem alone decides affordability and makes change. A
                 // refusal consumes this hold, never an automatic retry.
-                if(!p.BuyItem(quote,currency)){Stop();Finish(false);return false;}
+                if(!p.BuyItem(quote,currency)){Stop();Finish();return false;}
                 paid=true;return true;
             }
-            catch(Exception error){Fail(error);return false;}
+            catch(Exception error){Fail(error,payment.Debited(p,quote));return false;}
         }
+        // A successful Prefix return is the boundary even when the new ID
+        // equals the old one. Popup, sound and particle failures occur later.
+        internal void PrefixReturned(bool applied)
+        {if(executing && paid && ReferenceEquals(item,Main.reforgeItem))prefixApplied=applied;}
         internal void Rolled(Exception error)
         {
             if(!executing)return;
-            if(error!=null || !paid || !Same()){Fail(error);return;}
+            if(error!=null || !paid || !prefixApplied || !Same()){Fail(error);return;}
             // A same-prefix roll is a real paid result, not a failed attempt.
-            if(Targets.Matches(item))Stop();Finish(false);
+            if(Targets.Matches(item))Stop();Finish();
         }
         internal void DrawEnded(Exception error){if(error!=null)quoteReady=false;}
         private void Stop(){owned=false;tail=true;}
-        private void Fail(Exception error){Failure=error;unknown=true;Stop();for(int a=0;a<5;a++)unknownSlots[a]|=payment.Slots[a];host.Report("重铸扣款或结果未确认，已停止自动重铸；不会重复扣款。");Finish(true);}
-        private void Finish(bool unknownResult){host.Items.Ownership.EndProcessing(session,payment.Slots,token,unknownResult);executing=false;paid=false;host.Items.World.InvalidateObservation();}
-        internal void Reset(bool fresh){if(executing)Fail(null);quoteReady=false;owned=pressReady=manual=false;tail=PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed;down=tail;pressMapping=-1;if(fresh){unknown=false;Failure=null;Array.Clear(unknownSlots,0,5);}}
+        private void Fail(Exception error,bool debitObserved=false)
+        {
+            Failure=error;Stop();quoteReady=false;
+            string message=prefixApplied && ReferenceEquals(item,Main.reforgeItem)
+                ?"重铸已生效，提示中断。松开后可再次按住重铸。"
+                :paid || debitObserved?"重铸已扣款，前缀未确认。请先查看物品，松开后可重新操作。"
+                :"重铸扣款未确认。请先核对钱币，松开后可重新操作。";
+            Finish();host.Report(message);
+        }
+        private void Finish()
+        {
+            host.Items.Ownership.EndProcessing(session,payment.Slots,token);
+            executing=paid=prefixApplied=false;host.Items.World.InvalidateObservation();
+        }
+        internal void Reset(bool fresh)
+        {
+            if(executing)Fail(null);
+            // Carry only an already owned click across a world edge. A raw
+            // button held elsewhere cannot create a new native-payment veto.
+            tail=tail || owned || manual;
+            quoteReady=owned=pressReady=manual=false;item=null;npc=null;pressMapping=-1;
+            down=tail || PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed;
+            if(fresh)Failure=null;
+        }
     }
 }

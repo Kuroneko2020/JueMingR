@@ -137,6 +137,7 @@ namespace JueMingR.TerrariaHost.Information
             var screen = Terraria.GameInput.PlayerInput.OriginalScreenSize;
             return screen.X <= 0 || screen.Y <= 0 ? new Microsoft.Xna.Framework.Vector2(Terraria.Main.screenWidth, Terraria.Main.screenHeight) : screen;
         }
+        internal F5.F5FailureReport Report { get; set; }
         internal void PrepareHud()
         {
             if (hudFailed) return;
@@ -156,7 +157,7 @@ namespace JueMingR.TerrariaHost.Information
             Adjustment.BindGeometry(Hud.GeometryVersion);
         }
         bool Platform.Runtime.IRuntimeFeature.Enabled { get { return Preferences.Value.AnySummaryEnabled; } }
-        public void OnSessionStarted() { hudFailed = false; Adjustment.Cancel(); Pointer.Invalidate(); source.Clear(); ClearContent(); }
+        public void OnSessionStarted() { hudFailed = false; displayFailures = 0; Adjustment.Cancel(); Pointer.Invalidate(); source.Clear(); ClearContent(); }
         public void OnSessionEnded()
         {
             // No native input is read during shutdown. Only a still-trusted
@@ -167,10 +168,14 @@ namespace JueMingR.TerrariaHost.Information
         public void Update(ulong tick) { Tick++; source.Update(this); }
         public void FailClosed() { Adjustment.Cancel(); Pointer.Invalidate(); source.Clear(); ClearContent(); }
         internal void DisplayFailed(Exception error)
-        { hudFailed = true; Adjustment.Cancel(); Pointer.Invalidate(); Hud.Clear(); displayFailures |= 63; }
+        {
+            hudFailed = true; Adjustment.Cancel(); Pointer.Invalidate(); Hud.Clear(); displayFailures |= 63;
+            Report?.Report("information", "hud", error, "display-suspended");
+        }
         internal void DisplayFailed(InformationKind kind, Exception error)
         {
             displayFailures |= 1 << (int)kind;
+            if (kind != InformationKind.Biome) Report?.Report("information", kind.ToString(), error, "summary-suspended");
             // Retain the existing biome fault latch and diagnostic identity;
             // its shared layer remains available to the independent summaries.
             if (kind == InformationKind.Biome) { biome.FailClosed(); biomeFailure?.Invoke(error); }

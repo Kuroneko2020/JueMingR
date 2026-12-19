@@ -125,6 +125,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var source = a.Connection;
             var frozenCraft = BeginTaskCraftReceiveBatch(a, source);
+            FreezeFishReceipts(a);
             AdvanceReservedSpawn(a);
             // Bound native work per outer update, while retaining the byte
             // transport's own overflow failure instead of dropping resource data.
@@ -132,6 +133,9 @@ namespace JueMingR.TerrariaHost.Companions
             for(;n<CompanionReceiveBudget;n++)
             {
                 var packet=source.Receive();if(packet==null)break;
+                var fish = a.FishingLine.Storage;
+                bool fishEligible = fish?.Sent == true && ReferenceEquals(fish.Connection, source) && fish.ReceiveRemaining != 0;
+                if (fishEligible && fish.ReceiveRemaining > 0) fish.ReceiveRemaining--;
                 using(var stream=new MemoryStream(packet,false))using(var r=new BinaryReader(stream))
                 {
                     byte id=r.ReadByte();
@@ -143,7 +147,7 @@ namespace JueMingR.TerrariaHost.Companions
                         ObserveTaskAnglerReceipt(a);
                         continue;
                     }
-                    if(id==5){DecodeFishStorageReply(a,packet);if(a.Closing)return;continue;}
+                    if(id==5){if(fishEligible)DecodeFishStorageReply(a,packet);if(a.Closing)return;continue;}
                     if(id==90){DecodePersonalItem(a,packet);continue;}
                     // Server instance expiry/reuse is FIFO with this role's
                     // 90 births. Retire its sparse copy only; the primary
@@ -235,7 +239,7 @@ namespace JueMingR.TerrariaHost.Companions
                             Attach(a,a.ReservedSlot);
                             ReleaseReservedSlot(a);
                             RestoreMinions(a);
-                            a.Ready=true;profiles.BeginPlay(a.Body);a.Status="跟随中";RetireJoinFeedback(a);
+                            BeginActorPlay(a);RetireJoinFeedback(a);
                             foreach(var pair in a.InitialNpc){var state=pair.Value;if(RouteNpc(a,state,0,state.Length))DecodeNpcObservationAt(a,state,0,state.Length,a.InitialNpcTicks[pair.Key]);}
                             foreach(var buffs in a.InitialNpcBuffs.Values)
                             {WorldLease lease;int slot=BitConverter.ToInt16(buffs,1);if(npcSources.TryGetValue(slot,out lease) && lease.NpcBaseline && ReferenceEquals(lease.Source,a) && !lease.Waiting && !lease.AwaitBaseline)DecodeNpcObservation(a,buffs,0,buffs.Length);}
@@ -266,42 +270,53 @@ namespace JueMingR.TerrariaHost.Companions
             // Count all dequeued frames, not just craft packets, against any
             // frozen prefix. EOF itself does not discard its final bool.
             PumpTaskCraftReceipts(a, frozenCraft, n);
+            ExpireFishReceipts(a);
             if (a.RecallAfterItemReceipt) FinishCompanionItemDrain(a);
             if (!a.Closing) CaptureSettledDepositSlots(a);
             if (!a.Closing && !a.DrainingActions) PumpWormholes(a);
         }
 
-        private bool DrainOwnerSwitchReceipts(Actor actor)
+        private void SealActorReceipts(Actor actor)
         {
-            // Only the caller still owning the old world/primary may enter
-            // here after retiring input. Never consume an in-service queue.
-            if (!actor.RetiringForOwner || actor.Closing) return true;
-            if (taskCrafts.TryGetValue(actor, out var craft) && !CraftReceiptCurrent(craft))
-            {
-                RetireTaskCraftConnection(actor);
-                craft = null;
-            }
+            if (actor.Closing || actor.Connection == null) return;
             bool fish = FishDepositSubmitted(actor) && FishDepositContextCurrent(actor, actor.FishingLine.Storage);
-            if (craft == null && !fish) return true;
-            var source = actor.Connection;
-            if (!source.Finished) source.Disconnect("玩家角色已切换。");
-            if (craft != null) FreezeCraftReceivePrefix(craft, retiring: true);
-            int n = 0;
-            for (; n < CompanionReceiveBudget; n++)
+            bool crafting = taskCrafts.TryGetValue(actor, out var craft) && CraftReceiptCurrent(craft);
+            if (!fish && !crafting) return;
+            // One cut for both consumers, before input retirement. A previous
+            // timeout or switch may already have sealed a shorter prefix.
+            int count = actor.Connection.BufferedReceiveCount;
+            if (fish && actor.FishingLine.Storage.ReceiveRemaining < 0) actor.FishingLine.Storage.ReceiveRemaining = count;
+            if (crafting)
             {
-                if (!fish && (craft == null || n >= craft.ReceiveRemaining || !CraftAwaiting(actor))) break;
-                var packet = source.Receive();
-                if (packet == null) break;
-                if (fish && packet[0] == MessageID.SyncEquipment)
-                {
-                    DecodeFishStorageReply(actor, packet);
-                    fish = FishDepositSubmitted(actor);
-                }
-                else if (craft != null) ConsumeTaskCraftResponse(actor, source, packet, n);
+                if (craft.ReceiveRemaining < 0) craft.ReceiveRemaining = count;
+                craft.SettlingOnExit = true;
             }
-            PumpTaskCraftReceipts(actor, craft, n);
-            CaptureSettledDepositSlots(actor);
-            return !CraftAwaiting(actor) && (!fish || source.FinishedAndDrained);
+        }
+
+        private bool DrainRetiringReceipts(Actor actor, int budget)
+        {
+            // Never touch the primary, a replacement actor connection or
+            // any in-service queue. A full world exit has no next tick but
+            // remains bounded by the transport's already sealed byte limit.
+            if (!actor.RetiringForOwner || actor.Closing || actor.Connection == null) return true;
+            var source = actor.Connection;
+            if (!taskCrafts.TryGetValue(actor, out var craft) || !craft.SettlingOnExit || !CraftReceiptCurrent(craft)) craft = null;
+            var fish = actor.FishingLine.Storage;
+            if (fish?.Sent != true || !FishDepositContextCurrent(actor, fish)) fish = null;
+            int n = 0;
+            for (; n < budget; n++)
+            {
+                bool receiveFish = fish?.ReceiveRemaining > 0;
+                bool receiveCraft = craft?.Sent == true && n < craft.ReceiveRemaining;
+                if (!receiveFish && !receiveCraft) break;
+                var packet = source.Receive();
+                if (packet == null || packet[0] == MessageID.Kick) return true;
+                if (receiveFish) fish.ReceiveRemaining--;
+                if (receiveFish && packet[0] == MessageID.SyncEquipment) DecodeFishStorageReply(actor, packet);
+                else if (receiveCraft) ConsumeTaskCraftResponse(actor, source, packet, n);
+            }
+            if (craft?.Sent == true) craft.ReceiveRemaining = Math.Max(0, craft.ReceiveRemaining - n);
+            return !(fish?.ReceiveRemaining > 0) && !(craft?.Sent == true && craft.ReceiveRemaining > 0);
         }
 
         private void FinishCompanionItemDrain(Actor actor)
@@ -552,7 +567,9 @@ namespace JueMingR.TerrariaHost.Companions
         private void PublishSlots(Actor a, bool full)
         {
             full |= a.SyncType == null;
-            ulong held = ArchivedStorageSlots(a) | LiveStorageSlots(a);
+            // Before 129 the old archive mask has no live sender. Publish
+            // the actual inventory at login, including those recovered slots.
+            ulong held = (a.Ready ? ArchivedStorageSlots(a) : 0UL) | LiveStorageSlots(a);
             for (int i = 0; i < a.NetworkSlotIds.Length; i++)
             {
                 int slot = a.NetworkSlotIds[i];

@@ -90,6 +90,7 @@ namespace JueMingR.TerrariaHost.Companions
             var manualCommand = a.Supplies.Once;
             if (!manualSupply || handless && manualCommand != null && manualCommand.Kind != CompanionSupplyKind.Life)
                 TryCompanionLife(a);
+            else ObservePaidNurseRecovery(a);
             bool afterShapeExit = handless && !p.cursed && !p.CCed;
             if(attackEnabled && planning && (!p.noItems || afterShapeExit) && !p.CCed)
                 ChooseAttacks(a,behavior,afterShapeExit);
@@ -546,6 +547,7 @@ namespace JueMingR.TerrariaHost.Companions
                 CancelItemGestureForActor(a);CloseActor(a,"已永久死亡");return;
             }
             if(!a.Body.dead || a.DeathObserved)return;a.DeathObserved=true;
+            pendingNurse.Remove(a.Profile.Id);
             a.AutoTeleport?.ResetObservation();
             a.AutoTeleportDelay=0;
             CancelItemGestureForActor(a);
@@ -560,6 +562,12 @@ namespace JueMingR.TerrariaHost.Companions
             // is not yet saved. It is not admission for a second body.
             if (!profiles.TryRenewActivation(a.Profile, previous, out var next)) throw new InvalidOperationException("队友复活身份不可用。");
             a.Generation = next;
+            // Only this same-body renewal can inherit an already submitted
+            // fish receipt. Droppable sources were retired with the old life.
+            var storage = a.FishingLine.Storage;
+            if (storage?.Sent == true && storage.Activation == previous &&
+                (a.Body.difficulty == 0 || a.Body.difficulty == 3) && ReferenceEquals(storage.Body, a.Body) &&
+                ReferenceEquals(storage.Connection, a.Connection)) storage.Activation = next;
             RenewTaskChestReceiptAfterDeath(a,previous);
             RenewTaskCraftReceiptAfterDeath(a,previous);
             a.Mobility.Reset(next);

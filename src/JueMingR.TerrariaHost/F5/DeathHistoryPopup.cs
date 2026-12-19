@@ -50,6 +50,10 @@ namespace JueMingR.TerrariaHost.F5
             Close(); Mode = quantity ? 1 : 2; page = currentPage; session = host.Session; Offset = 0; dirty = true;
             if (!quantity) host.RequestDetails(0);
         }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = BlockPointer = ConsumeWheel = false;
+        }
         internal void Close()
         {
             if (Visible) { host.RequestDetails(-1); host.RequestSelection(null); }

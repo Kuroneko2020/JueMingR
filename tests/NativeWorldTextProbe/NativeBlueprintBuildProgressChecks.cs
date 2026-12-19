@@ -190,12 +190,12 @@ namespace NativeWorldTextProbe
                 SetAutomatic(host, input, true); Until(context, input, () => ProgressDormant(host,item));
                 Require(!Main.tile[44, 42].active() && p.inventory[12].stack == 2, "an exhausted protected source neither spends nor manufactures availability");
                 Vector2 position = p.position; var source = p.inventory[12];
-                ownership.EndCoins(session, token, false);
+                ownership.EndCoins(session, token);
                 Until(context, input, () => Scene(host).Length == 0);
                 Require(p.position == position && ReferenceEquals(source, p.inventory[12]) && source.stack == 1 && Main.tile[44, 42].active(),
                     "the exact owner's release alone restores qualified supply and real construction without any stack, object or position change");
             }
-            finally { ownership.EndCoins(session, token, false); }
+            finally { ownership.EndCoins(session, token); }
         }
         private static void ProgressWhileSourceWaiting(object context, object host, object tools, object input)
         {

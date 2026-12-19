@@ -41,7 +41,7 @@ namespace JueMingR.TerrariaHost.Recovery
         private Player identityPlayer;
         private object identityWorld,identitySocket;
         private int identityMode;
-        internal readonly ulong[] UnknownSlots=new ulong[5];
+        internal readonly ItemRetryGuard InterruptedUses=new ItemRetryGuard();
         internal ulong Tick {get;private set;}
         internal long ManualEpoch {get;private set;}
         internal long PresentationRevision {get;private set;}
@@ -57,6 +57,7 @@ namespace JueMingR.TerrariaHost.Recovery
             Potions=new RecoverySettings(potionsFile,0,new RetainingPotionCodec(potionsFile));
             Buffs=new RecoverySettings(new AtomicFileDocument(Path.Combine(root,"recovery-buffs.json"),65536),1);
             Services=new RecoverySettings(new AtomicFileDocument(Path.Combine(root,"nearby-services.json"),65536),2);
+            Items.World.SaleRestored+=InterruptedUses.FollowClone;
             PotionsUse=new PotionRecovery(this);BuffUse=new BuffRecovery(this);Learning=new BuffLearning(this);Furniture=new FurnitureRecovery(this,tiles);Catalog=new RecoveryCatalog(this);
             Dialog=new ServiceDialog(this);Nurse=new NurseRecovery(this,npcs);Tax=new TaxRecovery(this,npcs);
             try{RecoveryHooks.Install(this);Available=Items.Available;}
@@ -85,11 +86,12 @@ namespace JueMingR.TerrariaHost.Recovery
                 registry.Register(new HotkeyAction(Actions[id],Names[id],HotkeyContext.Gameplay,()=>Controls(id),command));
             }
         }
-        internal void Poll(){Potions.Poll();Buffs.Poll();Services.Poll();Learning.Poll();Tax.ObserveSettlement();}
+        internal void Poll(){Potions.Poll();Buffs.Poll();Services.Poll();Learning.Poll();Nurse.ObserveRecovery();Tax.ObserveSettlement();}
         internal bool Admit(Player p)
         {return Input.CanRunAutomaticActions && CanGameplay!=null && CanGameplay() && SafePlayer(p);}
         // Automatic execution shares the shell's actual ownership checks.
-        // Never unpause, manufacture input, or discard unknown source ownership.
+        // Never unpause or manufacture input. Interrupted uses skip the
+        // original stack without reserving its slot against manual actions.
         internal bool AdmitBuff(Player p)
         {return Input.CanRunAutomaticActions && (CanBuffInterface?.Invoke()??false) && SafePlayer(p);}
         private bool SafePlayer(Player p)
@@ -104,7 +106,7 @@ namespace JueMingR.TerrariaHost.Recovery
         internal bool Protected(Player p,Item[] array,int account,int slot)
         {
             Item item=array[slot];
-            return item==null || item.IsAir || ReferenceEquals(item,Main.mouseItem) || Items.Ownership.IsProtected(account,slot) ||
+            return item==null || item.IsAir || InterruptedUses.Contains(item) || ReferenceEquals(item,Main.mouseItem) || Items.Ownership.IsProtected(account,slot) ||
                 Items.World.ManualMaterials.Contains(item) || account==0 && (slot==Items.World.ManualSlot || p.inventoryChestStack[slot]) ||
                 Items.World.AdditionalProtection!=null && Items.World.AdditionalProtection(item);
         }
@@ -114,9 +116,8 @@ namespace JueMingR.TerrariaHost.Recovery
         {
             var socket=Main.netMode==1?Netplay.Connection.Socket:null;
             if(!ReferenceEquals(identityPlayer,Main.LocalPlayer) || Main.ActiveWorldFileData!=null && !ReferenceEquals(identityWorld,Main.ActiveWorldFileData) || socket!=null && !ReferenceEquals(identitySocket,socket) || identityMode!=Main.netMode)
-            {Array.Clear(UnknownSlots,0,5);PotionsUse.Reset();BuffUse.Reset();Furniture.Reset();Nurse.Reset();Tax.Reset();Error=null;feedback=false;}
+            {InterruptedUses.Clear();PotionsUse.Reset();BuffUse.Reset();Furniture.Reset();Nurse.Reset();Tax.Reset();Error=null;feedback=false;}
             identityPlayer=Main.LocalPlayer;if(Main.ActiveWorldFileData!=null)identityWorld=Main.ActiveWorldFileData;if(socket!=null || Main.netMode==0)identitySocket=socket;identityMode=Main.netMode;
-            Items.Ownership.HoldRecovery(Runtime.Generation,UnknownSlots);
         }
         public void OnSessionEnded(){if(Main.gameMenu){identityPlayer=null;identityWorld=null;identitySocket=null;}Learning.Reset();Catalog.Close();}
         public void Update(ulong tick)

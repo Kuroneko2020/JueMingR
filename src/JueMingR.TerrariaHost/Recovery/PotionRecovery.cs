@@ -106,8 +106,8 @@ namespace JueMingR.TerrariaHost.Recovery
             catch{unknown=true;return false;}
             finally
             {
-                if(unknown){host.UnknownSlots[source.Account]|=lease[source.Account];host.Report("药品使用结果未确认，已保护来源并停止重复使用。");}
-                host.Items.Ownership.EndRecovery(source.Session,lease,token,unknown);Kind=0;current=default(RecoverySource);host.Items.World.InvalidateObservation();
+                if(unknown){host.InterruptedUses.Hold(source.Item);host.Report("药品使用结果未确认，已跳过这堆物品。其他来源仍可使用。");}
+                host.Items.Ownership.EndRecovery(source.Session,lease,token);Kind=0;current=default(RecoverySource);host.Items.World.InvalidateObservation();
             }
         }
         internal void Applied(Player player,Item item,int lifeBefore,int manaBefore)

@@ -154,16 +154,33 @@ namespace JueMingR.TerrariaHost.Movement
         private const string Id = "JueMingR.Movement.SmartFallGrapple1458";
         [ThreadStatic] internal static SmartFallHost Launching;
         internal static bool Available { get; private set; }
+        internal static Exception SetupError { get; private set; }
+        internal static Exception CleanupError { get; private set; }
+        private static MethodInfo installedTarget;
         internal static void Install()
         {
             if (Available) return;
-            var target = AccessTools.DeclaredMethod(typeof(Player), "QuickGrapple");
-            if (target == null) return;
-            try { new Harmony(Id).Patch(target, transpiler: new HarmonyMethod(typeof(SmartFallGrappleHooks), nameof(Track))); Available = true; }
-            catch { new Harmony(Id).Unpatch(target, HarmonyPatchType.All, Id); Available = false; }
+            SetupError = CleanupError = null;
+            try
+            {
+                installedTarget = AccessTools.DeclaredMethod(typeof(Player), "QuickGrapple");
+                if (installedTarget == null) throw new MissingMethodException("Player.QuickGrapple");
+                new Harmony(Id).Patch(installedTarget, transpiler: new HarmonyMethod(typeof(SmartFallGrappleHooks), nameof(Track)));
+                Available = true;
+            }
+            catch (Exception error)
+            {
+                SetupError = error;
+                try { Uninstall(); } catch (Exception cleanup) { CleanupError = cleanup; }
+            }
         }
         internal static void Uninstall()
-        { new Harmony(Id).Unpatch(AccessTools.DeclaredMethod(typeof(Player), "QuickGrapple"), HarmonyPatchType.All, Id); Available = false; Launching = null; }
+        {
+            Available = false; Launching = null;
+            if (installedTarget == null) return;
+            new Harmony(Id).Unpatch(installedTarget, HarmonyPatchType.All, Id);
+            installedTarget = null;
+        }
         private static IEnumerable<CodeInstruction> Track(IEnumerable<CodeInstruction> source)
         {
             var code = new List<CodeInstruction>(source); int count = 0;

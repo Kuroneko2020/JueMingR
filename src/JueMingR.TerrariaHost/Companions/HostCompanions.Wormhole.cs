@@ -264,7 +264,7 @@ namespace JueMingR.TerrariaHost.Companions
                     source.Items[source.Slot] = source.Item;
                     attempt.Paid = false;
                 }
-                if (fromOwner) operations.EndRecovery(source.Session, ownerSlots, lease, false);
+                if (fromOwner) operations.EndRecovery(source.Session, ownerSlots, lease);
                 else if (requiresPotion) actor.Supplies.PaymentSlots[0] &= ~sourceBit;
                 // A legacy debit that could not be rolled back still owns its old guard.
                 if (attempt.Paid || attempt.Submitted)

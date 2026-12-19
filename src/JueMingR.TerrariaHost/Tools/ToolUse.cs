@@ -153,7 +153,7 @@ namespace JueMingR.TerrariaHost.Tools
 #if JMR_BLUEPRINT_DIAGNOSTIC
             if(candidate.Kind==ToolKind.Build)BlueprintBuildTrace.Hit(BuildTraceStage.Acquire);
 #endif
-            if(candidate.Slot<0 || candidate.Slot>=50 || !(candidate.Valid?.Invoke()??false))
+            if(candidate.Slot<0 || candidate.Slot>=50 || candidate.Kind!=ToolKind.Build && host.InterruptedTools.Contains(p.inventory[candidate.Slot]) || !(candidate.Valid?.Invoke()??false))
             {
 #if JMR_BLUEPRINT_DIAGNOSTIC
                 if(candidate.Kind==ToolKind.Build)BlueprintBuildTrace.Count(BuildTraceReason.AcquireRejected);
@@ -518,7 +518,7 @@ namespace JueMingR.TerrariaHost.Tools
         // Zero is the idle sentinel, never a receipt; stale callbacks cannot
         // borrow cancellation or unknown-source protection from another use.
         internal void EndProjectile(long operation,Exception error)
-        {if(operation<=0 || operation!=token || !Active)return;Restore();if(error!=null){host.HoldUnknown(Intent.Slot);Notify(true);Cancel();}}
+        {if(operation<=0 || operation!=token || !Active)return;Restore();if(error!=null){host.InterruptedTools.Hold(item);Notify(true);Cancel();}}
         internal void Started(Player p){if(ReferenceEquals(p,player) && InNativeUse){started=true;Intent.Used?.Invoke();}}
         internal void End(Player p,long operation,Exception error,long generation=0)
         {
@@ -530,20 +530,21 @@ namespace JueMingR.TerrariaHost.Tools
             checkedItem=true;
             if(deathRetire)
             {
-                if(error!=null){host.HoldUnknown((1UL<<Intent.Slot)|Intent.MaterialSlots);Notify(true);}
+                if(error!=null){if(!Building)host.InterruptedTools.Hold(item);Notify(true);}
                 Retire();return;
             }
             bool neutral=Building && !nativeBaseline;
             if(neutral){if(error!=null)Cancel();}
             else if(error!=null)
             {
-                // An interrupted consumer is not a rollback. Retain only the
-                // real source until a genuinely new player/world connection.
-                host.HoldUnknown((1UL<<Intent.Slot)|Intent.MaterialSlots);Notify(true);Cancel();host.Report("工具操作结果未确认，已停止；相关物品暂受保护。");
+                // Build owns the exact world footprint through Completed.
+                // Other automatic tools remember their pre-call Item, never
+                // a replacement the native callback left in that slot.
+                if(!Building)host.InterruptedTools.Hold(item);Notify(true);Cancel();host.Report("工具操作结果未确认，不会自动重试。");
             }
             else if(item.stack>stack || item.stack<stack-Intent.MaximumConsumption || !ReferenceEquals(p.inventory[Intent.Slot],item) && !p.inventory[Intent.Slot].IsAir ||
                 Intent.ConsumptionValid!=null && !Intent.ConsumptionValid())
-            {host.HoldUnknown((1UL<<Intent.Slot)|Intent.MaterialSlots);Notify(true);Cancel();}
+            {if(!Building)host.InterruptedTools.Hold(item);Notify(true);Cancel();}
             else if(nativeReady || !Building)Intent.NativeChecked?.Invoke();
             // This is after the real ItemCheck debit/receipt. Stop ONLY the
             // next atomic action; original timers and current selection loan

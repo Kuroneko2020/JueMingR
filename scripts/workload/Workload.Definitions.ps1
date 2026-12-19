@@ -194,6 +194,7 @@ function Get-WorkloadLeafChecks {
         'tests/JueMingR.ArchitectureTests/PreferenceDeadlineChecks.cs'=@('PreferenceDeadlineChecks')
         'tests/JueMingR.ArchitectureTests/WorldObjectText/OpenedDeadlineChecks.cs'=@('OpenedDeadlineChecks')
         'tests/NativeWorldTextProbe/NativeRuntimeFailureChecks.cs'=@('native-RuntimeFailureCpu','native-RuntimeFailureActiveCpu')
+        'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs'=@('native-RuntimeFailureCpu')
         'tests/NativeWorldTextProbe/NativeJourneyCloseAdmissionChecks.cs'=@('native-JourneyCloseCpu','native-RuntimeFailureCpu','native-RuntimeFailureActiveCpu','native-RuntimeFailureToolsCpu','native-RuntimeFailureQuickCpu','native-RuntimeFailureLoansCpu','native-RuntimeFailureWorldCpu')
         'tests/NativeWorldTextProbe/NativeRuntimeFailureReturnChecks.cs'=@('native-RuntimeFailureToolsCpu','native-RuntimeFailureQuickCpu','native-RuntimeFailureLoansCpu','native-RuntimeFailureWorldCpu')
         'tests/NativeWorldTextProbe/NativeRuntimeFailureBuildChecks.cs'=@('native-RuntimeFailureBuildCpu','native-RuntimeFailureBuildManualCpu','native-RuntimeFailureBuildWorldCpu','native-RuntimeFailureBuildUsingSelectionCpu','native-RuntimeFailureBuildUsingScrollCpu','native-RuntimeFailureBuildSelectionCpu','native-RuntimeFailureBuildScrollCpu')
@@ -844,14 +845,15 @@ function Get-WorkloadNativeScopes {
         'CompanionCreationCpu'=@('companion-host','shared-host');
         'CompanionCpu'=@('companion-host','combat-host','shared-host');
         'AfkModeBackgroundCpu'=@('afk-host','combat-host','tools-host','fishing-host','shared-host');
-        'InventoryStackingCpu'=@('items','tools-host','fishing-host','shared-host');
+        # The native sale cases use the processing shop fixture and raw balance helper.
+        'InventoryStackingCpu'=@('items','tools-host','fishing-host','shared-host','processing-host');
         'CoinContinuationCpu'=@('coin-deposit-host');
         'CoinConsumersCpu'=@('coin-deposit-host');
         'FishingBackgroundRecoveryCpu'=@('fishing-host','tools-host','shared-host');
         'AfkModeCompletionCpu'=@('afk-host','combat-host','tools-host','quick-items-host','shared-host');
         'AfkModeBorrowCpu'=@('afk-host','combat-host','tools-host','quick-items-host','shared-host');
         'RuntimeFailureCpu'=@('shared-host','journey-host','quick-items-host');
-        'RuntimeFailureActiveCpu'=@('shared-host','journey-host','quick-items-host');
+        'RuntimeFailureActiveCpu'=@('shared-host','journey-host','quick-items-host','processing-host');
         'RuntimeFailureToolsCpu'=@('shared-host','journey-host','quick-items-host','tools-host');
         'RuntimeFailureQuickCpu'=@('shared-host','journey-host','quick-items-host');
         'RuntimeFailureLoansCpu'=@('shared-host','journey-host','quick-items-host','fishing-host','movement-host');

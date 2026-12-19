@@ -261,6 +261,10 @@ namespace JueMingR.TerrariaHost.F5
         { TextInput.Release(true); editor = null; editId = null; pendingEditor = null; editProtected = false; validation = null; editRevision = caretRevision = -1; composition = null; dirty = true; }
         // Explicit navigation drops unsubmitted name edits. Already accepted
         // writes retain their receipt association and complete in the owner.
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = ConsumeWheel = false;
+        }
         internal void Suspend()
         {
             RetireExchangeIntent();
@@ -541,7 +545,7 @@ namespace JueMingR.TerrariaHost.F5
             if (pendingImage != null)
             {
                 try { previews.Upload(pendingPreviewKey, pendingImage, pendingSummary, pendingPreviewDevice); }
-                catch { RememberPreviewFailure(pendingPreviewKey, pendingSummary); }
+                catch(Exception error) { host.Shell?.FailureReport?.Report("blueprint","preview-upload",error,"preview-hidden"); RememberPreviewFailure(pendingPreviewKey, pendingSummary); }
                 pendingImage = null; pendingSummary = null; pendingPreviewKey = null; dirty = true;
             }
             var next = shell.Layout.Viewport.Offset(shell.X, shell.Y);

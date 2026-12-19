@@ -155,6 +155,10 @@ namespace JueMingR.TerrariaHost.Items
             if (selection.Active) CancelPicker();
             else { QuickPanel.Suspend(); revealRow = -1; armed = null; dirty = true; }
         }
+        internal void RetireFailedPointer()
+        {
+            ownPointer = leftTail = rightTail = ConsumeLeft = ConsumeRight = ConsumeWheel = false;
+        }
         internal void Suspend()
         { ready = false; ownPointer = false; CancelPicker(); QuickPanel?.Suspend(); commandMessage = null; controls.Clear(); elements.Clear(); renderer.Dispose(); }
         internal void Prepare(bool active, Matrix transform, Vector2 screen)
@@ -221,8 +225,8 @@ namespace JueMingR.TerrariaHost.Items
                 {
                     var result = host.Feature.LastResult((ItemActionKind)i);
                     if (result == null) continue;
-                    if (result.State == ItemOperationState.TimedOut) return "物品处理超时，结果未确认；相关物品已暂停自动处理。";
-                    if (result.State == ItemOperationState.Unconfirmed) return "处理结果未确认；相关物品已暂停自动处理，不会自动重试。";
+                    if (result.State == ItemOperationState.TimedOut) return "存放未收到完整回复，整理和出售暂缓。请等待服务器回复或重连。";
+                    if (result.State == ItemOperationState.Unconfirmed) return "处理结果未确认，不会自动重试。";
                     if (result.State == ItemOperationState.Failed) return "处理失败，相关物品已暂停自动处理。";
                 }
                 return null;

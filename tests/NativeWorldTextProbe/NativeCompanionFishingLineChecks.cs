@@ -388,6 +388,8 @@ namespace NativeWorldTextProbe
             var connectionType = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection", true);
             var primary = new CombatSocket();
             var oldPrimary = Netplay.Connection;
+            var oldArchivePrimary = GetOptional(host, "ownerArchivePrimary");
+            var oldArchiveSocket = GetOptional(host, "ownerArchiveSocket");
             var previousBuffer = NetMessage.buffer[256];
             var sections = Main.sectionManager;
             var outgoing = new List<byte[]>();
@@ -498,6 +500,8 @@ namespace NativeWorldTextProbe
                 Main.netMode = 0;
                 Main.sectionManager = sections;
                 Netplay.Connection = oldPrimary;
+                Set(host, "ownerArchivePrimary", oldArchivePrimary);
+                Set(host, "ownerArchiveSocket", oldArchiveSocket);
                 NetMessage.buffer[256] = previousBuffer;
                 Set(actor, "Connection", null);
                 Set(other, "Connection", null);
@@ -696,6 +700,8 @@ namespace NativeWorldTextProbe
             var oldSlots = GetOptional(actor, "NetworkSlotIds");
             var primary = new CombatSocket();
             var primaryConnection = Netplay.Connection;
+            var oldArchivePrimary = GetOptional(host, "ownerArchivePrimary");
+            var oldArchiveSocket = GetOptional(host, "ownerArchiveSocket");
             var primaryBuffer = NetMessage.buffer[256];
             var sections = Main.sectionManager;
             var outlets = new Harmony("JueMingR.Tests.QuickItemOutlets");
@@ -877,6 +883,10 @@ namespace NativeWorldTextProbe
                 {
                     Main.netMode = mode;
                     Netplay.Connection = primaryConnection;
+                    // The real Host.Update also remembered this fixture socket.
+                    // Restore both halves before the next local body step.
+                    Set(host, "ownerArchivePrimary", oldArchivePrimary);
+                    Set(host, "ownerArchiveSocket", oldArchiveSocket);
                     NetMessage.buffer[256] = primaryBuffer;
                     Main.sectionManager = sections;
                     Set(actor, "Connection", null);
@@ -947,7 +957,7 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static byte[] Reply(int player, int slot, int type = 0, int stack = 0)
+        internal static byte[] Reply(int player, int slot, int type = 0, int stack = 0)
         {
             // Deterministic isolated server receiver input. The live product
             // submit is original, and the client GetData owns the mutation.

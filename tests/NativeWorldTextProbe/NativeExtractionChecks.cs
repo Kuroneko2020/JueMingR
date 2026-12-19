@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
@@ -49,7 +49,34 @@ namespace NativeWorldTextProbe
             NativeExtractionBoundaryChecks.Run(context,host,input);
             EmptyCancellation(context,host,input);
             NativeExtractionTradeChecks.Run(context,host,input);
+            InterruptedStack(context,host,input);
             Console.WriteLine("PASS G08 extraction: actual native ItemCheck, material consumption, world products and own input return.");
+        }
+        private static int productCalls;
+        private static void ChangeDuringDrop(Player __instance)
+        {
+            if(++productCalls==1)__instance.inventory[10].stack++;
+        }
+        private static void InterruptedStack(object context,object host,object input)
+        {
+            var p=Main.LocalPlayer;
+            foreach(var item in p.inventory)item.TurnToAir();
+            p.position=new Vector2(640,640);p.inventory[10]=new Item();p.inventory[10].SetDefaults(424);p.inventory[10].stack=5;
+            p.selectedItemState.Select(0);p.selectedItemState.Update();p.itemAnimation=p.itemTime=0;Machine(42,40,219);
+            var audit=new Harmony("JueMingR.Tests.ExtractionMismatch");
+            var drop=typeof(Player).GetMethod("DropItemFromExtractinator",BindingFlags.Instance|BindingFlags.NonPublic);
+            productCalls=0;audit.Patch(drop,postfix:new HarmonyMethod(typeof(NativeExtractionChecks),nameof(ChangeDuringDrop)));
+            try
+            {
+                NativeExtractionBoundaryChecks.Enable(host,true);
+                for(int i=0;i<100;i++)Frame(context,input);
+                var ownership=(JueMingR.Platform.Items.ItemOperationOwnership)Get(Get(host,"Items"),"Ownership");
+                Require(productCalls==1 && p.inventory[10].stack==5 && !ownership.IsProtected(10),"mismatched real product stops only that stack after animation");
+                Item first=p.inventory[10];p.inventory[11]=first;p.inventory[10]=new Item();p.inventory[10].SetDefaults(424);p.inventory[10].stack=2;
+                for(int i=0;i<100;i++)Frame(context,input);
+                Require(first.stack==5 && p.inventory[10].IsAir && productCalls==3 && !ownership.IsProtected(10),"moved source stays skipped while same-slot replacement extracts normally");
+            }
+            finally{audit.Unpatch(drop,HarmonyPatchType.All,audit.Id);NativeExtractionBoundaryChecks.Enable(host,false);}
         }
         private static void EmptyCancellation(object context,object host,object input)
         {
