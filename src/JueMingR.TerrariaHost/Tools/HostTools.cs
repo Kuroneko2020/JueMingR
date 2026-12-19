@@ -121,7 +121,7 @@ namespace JueMingR.TerrariaHost.Tools
         private int ModeFor(ToolKind kind)
         {
             if(kind==ToolKind.Build)return (BuildEnabled?.Invoke()??false)?1:0;
-            if(kind==ToolKind.FishingPull || kind==ToolKind.FishingCast || kind==ToolKind.FishingCut)return (FishingEnabled?.Invoke()??false)?1:0;
+            if(kind==ToolKind.FishingPull || kind==ToolKind.FishingCast || kind==ToolKind.FishingCut || kind==ToolKind.FishingChum)return (FishingEnabled?.Invoke()??false)?1:0;
             return Mode(kind==ToolKind.Capture || kind==ToolKind.Recast?0:kind==ToolKind.Harvest || kind==ToolKind.Seed?1:2);
         }
         internal void Register(HotkeyRegistry registry,Hotkeys.HotkeyStateFeedback feedback)

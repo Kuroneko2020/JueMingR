@@ -247,6 +247,13 @@ namespace JueMingR.TerrariaHost.Companions
                 !NativeActorCanFish(p, rod, liquid) || !RefreshActorEnvironment(a) || !FishingHandFree(p))
                 return false;
             line.Aim = aim;
+            // One check per native cast edge, including a recast after
+            // lending the hand to a net. A rejected throw never blocks it.
+            if (a.Preferences.Fishing.Chum && !activity.CheckedChum && !pause)
+            {
+                activity.CheckedChum = true;
+                if (TryChumBeforeCast(a)) return true;
+            }
             return StageFishingHand(a, FishingHand.Cast);
         }
 
@@ -303,6 +310,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (line.Issued == FishingHand.Cast)
                 {
                     line.CastActivity = a.Fishing;
+                    a.Fishing.CheckedChum = false;
                     line.IssuedCast = a.Fishing.Cast;
                     line.SawNativeBirth = false;
                     line.CastTerrainRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;

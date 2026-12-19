@@ -21,6 +21,10 @@ namespace JueMingR.TerrariaHost.F5
             "到达条件后AI尝试自动传送到玩家");
         private static readonly F5RowDescription pathLineDescription = new F5RowDescription("path-line",
             "实线显示当前动作，虚线显示后续路线");
+        private static readonly F5RowDescription captureDescription = new F5RowDescription("capture",
+            "有虫网且能安全挥网时，顺手捕捉身边的小动物。");
+        private static readonly F5RowDescription chumDescription = new F5RowDescription("fish-chum",
+            Fishing.HostFishing.ChumHelp);
         private F5Rect configurationViewport, configurationNameRect;
         private string configurationName;
         private CompanionProfile deletionTarget;
@@ -92,6 +96,7 @@ namespace JueMingR.TerrariaHost.F5
             ConfigurationPair(profile, behavior, CompanionSetting.Life, CompanionSetting.Mana);
             ConfigurationPair(profile, behavior, CompanionSetting.Buff, CompanionSetting.Growth);
             ConfigurationPair(profile, behavior, CompanionSetting.Nurse, CompanionSetting.Furniture);
+            ConfigurationPair(profile, behavior, CompanionSetting.AutoCapture, null);
 
             if (host.SaveFailed(selected))
                 ConfigurationAction("retry-save", "保存失败 · 重试保存", () => Command(() => host.RetrySave(selected)), row);
@@ -319,6 +324,8 @@ namespace JueMingR.TerrariaHost.F5
             rowElements.Clear();
             new F5RowLayout(rowElements, measure).Row(ref y, x, width, CompanionHotkeys.Name(setting), actions,
                 description: automaticTeleport ? autoTeleportDescription :
+                    setting == CompanionSetting.AutoCapture ? captureDescription :
+                    setting == CompanionSetting.FishingChum ? chumDescription :
                     setting == CompanionSetting.PathLine ? pathLineDescription : null);
             int actionIndex = 0;
             foreach (var element in rowElements)
@@ -414,6 +421,7 @@ namespace JueMingR.TerrariaHost.F5
                 case CompanionSetting.Nurse: b.AllowNurse = value != 0; break;
                 case CompanionSetting.Furniture: b.FurnitureEnabled = value != 0; break;
                 case CompanionSetting.Respawn: b.AutoRespawn = value != 0; break;
+                case CompanionSetting.AutoCapture: b.AutoCaptureEnabled = value != 0; break;
                 case CompanionSetting.PathLine: b.PathLineEnabled = value != 0; break;
             }
         }

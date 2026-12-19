@@ -15,7 +15,7 @@ namespace JueMingR.Infrastructure.Companions
         // Full native character data has its own bound; the preference-only
         // 64 KiB limit does not apply to banks, loadouts and Journey research.
         private const int MaximumBytes = 16 * 1024 * 1024;
-        private const int OrdinaryVersion = 8, CraftEvidenceVersion = 9, PathLineVersion = 10;
+        private const int OrdinaryVersion = 8, CraftEvidenceVersion = 9, PathLineVersion = 10, AutomationVersion = 11;
         private static readonly byte[] DefaultFishingBytes = new FishingCodec().Encode(CompanionBehavior.DefaultFishing);
         private readonly string root;
         private readonly Dictionary<string, Document> documents = new Dictionary<string, Document>(StringComparer.OrdinalIgnoreCase);
@@ -271,15 +271,17 @@ namespace JueMingR.Infrastructure.Companions
             using (var stream = new MemoryStream())
             using (var writer = new BinaryWriter(stream, new UTF8Encoding(false, true)))
             {
-                // Only unresolved crafting needs v9. Cosmetic changes must
-                // never raise the minimum reader for the character or backup.
+                // Do not raise the minimum reader for profiles that keep
+                // both automations off. v11 extends v9, not the historical
+                // v10 embedded display format. Chum lives in FishingCodec.
                 writer.Write("JueMingR.Companion");
+                var behavior = profile.Behavior;
                 int version = OrdinaryVersion;
                 if (profile.CraftResultUnconfirmed) version = CraftEvidenceVersion;
+                if (behavior.AutoCaptureEnabled || behavior.Fishing.Chum) version = AutomationVersion;
                 writer.Write(version);
                 writer.Write(profile.Id.ToByteArray()); writer.Write(profile.OwnerId.ToByteArray());
                 writer.Write(profile.Name); writer.Write(profile.Revision); writer.Write(profile.DataEpoch);
-                var behavior = profile.Behavior;
                 writer.Write(behavior.Follow); writer.Write(behavior.AttackEnabled); writer.Write(behavior.AutoRespawn); writer.Write(profile.PermanentlyDead);
                 writer.Write((byte)behavior.MainWeapons.Length);
                 foreach (var weapon in behavior.MainWeapons)
@@ -306,6 +308,7 @@ namespace JueMingR.Infrastructure.Companions
                 writer.Write(behavior.AutoTeleportDistanceEnabled);
                 writer.Write(behavior.AutoTeleportDistanceTiles);
                 if (version >= CraftEvidenceVersion) writer.Write(profile.CraftResultUnconfirmed);
+                if (version >= AutomationVersion) writer.Write(behavior.AutoCaptureEnabled);
                 byte[] data = profile.NativeData; writer.Write(data.Length); writer.Write(data); writer.Flush();
                 using (var sha = SHA256.Create()) writer.Write(sha.ComputeHash(stream.ToArray()));
                 writer.Flush();
@@ -327,7 +330,7 @@ namespace JueMingR.Infrastructure.Companions
             {
                 if (reader.ReadString() != "JueMingR.Companion") throw new InvalidDataException("不支持的队友档案格式。");
                 int version = reader.ReadInt32();
-                if (version < 1 || version > PathLineVersion) throw new InvalidDataException("不支持的队友档案格式。");
+                if (version < 1 || version > AutomationVersion) throw new InvalidDataException("不支持的队友档案格式。");
                 Guid id = new Guid(reader.ReadBytes(16)), owner = new Guid(reader.ReadBytes(16));
                 string name = reader.ReadString(); long revision = reader.ReadInt64(), epoch = reader.ReadInt64();
                 var behavior = new CompanionBehavior { Follow = ReadBoolean(reader), AttackEnabled = ReadBoolean(reader) };
@@ -357,10 +360,9 @@ namespace JueMingR.Infrastructure.Companions
                     behavior.AutoTeleportDistanceEnabled = ReadBoolean(reader);
                     behavior.AutoTeleportDistanceTiles = reader.ReadInt32();
                 }
-                // Older layouts go straight from the existing preferences to
-                // native data and keep the behavior's path-line default.
-                if (version >= PathLineVersion) behavior.PathLineEnabled = ReadBoolean(reader);
+                if (version == PathLineVersion) behavior.PathLineEnabled = ReadBoolean(reader);
                 bool craftResultUnconfirmed = version >= CraftEvidenceVersion && ReadBoolean(reader);
+                if (version >= AutomationVersion) behavior.AutoCaptureEnabled = ReadBoolean(reader);
                 int length = reader.ReadInt32();
                 if (length <= 0 || length > MaximumBytes || length != stream.Length - stream.Position)
                     throw new InvalidDataException("队友人物数据长度不符。");

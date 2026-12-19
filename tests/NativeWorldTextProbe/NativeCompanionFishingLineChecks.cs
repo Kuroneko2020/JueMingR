@@ -160,11 +160,26 @@ namespace NativeWorldTextProbe
                     VerifyFishingEchoes(context, host, input, first, second, a);
                     return;
                 }
+                if (ordinary)
+                {
+                    // Chum AI creates both flying and floating gore directly.
+                    for (int i = 0; i < Main.gore.Length; i++)
+                        if (Main.gore[i] == null) Main.gore[i] = new Gore();
+                    foreach (var body in new[] { first, second })
+                    {
+                        var profile = (CompanionProfile)Get(Call(host,"Owned",body),"Profile");
+                        body.inventory[17].SetDefaults(ItemID.ChumBucket);
+                        body.inventory[17].stack = 3;
+                        Require((bool)Call(host,"SetFishingControl",profile.OwnerId,profile.Id,CompanionSetting.FishingChum,1),
+                            "real per-actor automatic chum preference accepted");
+                    }
+                }
                 Require((bool)Call(host, "SetFishing", a.OwnerId, a.Id, true) &&
                     (bool)Call(host, "SetFishing", b.OwnerId, b.Id, true), "two public fishing commands admitted");
                 Projectile firstBobber = null, secondBobber = null;
                 for (int i = 0; i < 420 && (firstBobber == null || secondBobber == null); i++)
                 {
+                    if (ordinary) Main.instance.ChumBucketProjectileHelper.OnPreUpdateAllProjectiles();
                     Step(context, input, first, second);
                     firstBobber = WetBobber(first);
                     secondBobber = WetBobber(second);
@@ -184,6 +199,18 @@ namespace NativeWorldTextProbe
                 Require(first.GetFishingConditions().BaitItemType == ItemID.Worm && human.GetFishingConditions().BaitItemType == ItemID.TruffleWorm,
                     "actual native bait lookup excludes only the actor's Truffle Worm and retains earlier native bait slots");
                 MeasureStableLines(context, input, first, second, active: true);
+                if (ordinary)
+                {
+                    Main.instance.ChumBucketProjectileHelper.OnPreUpdateAllProjectiles();
+                    int debit = 6 - first.inventory[17].stack - second.inventory[17].stack;
+                    var chum = Main.projectile.Where(q => q.active && q.type == ProjectileID.ChumBucket).ToArray();
+                    Require(debit == 1 && chum.Length == 1 && chum[0].wet &&
+                        chum[0].owner == (first.inventory[17].stack == 2 ? first : second).whoAmI,
+                        "two first casts at the same pond use one real bucket from its projectile owner, debit=" + debit +
+                        " native projectiles=" + chum.Length + " casts " + DescribeCast(host, first) + " / " + DescribeCast(host, second));
+                    firstBobber = VerifyNearbyCapture(host, first, second, () => Step(context,input,first,second), firstBobber, earring);
+                    Require(first.inventory[17].stack + second.inventory[17].stack == 5, "a net recast does not spend a second bucket");
+                }
 
                 Call(host, "SetFishingPage", a.OwnerId, a.Id);
                 PopupText.sonarText = 0;
@@ -281,6 +308,77 @@ namespace NativeWorldTextProbe
                 audit.UnpatchAll(audit.Id);
             }
         }
+        private static Projectile VerifyNearbyCapture(object host, Player body, Player other, Action step, Projectile original, Item earring)
+        {
+            var actor = Call(host,"Owned",body);
+            var profile = (CompanionProfile)Get(actor,"Profile");
+            var activity = Get(actor,"Fishing");
+            var settings = profile.Behavior;
+            var human = Main.LocalPlayer;
+            var previous = Main.npc[0];
+            var texture = Terraria.GameContent.TextureAssets.Item[ItemID.BugNet];
+            try
+            {
+                // The CPU fixture supplies a 24px Item.GetDrawHitbox. Use the
+                // same synthetic asset readiness for the geometry cache. Both
+                // the melee phases and CatchNPC are the native implementation.
+                Terraria.GameContent.TextureAssets.Item[ItemID.BugNet] = NativeTargetMotionInputChecks.CpuTexture(24,24);
+                var critter = Main.npc[0] = new NPC { whoAmI = 0, active = true, life = 5, lifeMax = 5,
+                    type = NPCID.Bunny, friendly = true, width = 28, height = 28, catchItem = ItemID.Bunny };
+                var rod = body.HeldItem;
+                var feet = body.Bottom;
+                body.inventory[18].SetDefaults(ItemID.BugNet);
+                critter.Center = body.Center + new Vector2(12,-8);
+                for (int i = 0; i < 8; i++) step();
+                Require(GetOptional(actor,"Capture") == null && critter.active && ReferenceEquals(rod,body.HeldItem),
+                    "disabled capture never starts discovery");
+                settings.AutoCaptureEnabled = settings.AttackEnabled = true;
+                settings.Fishing = settings.Fishing.Change(5,1);
+                Require((bool)Call(host,"SetBehavior",profile.Id,settings),"enable nearby capture and allow combat");
+                critter.Center = body.Center + new Vector2(160,0);
+                for (int i = 0; i < 16; i++) step();
+                var capture = Get(actor,"Capture");
+                if (AccessTools.Field(capture.GetType(),"Probes") != null)
+                    Require((int)Get(capture,"Probes") <= 4 && (int)Get(capture,"Visits") <= Main.maxNPCs*4,
+                        "at most one bounded nearby pass in four updates");
+                Require(body.Bottom == feet && critter.active && ReferenceEquals(rod,body.HeldItem) && original.active,
+                    "no movement or tool switch for a distant critter");
+                critter.Center = body.Center + new Vector2(-14,-10);
+                critter.catchItem = ItemID.Lavafly;
+                for (int i = 0; i < 8; i++) step();
+                Require(critter.active && ReferenceEquals(rod,body.HeldItem) && original.active,"ordinary net cannot take lava bait");
+                critter.catchItem = ItemID.Bunny;
+                DefineBite(original,ItemID.Bass);
+                for (int i = 0; i < 8; i++) step();
+                Require(original.active && original.ai[1] < 0 && critter.active && ReferenceEquals(rod,body.HeldItem),
+                    "even a rejected bite awaiting release owns the rod ahead of the net");
+                original.ai[1] = original.localAI[1] = original.localAI[2] = 0;
+                settings.Fishing = settings.Fishing.Change(5,2);
+                Require((bool)Call(host,"SetBehavior",profile.Id,settings),"restore the live fish filter");
+                bool swung = false;
+                for (int i = 0; i < 120 && critter.active; i++)
+                {
+                    step();
+                    swung |= body.HeldItem.type == ItemID.BugNet && body.itemAnimation > 0;
+                }
+                Require(swung && !critter.active && body.Bottom == feet,
+                    "one real stationary swing catches a nearby bunny while attacks are permitted, swing=" + swung);
+                for (int i = 0; i < 360 && (!ReferenceEquals(body.HeldItem,rod) || WetBobber(body) == null); i++) step();
+                Require(ReferenceEquals(Get(actor,"Fishing"),activity) && ReferenceEquals(body.HeldItem,rod) &&
+                    WetBobber(body) != null && body.armor.Contains(earring) && body.inventory[55].stack == 30 &&
+                    ReferenceEquals(human,Main.LocalPlayer) && GetOptional(Call(host,"Owned",other),"Capture") == null,
+                    "same fishing activity and gear survive the net, restoring the rod without paying bait or borrowing another actor");
+                settings.AutoCaptureEnabled = settings.AttackEnabled = false;
+                Require((bool)Call(host,"SetBehavior",profile.Id,settings),"disable nearby capture");
+                return WetBobber(body);
+            }
+            finally
+            {
+                Main.npc[0] = previous;
+                Terraria.GameContent.TextureAssets.Item[ItemID.BugNet] = texture;
+            }
+        }
+
         private static void VerifyWaterAndStop(object context, object host, object input, Player human, Player first,
             Player second, CompanionProfile profile, Projectile bobber, Item earring, Item originalWear)
         {

@@ -44,7 +44,7 @@ namespace JueMingR.TerrariaHost.Processing
             for(int i=0;i<3;i++)
             {
                 string path=Path.Combine(directory,"JueMingRData","config","features",files[i]);
-                if(i==2)
+                if(i==1 || i==2)
                 {
                     var file=new AtomicFileDocument(path,65536,true,".schema1-original");
                     Settings[i]=new ProcessingSettings(file,i,file.RetainLoadedSource);
@@ -65,7 +65,7 @@ namespace JueMingR.TerrariaHost.Processing
         }
         internal bool Controls(int feature){var s=Settings[feature];return Available && Player!=null && s.Loaded && !s.Busy && !s.Protected;}
         internal bool Value(int feature){return Available && Settings[feature].Ready && Settings[feature].Value.Enabled;}
-        internal void Set(int feature,bool value){if(Controls(feature))Settings[feature].Set(feature==2?Reforge.Targets.WithEnabled(value):new ProcessingOptions(value));}
+        internal void Set(int feature,bool value){if(Controls(feature))Settings[feature].Set(feature==2?Reforge.Targets.WithEnabled(value):new ProcessingOptions(value,materials:Settings[feature].Value.Materials));}
         internal void Poll(){foreach(var s in Settings)s.Poll();}
         internal void Register(JueMingR.Platform.Hotkeys.HotkeyRegistry registry, Hotkeys.HotkeyStateFeedback feedback = null)
         {

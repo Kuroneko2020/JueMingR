@@ -8,7 +8,7 @@ using JueMingR.TerrariaHost.Blueprint;
 
 namespace JueMingR.TerrariaHost.Tools
 {
-    internal enum ToolKind { Capture, Harvest, Seed, Mining, Recast, FishingPull, FishingCast, FishingCut, Build }
+    internal enum ToolKind { Capture, Harvest, Seed, Mining, Recast, FishingPull, FishingCast, FishingCut, Build, FishingChum }
     internal enum ToolReadiness { Ready, Pending, Yield, Invalid }
     internal enum ToolTargetRejection { Resolution, Consumer }
     internal enum ToolInputGesture { HeldPress, NeutralRelease, SelectUp, SelectDown }
@@ -45,6 +45,7 @@ namespace JueMingR.TerrariaHost.Tools
         internal Func<bool,TileObject,int,bool> NativeTileChoice;
         internal Action NativeChecked;
         internal Action NativeBeginning;
+        internal Func<bool> CommitPress;
         internal Func<Action<bool>> NativePreparing;
         internal Func<ToolInputGesture> InputGesture;
         internal Func<ToolBuildConsumer,Item,bool,bool,bool> NativeConsumer;
@@ -85,7 +86,7 @@ namespace JueMingR.TerrariaHost.Tools
         internal long Operation {get{return token;}}
         private bool rescueYield;
         private bool fishingDeferred;
-        private bool FishingOwner {get{return Intent!=null && (Intent.Kind==ToolKind.FishingPull || Intent.Kind==ToolKind.FishingCast || Intent.Kind==ToolKind.FishingCut || Intent.Kind==ToolKind.Recast || Intent.Kind==ToolKind.Capture && host.Fishing.Active);}}
+        private bool FishingOwner {get{return Intent!=null && (Intent.Kind==ToolKind.FishingPull || Intent.Kind==ToolKind.FishingCast || Intent.Kind==ToolKind.FishingCut || Intent.Kind==ToolKind.FishingChum || Intent.Kind==ToolKind.Recast || Intent.Kind==ToolKind.Capture && host.Fishing.Active);}}
         private bool RetainsOwner {get{return FishingOwner?host.CanRetainFishingUse(player,HeldInventory):host.CanRetainUse(player,HeldInventory);}}
         private bool DeferFishing {get{return FishingOwner && SourceIdentity() && !cancelled && CanRunFeature && RetainsOwner && (!host.Input.CanRunAutomaticActions || player.HasLockedInventory());}}
         internal bool PlanningSource(int slot,Item source)
@@ -98,7 +99,7 @@ namespace JueMingR.TerrariaHost.Tools
         private bool HeldInventory {get{return Intent.HeldInventory || Intent.Kind==ToolKind.Capture && host.Mode(0)==2;}}
         // Only G10 automatic fishing pauses with F5. New tool kinds and the
         // G09 borrowed-net return must not inherit this feature-specific gate.
-        private bool CanRunFeature {get{return (Intent.Kind!=ToolKind.FishingPull && Intent.Kind!=ToolKind.FishingCast && Intent.Kind!=ToolKind.FishingCut) || (host.CanFishingInterface?.Invoke()??true);}}
+        private bool CanRunFeature {get{return (Intent.Kind!=ToolKind.FishingPull && Intent.Kind!=ToolKind.FishingCast && Intent.Kind!=ToolKind.FishingCut && Intent.Kind!=ToolKind.FishingChum) || (host.CanFishingInterface?.Invoke()??true);}}
         private bool Admitted(Player p){return CanRunFeature && host.Admit(p,HeldInventory);}
         internal bool ActionValid {get{return Active && !cancelled && Identity() && Admitted(player) && (Intent.Valid?.Invoke()??false);}}
         internal ToolUse(HostTools host){this.host=host;}
@@ -285,7 +286,12 @@ namespace JueMingR.TerrariaHost.Tools
 #endif
                 return;
             }
-            p.controlUseItem=true;if(!pulsed && !Building)p.releaseUseItem=true;pulseFrame=host.Input.Frame;pulsed=true;
+            // Chum never synthesizes a release edge. With no real neutral
+            // frame after the rod, decline this gap and let vanilla continue.
+            if(Intent.Kind==ToolKind.FishingChum && !p.releaseUseItem){Cancel();return;}
+            p.controlUseItem=true;
+            if(!pulsed && !Building && Intent.Kind!=ToolKind.FishingChum)p.releaseUseItem=true;
+            pulseFrame=host.Input.Frame;pulsed=true;
         }
         internal void Begin(Player p)
         {
@@ -307,6 +313,10 @@ namespace JueMingR.TerrariaHost.Tools
             // baseline or rejection callback. Vanilla alone winds its timers down.
             if(!nativeReady){SuspendInput();return;}
             if(Intent.SelectionOnly)return;
+            // Reserve a perishable target only at the actual one-shot ItemCheck,
+            // after deferred neutral frames and manual takeover have been excluded.
+            if(!checkedItem && Intent.CommitPress!=null && (!pulsed || !p.controlUseItem || !Intent.CommitPress()))
+            {SuspendInput();Cancel();return;}
             if(Building && Intent.AlternatePlacement && player.itemAnimation==0 && player.altFunctionUse==2)
             {
                 // Original ItemCheck clears a completed alt action before a
@@ -563,12 +573,28 @@ namespace JueMingR.TerrariaHost.Tools
         internal void Update()
         {
             if(!Active)return;
-            if(!Identity() || !RetainsOwner || !CanRunFeature)Cancel();
+            // A bucket is always a single press, even when its source still
+            // has a stack. Queue the rod return as soon as ItemCheck is done.
+            // Retiring first would release the lease one outer update before
+            // SelectedItemState consumes the buffered return.
+            if(Intent.Kind==ToolKind.FishingChum && checkedItem && !InNativeUse)
+            {
+                cancelled=true;
+                QueueReturn();
+            }
+            else if(!Identity() || !RetainsOwner || !CanRunFeature)Cancel();
             // Select only queues the original slot. Unsampled outer updates
             // must retain this exact lease until native selection consumes it;
             // otherwise fishing mistakes our own temporary slot for manual exit.
-            // A newer manual intent or changed source immediately loses this right.
-            if(returnRequested && SourceIdentity() && player.selectedItem!=original && player.selectedItemState.HasBufferedChange)return;
+            // Spending the final bucket legitimately empties its source. Keep
+            // only the already-queued return to this unmodified original rod;
+            // neither the empty slot nor a later input can grant another use.
+            if(returnRequested && player.selectedItem!=original && player.selectedItemState.HasBufferedChange &&
+                (SourceIdentity() || Intent.Kind==ToolKind.FishingChum && checkedItem && started &&
+                    session==host.Runtime.Generation && host.SelectionIntent==selection &&
+                    player.selectedItem==Intent.Slot && player.inventory[Intent.Slot].IsAir &&
+                    player.selectedItemState.LastNonOverridenSelection==original && originalItem!=null &&
+                    ReferenceEquals(player.inventory[original],originalItem) && originalItem.type==originalType))return;
             if(checkedItem && (cancelled || Intent.Refresh==null && Intent.Readiness==null) && player.selectedItemState.CanChangeSelectedItemImmediately)Retire();
         }
         internal void UpdateFailureCleanup()
@@ -586,9 +612,18 @@ namespace JueMingR.TerrariaHost.Tools
         internal void Cancel()
         {
             if(!Active)return;cancelled=true;
+            QueueReturn();
+            if(pulseFrame==host.Input.Frame && pulsed)
+            {
+                if(Intent.Kind==ToolKind.FishingChum && checkedItem)return;
+                player.controlUseItem=host.ManualLeft;
+                if(!Building && Intent.Kind!=ToolKind.FishingChum)player.releaseUseItem=!player.controlUseItem;
+            }
+        }
+        private void QueueReturn()
+        {
             if(player.selectedItemState.HasActiveOverride && !player.selectedItemState.HasBufferedChange && host.SelectionIntent==selection)
             {Returning=true;try{player.selectedItemState.Select(original);returnRequested=true;}finally{Returning=false;}}
-            if(pulseFrame==host.Input.Frame && pulsed){player.controlUseItem=host.ManualLeft;if(!Building)player.releaseUseItem=!player.controlUseItem;}
         }
         internal void Retire()
         {

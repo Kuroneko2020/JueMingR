@@ -20,6 +20,7 @@ namespace JueMingR.TerrariaHost.F5
             ConfigurationPair(profile, behavior, CompanionSetting.FishingMode, CompanionSetting.FishingEquipment);
             ConfigurationPair(profile, behavior, CompanionSetting.FishingStorage, CompanionSetting.FishingLoadout);
             ConfigurationPair(profile, behavior, CompanionSetting.FishingTeleport, CompanionSetting.FishingCut);
+            ConfigurationPair(profile, behavior, CompanionSetting.FishingChum, null);
             if (host.SaveFailed(profile.Id))
                 ConfigurationAction("retry-fishing-save", "保存失败 · 重试保存", () => Command(() => host.RetrySave(profile.Id)), row);
             fishingFilterTop = contentY + bodyOffset - configurationViewport.Y;

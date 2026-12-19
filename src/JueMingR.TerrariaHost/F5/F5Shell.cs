@@ -417,16 +417,33 @@ namespace JueMingR.TerrariaHost.F5
             }
             return MiscUi;
         }
+        private void EnsureCategoryWindow()
+        {
+            if(CaptureUi!=null)return;
+            CaptureUi=new Tools.CaptureWindow(State.Layout.TextSize);
+            renderer.CaptureUi=CaptureUi;
+            CaptureUi.Opened=()=>{CloseBlueprintReplacementConfiguration();CompanionUi?.Close();FishingUi?.CloseOverlay();RecoveryUi?.PotionPopup.Close();HotkeyPopup?.Close();StylePopup?.Close();DeathPopup?.Close();FootprintPopup?.Close();};
+            var prior=State.BeforeLeave;State.BeforeLeave=p=>{if(prior!=null && !prior(p))return false;CaptureUi.Close();MiningUi?.Suspend();return true;};
+        }
         internal void AttachTools(Tools.HostTools owner)
         {
-            tools=owner;CaptureUi=new Tools.CaptureWindow(owner,State.Layout.TextSize);MiningUi=new Tools.MiningPanel(owner,State,hotkeys?.Bindings){HotkeyClicked=OpenHotkey};
-            EnsureMiscUi().AttachTools(owner,CaptureUi.Open);renderer.MiningUi=MiningUi;renderer.CaptureUi=CaptureUi;
-            CaptureUi.Opened=()=>{CloseBlueprintReplacementConfiguration();CompanionUi?.Close();FishingUi?.CloseOverlay();RecoveryUi?.PotionPopup.Close();HotkeyPopup?.Close();StylePopup?.Close();DeathPopup?.Close();FootprintPopup?.Close();};
-            var prior=State.BeforeLeave;State.BeforeLeave=p=>{if(prior!=null && !prior(p))return false;CaptureUi.Close();MiningUi.Suspend();return true;};
+            EnsureCategoryWindow();CaptureUi.Tools=owner;
+            tools=owner;MiningUi=new Tools.MiningPanel(owner,State,hotkeys?.Bindings){HotkeyClicked=OpenHotkey};
+            EnsureMiscUi().AttachTools(owner,CaptureUi.Open);renderer.MiningUi=MiningUi;
+        }
+        private Part CategoryPart => CaptureUi?.Extraction==true?Part.Items:Part.Misc;
+        internal void PrepareExtractionWindow(Matrix transform,Vector2 screen,bool resources=true)
+        {
+            if(CaptureUi?.Extraction!=true || !CaptureUi.Visible || !State.Visible || State.Page!=0)return;
+            CaptureUi.MoveAnchor(items.ProcessingPanel.ConfigurationAnchor,State.Layout.Generation);
+            CaptureUi.Prepare(transform,screen,resources);
         }
         private Processing.GoblinPanel goblin; internal Processing.ReforgePanel ReforgeUi {get;private set;}
         internal void AttachProcessing(Processing.HostProcessing owner)
-        {processing=owner;goblin=new Processing.GoblinPanel(owner);items?.AttachProcessing(owner);ReforgeUi=new Processing.ReforgePanel(owner,State){HotkeyClicked=OpenHotkey};renderer.ReforgeUi=ReforgeUi;if(RecoveryUi!=null)RecoveryUi.SharedMiscHeight=true;}
+        {processing=owner;goblin=new Processing.GoblinPanel(owner);items?.AttachProcessing(owner);
+            EnsureCategoryWindow();CaptureUi.Processing=owner;
+            if(items!=null)items.ProcessingPanel.Configure=CaptureUi.OpenExtraction;
+            ReforgeUi=new Processing.ReforgePanel(owner,State){HotkeyClicked=OpenHotkey};renderer.ReforgeUi=ReforgeUi;if(RecoveryUi!=null)RecoveryUi.SharedMiscHeight=true;}
         private Recovery.HostRecovery recovery;
         internal Recovery.RecoveryPresentation RecoveryUi {get;private set;}
         internal void AttachRecovery(Recovery.HostRecovery owner)
@@ -1016,7 +1033,7 @@ namespace JueMingR.TerrariaHost.F5
                     renderer.Prepare(State,screen.X,screen.Y,matrix.M11);
                     PrepareBlueprintReplacement(matrix, screen, false);
                     if(Available(Part.Items))
-                        try { if(State.Page==0)items?.Prepare(CanPresentNow && LayersReady,matrix,screen); }
+                        try { if(State.Page==0){items?.Prepare(CanPresentNow && LayersReady,matrix,screen);PrepareExtractionWindow(matrix,screen);} }
                         catch(Exception error) { ClosePart(Part.Items,"input",error);return; }
                     if(Available(Part.Misc))
                         try { if(State.Page==1)PrepareMisc(CanPresentNow && LayersReady,matrix,screen); }
@@ -1064,9 +1081,9 @@ namespace JueMingR.TerrariaHost.F5
                     catch(Exception error) { CloseFailedCompanion("input",error);return; }
                 if (EditingZones) { ProcessZoneInput(); return; }
                 ValidateCompanionHotkeyAnchor();
-                if(Available(Part.Misc))
-                    try { CaptureUi?.Process(inputActive && State.Visible && State.Page==1,keySample,pointer,matrix,screen,inputState.SampleFocused); }
-                    catch(Exception error) { ClosePart(Part.Misc,"input",error);return; }
+                if(Available(CategoryPart))
+                    try { CaptureUi?.Process(inputActive && State.Visible && State.Page==(CaptureUi.Extraction?0:1),keySample,pointer,matrix,screen,inputState.SampleFocused); }
+                    catch(Exception error) { ClosePart(CategoryPart,"input",error);return; }
                 if(Available(Part.Fishing))
                     try { FishingUi?.ProcessPopup(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,PlayerInput.ScrollWheelDeltaForUI); }
                     catch(Exception error) { ClosePart(Part.Fishing,"input",error);return; }
@@ -1468,7 +1485,7 @@ namespace JueMingR.TerrariaHost.F5
                     try { notes.Prepare(CanPresentNow && LayersReady, matrix, PlayerInput.OriginalScreenSize); }
                     catch(Exception error) { ClosePart(Part.Notes,"prepare",error);return; }
                 if(Available(Part.Items))
-                    try { items?.Prepare(CanPresentNow && LayersReady, matrix, PlayerInput.OriginalScreenSize); }
+                    try { items?.Prepare(CanPresentNow && LayersReady, matrix, PlayerInput.OriginalScreenSize);PrepareExtractionWindow(matrix,PlayerInput.OriginalScreenSize); }
                     catch(Exception error) { ClosePart(Part.Items,"prepare",error);return; }
                 if(Available(Part.Recovery))
                     try { if(State.Page!=1)RecoveryUi?.Prepare(CanPresentNow && LayersReady,matrix,PlayerInput.OriginalScreenSize); }
@@ -1621,9 +1638,9 @@ namespace JueMingR.TerrariaHost.F5
                         if(Available(Part.Blueprints))
                             try { BlueprintReplacementPopup?.Draw(); }
                             catch(Exception error) { ClosePart(Part.Blueprints,"draw",error);return true; }
-                        if(Available(Part.Misc))
+                        if(Available(CategoryPart))
                             try { CaptureUi?.Draw(); }
-                            catch(Exception error) { ClosePart(Part.Misc,"draw",error);return true; }
+                            catch(Exception error) { ClosePart(CategoryPart,"draw",error);return true; }
                         if(Available(Part.Fishing))
                             try { FishingUi?.DrawPopup(drawKeyboard); }
                             catch(Exception error) { ClosePart(Part.Fishing,"draw",error);return true; }
@@ -1827,7 +1844,7 @@ namespace JueMingR.TerrariaHost.F5
             State.ClampScroll();
             ReforgeUi?.PrepareLayout(matrix,0);MiningUi?.PrepareLayout(matrix,miningStart);
             MiscUi?.PrepareLayout(matrix,miscStart);RecoveryUi?.PrepareLayout(matrix);
-            if(CaptureUi!=null && MiscUi!=null){CaptureUi.MoveAnchor(MiscUi.ConfigurationAnchor,State.Layout.Generation);CaptureUi.Prepare(matrix,screen,resources);}
+            if(CaptureUi!=null && !CaptureUi.Extraction && MiscUi!=null){CaptureUi.MoveAnchor(MiscUi.ConfigurationAnchor,State.Layout.Generation);CaptureUi.Prepare(matrix,screen,resources);}
         }
         // Only the sampled focus/modal boundary is temporary. Menu/map/text
         // owners, native transitions and failures retain explicit retirement;

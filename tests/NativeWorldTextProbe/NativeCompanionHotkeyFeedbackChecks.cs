@@ -151,15 +151,16 @@ namespace NativeWorldTextProbe
                 string recallId = firstKeys + "wormhole";
                 var recallIcon = icons.Single(icon => (string)Get(icon, "HotkeyId") == recallId);
                 var editIcon = icons.Single(icon => (string)Get(icon, "HotkeyId") == "companions.zones.edit");
-                Require(generalIcons.Length == 8 && icons.Length == 17 &&
-                    icons.Count(icon => ((string)Get(icon, "HotkeyId")).StartsWith(firstKeys, StringComparison.Ordinal)) == 12 &&
+                Require(generalIcons.Length == 9 && icons.Length == 18 &&
+                    icons.Count(icon => ((string)Get(icon, "HotkeyId")).StartsWith(firstKeys, StringComparison.Ordinal)) == 13 &&
+                    icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "capture") &&
                     icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "path-line") && icons.Any(icon => (string)Get(icon, "HotkeyId") == autoTeleport) &&
                     icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "nurse") &&
                     icons.Where(icon => icon != recallIcon && icon != editIcon).All(icon =>
                     (string)Get(icon, "Hint") == "双击设置功能开关快捷键") &&
                     (string)Get(editIcon, "Hint") == "双击设置编辑禁区快捷键" &&
                     (string)Get(recallIcon, "Hint") == "双击设置传送AI到玩家快捷键",
-                    "eleven personal and four world switches use toggle hints, while recall and editing describe their distinct actions");
+                    "twelve personal and four world switches use toggle hints, while recall and editing describe their distinct actions");
                 NativeToolsUiChecks.UiFrame(context, NativeToolsUiChecks.Point(Get(icons[0], "Rect")), false);
                 var hint = Get(window, "hint");
                 Require((bool)Get(hint, "Visible") && (string)Get(hint, "text") == "双击设置功能开关快捷键",

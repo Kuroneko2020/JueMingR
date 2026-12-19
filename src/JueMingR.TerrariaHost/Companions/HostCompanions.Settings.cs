@@ -93,12 +93,14 @@ namespace JueMingR.TerrariaHost.Companions
                 case CompanionSetting.Nurse: behavior.AllowNurse = !behavior.AllowNurse; break;
                 case CompanionSetting.Furniture: behavior.FurnitureEnabled = !behavior.FurnitureEnabled; break;
                 case CompanionSetting.Respawn: behavior.AutoRespawn = !behavior.AutoRespawn; break;
+                case CompanionSetting.AutoCapture: behavior.AutoCaptureEnabled = !behavior.AutoCaptureEnabled; break;
                 case CompanionSetting.AutoTeleportEnabled: behavior.AutoTeleportEnabled = !behavior.AutoTeleportEnabled; break;
                 case CompanionSetting.PathLine: behavior.PathLineEnabled = !behavior.PathLineEnabled; break;
                 case CompanionSetting.FishingTeleport: behavior.TeleportStopsFishing = !behavior.TeleportStopsFishing; break;
                 case CompanionSetting.FishingEquipment:
                 case CompanionSetting.FishingStorage:
                 case CompanionSetting.FishingCut:
+                case CompanionSetting.FishingChum:
                 case CompanionSetting.FishingLoadout:
                     behavior.Fishing = behavior.Fishing.Toggle(FishingFeature(setting));
                     break;
@@ -153,6 +155,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case CompanionSetting.FishingEquipment: return 2;
                 case CompanionSetting.FishingStorage: return 3;
                 case CompanionSetting.FishingCut: return 4;
+                case CompanionSetting.FishingChum: return 11;
                 case CompanionSetting.FishingLoadout: return 1;
                 default: throw new ArgumentOutOfRangeException(nameof(setting));
             }

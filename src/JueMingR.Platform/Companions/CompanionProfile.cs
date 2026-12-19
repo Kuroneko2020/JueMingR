@@ -12,7 +12,8 @@ namespace JueMingR.Platform.Companions
     {
         Follow, Attack, Life, Mana, Buff, Growth, Respawn, Nurse, Furniture,
         FishingEquipment, FishingStorage, FishingCut, FishingTeleport, FishingLoadout, FishingMode,
-        AutoTeleportEnabled, PathLine, AutoTeleportBlockedEnabled, AutoTeleportBlockedSeconds,
+        AutoTeleportEnabled, PathLine, AutoCapture, FishingChum,
+        AutoTeleportBlockedEnabled, AutoTeleportBlockedSeconds,
         AutoTeleportDistanceEnabled, AutoTeleportDistanceTiles
     }
 
@@ -35,6 +36,7 @@ namespace JueMingR.Platform.Companions
         public bool Follow { get; set; } = true;
         public bool AttackEnabled { get; set; } = true;
         public bool AutoRespawn { get; set; } = true;
+        public bool AutoCaptureEnabled { get; set; }
         public CompanionWeaponPreference[] MainWeapons { get; set; } = Array.Empty<CompanionWeaponPreference>();
         public bool HealthRecoveryEnabled { get; set; } = true;
         public CompanionHealthRecoveryMode HealthRecoveryMode { get; set; } = CompanionHealthRecoveryMode.Smart;
@@ -68,6 +70,7 @@ namespace JueMingR.Platform.Companions
                 case CompanionSetting.FishingEquipment:
                 case CompanionSetting.FishingStorage:
                 case CompanionSetting.FishingCut:
+                case CompanionSetting.FishingChum:
                 case CompanionSetting.FishingTeleport:
                 case CompanionSetting.FishingLoadout:
                 case CompanionSetting.FishingMode:
@@ -90,6 +93,8 @@ namespace JueMingR.Platform.Companions
                 case CompanionSetting.Nurse: return AllowNurse ? 1 : 0;
                 case CompanionSetting.Furniture: return FurnitureEnabled ? 1 : 0;
                 case CompanionSetting.Respawn: return AutoRespawn ? 1 : 0;
+                case CompanionSetting.AutoCapture: return AutoCaptureEnabled ? 1 : 0;
+                case CompanionSetting.FishingChum: return Fishing.Chum ? 1 : 0;
                 case CompanionSetting.FishingEquipment: return Fishing.Equipment ? 1 : 0;
                 case CompanionSetting.FishingStorage: return Fishing.StoreMode;
                 case CompanionSetting.FishingCut: return Fishing.Cut ? 1 : 0;

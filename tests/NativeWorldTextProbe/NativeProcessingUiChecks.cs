@@ -60,6 +60,23 @@ namespace NativeWorldTextProbe
             try
             {
                 Call(state,"Navigate",0);Call(state,"RestoreVisible");Call(renderer,"RefreshResources");prepare();
+                var extraction=((Array)Get(Get(items,"ProcessingPanel"),"rows")).GetValue(1);
+                var order=((IEnumerable)extraction).Cast<object>().Where(e=>Get(e,"Kind").ToString()=="Button" || Get(e,"Kind").ToString()=="Hotkey").ToArray();
+                Require(order.Length==4 && order.Take(3).Select(e=>(string)Get(e,"Text")).SequenceEqual(new[]{"配置","开启","关闭"}) &&
+                    Get(order[3],"Kind").ToString()=="Hotkey","extraction has one configuration action left of the switch");
+                Call(state,"ScrollTo",Math.Max(0,(float)Get(Get(order[0],"Rect"),"Y")-12));prepare();
+                var configure=controls().Single(c=>Get(c,"Command").ToString()=="ConfigureExtraction");
+                Require(!(bool)Get(configure,"Off") && !(bool)Get(configure,"Selected"),"configuration does not inherit switch decorations");
+                Call(items,"Execute",configure);
+                var grid=Get(shell,"CaptureUi");
+                Call(shell,"PrepareExtractionWindow",Matrix.Identity,new Vector2(960,760),false);
+                var labels=((Array)Get(grid,"buttons")).Cast<object>().Select(e=>(string)Get(e,"Text"));
+                Require((bool)Get(grid,"Visible") && (bool)Get(grid,"Extraction") && labels.SequenceEqual(new[]{"泥沙块","雪泥块","沙漠化石","钓鱼垃圾","发光苔藓","臭臭","蜂巢","贝壳堆","黑曜石"}),
+                    "extraction popup contains exactly nine material actions");
+                int builds=(int)Get(grid,"LayoutBuilds");
+                for(int i=0;i<120;i++)Call(shell,"PrepareExtractionWindow",Matrix.Identity,new Vector2(960,760),false);
+                Require((int)Get(grid,"LayoutBuilds")==builds,"stable extraction popup reuses layout");
+                Call(grid,"Close");
                 for(int row=0;row<2;row++)foreach(bool enabled in new[]{true,false})
                 {
                     var rows=(Array)Get(Get(items,"ProcessingPanel"),"rows");

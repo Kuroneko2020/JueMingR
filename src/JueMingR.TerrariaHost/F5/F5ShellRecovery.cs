@@ -134,9 +134,9 @@ namespace JueMingR.TerrariaHost.F5
         {
             switch(part)
             {
-                case Part.Items:items?.RetireFailedPointer();break;
+                case Part.Items:if(CategoryPart==Part.Items)CaptureUi?.RetireFailedPointer();items?.RetireFailedPointer();break;
                 case Part.Misc:
-                    CaptureUi?.RetireFailedPointer(); MiscUi?.RetireFailedPointer();
+                    if(CategoryPart==Part.Misc)CaptureUi?.RetireFailedPointer(); MiscUi?.RetireFailedPointer();
                     MiningUi?.RetireFailedPointer(); ReforgeUi?.RetireFailedPointer();break;
                 case Part.Browser:Browser?.RetireFailedPointer();break;
                 case Part.Notes:notes.RetireFailedPointer();break;
@@ -174,8 +174,8 @@ namespace JueMingR.TerrariaHost.F5
                 State.CancelControlCapture();
                 switch(part)
                 {
-                    case Part.Items:items?.Suspend();break;
-                    case Part.Misc:CaptureUi?.Close();MiscUi?.Suspend();MiningUi?.Suspend();ReforgeUi?.Suspend();break;
+                    case Part.Items:if(CategoryPart==Part.Items)CaptureUi?.Close();items?.Suspend();break;
+                    case Part.Misc:if(CategoryPart==Part.Misc)CaptureUi?.Close();MiscUi?.Suspend();MiningUi?.Suspend();ReforgeUi?.Suspend();break;
                     case Part.Browser:Browser?.Suspend();break;
                     case Part.Notes:notes.FailClosed();break;
                     case Part.Blueprints:
