@@ -19,10 +19,12 @@ namespace JueMingR.TerrariaHost.Processing
         private readonly ulong[] lease=new ulong[5];
         private readonly ItemRetryGuard interrupted=new ItemRetryGuard();
         private bool executing,stopped,claimed;
+        private readonly Action release;
+        private Item[] claimedInventory;
         private ulong claimedSlots;
         internal Exception Failure {get;private set;}
         internal bool Executing {get{return executing;}}
-        internal ContinuousBags(HostProcessing host){this.host=host;host.Items.World.SaleRestored+=interrupted.FollowClone;}
+        internal ContinuousBags(HostProcessing host){this.host=host;release=ReleasePress;host.Items.World.SaleRestored+=interrupted.FollowClone;}
         private bool PhysicalHold {get{return (host.Input.KeyboardSample.IsKeyDown(Keys.LeftShift) || host.Input.KeyboardSample.IsKeyDown(Keys.RightShift)) &&
             PlayerInput.MouseInfo.RightButton==ButtonState.Pressed && PlayerInput.MouseInfo.LeftButton==ButtonState.Released;}}
         internal bool Holding {get{return host.Value(0) && host.Retain(host.Player) && Main.playerInventory && AllowedContext() && PhysicalHold && Main.mouseItem!=null && Main.mouseItem.IsAir;}}
@@ -34,16 +36,27 @@ namespace JueMingR.TerrariaHost.Processing
             if(Main.npcShop>0){Chest shop;NPC npc;return host.Items.World.TryShop(out shop,out npc);}
             return host.Player.talkNPC<0 && string.IsNullOrEmpty(Main.npcChatText);
         }
+        private bool Claimed(Item[] array,int index)
+        {return claimed && index>=0 && index<50 && ReferenceEquals(array,claimedInventory) &&
+            (Eligible(array[index]) || (claimedSlots&(1UL<<index))!=0);}
+        // Inventory observation also asks about ordinary left clicks. Keep the
+        // wider right-button veto out of its manual-source classification.
         internal bool Controls(Item[] array,int index)
-        {return ReferenceEquals(array,host.Player?.inventory) && index>=0 && index<50 &&
-            (executing && index==slot || claimed && PhysicalHold && (Eligible(array[index]) || (claimedSlots&(1UL<<index))!=0));}
+        {return executing && index==slot && ReferenceEquals(array,claimedInventory) || Claimed(array,index) && PhysicalHold;}
         internal bool Owns(Item[] array,int index)
         {return executing && (ReferenceEquals(array,host.Player?.inventory) && index==slot && ReferenceEquals(array[index],bag) || ReferenceEquals(array,keyArray) && index==keySlot && ReferenceEquals(array[index],key));}
         internal bool ProtectIntent(Item item){return Holding && (ReferenceEquals(item,bag) || ReferenceEquals(item,key));}
-        internal bool SuppressNative(Item[] array,int index){return !executing && Controls(array,index);}
-        internal void StartSession(bool fresh){claimed=false;claimedSlots=0;ReleaseIntent();if(fresh){stopped=false;Failure=null;interrupted.Clear();}}
-        internal void EndSession(){claimed=false;claimedSlots=0;ReleaseIntent();}
-        internal void ReleaseIntent(){if(!executing){bag=key=null;keyArray=null;slot=keySlot=-1;}if(!PhysicalHold){claimed=false;claimedSlots=0;}}
+        internal bool SuppressNative(Item[] array,int index){return !executing && Claimed(array,index);}
+        internal void StartSession(bool fresh){ReleaseIntent();if(fresh){stopped=false;Failure=null;interrupted.Clear();}}
+        internal void EndSession(){ReleaseIntent();}
+        internal void ReleaseIntent(){if(!executing){bag=key=null;keyArray=null;slot=keySlot=-1;}}
+        // The native hook can still receive this press after the runtime has
+        // lost its Player. Only the original inventory follows the right button
+        // until its trusted release, independent of Shift and feature state.
+        private void ReleasePress()
+        {
+            host.Input.ProcessingRightRelease=null;claimed=false;claimedSlots=0;claimedInventory=null;
+        }
         private static bool Eligible(Item item){return item!=null && item.stack>0 && item.type>0 && item.type<ItemID.Sets.OpenableBag.Length && ItemID.Sets.OpenableBag[item.type];}
         private bool Protected(Player p,Item[] array,int account,int index)
         {var item=array[index];return host.Items.Ownership.IsProtected(account,index) || host.Items.World.ManualMaterials.Contains(item) || account==0 && (index==host.Items.World.ManualSlot || p.inventoryChestStack[index]) || host.Items.World.AdditionalProtection!=null && host.Items.World.AdditionalProtection(item);}
@@ -64,7 +77,9 @@ namespace JueMingR.TerrariaHost.Processing
                 if(Eligible(p.inventory[i]) && !interrupted.Contains(p.inventory[i]) && !host.Items.World.Interrupted.Contains(p.inventory[i]) && (pass!=0 || p.inventory[i].type==preferred) && !Protected(p,p.inventory,0,i)){found=i;break;}
             if(found<0){ReleaseIntent();return;}
             slot=found;bag=p.inventory[slot];key=null;keyArray=null;keySlot=-1;
-            claimed=true;claimedSlots|=1UL<<slot;
+            if(!ReferenceEquals(claimedInventory,p.inventory))claimedSlots=0;
+            host.Input.ProcessingRightRelease=release;
+            claimedInventory=p.inventory;claimed=true;claimedSlots|=1UL<<slot;
             int type=bag.type,before=bag.stack;
             if(type==3085 || type==4879)
             {

@@ -12,6 +12,7 @@ namespace JueMingR.TerrariaHost.Processing
     {
         private readonly HostProcessing host;
         private readonly ReforgePayment payment;
+        private readonly Action release;
         internal readonly ReforgeTargets Targets;
         private bool down,owned,tail,manual,executing,prefixApplied,paid,pressReady;
         private Item item;
@@ -27,7 +28,7 @@ namespace JueMingR.TerrariaHost.Processing
         private float quoteAdjustment,scale;
         internal Exception Failure {get;private set;}
         internal bool Executing {get{return executing;}}
-        internal AutomaticReforge(HostProcessing host){this.host=host;payment=new ReforgePayment(host);Targets=new ReforgeTargets(host);}
+        internal AutomaticReforge(HostProcessing host){this.host=host;payment=new ReforgePayment(host);Targets=new ReforgeTargets(host);release=ReleasePress;}
         private bool Valid(bool retain=false)
         {
             Player p=host.Player;
@@ -37,16 +38,25 @@ namespace JueMingR.TerrariaHost.Processing
         }
         private bool Same(){return ReferenceEquals(item,Main.reforgeItem) && item.type==type && item.stack==stack && host.Settings[2].Revision==revision &&
             ReferenceEquals(culture,Language.ActiveCulture) && host.Player!=null && host.Player.talkNPC>=0 && ReferenceEquals(npc,Main.npc[host.Player.talkNPC]);}
+        // The payment hook remains installed after a local or common failure.
+        // Only the focused native release ends the old press. Never roll, pay
+        // or depend on session admission from this input-only callback.
+        private void ReleasePress()
+        {
+            host.Input.ProcessingLeftRelease=null;
+            down=owned=tail=manual=pressReady=false;item=null;npc=null;pressMapping=-1;
+        }
         internal void Update()
         {
             bool now=PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed;
             // Focus-loss pseudo releases cannot create another manual allowance.
-            if(!now && host.Input.CanStartActions){down=owned=tail=manual=pressReady=false;item=null;npc=null;pressMapping=-1;return;}
+            if(!now && host.Input.CanStartActions){down=false;return;}
             if(!down && host.Input.CanStartActions)
             {
                 down=true;pressMapping=host.Input.Mapping;pressReady=now && Valid();
                 if(pressReady)
                 {
+                    host.Input.ProcessingLeftRelease=release;
                     // Freeze the press identity before Draw supplies its first
                     // quote. A late observation must not adopt a changed target.
                     item=Main.reforgeItem;type=item.type;stack=item.stack;pressPrefix=item.prefix;pressValue=item.value;
@@ -165,6 +175,15 @@ namespace JueMingR.TerrariaHost.Processing
             host.Items.Ownership.EndProcessing(session,payment.Slots,token);
             executing=paid=prefixApplied=false;host.Items.World.InvalidateObservation();
         }
-        internal void Reset(bool fresh){if(executing)Fail(null);quoteReady=false;owned=pressReady=manual=false;tail=PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed;down=tail;pressMapping=-1;if(fresh)Failure=null;}
+        internal void Reset(bool fresh)
+        {
+            if(executing)Fail(null);
+            // Carry only an already owned click across a world edge. A raw
+            // button held elsewhere cannot create a new native-payment veto.
+            tail=tail || owned || manual;
+            quoteReady=owned=pressReady=manual=false;item=null;npc=null;pressMapping=-1;
+            down=tail || PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed;
+            if(fresh)Failure=null;
+        }
     }
 }

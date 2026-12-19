@@ -83,6 +83,7 @@ namespace NativeWorldTextProbe
             JourneyFixture.Prepare(context); object journey = Get(context, "Journey"), runtime = Get(Get(context, "Runtime"), "SharedRuntime");
             ExerciseMouseRecovery(context);
             ExerciseOptionalCallbacks(context, runtime);
+            var gestures = new NativeProcessingGestureChecks(context, true);
             Require((bool)Call(journey, "SetEnabled", true), "running scene owns a real Journey baseline before fault");
             var god = CreativePowerManager.Instance.GetPower<CreativePowers.GodmodePower>();
             bool baseline = god.IsEnabledForPlayer(Main.myPlayer); god.SetEnabledState(Main.myPlayer, !baseline);
@@ -90,6 +91,7 @@ namespace NativeWorldTextProbe
             worker.GetMethod("HandlePostfixFailure", Flags).Invoke(null, new object[] { context, "RUNTIME", new IOException("controlled shared callback fault") });
             Require(!(bool)Get(journey, "IsActive") && god.IsEnabledForPlayer(Main.myPlayer) == baseline,
                 "running common failure ends active Journey and returns its personal baseline");
+            gestures.CheckRelease(true);
             JourneyFixture.Frame(context); Call(Get(context, "Shell"), "ToggleJourneyFromHotkey");
             Require(!(bool)Get(runtime, "IsSessionActive") && !(bool)Get(journey, "IsActive"), "post-fault input and update never activate a new Journey");
             Console.WriteLine("PASS running shared failure: existing Journey personal baseline returned and later input/updates remain terminal.");

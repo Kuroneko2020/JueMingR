@@ -853,7 +853,7 @@ function Get-WorkloadNativeScopes {
         'AfkModeCompletionCpu'=@('afk-host','combat-host','tools-host','quick-items-host','shared-host');
         'AfkModeBorrowCpu'=@('afk-host','combat-host','tools-host','quick-items-host','shared-host');
         'RuntimeFailureCpu'=@('shared-host','journey-host','quick-items-host');
-        'RuntimeFailureActiveCpu'=@('shared-host','journey-host','quick-items-host');
+        'RuntimeFailureActiveCpu'=@('shared-host','journey-host','quick-items-host','processing-host');
         'RuntimeFailureToolsCpu'=@('shared-host','journey-host','quick-items-host','tools-host');
         'RuntimeFailureQuickCpu'=@('shared-host','journey-host','quick-items-host');
         'RuntimeFailureLoansCpu'=@('shared-host','journey-host','quick-items-host','fishing-host','movement-host');
