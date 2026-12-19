@@ -32,11 +32,11 @@ namespace NativeWorldTextProbe
                 Require(!(bool)method.Invoke(p,new object[]{p.bank4.item,incoming,GetItemSettings.LootAllFromBank,incoming,0}) && p.bank4.item[0].stack==3,"void pickup skips protected matching stack");
                 p.chest=-2;ChestUI.TryPlacingInChest(p.inventory,10,false,0);Require(p.inventory[10].IsAir && p.bank.item[0].type==ItemID.IronskinPotion,"unrelated personal bank remains usable");
             }
-            finally{ownership.EndRecovery(session,mask,808,false);p.chest=-1;}
+            finally{ownership.EndRecovery(session,mask,808);p.chest=-1;}
             mask=new ulong[]{1UL<<10,0,0,0,0};Require(ownership.TryBeginRecovery(session,mask,809),"pending main medication admitted");
             p.inventory[10].SetDefaults(ItemID.IronskinPotion);p.inventory[10].stack=3;var original=p.inventory[10];p.chest=-3;
             try{ChestUI.DepositAll();Require(ReferenceEquals(p.inventory[10],original) && p.inventory[10].stack==3,"bank deposit cannot move protected main medication source");}
-            finally{ownership.EndRecovery(session,mask,809,false);p.chest=-1;}
+            finally{ownership.EndRecovery(session,mask,809);p.chest=-1;}
             Console.WriteLine("PASS G07 ownership: native bank coin/Air, manual payment, shift/bulk/sort, void receiver, main source and independent bank.");
         }
     }

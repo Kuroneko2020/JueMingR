@@ -102,7 +102,7 @@ namespace NativeWorldTextProbe
                     long fee=(long)Main.reforgeItem.value*Main.reforgeItem.stack/3,before=NativeReforgeChecks.Total(p);
                     Call(owner,"Observe",true,120,310,15,fee);Main.rand=new UnifiedRandom(seed);typeof(Main).GetField("reforgeCooldown",Flags).SetValue(null,0);
                     NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Update");
-                    Require(Main.reforgeItem.prefix==chosen && before-NativeReforgeChecks.Total(p)==fee && !(bool)Get(owner,"unknown") && !(bool)Get(owner,"Executing"),"same-prefix result is a new paid native roll with real bank change");
+                    Require(Main.reforgeItem.prefix==chosen && before-NativeReforgeChecks.Total(p)==fee && !(bool)Get(owner,"Executing"),"same-prefix result is a new paid native roll with real bank change");
                 }
                 int topSeed=0,topPrefix=0;
                 for(;topSeed<512;topSeed++){Main.rand=new UnifiedRandom(topSeed);var probe=new Item();probe.SetDefaults(53);probe.Prefix(-2,out top);if(top){topPrefix=probe.prefix;break;}}

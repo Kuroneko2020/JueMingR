@@ -66,8 +66,8 @@ namespace JueMingR.ArchitectureTests
             var o=new ItemOperationOwnership();o.SetSession(1);var slots=new ulong[5];slots[0]=1UL<<12;slots[4]=1UL<<3;
             Require(o.TryBeginProcessing(1,slots,10),"bag and actual void-key resources acquired");
             Require(!o.TryBeginSale(1) && !o.TryBeginUse(1,12,11) && o.TryBeginUse(1,13,12),"sale/exact source conflicts but adjacent quick source can proceed");
-            o.EndUse(1,12);o.EndProcessing(1,slots,99,false);Require(o.IsProtected(4,3),"wrong token cannot clear key lease");
-            o.EndProcessing(1,slots,10,true);Require(o.IsProtected(0,12) && o.IsProtected(4,3),"unknown holds both actual resource domains");
+            o.EndUse(1,12);o.EndProcessing(1,slots,99);Require(o.IsProtected(4,3),"wrong token cannot clear key lease");
+            o.EndProcessing(1,slots,10);Require(!o.IsProtected(0,12) && !o.IsProtected(4,3) && o.TryBeginSale(1),"finished bag operation releases both accounts for subsequent trades");
             o.SetSession(2);Require(o.ProtectedSlots==0 && !o.IsProtected(4,3),"new owner generation ends prior resource domain");
         }
         private static void Until(Func<bool> done){for(int i=0;i<5000;i++){if(done())return;Thread.Sleep(1);}throw new TimeoutException("processing worker fixture");}

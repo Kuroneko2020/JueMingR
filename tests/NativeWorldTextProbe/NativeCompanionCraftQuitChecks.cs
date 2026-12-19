@@ -1,6 +1,8 @@
 using System;
 using System.IO;
+using System.Reflection;
 using HarmonyLib;
+using JueMingR.Platform.Companions;
 using Terraria;
 using Terraria.ID;
 using static NativeWorldTextProbe.NativeInformationChecks;
@@ -73,6 +75,7 @@ namespace NativeWorldTextProbe
                     });
                     Require((bool)Call(host, "Join", id), "the original classic body is deployed for " + scenario);
                     var body = (Player)Call(host, "GetBody", id);
+                    if (scenario == QuitCase.Approval) body = RejoinHistoricalProfile(host, archive, id, body);
                     NativeCompanionCraftWireChecks.RunCraftQuit(host, Main.LocalPlayer, body, scenario, lateReply =>
                     {
                         string playerPath = Main.ActivePlayerFileData.Path;
@@ -82,6 +85,28 @@ namespace NativeWorldTextProbe
                         Main.menuMode = 10;
                         Main.gameMenu = true;
                         afterSeal = lateReply;
+                        if (scenario == QuitCase.ReplacedPrimary)
+                        {
+                            Netplay.Connection.Socket = new CombatSocket();
+                            Call(host, "EndNativeWorld", false);
+                            return;
+                        }
+                        if (scenario == QuitCase.SessionEnd || scenario == QuitCase.UpdateAfterEof)
+                        {
+                            Netplay.Connection.State = 0;
+                            Netplay.Connection.PendingTermination = true;
+                            if (scenario == QuitCase.UpdateAfterEof)
+                            {
+                                Main.gameMenu = false;
+                                Call(host, "Update", 0UL);
+                                Require(!(bool)Call(host, "ArchiveIdentityCurrent") && (bool)Get(Call(host, "Owned", body), "RetiringForOwner"),
+                                    "EOF blocks new work while the original queued prefix outlives the first 96 frames");
+                                Main.gameMenu = true;
+                            }
+                            Call(host, "OnSessionEnded");
+                            Require(!(bool)Call(host, "ArchiveIdentityCurrent"), "direct session end retires the original archive");
+                            return;
+                        }
                         NativeCompanionExitChecks.SaveAndQuit(context, updateShell: false);
                         Require(afterSeal == null && Main.gameMenu && Netplay.Disconnect && !(bool)Call(host, "ArchiveIdentityCurrent") &&
                             File.Exists(playerPath), "real multiplayer SaveAndQuit reaches the menu and writes its isolated human file");
@@ -94,6 +119,96 @@ namespace NativeWorldTextProbe
                 quitProbe.UnpatchAll(quitProbe.Id);
                 ((IDisposable)host).Dispose();
             }
+        }
+
+        private static Player RejoinHistoricalProfile(object host, object archive, Guid id, Player body)
+        {
+            var actor = Call(host, "Owned", body);
+            body.inventory[45] = new Item(ItemID.Damselfish) { stack = 19 };
+            body.armor[0] = new Item(ItemID.IronHelmet);
+            body.statLifeMax = body.statLifeMax2 = 180;
+            Call(host, "CaptureActorState", actor, null, 1UL << 45);
+            Require((bool)Call(host, "Recall", id), "close the source activation with its pre-existing deposit evidence");
+            NativeQuickItemChecks.Until(() =>
+            {
+                Call(host, "Update", 0UL);
+                return !(bool)Call(host, "IsJoined", id);
+            });
+            var old = (CompanionProfile)Call(host, "Find", id);
+            void Check(Player p) => Require(p.inventory[45].type == ItemID.Damselfish && p.inventory[45].stack == 19 &&
+                p.armor[0].type == ItemID.IronHelmet && p.statLifeMax == 180, "stored fish, equipment and permanent life survive");
+            Require(old.FishingDepositUnconfirmedSlots == 1UL << 45 && !old.CraftResultUnconfirmed &&
+                (bool)Call(host, "HasUnconfirmedStorage", id), "ordinary v8 body has only slot 45 outstanding");
+            Check((Player)Call(host, "GetBody", id));
+            NativeCompanionCraftWireChecks.VerifyArchiveReopen(archive, old, Check, reopenRoot: Terraria.Program.SavePath);
+            Require(ReferenceEquals(old, Call(host, "Find", id)) && (bool)Call(host, "Join", id) &&
+                (bool)Call(host, "CanTransfer", id), "read-only preview leaves the original revision joinable");
+            body = (Player)Call(host, "GetBody", id);
+            Check(body);
+            actor = Call(host, "Owned", body);
+            body.inventory[45].stack++;
+            Require(!(bool)Call(host, "CanStoreFishSource", actor, 45), "a new same-type catch cannot automatically resend the old stack");
+            body.inventory[45].stack--;
+            Call(host, "CaptureActorState", actor, null, null);
+            var recovered = (CompanionProfile)Get(actor, "Profile");
+            Require(recovered.FishingDepositUnconfirmedSlots == 0 && recovered.DataEpoch == old.DataEpoch &&
+                recovered.OwnerId == old.OwnerId && recovered.Id == old.Id, "only the ready activation retires the old evidence");
+            NativeCompanionCraftWireChecks.WaitForArchive(archive, recovered);
+            NativeCompanionCraftWireChecks.VerifyArchiveReopen(archive, recovered, Check, reopenRoot: Terraria.Program.SavePath);
+            Console.WriteLine("PASS offline storage recovery v8 slot 45 Damselfish x19, preview, join, re-save and reopen.");
+            return body;
+        }
+
+        internal static byte[] StageFish(object host, object actor, Player body)
+        {
+            // Isolate receiver ordering by injecting the post-send boundary.
+            // VerifyStorageWire separately exercises the real 5/85 writer.
+            var line = Get(actor, "FishingLine");
+            var state = GetOptional(line, "Storage") ?? Activator.CreateInstance(
+                host.GetType().GetNestedType("CompanionFishStorage", BindingFlags.NonPublic), true);
+            Set(line, "Storage", state);
+            var type = host.GetType().GetNestedType("FishSource", BindingFlags.NonPublic);
+            var source = Activator.CreateInstance(type, true);
+            Item fish = body.inventory[45] = new Item(ItemID.Damselfish) { stack = 19 };
+            Set(source, "Item", fish);
+            Set(source, "Slot", 45);
+            Set(source, "Type", fish.type);
+            Set(source, "Stack", 19);
+            var sources = Array.CreateInstance(type, 1);
+            sources.SetValue(source, 0);
+            Call(host, "PrepareFishDeposit", actor, state, sources);
+            var staged = (CompanionProfile)Get(actor, "Profile");
+            NativeCompanionCraftWireChecks.WaitForArchive(Get(host, "profiles"), staged);
+            Require(staged.FishingDepositUnconfirmedSlots == 1UL << 45 && body.inventoryChestStack[45],
+                "the isolated original source is durably held before admitting a reply");
+            Set(state, "Sent", true);
+            return NativeCompanionFishingLineChecks.Reply(body.whoAmI, 45, ItemID.Damselfish, 7);
+        }
+
+        internal static void CheckFishTimeout(object host, object actor, Player body, object connection)
+        {
+            var reply = StageFish(host, actor, body);
+            var storage = Get(Get(actor, "FishingLine"), "Storage");
+            Set(storage, "RequestedAt", unchecked(Main.GameUpdateCount - 600u));
+            NativeCompanionCraftWireChecks.QueueOrdinaryFrames(connection, 97);
+            Call(host, "PumpConnection", actor);
+            Require(body.inventoryChestStack[45] && (int)Get(connection, "BufferedReceiveCount") == 1,
+                "the normal deadline freezes the original prefix and spends at most 96 frames");
+            var moved = body.inventory[44] = body.inventory[45];
+            var replacement = body.inventory[45] = new Item(ItemID.Damselfish) { stack = 19 };
+            Call(connection, "ReceiveRelay", reply);
+            Call(host, "PumpConnection", actor);
+            var profile = (CompanionProfile)Get(actor, "Profile");
+            Require(body.inventory[45].stack == 19 && !body.inventoryChestStack[45] && !body.IsStackingItems() &&
+                (ulong)Get(storage, "ExpiredSlots") == 1UL << 45 && profile.FishingDepositUnconfirmedSlots == 0 &&
+                (bool)Call(host, "CanTransfer", profile.Id) && ReferenceEquals(body.inventory[44], moved) && moved.stack == 19 &&
+                !(bool)Call(host, "CanStoreFishSource", actor, 44) && (bool)Call(host, "CanStoreFishSource", actor, 45),
+                "the sealed prefix unlocks the bag and excludes only the moved original from automatic storage");
+            Call(connection, "ReceiveRelay", reply);
+            Call(host, "PumpConnection", actor);
+            Require(ReferenceEquals(body.inventory[45], replacement) && replacement.stack == 19,
+                "a delayed id5 cannot overwrite a replacement with identical net state");
+            Console.WriteLine("PASS fish storage live timeout with frozen receive prefix and identical replacement.");
         }
 
         private static bool SkipVisualCleanup() => false;

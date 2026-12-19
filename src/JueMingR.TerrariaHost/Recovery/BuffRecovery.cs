@@ -99,8 +99,8 @@ namespace JueMingR.TerrariaHost.Recovery
             catch{unknown=true;}
             finally
             {
-                if(unknown){host.UnknownSlots[source.Account]|=lease[source.Account];host.Report("增益使用结果未确认，已保护来源；其它独立增益仍可继续。");}
-                host.Items.Ownership.EndRecovery(source.Session,lease,token,unknown);Executing=false;source=default(RecoverySource);host.Items.World.InvalidateObservation();
+                if(unknown){host.InterruptedUses.Hold(source.Item);host.Report("增益物品使用结果未确认，已跳过这堆物品。其他来源仍可使用。");}
+                host.Items.Ownership.EndRecovery(source.Session,lease,token);Executing=false;source=default(RecoverySource);host.Items.World.InvalidateObservation();
             }
         }
     }

@@ -221,7 +221,7 @@ namespace NativeWorldTextProbe
                 Require(!Gesture(host, id, true, CompanionInventoryArea.Inventory, 32, "Left"), "Use protection remains effective"); ownership.EndUse(ownership.Session, use);
                 var recovery = new ulong[5]; recovery[0] = 1UL << 32;
                 Require(ownership.TryBeginRecovery(ownership.Session, recovery, 321), "precise Recovery lease begins");
-                Require(!Gesture(host, id, true, CompanionInventoryArea.Inventory, 32, "Left"), "Recovery protection remains effective"); ownership.EndRecovery(ownership.Session, recovery, 321, false);
+                Require(!Gesture(host, id, true, CompanionInventoryArea.Inventory, 32, "Left"), "Recovery protection remains effective"); ownership.EndRecovery(ownership.Session, recovery, 321);
 
                 // One target stack has two places; every other main-bag slot is
                 // full. Dedicated coin/ammo slots are not Shift's destination.
@@ -516,7 +516,7 @@ namespace NativeWorldTextProbe
             var body=(Player)Call(host,"GetBody",id);var actor=Call(host,"Owned",body);
             var hooks=host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks",true);
             long session=(long)Get(host,"CreationSessionToken");
-            using((IDisposable)hooks.GetMethod("Enter",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{actor,body.Center,false}))
+            using((IDisposable)hooks.GetMethod("Enter",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{actor,body.Center,false,false}))
             {
                 Require(ReferenceEquals(Main.LocalPlayer,body),"fixture borrows the actual native myPlayer while the human file remains active");
                 Call(host,"Update",0UL);
@@ -644,7 +644,8 @@ namespace NativeWorldTextProbe
             var moved = human.inventory[36]; var untouched = human.inventory[37];
             var request = new StoreItemsRequest(ownership.Session, new[] { new ItemSlotObservation(36, new ItemIdentity(ItemID.Wood, 0), 5, moved.maxStack, 1, false) });
             var pendingType = storage.GetType().GetNestedType("Pending", Flags); var fragmentType = storage.GetType().GetNestedType("Fragment", Flags);
-            var pending = Activator.CreateInstance(pendingType, Flags, null, new object[] { request, human, 5, 0, 0UL }, null);
+            var pending = Activator.CreateInstance(pendingType, Flags, null,
+                new object[] { request, human, 5, 0, 0UL, Get(storage, "consolidationRevision") }, null);
             var fragments = Array.CreateInstance(fragmentType, 58);
             fragments.SetValue(Activator.CreateInstance(fragmentType, true), 36); fragments.SetValue(Activator.CreateInstance(fragmentType, true), 37);
             Set(pending, "Fragments", fragments); Set(storage, "pending", pending);

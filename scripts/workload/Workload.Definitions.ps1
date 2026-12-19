@@ -845,7 +845,8 @@ function Get-WorkloadNativeScopes {
         'CompanionCreationCpu'=@('companion-host','shared-host');
         'CompanionCpu'=@('companion-host','combat-host','shared-host');
         'AfkModeBackgroundCpu'=@('afk-host','combat-host','tools-host','fishing-host','shared-host');
-        'InventoryStackingCpu'=@('items','tools-host','fishing-host','shared-host');
+        # The native sale cases use the processing shop fixture and raw balance helper.
+        'InventoryStackingCpu'=@('items','tools-host','fishing-host','shared-host','processing-host');
         'CoinContinuationCpu'=@('coin-deposit-host');
         'CoinConsumersCpu'=@('coin-deposit-host');
         'FishingBackgroundRecoveryCpu'=@('fishing-host','tools-host','shared-host');

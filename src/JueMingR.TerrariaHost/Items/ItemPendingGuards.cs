@@ -63,7 +63,7 @@ namespace JueMingR.TerrariaHost.Items
             Patch(harmony, typeof(Player), "PickAmmo_IterateRange", new[] { typeof(Item), typeof(Item[]), typeof(int[]), typeof(bool) }, nameof(Ammo));
             Patch(harmony, typeof(Player), "ItemCheck_TryStartUse", new[] { typeof(Item), typeof(bool) }, nameof(StartUse));
             Patch(harmony, typeof(Player), "DropSelectedItem", new[] { typeof(int), typeof(Item).MakeByRefType() }, nameof(Drop));
-            Patch(harmony, typeof(Player), "SellItem", new[] { typeof(Item), typeof(int) }, nameof(Sell));
+            Patch(harmony, typeof(Player), "SellItem", new[] { typeof(Item), typeof(int) }, nameof(Sell), postfix: nameof(AfterSell));
             Patch(harmony, typeof(Player), "BuyItem", new[] { typeof(long), typeof(int) }, nameof(Buy));
             Patch(harmony, typeof(Player), "ConsumeItem", new[] { typeof(int), typeof(bool), typeof(bool) }, nameof(Consume), nameof(ItemGuardTranspilers.SelectionReads));
             Patch(harmony, typeof(Player), "FindPaintOrCoating", Type.EmptyTypes, transpiler: nameof(ItemGuardTranspilers.SelectionReads));
@@ -80,12 +80,12 @@ namespace JueMingR.TerrariaHost.Items
                 if (method.Name == "QuickStackToNearbyChests" || method.Name == "QuickStackToNearbyInventories")
                     harmony.Patch(method, new HarmonyMethod(typeof(ItemPendingGuards).GetMethod(nameof(QuickStack), BindingFlags.Static | BindingFlags.NonPublic)));
         }
-        private static void Patch(Harmony harmony, Type type, string name, Type[] args, string prefix = null, string transpiler = null)
+        private static void Patch(Harmony harmony, Type type, string name, Type[] args, string prefix = null, string transpiler = null, string postfix = null)
         {
             MethodInfo original = type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static, null, args, null);
             if (original == null) throw new MissingMethodException(type.FullName, name);
             harmony.Patch(original, prefix == null ? null : new HarmonyMethod(typeof(ItemPendingGuards).GetMethod(prefix, BindingFlags.Static | BindingFlags.NonPublic)),
-                null, transpiler == null ? null : new HarmonyMethod(typeof(ItemGuardTranspilers).GetMethod(transpiler, BindingFlags.Static | BindingFlags.NonPublic)));
+                postfix == null ? null : new HarmonyMethod(typeof(ItemPendingGuards), postfix), transpiler == null ? null : new HarmonyMethod(typeof(ItemGuardTranspilers).GetMethod(transpiler, BindingFlags.Static | BindingFlags.NonPublic)));
         }
         private static bool Active { get { return host != null && host.World.SessionPlayer != null && !host.World.AutomaticOperation; } }
         private static bool Protected(Item[] array, int slot)
@@ -278,8 +278,8 @@ namespace JueMingR.TerrariaHost.Items
         {
             if (!Active || !ReferenceEquals(__instance, host.World.SessionPlayer) || !host.Ownership.AnyProtected || (host.AllowsOwnedPayment?.Invoke()??false) || (host.AllowsProcessingPayment?.Invoke()??false)) return true;
             // Custom currency backs up every source inventory. Normal currency
-            // also writes change into empty slots, including an early Air reply
-            // whose sibling source slots have not completed the batch yet.
+            // also writes change into empty slots. A settled Air reply leaves
+            // this check as soon as the storage owner releases that slot.
             bool conflict = __1 != -1;
             for(int a=0;a<5 && !conflict;a++)
             {
@@ -289,12 +289,22 @@ namespace JueMingR.TerrariaHost.Items
             if (!conflict) return true;
             __result = false; return false;
         }
-        private static bool Sell(Player __instance, ref bool __result)
+        private static bool Sell(Player __instance, ref bool __result, out Item[] __state)
         {
             // Mouse-held shop sales bypass the inventory's cursor override.
             // Every native sale owns the same 58-slot backup/coin footprint.
-            if (!Active || !ReferenceEquals(__instance, host.World.SessionPlayer) || !host.Ownership.SaleBlocked) return true;
-            __result = false; return false;
+            __state = null;
+            if (host == null || !ReferenceEquals(__instance, host.World.SessionPlayer)) return true;
+            if (Active && host.Ownership.SaleBlocked) { __result = false; return false; }
+            // Both manual and automatic rejected sales may restore every
+            // carried Item from a clone. Keep references only for this call.
+            __state = (Item[])__instance.inventory.Clone();
+            return true;
+        }
+        private static void AfterSell(Player __instance, Item[] __state, bool __result)
+        {
+            if (!__result && __state != null && ReferenceEquals(__instance, host.World.SessionPlayer))
+                host.World.FollowSaleRestore(__state, __instance.inventory);
         }
         private static bool PlaceTiles(Player __instance)
         {

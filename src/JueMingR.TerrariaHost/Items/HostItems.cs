@@ -83,7 +83,6 @@ namespace JueMingR.TerrariaHost.Items
         internal Func<Item[],int,bool> AllowsOwnedProcessing {get;set;}
         internal Func<Item[],int,bool> ControlledBag {get;set;}
         internal Func<bool> ObservesProcessing {get;set;}
-        internal Action<ulong> InterruptedProcessingSource {get;set;}
         internal Func<bool> AllowsProcessingPayment {get;set;}
         internal Action UpdateFishingStorage {get;set;}
         internal Func<ulong> FishingClock {get;set;}
@@ -231,7 +230,7 @@ namespace JueMingR.TerrariaHost.Items
         {
             Feature.FailClosed();
             var unknown = new ItemOperationResult(ItemOperationState.Unconfirmed, reason: "item-host-failed");
-            Ownership.FinishSale(Runtime.Generation, unknown); Ownership.FinishDiscard(Runtime.Generation, unknown); Ownership.FinishStore(Runtime.Generation, unknown);
+            Ownership.FinishSale(Runtime.Generation, unknown); Ownership.FinishDiscard(Runtime.Generation, unknown); Ownership.FinishStore(Runtime.Generation, unknown, Storage.AwaitingReplies);
             CapabilityError = "物品自动处理出错，已停止；结果未确认的操作不会自动重试。";
         }
         public void UpdateFailureCleanup(ulong tick)

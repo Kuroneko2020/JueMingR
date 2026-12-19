@@ -202,8 +202,9 @@ namespace JueMingR.Features.Items
                     }
                 }
                 // Sale/trash may consume a storage member, but later withdrawals
-                // must never inherit its storage permission. Unknown results keep
-                // their independent resource ownership for every action.
+                // must never inherit its storage permission. The host excludes
+                // interrupted stacks from automatic retries without reserving
+                // their slots. Only actual pending writes retain ownership.
                 if (opportunity != null)
                 {
                     if (result == null || result.State != ItemOperationState.Rejected) opportunity.Retire(slot);

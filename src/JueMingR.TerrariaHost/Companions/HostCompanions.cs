@@ -255,7 +255,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal Player GetBody(Guid id)
         {
-            var profile=Find(id);if(profile==null || HasUnconfirmedStorageProfile(profile))return null;
+            var profile=Find(id);if(profile==null)return null;
             Actor a;if(actors.TryGetValue(id,out a))return a.Body;
             Player p;long revision;if(previews.TryGetValue(id,out p) && previewRevisions.TryGetValue(id,out revision) && revision==profile.Revision)return p;
             try{p=profiles.LoadBody(profile);previews[id]=p;previewRevisions[id]=profile.Revision;return p;}catch(Exception e){Feedback=e.Message;return null;}
@@ -267,9 +267,10 @@ namespace JueMingR.TerrariaHost.Companions
             actors.TryGetValue(id,out var actor);
             if(profiles.SaveFailed(id))return (actor?.TerminalFailure==null?"":actor.TerminalFailure+"；")+"保存失败，请重试";
             if(actor?.RecallAfterItemReceipt==true && !actor.Closing)return RecallSettlementMessage;
-            if(HasUnconfirmedStorageProfile(profile))return FishingDepositUnconfirmedMessage;
+            if(profile.PermanentlyDead)return "已永久死亡";
             if(profile.CraftResultUnconfirmed && !profile.PermanentlyDead && (actor==null || !taskCrafts.ContainsKey(actor)))
                 return CraftUnconfirmedMessage;
+            if(actor==null && HasUnconfirmedStorageProfile(profile))return FishingDepositUnconfirmedMessage;
             if(profiles.PathLineUnconfirmed(id))return "路径线设置未确认";
             return actor!=null?actor.Status:profile.PermanentlyDead?"已永久死亡":states.TryGetValue(id,out var state)?state:"已收回";
         }
@@ -284,7 +285,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal bool IsJoined(Guid id){return Find(id)!=null && actors.ContainsKey(id);}
         internal long ActivationGeneration(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a)?a.Generation:0;}
-        internal bool CanTransfer(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a) && a.Ready && !a.Closing && !a.DrainingActions && a.Body.active && !a.Body.dead && !a.Profile.PermanentlyDead && !HasUnconfirmedStorageProfile(a.Profile);}
+        internal bool CanTransfer(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a) && a.Ready && !a.Closing && !a.DrainingActions && a.Body.active && !a.Body.dead && !a.Profile.PermanentlyDead;}
         internal CompanionProfile Find(Guid id){return ArchiveIdentityCurrent()?profiles.Find(id):null;}
         private bool Result(bool value,string text){joiningFeedback=null;Feedback=text;return value;}
         private void RetireJoinFeedback(Actor actor)
@@ -307,7 +308,6 @@ namespace JueMingR.TerrariaHost.Companions
             if(failed || !ArchiveIdentityCurrent())return Result(false,"当前不能加入队友。");
             if(profiles.RenameLock(id) is string renameStatus)return Result(false,renameStatus);
             if(actors.ContainsKey(id))return Result(false,"该人物已加入或正在加入。");var profile=Find(id);if(profile==null)return Result(false,"人物不存在。");
-            if(profile.FishingDepositUnconfirmedSlots!=0)return Result(false,FishingDepositUnconfirmedMessage);
             if(profile.PermanentlyDead)return Result(false,"该人物已永久死亡。清空配置后可重新创建身体。");
             if(JoinSaveBlock(profile) is string saveBlock)return Result(false,saveBlock);
             long reservation=0;
@@ -322,7 +322,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     int slot=-1;for(int i=0;i<Main.maxPlayers;i++)if(i!=Main.myPlayer && !Main.player[i].active){slot=i;break;}
                     if(slot<0)throw new InvalidOperationException("没有空闲玩家槽位。");
-                    Attach(a,slot);Spawn(a,PlayerSpawnContext.SpawningIntoWorld);profiles.BeginPlay(body);a.Ready=true;a.Status="跟随中";
+                    Attach(a,slot);Spawn(a,PlayerSpawnContext.SpawningIntoWorld);BeginActorPlay(a);
                 }
                 else if(Main.netMode==1)
                 {
@@ -333,6 +333,20 @@ namespace JueMingR.TerrariaHost.Companions
                 Result(true,"正在加入人物。");joiningFeedback=a;return true;
             }
             catch(Exception e){Actor a;if(actors.TryGetValue(id,out a)){a.TerminalFailure=e.Message;Release(a,false);}else if(reservation!=0)profiles.Release(profile,reservation);return Result(false,e.Message);}
+        }
+        private void BeginActorPlay(Actor actor)
+        {
+            profiles.BeginPlay(actor.Body);
+            actor.Ready = true;
+            actor.Status = "跟随中";
+            // Only an exclusive activation that has actually joined may retire
+            // the previous connection's evidence. Preview, rename and a failed
+            // handshake leave it intact. Never infer a chest or replay a send.
+            ulong historical = actor.Profile.FishingDepositUnconfirmedSlots;
+            if (historical == 0) return;
+            RememberUnconfirmedSources(actor, historical);
+            actor.ResolvedDepositSlots |= historical;
+            actor.Dirty = true;
         }
         private void Attach(Actor a,int slot)
         {
@@ -530,24 +544,26 @@ namespace JueMingR.TerrariaHost.Companions
         internal void EndNativeWorld(bool saveAndQuit = false)
         {
             CompanionZones.End();
-            // IngameOptions sets gameMenu before calling SaveAndQuit. The
-            // explicit hook still owns the old archive and socket here.
-            bool settleCraft = saveAndQuit && Main.netMode == 1 &&
-                (ArchiveIdentityMatchesActiveFiles() || archiveRetiring && OwnerArchivePrimaryCurrent());
-            RetireArchiveIdentity(settleCraft);
+            // The menu flag may precede either exit hook. Only an intact
+            // native client context can consume this archive's actor FIFOs.
+            bool settleItems = !failed && (CanDrainOriginalArchive() ||
+                archiveRetiring && OwnerArchivePrimaryCurrent() && CharacterIdentity.Path(out _) != null);
+            RetireArchiveIdentity(settleItems);
+            expiredChestSocket=null;expiredChestWrites=null;
             PumpDukeFishing(retiring:true);
             SetFishingPage(Guid.Empty, Guid.Empty);
             owner=null;world=null;taskNpcWitnesses.Clear();taskTalkItems.Clear();taskTalkItemOrder.Clear();EndPasswordSession();prediction.EndWorld();CompanionThreatField.Reset();EndRetiringConnectionSession();steam.Dispose();ClearWorldSources();
         }
-        private void RetireArchiveIdentity(bool settleCraft)
+        private void RetireArchiveIdentity(bool settleItems)
         {
-            if (settleCraft) SealWorldExitCraftReceipts();
+            if (settleItems)
+                foreach (var actor in actors.Values) SealActorReceipts(actor);
             BeginArchiveRetirement();
             foreach (var actor in actors.Values.ToArray())
             {
                 if (actor.Closing) continue;
                 string failure = null;
-                try { if (settleCraft) DrainWorldExitCraftReceipt(actor); }
+                try { if (settleItems) DrainRetiringReceipts(actor, int.MaxValue); }
                 catch (Exception error) { FaultReport?.Report("companion", "exit-receipt", error, "unconfirmed"); failure = error.Message; }
                 CloseActor(actor, failure);
             }
@@ -582,9 +598,23 @@ namespace JueMingR.TerrariaHost.Companions
             ownerArchivePrimary=null;ownerArchiveSocket=null;
             savingCreation=Guid.Empty;LastCreatedId=Guid.Empty;Result(true,"");
         }
-        private bool OwnerArchivePrimaryCurrent() => Main.netMode==1 && ownerArchivePrimary!=null && ownerArchiveSocket!=null &&
-            ReferenceEquals(Netplay.Connection,ownerArchivePrimary) && ReferenceEquals(Netplay.Connection.Socket,ownerArchiveSocket) &&
-            ownerArchivePrimary.IsConnected();
+        private bool SameArchivePrimary() => Main.netMode==1 && ownerArchivePrimary!=null && ownerArchiveSocket!=null &&
+            ReferenceEquals(Netplay.Connection,ownerArchivePrimary) && ReferenceEquals(ownerArchivePrimary.Socket,ownerArchiveSocket);
+        private bool OwnerArchivePrimaryCurrent() => SameArchivePrimary() && ownerArchivePrimary.IsConnected();
+
+        private bool CanDrainOriginalArchive()
+        {
+            // CharacterIdentity.Path rejects new commands when the primary
+            // leaves state 10. Its EOF does not invalidate complete messages
+            // already accepted on this body's own FIFO. This exception grants
+            // no publication, new operation, world change or socket replacement.
+            return SameArchivePrimary() && !Main.ServerSideCharacter && world != null &&
+                ReferenceEquals(world, Main.ActiveWorldFileData) && ownerArchivePath != null && owner != null &&
+                ReferenceEquals(ownerArchiveFile, Main.ActivePlayerFileData) && ReferenceEquals(owner, ownerArchiveFile?.Player) &&
+                !ownerArchiveFile.ServerSideCharacter && ownerArchiveFile.IsCloudSave == ownerArchiveCloud &&
+                String.Equals(ownerArchiveFile.Path, ownerArchivePath, StringComparison.Ordinal) &&
+                (uint)Main.myPlayer < Main.maxPlayers && ReferenceEquals(Main.LocalPlayer, owner);
+        }
 
         private void RememberArchivePrimary(string path)
         {
@@ -607,7 +637,8 @@ namespace JueMingR.TerrariaHost.Companions
             var nextFile=Main.ActivePlayerFileData;
             Player nextOwner=nextFile?.Player;
             string path=CharacterIdentity.Path(out bool cloud);
-            if (!archiveRetiring && ReferenceEquals(owner,nextOwner) && ReferenceEquals(ownerArchiveFile,nextFile) &&
+            if (!archiveRetiring && (ownerArchivePrimary==null || SameArchivePrimary()) &&
+                ReferenceEquals(owner,nextOwner) && ReferenceEquals(ownerArchiveFile,nextFile) &&
                 String.Equals(path,ownerArchivePath,StringComparison.Ordinal) && cloud==ownerArchiveCloud)
             {
                 RememberArchivePrimary(path);
@@ -617,7 +648,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 BeginArchiveRetirement();
                 bool readyToSwitch=true;
-                bool retainReceipts=path!=null && OwnerArchivePrimaryCurrent();
+                bool retainReceipts=CanDrainOriginalArchive() || path!=null && OwnerArchivePrimaryCurrent();
                 foreach(var actor in actors.Values.ToArray())
                 {
                     if(actor.Closing)continue;
@@ -625,7 +656,8 @@ namespace JueMingR.TerrariaHost.Companions
                     // old actor FIFO for crafting/fish, primary for chest slots.
                     try
                     {
-                        if(retainReceipts && (!DrainOwnerSwitchReceipts(actor) || TaskChestCanStillReply(actor)))readyToSwitch=false;
+                        if(retainReceipts)SealActorReceipts(actor);
+                        if(retainReceipts && (!DrainRetiringReceipts(actor, CompanionReceiveBudget) || TaskChestCanStillReply(actor)))readyToSwitch=false;
                         else CloseActor(actor,null);
                     }
                     catch(Exception error)
@@ -716,7 +748,7 @@ namespace JueMingR.TerrariaHost.Companions
                     UpdatePasswordAttempt(a);
                     PublishTeam(a);
                     if(a.TeamSavePending && Main.GameUpdateCount>=a.NextSave)SaveTeam(a);
-                    if(a.Ready && a.Dirty && !a.TeamSavePending && !FishingStorageAwaiting(a) && !taskCrafts.ContainsKey(a) &&
+                    if(a.Ready && a.Dirty && !a.TeamSavePending && !FishPreparingArchive(a) && !taskCrafts.ContainsKey(a) &&
                         !TaskChestPreparingArchive(a) && !profiles.SaveFailed(a.Profile.Id) && Main.GameUpdateCount>=a.NextSave)
                     {CaptureActorState(a);ItemCaptureSucceeded(a.Profile.Id);a.Dirty=false;a.NextSave=Main.GameUpdateCount+300;}
                 }

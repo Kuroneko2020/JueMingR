@@ -33,7 +33,7 @@ namespace NativeWorldTextProbe
             Require(p.FindBuffIndex(BuffID.Poisoned)<0 && Total(p)<total,"full-life curable debuff triggers native paid nurse removal");
             p.bank.item[0]=NativeCoinChecks.Coin(74,9999);p.bank2.item[0]=NativeCoinChecks.Coin(74,9999);
             p.statLife=400;total=Total(p);NativeRecoveryChecks.Frame(host,input,1060);
-            Require(p.statLife==500 && Total(p)<total && p.talkNPC==-1 && !(bool)Get(Get(host,"Nurse"),"unknown"),"wealth beyond native affordability cap still confirms one exact payment and closes owned dialog");
+            Require(p.statLife==500 && Total(p)<total && p.talkNPC==-1 && !(bool)Get(Get(host,"Nurse"),"unsettledNeed"),"wealth beyond native affordability cap still confirms one exact payment and closes owned dialog");
             var tax=new NPC();tax.SetDefaults(441);tax.whoAmI=1;tax.active=true;tax.position=p.position+new Microsoft.Xna.Framework.Vector2(-30,0);Main.npc[1]=tax;
             for(int i=0;i<Main.item.Length;i++)Main.item[i]=new WorldItem();
             p.taxMoney=12345;total=Total(p);NativeRecoveryChecks.Save(s,new RecoveryOptions(tax:true));Call(Get(context,"nativeNpcs"),"BeginTick");

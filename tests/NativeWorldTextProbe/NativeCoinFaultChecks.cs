@@ -55,30 +55,37 @@ namespace NativeWorldTextProbe
                 Require(alerts.Count==alertCount,"same unknown transaction does not repeat its alert");
                 Call(state,"Close");
                 Require(settings.Set(true), "faulted preference can turn on without settlement"); NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return !settings.Busy; });
-                p.inventory[51] = Coin(72, 5); NativeCoinMatrix.Tick(host, 130, 500);
-                Require(intent.Faulted && (long)Get(transfer, "NativeCalls") == calls && p.inventory[51].stack == 5, "off/on and new coins cannot replay an unknown transaction");
+                NativeCoinMatrix.Tick(host, 130, 280);
                 var ownership = (JueMingR.Platform.Items.ItemOperationOwnership)Get(Get(host, "Items"), "Ownership");
-                ulong held = ownership.ProtectedSlots;
-                Require(held == 1UL << 50, "unknown transaction owns only its actual original source");
-                if (!worldRecovery)
-                {
-                    Require(ownership.SaleBlocked && !ownership.TryBeginSale(ownership.Session), "unknown transaction retains current source sale protection");
-                    Console.WriteLine("PASS: finite native alias, post-write exception, conservation, off/on no replay and exact source/sale protection; null-world/new-world recovery NOT_EVALUATED.");
-                    return;
-                }
+                Require(!intent.Faulted && (long)Get(transfer,"NativeCalls")==calls && !ownership.AnyProtected && !ownership.SaleBlocked,
+                    "off/on with no new money never replays a transfer and does not freeze sales");
+                // A zero-return pass still has the entire wallet intact. An
+                // exception forbids automatic fallback through a second bank.
+                NativeCoinMatrix.Reset(p,host); Main.tile[40,40].type=29;
+                p.inventory[50]=Coin(72,5); var interrupted=p.inventory[50];fault=1;
+                NativeCoinMatrix.Tick(host,0,300);
+                Require(intent.Faulted && (long)Get(transfer,"NativeCalls")==calls+1 && ReferenceEquals(p.inventory[50],interrupted) &&
+                    interrupted.stack==5 && !ownership.SaleBlocked && !ownership.AnyProtected,
+                    "unchanged movable money cannot replay after a zero-pass fault");
+                calls++;
+                p.inventory[50]=Coin(72,5);Main.tile[40,40].type=97;p.bank2.item[0]=Coin(71,1);
+                NativeCoinMatrix.Tick(host,300,600);
+                Require(!intent.Faulted && (long)Get(transfer,"NativeCalls")==calls+1 && p.inventory[50].IsAir &&
+                    Total(p.bank2.item,40)==501 && interrupted.stack==5, "replacement coins deposit once in an independent account without restoring previous money");
+                calls++;
+                if (!worldRecovery) return;
                 var world = Main.ActiveWorldFileData;
                 try { Main.ActiveWorldFileData = null; Call(context, "UpdateRuntime"); }
                 finally { Main.ActiveWorldFileData = world; }
                 Call(context, "UpdateRuntime");
-                Require(intent.Faulted && ownership.ProtectedSlots == held && ownership.SaleBlocked && !ownership.TryBeginSale(ownership.Session),
-                    "same native session recovery retains unknown transaction resource protection");
-                Require((long)Get(transfer, "NativeCalls") == calls, "resource retention never restores an old transaction permit");
+                Require(!intent.Faulted && !ownership.AnyProtected && !ownership.SaleBlocked &&
+                    (long)Get(transfer, "NativeCalls") == calls, "identity recovery cannot revive an ended writer or a prior request");
                 Main.gamePaused = true;
                 try
                 {
                     Main.ActiveWorldFileData = new Terraria.IO.WorldFileData(System.IO.Path.Combine(Terraria.Program.SavePath, "coin-new-world.wld"), false);
                     Call(context, "UpdateRuntime");
-                    Require(!intent.Faulted && ownership.ProtectedSlots == 0 && (ulong)Get(transfer, "UnconfirmedSources") == 0 &&
+                    Require(!intent.Faulted && ownership.ProtectedSlots == 0 &&
                         (long)Get(transfer, "NativeCalls") == calls, "positively new world retires old conflict facts without a replay");
                 }
                 finally { Main.ActiveWorldFileData = world; Call(context, "UpdateRuntime"); Main.gamePaused = false; }

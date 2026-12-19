@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using JueMingR.TerrariaHost.Items;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.GameInput;
@@ -16,12 +17,12 @@ namespace JueMingR.TerrariaHost.Processing
         private int slot=-1,keySlot=-1,keyAccount;
         private long nextToken;
         private readonly ulong[] lease=new ulong[5];
-        private readonly ulong[] unknownSlots=new ulong[5];
-        private bool executing,unknown,claimed;
+        private readonly ItemRetryGuard interrupted=new ItemRetryGuard();
+        private bool executing,stopped,claimed;
         private ulong claimedSlots;
         internal Exception Failure {get;private set;}
         internal bool Executing {get{return executing;}}
-        internal ContinuousBags(HostProcessing host){this.host=host;}
+        internal ContinuousBags(HostProcessing host){this.host=host;host.Items.World.SaleRestored+=interrupted.FollowClone;}
         private bool PhysicalHold {get{return (host.Input.KeyboardSample.IsKeyDown(Keys.LeftShift) || host.Input.KeyboardSample.IsKeyDown(Keys.RightShift)) &&
             PlayerInput.MouseInfo.RightButton==ButtonState.Pressed && PlayerInput.MouseInfo.LeftButton==ButtonState.Released;}}
         internal bool Holding {get{return host.Value(0) && host.Retain(host.Player) && Main.playerInventory && AllowedContext() && PhysicalHold && Main.mouseItem!=null && Main.mouseItem.IsAir;}}
@@ -40,9 +41,7 @@ namespace JueMingR.TerrariaHost.Processing
         {return executing && (ReferenceEquals(array,host.Player?.inventory) && index==slot && ReferenceEquals(array[index],bag) || ReferenceEquals(array,keyArray) && index==keySlot && ReferenceEquals(array[index],key));}
         internal bool ProtectIntent(Item item){return Holding && (ReferenceEquals(item,bag) || ReferenceEquals(item,key));}
         internal bool SuppressNative(Item[] array,int index){return !executing && Controls(array,index);}
-        internal void StartSession(bool fresh){claimed=false;claimedSlots=0;ReleaseIntent();if(fresh){unknown=false;Failure=null;Array.Clear(unknownSlots,0,5);}}
-        internal void RetainInterruptedSource(ulong slots){if(executing)unknownSlots[0]|=slots;}
-        internal void RestoreUnknown(){if(unknown)host.Items.Ownership.HoldProcessing(host.Runtime.Generation,unknownSlots);}
+        internal void StartSession(bool fresh){claimed=false;claimedSlots=0;ReleaseIntent();if(fresh){stopped=false;Failure=null;interrupted.Clear();}}
         internal void EndSession(){claimed=false;claimedSlots=0;ReleaseIntent();}
         internal void ReleaseIntent(){if(!executing){bag=key=null;keyArray=null;slot=keySlot=-1;}if(!PhysicalHold){claimed=false;claimedSlots=0;}}
         private static bool Eligible(Item item){return item!=null && item.stack>0 && item.type>0 && item.type<ItemID.Sets.OpenableBag.Length && ItemID.Sets.OpenableBag[item.type];}
@@ -50,7 +49,8 @@ namespace JueMingR.TerrariaHost.Processing
         {var item=array[index];return host.Items.Ownership.IsProtected(account,index) || host.Items.World.ManualMaterials.Contains(item) || account==0 && (index==host.Items.World.ManualSlot || p.inventoryChestStack[index]) || host.Items.World.AdditionalProtection!=null && host.Items.World.AdditionalProtection(item);}
         internal void Update()
         {
-            if(!Holding || unknown){ReleaseIntent();return;}
+            if(stopped && host.Input.CanStartActions && PlayerInput.MouseInfo.RightButton==ButtonState.Released)stopped=false;
+            if(!Holding || stopped){ReleaseIntent();return;}
             // A held physical gesture does not prove the world advanced. Keep
             // its ownership but never repeat consumption in an empty update.
             if(!host.Admit(host.Player) || !host.Input.CanRunAutomaticActions)return;
@@ -61,7 +61,7 @@ namespace JueMingR.TerrariaHost.Processing
             int preferred=Main.HoverItem==null?0:Main.HoverItem.type;
             int found=-1;
             for(int pass=0;pass<2 && found<0;pass++)for(int i=0;i<50;i++)
-                if(Eligible(p.inventory[i]) && (pass!=0 || p.inventory[i].type==preferred) && !Protected(p,p.inventory,0,i)){found=i;break;}
+                if(Eligible(p.inventory[i]) && !interrupted.Contains(p.inventory[i]) && !host.Items.World.Interrupted.Contains(p.inventory[i]) && (pass!=0 || p.inventory[i].type==preferred) && !Protected(p,p.inventory,0,i)){found=i;break;}
             if(found<0){ReleaseIntent();return;}
             slot=found;bag=p.inventory[slot];key=null;keyArray=null;keySlot=-1;
             claimed=true;claimedSlots|=1UL<<slot;
@@ -107,11 +107,22 @@ namespace JueMingR.TerrariaHost.Processing
                 if(!consumed || !keyOK)
                 {
                     if(unchanged && (key==null || key.stack==keyBefore))return;
-                    unknown=true;host.Report("开袋结果未确认，已停止自动开袋。");
+                    Interrupt();
                 }
             }
-            catch(Exception error) {Failure=error;unknown=true;host.Report("开袋中断，已停止自动开袋；相关物品不会重复处理。");}
-            finally{executing=false;if(unknown)for(int a=0;a<5;a++)unknownSlots[a]|=lease[a];host.Items.Ownership.EndProcessing(session,lease,token,unknown);}
+            catch(Exception error) {Failure=error;Interrupt();}
+            finally
+            {
+                executing=false;host.Items.Ownership.EndProcessing(session,lease,token);
+                if(stopped)ReleaseIntent();
+            }
+        }
+        private void Interrupt()
+        {
+            // Grants can precede the container debit. End this hold and skip
+            // this stack on future holds even if it moved to another slot.
+            stopped=true;interrupted.Hold(bag);
+            host.Report("开袋中断，请核对袋子和钥匙。松开右键后可继续开其他堆。");
         }
     }
 }

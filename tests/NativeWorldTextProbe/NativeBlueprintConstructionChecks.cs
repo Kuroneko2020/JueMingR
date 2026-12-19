@@ -346,15 +346,20 @@ namespace NativeWorldTextProbe
             try{constructionInputTail();}
             finally{preparationReentry=null;foreach(var method in patch.GetPatchedMethods().ToArray())patch.Unpatch(method,HarmonyPatchType.All,patch.Id);}
             Require(reentered && !(bool)Get(preparation,"HasWork") && !(bool)Get(preparation,"Unknown"),"the old returning LeftClick stack cannot publish Ready or poison a new receipt");
-            // Independent unexpected mutation must retain the real Unknown
-            // source protection; the manual-only exit cannot unlock it.
+            // A changed endpoint invalidates the old inverse sequence.
+            // Its material must not be retried or take a new stack hostage.
             if(!Main.mouseItem.IsAir){if(!Main.playerInventory)p.ToggleInv();ManualPreparationClick(context,input,p,12);if(Main.playerInventory)p.ToggleInv();}
             Step(context,input);Call(preparation,"TryPrepare",args);
             Require((bool)Get(preparation,"HasWork"),"nonmanual counterexample owns a real fresh preparation");
             p.inventory[12].stack++;
             constructionInputTail();
-            Require((bool)Get(preparation,"Unknown") && (bool)Get(preparation,"HasWork") && (bool)Call(preparation,"Blocks",identity),
-                "an unexplained real endpoint mutation remains Unknown and keeps its original finite protection");
+            Require(!(bool)Get(preparation,"HasWork") && !(bool)Call(preparation,"Blocks",identity) &&
+                !(bool)Get(Get(Get(tools,"Items"),"Ownership"),"HasUse") && !(bool)Call(tools,"BuildInventoryEligible",12,p.inventory[12]),
+                "a nonmanual mutation retires the preparation, not the interrupted material's retry veto");
+            p.inventory[12]=p.inventory[12].Clone();
+            Step(context,input);Call(preparation,"TryPrepare",args);
+            Require((bool)Get(preparation,"HasWork") && (bool)Call(preparation,"Blocks",identity),
+                "an independent same-type replacement can start a new native preparation");
             Call(preparation,"ClearSession");
         }
         private static void ConstructionMovingMixed(object context,object host,object tools,object input)

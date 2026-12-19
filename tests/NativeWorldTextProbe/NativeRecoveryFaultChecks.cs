@@ -19,6 +19,8 @@ namespace NativeWorldTextProbe
             var settings=(RecoverySettings)Get(host,"Services");var p=Main.LocalPlayer;
             var patch=new Harmony("JueMingR.Tests.RecoveryFaults");
             Patch(patch,typeof(Main).GetMethod("GetNurseHealCost",Flags),nameof(Quote));
+            Patch(patch,typeof(Player).GetMethod("QuickHeal",Flags),nameof(Healed));
+            Patch(patch,typeof(Main).GetMethod("NPCChatText_DoNurseHeal",Flags),nameof(Treated));
             Patch(patch,typeof(Player).GetMethod("BuyItem",Flags),nameof(Paid));
             Patch(patch,typeof(Item).GetMethods(Flags).Single(m=>m.Name=="NewItem" && m.GetParameters().Length==9),nameof(Requested));
             Patch(patch,typeof(Main).GetMethod("NPCChatText_DoTaxCollector",Flags),nameof(Portrait));
@@ -36,13 +38,24 @@ namespace NativeWorldTextProbe
                 for(ulong t=1660;t<1900;t+=60)NativeRecoveryChecks.Frame(host,input,t);
                 Require((long)Get(nurse,"NativeCalls")==calls,"same zero quote cannot loop after manual close");
                 reset();fault=3;funds=NativeRecoveryServiceChecks.Total(p);NativeRecoveryChecks.Frame(host,input,2000);
-                long paid=NativeRecoveryServiceChecks.Total(p);Require(paid<funds && p.statLife==400 && p.talkNPC==0 && (bool)Get(nurse,"unknown"),"post-payment fault protects real debit and retains dialog");
+                long paid=NativeRecoveryServiceChecks.Total(p);Require(paid<funds && p.statLife==400 && p.talkNPC==0 && (bool)Get(nurse,"unsettledNeed"),"post-payment fault protects real debit and retains dialog");
                 Call(host,"Set",2,0);NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return !settings.Busy;});
                 NativeRecoveryChecks.Save(settings,new RecoveryOptions(nurse:true));p.SetTalkNPC(-1);Main.npcChatText="";
                 for(ulong t=2100;t<2400;t+=60)NativeRecoveryChecks.Frame(host,input,t);
                 Require(NativeRecoveryServiceChecks.Total(p)==paid,"toggle and close cannot retry unknown nurse debit");
-                // A genuine world exit, not a transient runtime suspension,
-                // ends the synthetic account's unknown operation ownership.
+                var ownership=(JueMingR.Platform.Items.ItemOperationOwnership)Get(Get(host,"Items"),"Ownership");
+                Require(!ownership.AnyProtected && !ownership.SaleBlocked,"unknown treatment leaves no payment, sale or change lease");
+                p.SetTalkNPC(0);Main.npcChatText="manual nurse";
+                int manualPrice=Main.GetNurseHealCost();Main.NPCChatText_DoNurseHeal(manualPrice);
+                Call(host,"Poll");
+                Require(manualPrice>0 && p.statLife==500 && p.talkNPC==0 && paid-NativeRecoveryServiceChecks.Total(p)==manualPrice &&
+                    !(bool)Get(nurse,"unsettledNeed"),"a real manual heal retires the need while the dialog still blocks automation");
+                paid=NativeRecoveryServiceChecks.Total(p);
+                p.SetTalkNPC(-1);Main.npcChatText="";
+                p.statLife=400;fault=6;NativeRecoveryChecks.Frame(host,input,2460);
+                Require(fault==0 && p.statLife==500 && NativeRecoveryServiceChecks.Total(p)<paid &&
+                    !(bool)Get(nurse,"unsettledNeed") && !ownership.AnyProtected && ((string)Get(host,"Error")).Contains("完成治疗"),
+                    "a separate injury is treated and paid once, with completed effects recognized even when native feedback throws");
                 Main.gameMenu=true;Call(context,"UpdateRuntime");Main.gameMenu=false;Call(context,"UpdateRuntime");NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);Call(Get(context,"nativeNpcs"),"BeginTick");
                 NativeRecoveryChecks.Save(settings,new RecoveryOptions(tax:true));Call(tax,"Reset");p.SetTalkNPC(-1);Main.npcChatText="";p.taxMoney=12345;fault=4;
                 NativeRecoveryChecks.Frame(host,input,2500);Require(p.taxMoney==12345 && (bool)Get(tax,"unconfirmed"),"actual first world-coin request fault retains unknown cycle; fault="+fault+" admit="+Call(host,"Admit",p)+" tax="+p.taxMoney+" error="+GetOptional(tax,"LastFailure"));
@@ -53,6 +66,19 @@ namespace NativeWorldTextProbe
                 Require(p.taxMoney==0 && p.talkNPC==1,"fault after native settlement retains dialog but observes zero immediately");
                 p.taxMoney=100;Call(host,"Poll");p.SetTalkNPC(-1);Main.npcChatText="";NativeRecoveryChecks.Frame(host,input,3000);
                 Require(p.taxMoney==0,"tax growth before next poll does not hide already observed settlement");
+                NativeRecoveryChecks.Save(settings,new RecoveryOptions());
+                var potions=(RecoverySettings)Get(host,"Potions");
+                foreach(Item item in p.inventory)item.TurnToAir();
+                p.inventory[3].SetDefaults(188);p.inventory[3].stack=3;p.statLife=400;p.potionDelay=0;
+                NativeRecoveryChecks.Save(potions,new RecoveryOptions(2));fault=7;
+                NativeRecoveryChecks.Frame(host,input,3100);
+                Require(fault==0 && p.statLife==500 && p.inventory[3].stack==2 && !ownership.IsProtected(3),"post-heal failure preserves real health and consumption without a slot lease");
+                Item earlier=p.inventory[3];p.inventory[4]=earlier;p.inventory[3]=new Item();p.statLife=400;p.potionDelay=0;
+                NativeRecoveryChecks.Frame(host,input,3101);
+                Require(earlier.stack==2 && p.statLife==400,"a moved interrupted potion does not replay");
+                p.inventory[3].SetDefaults(188);p.inventory[3].stack=2;NativeRecoveryChecks.Frame(host,input,3102);
+                Require(p.statLife==500 && p.inventory[3].stack==1 && earlier.stack==2,"a new same-slot potion is usable");
+                NativeRecoveryChecks.Save(potions,new RecoveryOptions());
                 Console.WriteLine("PASS G07 faults: native zero price, context takeover, payment range, post-debit hold, partial tax and observed-zero recovery.");
             }
             finally{fault=0;foreach(var method in patch.GetPatchedMethods().ToArray())patch.Unpatch(method,HarmonyPatchType.All,patch.Id);p.discountAvailable=false;p.SetTalkNPC(-1);Main.npcChatText="";NativeRecoveryChecks.Save(settings,new RecoveryOptions());}
@@ -64,6 +90,8 @@ namespace NativeWorldTextProbe
             if(fault==1 && p.talkNPC<0){fault=0;p.SetTalkNPC(1);p.currentShoppingSettings.PriceAdjustment=.42f;}
             else if(fault==2 && p.talkNPC==0){fault=0;Main.npc[0].position+=new Vector2(5000,0);}
         }
+        private static void Healed(){if(fault==7){fault=0;throw new InvalidOperationException("after-real-heal");}}
+        private static void Treated(){if(fault==6){fault=0;throw new InvalidOperationException("after-real-treatment");}}
         private static void Paid(bool __result){if(fault==3 && __result){fault=0;throw new InvalidOperationException("isolated fault after real payment");}}
         private static void Requested(){if(fault==4){fault=0;throw new InvalidOperationException("isolated fault after real world request");}}
         private static void Portrait(){if(fault==5 && Main.LocalPlayer.taxMoney==0 && Main.LocalPlayer.talkNPC==1){fault=0;throw new InvalidOperationException("isolated fault after real settlement");}}

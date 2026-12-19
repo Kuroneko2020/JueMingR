@@ -213,8 +213,8 @@ namespace JueMingR.Platform.Companions
             ulong resolvedStorageSlots = 0, bool? craftResultUnconfirmed = null)
         {
             var next = preferences ?? behavior;
-            // Keep the archive format. Routine captures retain the quarantine.
-            // Only reset or the native storage attempt's exact resolved slots can clear it.
+            // Routine edits retain evidence. Only reset or the activation
+            // owning settlement/recovery can retire the exact old slots.
             ulong pending = reset ? 0 : (next.FishingDepositUnconfirmedSlots | FishingDepositUnconfirmedSlots) & ~resolvedStorageSlots;
             if (next.FishingDepositUnconfirmedSlots != pending)
             {

@@ -39,6 +39,7 @@ namespace JueMingR.TerrariaHost.Movement
         private bool nativeUseConsumed;
         private bool selection,selected,restoreRequested,pulsed,ownsMouse,ownedUseBit,ownedUseValue,originalUseBit,originalReleaseBit;
         private bool misc,unknown;
+        private readonly ItemRetryGuard interruptedCobweb = new ItemRetryGuard();
         private bool borrowedFavorite,originalFavorite;
         private int borrowedType,borrowedPrefix,borrowedStack,originalType,originalPrefix,originalStack;
         private long returnRevision=-1;
@@ -100,7 +101,7 @@ namespace JueMingR.TerrariaHost.Movement
 #endif
         }
         internal SmartFallBorrowOwner(HostItems items,Func<long> generation,Func<Item,SmartFallFamily,bool> matcher,FishingEquipment fishing=null)
-        {this.items=items;currentGeneration=generation;matches=matcher;this.fishing=fishing;}
+        {this.items=items;currentGeneration=generation;matches=matcher;this.fishing=fishing;if(items!=null)items.World.SaleRestored+=interruptedCobweb.FollowClone;}
         private bool Identity(Player value,long epoch)
         {return (items==null || Thread.CurrentThread.ManagedThreadId==items.ThreadId) && value!=null && ReferenceEquals(value,player) && ReferenceEquals(value,Main.LocalPlayer) && epoch>0 && epoch==generation && epoch==(currentGeneration?.Invoke()??0);}
         private bool Permitted(Player p,long epoch)
@@ -122,7 +123,7 @@ namespace JueMingR.TerrariaHost.Movement
             for(int i=0;i<50;i++)
             {
                 Item item=p.inventory[i];
-                if(!Match(item,SmartFallFamily.Cobweb) || p.inventoryChestStack[i] || ReferenceEquals(item,Main.mouseItem) || items.World.ManualMaterials.Contains(item))continue;
+                if(!Match(item,SmartFallFamily.Cobweb) || interruptedCobweb.Contains(item) || p.inventoryChestStack[i] || ReferenceEquals(item,Main.mouseItem) || items.World.ManualMaterials.Contains(item))continue;
                 if(SourceAllowed(p,p.inventory,i) || (ownedSource?.Invoke(i,item)??false))return item;
             }
             return null;
@@ -133,7 +134,7 @@ namespace JueMingR.TerrariaHost.Movement
         {return item==null || ReferenceEquals(item,Main.mouseItem) || items!=null && (items.World.ManualMaterials.Contains(item) || (items.World.AdditionalProtection?.Invoke(item)??false));}
         private bool SourceAllowed(Player p,Item[] array,int slot)
         {
-            if(array==null || slot<0 || slot>=array.Length || Protected(array[slot]))return false;
+            if(array==null || slot<0 || slot>=array.Length || interruptedCobweb.Contains(array[slot]) || Protected(array[slot]))return false;
             if(ReferenceEquals(array,p.inventory))return slot<50 && !p.inventoryChestStack[slot] && !(items?.Ownership.IsProtected(slot)??true);
             return ReferenceEquals(array,p.armor) && slot>=10 && slot<20 && p.IsItemSlotUnlockedAndUsable(slot) &&
                 SocialEquipment.ActiveItem(p,slot)==null && !(items?.Ownership.IsFallEquipmentSlot(false,slot)??true);
@@ -453,7 +454,11 @@ namespace JueMingR.TerrariaHost.Movement
             int remaining=last?0:current?.stack??-1;
             if(error!=null || (!same && !last) || remaining>borrowedStack || remaining<borrowedStack-1)
             {
-                unknown=true;items.Ownership.HoldInterruptedSource(generation,1UL<<heldSlot);ReturnResult=SmartFallResult.Unconfirmed;return false;
+                // Selection still returns through vanilla's override handoff.
+                // An uncertain debit vetoes this borrowed stack only. Never
+                // capture a replacement found later at heldSlot.
+                unknown=true;interruptedCobweb.Hold(borrowed);items.World.InvalidateObservation();
+                ReturnResult=SmartFallResult.Unconfirmed;return false;
             }
             consumed=borrowedStack-remaining;
             // Only this completed native call authorizes the real debit or

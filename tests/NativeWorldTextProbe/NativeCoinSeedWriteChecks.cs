@@ -75,7 +75,7 @@ namespace NativeWorldTextProbe
             if(step!=(mode==2||mode==4?2:1))return;
             if(mode==3||mode==4){Main.LocalPlayer.inventory[2].SetDefaults(8);Main.LocalPlayer.inventory[2].stack=17;}
             if(mode==9)source.stack++; // The detached object is still evidence, not a safe refill.
-            if(mode==6){var own=(ItemOperationOwnership)Get(Get(currentHost,"Items"),"Ownership");own.HoldInterruptedSource(own.Session,1UL<<50);}
+            if(mode==6){var own=(ItemOperationOwnership)Get(Get(currentHost,"Items"),"Ownership");own.EndCoins(own.Session,(long)Get(Get(currentHost,"Transfer"),"token"));Require(own.TryBeginStore(own.Session,1UL<<50),"competing store acquired interrupted source after lease loss");}
             throw new InvalidOperationException("after-actual-array-write-"+step);
         }
         private static void BeforeRestore(){if(mode==5)throw new InvalidOperationException("isolated-restore-failure");}

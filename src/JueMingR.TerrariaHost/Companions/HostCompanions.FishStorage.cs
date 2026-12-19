@@ -32,6 +32,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal uint NextTaskRead;
             internal Vector2 RequestPosition, CapacityPosition;
             internal uint RequestedAt;
+            internal int ReceiveRemaining = -1;
+            internal ulong ExpiredSlots;
+            internal Dictionary<Item, int> RetainedSources;
             internal bool Sent, StopBeforeSend;
             internal void CancelQueued()
             {
@@ -62,7 +65,7 @@ namespace JueMingR.TerrariaHost.Companions
         private Player fishStorageClientSnapshot;
 
         private const uint FishStorageWaitTicks = 600;
-        private static bool FishingStorageAwaiting(Actor a) => a.FishingLine.Storage?.Pending != null;
+        private static bool FishPreparingArchive(Actor a) => a.FishingLine.Storage?.Pending != null && !FishDepositSubmitted(a);
         private static bool FishDepositSubmitted(Actor a) => a.FishingLine.Storage?.Sent == true;
 
         private static ulong FishingStorageHeldSlots(Actor a)
@@ -74,8 +77,61 @@ namespace JueMingR.TerrariaHost.Companions
         private bool FishDepositCanStillReply(Actor a)
         {
             var state = a.FishingLine.Storage;
-            return state?.Sent == true && FishDepositContextCurrent(a, state) && (state.Connection.Finished ?
-                !state.Connection.FinishedAndDrained : Main.GameUpdateCount - state.RequestedAt < FishStorageWaitTicks);
+            return state?.Sent == true && FishDepositContextCurrent(a, state) && (state.ReceiveRemaining > 0 ||
+                !state.Connection.FinishedAndDrained && Main.GameUpdateCount - state.RequestedAt < FishStorageWaitTicks);
+        }
+
+        private static void RememberUnconfirmedSources(Actor actor, ulong slots)
+        {
+            // Only a reopened archive lacks the original object references.
+            for (int i = 0; i < CompanionBehavior.MainInventorySlots; i++)
+            {
+                if ((slots & (1UL << i)) == 0) continue;
+                Item item = actor.Body.inventory[i];
+                if (item != null) RememberUnconfirmedSource(actor, item, item.type);
+            }
+        }
+
+        private static void RememberUnconfirmedSource(Actor actor, Item item, int type)
+        {
+            // A new catch can merge into or displace the original stack.
+            // Suppress only that stack, never the new occupant of its slot.
+            if (item == null || item.IsAir || item.type != type) return;
+            var line = actor.FishingLine;
+            if (line.Storage == null) line.Storage = new CompanionFishStorage();
+            var state = line.Storage;
+            if (state.RetainedSources == null) state.RetainedSources = new Dictionary<Item, int>();
+            state.RetainedSources[item] = type;
+        }
+
+        private void FreezeFishReceipts(Actor actor)
+        {
+            var state = actor.FishingLine.Storage;
+            if (state?.Sent == true && state.ReceiveRemaining < 0 &&
+                Main.GameUpdateCount - state.RequestedAt >= FishStorageWaitTicks &&
+                FishDepositContextCurrent(actor, state))
+                state.ReceiveRemaining = state.Connection.BufferedReceiveCount;
+        }
+
+        private void ExpireFishReceipts(Actor actor)
+        {
+            var state = actor.FishingLine.Storage;
+            if (state?.Sent != true || state.ReceiveRemaining != 0 || actor.DrainingActions ||
+                !FishDepositContextCurrent(actor, state)) return;
+            // Message 5 has no request id. Once this source becomes usable
+            // again no later 5 may change it, nor can a new 85 reuse its
+            // number on this connection. Other slots can keep depositing.
+            state.ExpiredSlots |= state.HeldSlots;
+            actor.ResolvedDepositSlots |= state.HeldSlots;
+            foreach (var entry in state.Pending)
+            {
+                if ((state.HeldSlots & (1UL << entry.Slot)) == 0) continue;
+                RememberUnconfirmedSource(actor, entry.Item, entry.Type);
+                actor.Body.inventoryChestStack[entry.Slot] = false;
+            }
+            ClearFishDeposit(state);
+            actor.Dirty = true;
+            Feedback = FishingDepositUnconfirmedMessage;
         }
 
         private static ulong FishingDepositEvidence(Actor a) => FishDepositSubmitted(a) ? FishingStorageHeldSlots(a) : 0;
@@ -86,7 +142,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (state?.Pending == null) return;
             // The server handles its own death drops after the submitted
             // quick-stack. A late pre-death 5 cannot resurrect them locally;
-            // keep durable uncertainty for any slot not actually confirmed.
+            // fence any old replies before a replacement can occupy the slot.
+            if (state.Sent) state.ExpiredSlots |= state.HeldSlots;
+            a.ResolvedDepositSlots |= state.HeldSlots;
             foreach (var entry in state.Pending)
                 if ((state.HeldSlots & (1UL << entry.Slot)) != 0) a.Body.inventoryChestStack[entry.Slot] = false;
             ClearFishDeposit(state);
@@ -154,6 +212,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var p = a.Body;
             var item = p.inventory[slot];
+            var state = a.FishingLine.Storage;
+            if (state?.RetainedSources != null && state.RetainedSources.TryGetValue(item, out int type) && type == item.type) return false;
             if (slot == p.selectedItem || item.favorited || TaskChestSourceHeld(a, slot) ||
                 !SupplyAdmitted(a, p.inventory, 0, slot)) return false;
             var manual = a.FishingLine.Storage?.ManualSources;
@@ -286,7 +346,15 @@ namespace JueMingR.TerrariaHost.Companions
                         else native.TransferSelected(p, packed, targets);
                     }
                 }
-                if (Main.netMode == 1 && CanSendFishDeposit(p, first.Type)) PrepareFishDeposit(a, state, batch.ToArray());
+                if (Main.netMode == 1 && CanSendFishDeposit(p, first.Type))
+                {
+                    // Private storage and manual use do not expect a 5. Only
+                    // a second world request would collide with a late frame.
+                    if (state.ExpiredSlots != 0)
+                        for (int i = batch.Count - 1; i >= 0; i--)
+                            if ((state.ExpiredSlots & (1UL << batch[i].Slot)) != 0) batch.RemoveAt(i);
+                    if (batch.Count != 0) PrepareFishDeposit(a, state, batch.ToArray());
+                }
                 else if (Main.netMode == 0)
                 {
                     bool moved = false;
@@ -326,6 +394,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var expected = state.ProtectedRevision;
             return expected != null && Main.netMode == 1 && !Main.ServerSideCharacter && !actor.Closing && actor.Ready &&
+                !actor.Faulted && !actor.PermanentDeathPending && !actor.Profile.PermanentlyDead && actor.Body.active &&
+                state.Activation == actor.Generation &&
                 session == state.Session && ReferenceEquals(world, Main.ActiveWorldFileData) &&
                 ReferenceEquals(actor.Connection, state.Connection) && state.Connection != null && ReferenceEquals(actor.Body, state.Body) &&
                 state.ActorSlot == actor.Body.whoAmI && ReferenceEquals(Owned(state.Body), actor) &&
@@ -435,6 +505,7 @@ namespace JueMingR.TerrariaHost.Companions
             state.Connection = null;
             state.Body = null;
             state.ProtectedRevision = null;
+            state.ReceiveRemaining = -1;
             state.HeldSlots = 0;
             state.Moved = 0;
             state.Sent = state.StopBeforeSend = false;
@@ -594,7 +665,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (fishStorageClientSnapshot == null) fishStorageClientSnapshot = new Player();
                 Main.clientPlayer = fishStorageClientSnapshot;
                 // Native case 5 owns the actual item replacement and unlock.
-                using (CompanionHooks.Enter(a, a.Aim)) decoder.GetData(0, packet.Length, out _);
+                using (CompanionHooks.Enter(a, a.Aim, suppressSend: a.RetiringForOwner)) decoder.GetData(0, packet.Length, out _);
             }
             finally { Main.clientPlayer = humanSnapshot; Decoding = null; }
             var actual = p.inventory[slot];

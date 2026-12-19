@@ -20,11 +20,22 @@ namespace JueMingR.TerrariaHost.Processing
             host=value;harmony=new Harmony("JueMingR.Reforge");
             var roll=typeof(Main).GetMethod("ReforgeItemInReforgeSlot",Flags);
             if(roll==null)throw new MissingMethodException("Main.ReforgeItemInReforgeSlot");
-            harmony.Patch(roll,postfix:new HarmonyMethod(typeof(ReforgeHooks),nameof(AfterRoll)),finalizer:new HarmonyMethod(typeof(ReforgeHooks),nameof(FinalRoll)));
+            harmony.Patch(roll,transpiler:new HarmonyMethod(typeof(ReforgeHooks),nameof(PrefixBoundary)),postfix:new HarmonyMethod(typeof(ReforgeHooks),nameof(AfterRoll)),finalizer:new HarmonyMethod(typeof(ReforgeHooks),nameof(FinalRoll)));
             Roll=(Action)Delegate.CreateDelegate(typeof(Action),roll);
             harmony.Patch(typeof(Main).GetMethod("DrawInventory",Flags),transpiler:new HarmonyMethod(typeof(ReforgeHooks),nameof(Button)),finalizer:new HarmonyMethod(typeof(ReforgeHooks),nameof(FinalDraw)));
         }
         internal static void Uninstall(){if(harmony!=null)foreach(var m in harmony.GetPatchedMethods().ToArray())harmony.Unpatch(m,HarmonyPatchType.All,harmony.Id);host=null;Roll=null;}
+        private static IEnumerable<CodeInstruction> PrefixBoundary(IEnumerable<CodeInstruction> instructions)
+        {
+            var prefix=typeof(Item).GetMethod("Prefix",new[]{typeof(int),typeof(bool).MakeByRefType()});
+            var code=instructions.ToList();
+            int at=Enumerable.Range(0,code.Count).Single(i=>code[i].Calls(prefix));
+            // Preserve the original return value for the native caller.
+            code.Insert(at+1,new CodeInstruction(OpCodes.Dup));
+            code.Insert(at+2,new CodeInstruction(OpCodes.Call,typeof(ReforgeHooks).GetMethod(nameof(PrefixReturned),Flags)));
+            return code;
+        }
+        private static void PrefixReturned(bool applied){host?.Reforge.PrefixReturned(applied);}
         private static void AfterRoll(){host?.Reforge.Rolled(null);}
         private static Exception FinalRoll(Exception __exception){if(__exception!=null)host?.Reforge.Rolled(__exception);return __exception;}
         private static Exception FinalDraw(Exception __exception){host?.Reforge.DrawEnded(__exception);return __exception;}

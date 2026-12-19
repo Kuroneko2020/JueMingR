@@ -10,7 +10,7 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions
     {
-        internal const string FishingDepositUnconfirmedMessage = "这名队友有尚未确认的储存结果，暂不能加入或转移物品。";
+        internal const string FishingDepositUnconfirmedMessage = "上次存放未确认，已保留背包物品。请核对箱子。";
         internal long CreationSessionToken => ArchiveIdentityCurrent() ? session : 0;
         internal Guid LastCreatedId { get; private set; }
         internal bool Renaming(Guid id) => profiles.RenameLock(id) != null;
@@ -58,7 +58,7 @@ namespace JueMingR.TerrariaHost.Companions
                     !recall || recalling ? Status(id) : null;
                 return recall && !recalling;
             }
-            reason = recall ? "人物已收回。" : profile.FishingDepositUnconfirmedSlots != 0 ? FishingDepositUnconfirmedMessage :
+            reason = recall ? "人物已收回。" :
                 profile.PermanentlyDead ? "永久死亡人物无法加入。" :
                 JoinSaveBlock(profile);
             return reason == null;
@@ -317,15 +317,19 @@ namespace JueMingR.TerrariaHost.Companions
                     preferences.MainWeapons = current.ToArray();
                 }
             }
-            if (fishingDepositUnconfirmedSlots.HasValue)
+            // UI drafts can outlive a receipt. Only the current profile and
+            // this call's new deposit own storage evidence, never a stale edit.
+            if (fishingDepositUnconfirmedSlots.HasValue || preferences != null &&
+                preferences.FishingDepositUnconfirmedSlots != actor.Profile.FishingDepositUnconfirmedSlots)
             {
-                preferences = preferences ?? actor.Profile.Behavior;
-                preferences.FishingDepositUnconfirmedSlots |= fishingDepositUnconfirmedSlots.Value;
+                preferences = preferences?.Clone() ?? actor.Profile.Behavior;
+                preferences.FishingDepositUnconfirmedSlots = actor.Profile.FishingDepositUnconfirmedSlots |
+                    fishingDepositUnconfirmedSlots.GetValueOrDefault();
             }
             // Native inventory and moves/removals of weapon hints are captured
             // in one revision. A failed write retries that same latest body.
             actor.Profile = profiles.CapturePreferencesAndSave(actor.Profile.Id, actor.Body, actor.Generation, preferences,
-                actor.ResolvedDepositSlots, actor.CraftResultEvidenceUpdate);
+                actor.ResolvedDepositSlots & ~fishingDepositUnconfirmedSlots.GetValueOrDefault(), actor.CraftResultEvidenceUpdate);
             actor.ResolvedDepositSlots = 0;
             actor.CraftResultEvidenceUpdate = null;
         }

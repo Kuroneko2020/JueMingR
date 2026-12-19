@@ -21,6 +21,8 @@ function Assert-Route {
 # Shared providers keep their prior consumer propagation. Additional task
 # leaves must invalidate on their actual providers and assertion helpers.
 $continuationProviders=@{
+    'tests/NativeWorldTextProbe/NativeProcessingFlowChecks.cs'=@('native-ProcessingCpu','native-InventoryStackingCpu');
+    'tests/NativeWorldTextProbe/NativeReforgeChecks.cs'=@('native-ProcessingCpu','native-InventoryStackingCpu');
     'src/JueMingR.TerrariaHost/Tools/ToolUse.cs'=@('native-ToolsCpu','native-FishingCpu','native-AfkModeBackgroundCpu','native-InventoryStackingCpu');
     'src/JueMingR.TerrariaHost/Items/ItemSourceHooks.cs'=@('native-ToolsCpu','native-FishingCpu','native-AfkModeBackgroundCpu','native-InventoryStackingCpu');
     'src/JueMingR.TerrariaHost/CoinDeposit/HostCoinDeposit.cs'=@('native-CoinDepositCpu','native-CoinContinuationCpu','native-CoinConsumersCpu','native-RecoveryCpu');

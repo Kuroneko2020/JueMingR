@@ -123,7 +123,12 @@ namespace JueMingR.TerrariaHost.Items
         {
             // Observe the native branch even while its shared logger is disabled;
             // never enable, clear or consume vanilla's animation entries.
-            if (reception == null || !ReferenceEquals(__instance, Player.GetItemLogger)) return;
+            if (!ReferenceEquals(__instance, Player.GetItemLogger)) return;
+            // A type match elsewhere in the bag is not a grant. Vanilla names
+            // the actual destination before merging or assigning its Item.
+            if (current != null && ReferenceEquals(current.Player.inventory, __0) && __1 >= 0 && __1 < 58 && __3 > 0)
+                current.ReceivedSlots |= 1UL << __1;
+            if (reception == null) return;
             try { host.Storage.Received(reception, __0, __1, __3); } catch (Exception error) { host.SourceFailed("receive", error); }
         }
         private static Exception GetFinalizer(Exception __exception, Gain __state)
@@ -172,15 +177,15 @@ namespace JueMingR.TerrariaHost.Items
             try
             {
                 Player player = host.World.SessionPlayer; if (!ReferenceEquals(player, origin.Player)) return;
-                ulong affected = 0;
+                host.World.Interrupted.Hold(origin.Item);
                 for (int i = 0; i < 58; i++)
                 {
                     Item item = player.inventory[i];
-                    if (item != null && (ReferenceEquals(item, origin.Item) || host.World.ManualMaterials.Contains(item) ||
-                        origin.Touched.Contains(new ItemIdentity(item.type, item.prefix)))) affected |= 1UL << i;
+                    if (item != null && (host.World.ManualMaterials.Contains(item) ||
+                        (origin.ReceivedSlots & (1UL << i)) != 0 && origin.Touched.Contains(new ItemIdentity(item.type, item.prefix))))
+                        host.World.Interrupted.Hold(item);
                 }
-                host.Ownership.HoldInterruptedSource(host.Runtime.Generation, affected);
-                host.InterruptedProcessingSource?.Invoke(affected);
+                host.World.InvalidateObservation();
                 host.SourceMessage = "物品操作中断，相关物品已暂停自动处理；其他物品不受影响。";
             }
             catch (Exception error) { host.SourceFailed("interrupted-source", error); }
@@ -196,8 +201,17 @@ namespace JueMingR.TerrariaHost.Items
             }
             return quantity;
         }
-        private static void MessageBefore(MessageBuffer __instance, int __0, int __1, out ItemNearbyStorage.Receipt __state)
-        { __state = default(ItemNearbyStorage.Receipt); try { __state = host.Storage.BeforeMessage(__instance, __0, __1); } catch (Exception error) { host.SourceFailed("message-before", error); } }
+        private static bool MessageBefore(MessageBuffer __instance, int __0, int __1, ref int __2, out ItemNearbyStorage.Receipt __state)
+        {
+            __state = default(ItemNearbyStorage.Receipt);
+            try
+            {
+                __state = host.Storage.BeforeMessage(__instance, __0, __1);
+                if (__state.Duplicate) { __2 = 5; return false; }
+            }
+            catch (Exception error) { host.SourceFailed("message-before", error); }
+            return true;
+        }
         private static void MessageAfter(ItemNearbyStorage.Receipt __state) { try { host.Storage.AfterMessage(__state); } catch (Exception error) { host.SourceFailed("message-after", error); } }
         private static void PlayerBoundary(Player __instance)
         { if (ReferenceEquals(__instance, host.World.SessionPlayer)) host.DiscardUnsubmittedAcquisitions(); }
@@ -215,6 +229,7 @@ namespace JueMingR.TerrariaHost.Items
             internal readonly HashSet<ItemIdentity> Gained = new HashSet<ItemIdentity>();
             internal readonly HashSet<ItemIdentity> Touched = new HashSet<ItemIdentity>();
             internal bool Opened, Cancelled, CreativeDuplicate;
+            internal ulong ReceivedSlots;
             internal long FishingToken;
             internal int FishingType;
             internal HashSet<ItemIdentity> Produced;
