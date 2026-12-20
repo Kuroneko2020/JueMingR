@@ -11,15 +11,12 @@ namespace JueMingR.TerrariaHost.Recovery
     internal static class RecoveryHooks
     {
         private static HostRecovery host;
-        internal static HostRecovery Installed => host;
         private static readonly Harmony harmony=new Harmony("JueMingR.Recovery");
         private const BindingFlags Flags=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
         internal static void Install(HostRecovery value)
         {
             host=value;
             RecoveryBankGuards.Install(value,harmony);
-            ServiceCreation.Install(harmony);
-            ServiceFileMove.Install(harmony);
             Patch(typeof(Player),"QuickHeal_GetItemToUse",Type.EmptyTypes,nameof(HealSelection),nameof(LearnSelection));
             Patch(typeof(Player),"QuickMana_GetItemToUse",Type.EmptyTypes,nameof(ManaSelection));
             Patch(typeof(Player),"QuickMana",Type.EmptyTypes,nameof(ManaStart));

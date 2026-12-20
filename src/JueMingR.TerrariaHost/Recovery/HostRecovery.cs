@@ -122,10 +122,16 @@ namespace JueMingR.TerrariaHost.Recovery
         {return new RecoverySource{Player=p,Items=array,Item=array[slot],Account=account,Slot=slot,Type=array[slot].type,Stack=array[slot].stack,Session=Runtime.Generation,Revision=revision};}
         public void OnSessionStarted()
         {
-            var socket=Main.netMode==1?Netplay.Connection.Socket:null;
-            if(!ReferenceEquals(identityPlayer,Main.LocalPlayer) || Main.ActiveWorldFileData!=null && !ReferenceEquals(identityWorld,Main.ActiveWorldFileData) || socket!=null && !ReferenceEquals(identitySocket,socket) || identityMode!=Main.netMode)
-            {InterruptedUses.Clear();PotionsUse.Reset();BuffUse.Reset();Furniture.Reset();Nurse.Reset();Tax.Reset();Error=null;feedback=false;}
-            identityPlayer=Main.LocalPlayer;if(Main.ActiveWorldFileData!=null)identityWorld=Main.ActiveWorldFileData;if(socket!=null || Main.netMode==0)identitySocket=socket;identityMode=Main.netMode;
+            // Rebinding the same live player after a temporary observation
+            // gap must preserve interrupted uses and pending services.
+            // Only a real identity change or leaving for the menu retires them.
+            var player=Main.ActivePlayerFileData?.Player;
+            var socket=Main.netMode==1?Netplay.Connection?.Socket:null;
+            if(!ReferenceEquals(identityPlayer,player) || !ReferenceEquals(identityWorld,Main.ActiveWorldFileData) ||
+                socket!=null && identitySocket!=null && !ReferenceEquals(identitySocket,socket) || identityMode!=Main.netMode)
+            {InterruptedUses.Clear();PotionsUse.Reset();BuffUse.Reset();Furniture.Reset();Nurse.Reset();Tax.Reset();Error=null;feedback=false;identitySocket=null;}
+            identityPlayer=player;identityWorld=Main.ActiveWorldFileData;identityMode=Main.netMode;
+            if(socket!=null)identitySocket=socket;
         }
         public void OnSessionEnded(){if(Main.gameMenu){identityPlayer=null;identityWorld=null;identitySocket=null;}Learning.Reset();Catalog.Close();}
         public void Update(ulong tick)
@@ -135,8 +141,8 @@ namespace JueMingR.TerrariaHost.Recovery
             Items.World.RefreshManualRelease();
             if(Value(0)!=0)PotionsUse.Heal(p);
             if(Value(1)!=0)PotionsUse.Mana(p);
-            // Payment can make change in any of four personal accounts.
-            if(Value(2)!=0 && !p.HasLockedInventory())Nurse.Update(p,tick);
+            // NursePayment checks only the coin and change slots BuyItem can use.
+            if(Value(2)!=0)Nurse.Update(p,tick);
             if(!Admit(p))return;
             if(Value(3)!=0)Furniture.Update(p,tick);
             if(Value(4)!=0)BuffUse.Update(p,tick);

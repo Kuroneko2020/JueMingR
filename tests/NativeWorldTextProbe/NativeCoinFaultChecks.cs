@@ -122,25 +122,11 @@ namespace NativeWorldTextProbe
                 NativeCoinMatrix.Tick(host,480,720);
                 Require(Total(p.inventory,58)==20000 && Total(p.bank.item,40)==3900 &&
                     (long)Get(transfer,"NativeCalls")==calls,"both original gold remain in the wallet");
-                var pool=Main.item;var popups=PopupText.popupText;
-                try
-                {
-                    Main.item=Enumerable.Range(0,pool.Length).Select(i=>new WorldItem(new Item()){whoAmI=i}).ToArray();
-                    PopupText.popupText=Enumerable.Range(0,20).Select(i=>new PopupText()).ToArray();
-                    var lost=p.DropCoins();
-                    var drop=Main.item.Single(i=>i.type==73);
-                    var guard=Get(transfer,"interrupted");
-                    Require(lost==10000 && drop.stack==1 && p.inventory[52].stack==1 &&
-                        (bool)Call(guard,"Contains",drop.inner) && (bool)Call(guard,"Contains",p.inventory[52]),
-                        "softcore coin drop preserves both the old remainder and actual world credit");
-                    drop.grabDelayTime=0;
-                    AccessTools.Method(typeof(Player),"PickupItem").Invoke(p,new object[]{drop});
-                    Require(drop.IsAir && Total(p.inventory,58)==20000,"real pickup restores the dropped quantity");
-                    NativeCoinMatrix.Tick(host,720,980);
-                    Require((long)Get(transfer,"NativeCalls")==calls && Total(p.inventory,58)==20000,
-                        "pickup of the old coin is not an independent receipt");
-                }
-                finally { Main.item=pool;PopupText.popupText=popups; }
+                // A special death drop is no longer a tracked transfer. The
+                // original converted wallet must still be held across ticks.
+                NativeCoinMatrix.Tick(host,720,980);
+                Require((long)Get(transfer,"NativeCalls")==calls && Total(p.inventory,58)==20000 &&
+                    (bool)Call(Get(transfer,"interrupted"),"Contains",p.inventory[52]),"carried gold remains protected");
                 NativeCoinMatrix.Reset(p,host);Main.tile[40,40].type=29;
                 for(int i=0;i<52;i++)p.inventory[i]=new Item(Terraria.ID.ItemID.StoneBlock);
                 silver=p.inventory[53]=Coin(72,99);p.inventory[52]=Coin(73,1);

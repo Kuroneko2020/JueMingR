@@ -17,7 +17,6 @@ namespace JueMingR.TerrariaHost.Items
         internal static void Install(Harmony harmony)
         {
             InstallReplacements(harmony);
-            InstallPhysicalTransfers(harmony);
             var paired=new HarmonyMethod(typeof(ItemRetryWrites),nameof(StackWrites));
             foreach(string name in new[]{"QuickStack","Restock","DepositAll","DepositAll_IntoLocalChest",
                 "DepositAll_IntoWorldChest","TryPlacingInChest"})

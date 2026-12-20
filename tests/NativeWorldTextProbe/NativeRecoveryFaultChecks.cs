@@ -8,7 +8,6 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 using Terraria.IO;
-using Terraria.Social;
 using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
@@ -48,8 +47,9 @@ namespace NativeWorldTextProbe
                 long paid=NativeRecoveryServiceChecks.Total(p);Require(paid<funds && p.statLife==400 && p.talkNPC==0 && (bool)Get(nurse,"unsettledNeed"),"post-payment fault protects real debit and retains dialog");
                 Call(host,"Set",2,0);NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return !settings.Busy;});
                 NativeRecoveryChecks.Save(settings,new RecoveryOptions(nurse:true));p.SetTalkNPC(-1);Main.npcChatText="";
+                Rebind(context,input);
                 for(ulong t=2100;t<2400;t+=60)NativeRecoveryChecks.Frame(host,input,t);
-                Require(NativeRecoveryServiceChecks.Total(p)==paid,"toggle and close cannot retry unknown nurse debit");
+                Require(NativeRecoveryServiceChecks.Total(p)==paid && (bool)Get(nurse,"unsettledNeed"),"toggle, close and temporary world loss cannot retry unknown nurse debit");
                 var ownership=(JueMingR.Platform.Items.ItemOperationOwnership)Get(Get(host,"Items"),"Ownership");
                 Require(!ownership.AnyProtected && !ownership.SaleBlocked,"unknown treatment leaves no payment, sale or change lease");
                 p.SetTalkNPC(0);Main.npcChatText="manual nurse";
@@ -68,10 +68,11 @@ namespace NativeWorldTextProbe
                 NativeRecoveryChecks.Frame(host,input,2500);Require(p.taxMoney==12345 && (bool)Get(tax,"unconfirmed"),"actual first world-coin request fault retains unknown cycle; fault="+fault+" admit="+Call(host,"Admit",p)+" tax="+p.taxMoney+" error="+GetOptional(tax,"LastFailure"));
                 calls=(long)Get(tax,"NativeCalls");
                 p.SetTalkNPC(-1);Main.npcChatText="";
-                Main.gameMenu=true;Call(context,"UpdateRuntime");Main.gameMenu=false;Call(context,"UpdateRuntime");
-                NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);Call(Get(context,"nativeNpcs"),"BeginTick");
+                NativeRecoveryChecks.Save(settings,new RecoveryOptions());
+                Rebind(context,input);
+                NativeRecoveryChecks.Save(settings,new RecoveryOptions(tax:true));
                 NativeRecoveryChecks.Frame(host,input,2550);
-                Require((long)Get(tax,"NativeCalls")==calls && p.taxMoney==12345,"same character re-entry cannot replay an unsettled native world drop");
+                Require((long)Get(tax,"NativeCalls")==calls && p.taxMoney==12345,"toggle and runtime rebind cannot replay an unsettled native world drop");
                 p.taxMoney+=500;p.SetTalkNPC(-1);Main.npcChatText="";
                 for(ulong t=2560;t<2800;t+=60)NativeRecoveryChecks.Frame(host,input,t);
                 Require((long)Get(tax,"NativeCalls")==calls,"balance growth never replays partial tax request");
@@ -80,6 +81,7 @@ namespace NativeWorldTextProbe
                 p.taxMoney=100;Call(host,"Poll");p.SetTalkNPC(-1);Main.npcChatText="";NativeRecoveryChecks.Frame(host,input,3000);
                 Require(p.taxMoney==0,"tax growth before next poll does not hide already observed settlement");
                 NativeRecoveryChecks.Save(settings,new RecoveryOptions());
+                CheckServiceLifetime(context,host,input,settings);
                 var potions=(RecoverySettings)Get(host,"Potions");
                 foreach(Item item in p.inventory)item.TurnToAir();
                 p.inventory[3].SetDefaults(188);p.inventory[3].stack=3;p.statLife=400;p.potionDelay=0;
@@ -134,7 +136,6 @@ namespace NativeWorldTextProbe
                     records.Any(t=>t.Contains("phase=buff") && t.Contains("first=NativeWorldTextProbe.NativeRecoveryFaultChecks+AfterBuffFailure ") && t.Contains(".QuickBuff") && t.Contains("outcome=unconfirmed")),"first exceptions identify both actual providers");
                 Require(records.Any(t=>t.Contains("phase=mana") && t.Contains("+BeforeManaFailure ") &&
                     t.Contains(".QuickMana") && t.Contains("outcome=unconfirmed")),"pre-consumption error preserves first origin");
-                CheckServiceCreation(context,host);
                 Console.WriteLine("PASS G07 faults: native zero price, context takeover, payment range, post-debit hold, partial tax and observed-zero recovery.");
             }
             finally{fault=0;foreach(var method in patch.GetPatchedMethods().ToArray())patch.Unpatch(method,HarmonyPatchType.All,patch.Id);p.discountAvailable=false;p.SetTalkNPC(-1);Main.npcChatText="";NativeRecoveryChecks.Save(settings,new RecoveryOptions());}
@@ -152,168 +153,86 @@ namespace NativeWorldTextProbe
         private sealed class AfterBuffFailure : InvalidOperationException { }
         private static void Healed(){if(fault==7){fault=0;throw new AfterHealFailure();}}
         private static void Buffed(){if(fault==8){fault=0;throw new AfterBuffFailure();}}
-        private static bool SkipSave()=>false;
-        private static void CheckServiceCreation(object context,object host)
+        private static void Rebind(object context,object input)
         {
-            var achievements=typeof(Main).GetField("_achievements",Flags);
-            var prior=achievements.GetValue(Main.instance);
-            var active=Main.ActivePlayerFileData;
-            var oldProvider=SocialAPI.Cloud;
-            bool maps=Main.mapEnabled;
-            var patch=new Harmony("JueMingR.Tests.ServiceCreation");
-            var writer=AccessTools.Method(typeof(Player),"InternalSavePlayerFile");
-            var receipts=new[]{Get(Get(host,"Tax"),"Receipts"),Get(Get(host,"Nurse"),"Receipts")};
-            void Expect(PlayerFileData file,bool held)
-            {
-                Main.ActivePlayerFileData=file;
-                foreach(var record in receipts)
-                {
-                    object[] args={file.Player,false};
-                    Require((bool)Call(record,"Bind",args) && (bool)args[1]==held,"service eligibility on native creation held="+held);
-                }
-            }
-            try
-            {
-                Require(Main.PlayerPath.StartsWith(Terraria.Program.SavePath,StringComparison.OrdinalIgnoreCase) &&
-                    Main.LocalFavoriteData.Path.StartsWith(Terraria.Program.SavePath,StringComparison.OrdinalIgnoreCase),
-                    "local player and favorites files isolated");
-                Directory.CreateDirectory(Main.PlayerPath);
-                Main.mapEnabled=false;
-                achievements.SetValue(Main.instance,new Terraria.Achievements.AchievementManager());
-                foreach(bool cloud in new[]{false,true})
-                {
-                    var memory=new NativePlayerRenameChecks.MemoryCloud{EnabledByDefault=true};
-                    SocialAPI.Cloud=cloud?memory:null;
-                    var player=new Player{name="Service229"};
-                    string path=Main.GetPlayerPathFromName(player.name,cloud);
-                    var old=new PlayerFileData(path,cloud){Player=new Player{name=player.name}};
-                    old.SetPlayTime(TimeSpan.FromHours(5));
-                    Expect(old,false);
-                    foreach(var record in receipts)Call(record,"Remember");
-                    var rollback=new PlayerFileData(path,cloud){Player=new Player{name="renamed"}};
-                    Expect(rollback,true);
-                    foreach(var record in receipts)Call(record,"Settle");
-                    Expect(active,false);Expect(old,true);
-                    if(cloud)memory.Mode=1;
-                    else patch.Patch(writer,prefix:new HarmonyMethod(typeof(NativeRecoveryFaultChecks),nameof(SkipSave)));
-                    try{Expect(PlayerFileData.CreateAndSave(player),true);}
-                    finally{patch.Unpatch(writer,HarmonyPatchType.All,patch.Id);memory.Mode=0;}
-                    var created=PlayerFileData.CreateAndSave(player);
-                    Require(created.Path==path && created.IsCloudSave==cloud &&
-                        (cloud?memory.GetFileSize(path)>0:File.Exists(path)),"real native save into reused identity");
-                    Expect(created,false);
-                    var loaded=Player.LoadPlayer(path,cloud);
-                    Expect(loaded,false);
-                    if(!cloud)CheckNewServiceUser(context,host,loaded,active,prior);
-                }
-                CheckMoves(context,host,active,prior,receipts,Expect);
-            }
-            finally
-            {
-                SocialAPI.Cloud=oldProvider;Main.ActivePlayerFileData=active;Main.mapEnabled=maps;
-                achievements.SetValue(Main.instance,prior);
-            }
-        }
-        private static string syntheticSource;
-        private static bool NoRecycleBin(string __0,bool __1)
-        {
-            if(__1)return true;
-            Require(syntheticSource!=null && __0==syntheticSource && Path.GetFullPath(__0).StartsWith(
-                Path.GetFullPath(Terraria.Program.SavePath).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar,
-                StringComparison.OrdinalIgnoreCase),"only the isolated test .plr may be released");
-            File.Delete(__0);
-            return false;
+            var world=Main.ActiveWorldFileData;
+            var runtime=Get(Get(context,"Runtime"),"SharedRuntime");
+            var before=(long)Get(runtime,"Generation");
+            try {Main.ActiveWorldFileData=null;Call(context,"UpdateRuntime");}
+            finally {Main.ActiveWorldFileData=world;Call(context,"UpdateRuntime");}
+            Require((long)Get(runtime,"Generation")>before,"temporary world gap really retired the runtime generation");
+            Ready(context,input);
         }
 
-        private static void CheckMoves(object context,object host,PlayerFileData active,object prior,object[] receipts,
-            Action<PlayerFileData,bool> expect)
+        private static void Ready(object context,object input)
         {
-            var scope=new Harmony("JueMingR.Tests.MoveReceipts");
-            var delete=AccessTools.Method(typeof(Terraria.Utilities.FileUtilities),"Delete");
-            scope.Patch(delete,prefix:new HarmonyMethod(typeof(NativeRecoveryFaultChecks),nameof(NoRecycleBin)));
+            NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);
+            NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);
+            Call(Get(context,"nativeNpcs"),"BeginTick");
+        }
+
+        // No file creation, save, or cloud provider is involved. A new body
+        // and a real return from the menu both retire the old service cycle.
+        private static void CheckServiceLifetime(object context,object host,object input,RecoverySettings settings)
+        {
+            var active=Main.ActivePlayerFileData;
+            var old=Main.LocalPlayer;
+            var nurse=Get(host,"Nurse");var tax=Get(host,"Tax");
+            void Activate(PlayerFileData file)
+            {
+                Main.ActivePlayerFileData=file;Main.player[Main.myPlayer]=file.Player;
+                Call(context,"UpdateRuntime");Ready(context,input);
+            }
+            void Close(){old.SetTalkNPC(-1);Main.npcChatText="";}
             try
             {
-                foreach(bool fromCloud in new[]{true,false})
-                foreach(bool pending in new[]{false,true})
+                foreach(bool menu in new[]{true,false})
                 {
-                    var memory=new NativePlayerRenameChecks.MemoryCloud{EnabledByDefault=fromCloud};
-                    SocialAPI.Cloud=memory;
-                    string name="A_B"+(fromCloud?"C":"L")+(pending?"H":"N");
-                    var source=PlayerFileData.CreateAndSave(new Player{name=name});
-                    string from=source.Path;
-                    string to=Main.GetPlayerPathFromName(name.Replace('_','.'),!fromCloud);
-                    var obsolete=new PlayerFileData(to,!fromCloud){Player=new Player{name=name.Replace('_','.')}};
-                    obsolete.SetPlayTime(TimeSpan.FromHours(6));
-                    expect(obsolete,false);
-                    foreach(var r in receipts)Call(r,"Remember");
-                    expect(source,false);
-                    if(pending)foreach(var r in receipts)Call(r,"Remember");
-                    if(fromCloud)source.MoveToCloud();
+                    ulong tick=menu?3700UL:4300UL;
+                    Close();old.statLife=400;old.bank4.item[0]=NativeCoinChecks.Coin(73,1);
+                    NativeRecoveryChecks.Save(settings,new RecoveryOptions(nurse:true));
+                    fault=3;NativeRecoveryChecks.Frame(host,input,tick);
+                    Require(fault==0 && (bool)Get(nurse,"unsettledNeed"),"debit before interrupted treatment and session change menu="+menu+" fault="+fault+" hp="+old.statLife+" dialog="+old.talkNPC+" calls="+Get(nurse,"NativeCalls")+" error="+GetOptional(nurse,"LastFailure"));
+                    Close();old.taxMoney=12345;
+                    NativeRecoveryChecks.Save(settings,new RecoveryOptions(tax:true));
+                    fault=4;NativeRecoveryChecks.Frame(host,input,tick+100);
+                    Require(fault==0 && (bool)Get(tax,"unconfirmed"),"real interrupted tax request before changing session");
+                    Close();NativeRecoveryChecks.Save(settings,new RecoveryOptions());
+                    if(menu)
+                    {
+                        try{Main.gameMenu=true;Call(context,"UpdateRuntime");}
+                        finally{Main.gameMenu=false;}
+                        Activate(active);
+                    }
                     else
                     {
-                        syntheticSource=from;
-                        memory.Mode=1;source.MoveToCloud();memory.Mode=0;
+                        var other=new Player{whoAmI=Main.myPlayer,active=true,position=old.position,chest=-1,statLifeMax2=500,statLife=400};
+                        other.SetTalkNPC(-1);other.bank4.item[0]=NativeCoinChecks.Coin(73,1);other.taxMoney=12345;
+                        Activate(new PlayerFileData(active.Path,active.IsCloudSave){Player=other,Metadata=active.Metadata});
                     }
-                    Require(source.Path==from && source.IsCloudSave==fromCloud,"no-op or rejected move");
-                    expect(source,pending);expect(obsolete,true);
-                    // Simulate the provider retaining a successfully copied source.
-                    if(fromCloud && pending)memory.Mode=4;
-                    if(fromCloud)source.MoveToLocal();else source.MoveToCloud();
-                    Require(source.Path==to && source.IsCloudSave!=fromCloud,"native file switch reaches the reused target");
-                    var moved=Player.LoadPlayer(to,!fromCloud);
-                    Require(moved.Player.name==name,"moved native player loads");
-                    expect(moved,pending);
-                    if(fromCloud && pending)expect(Player.LoadPlayer(from,true),true);
-                    if(!pending && fromCloud)CheckNewServiceUser(context,host,moved,active,prior);
-                    Console.WriteLine("PASS native service move fromCloud="+fromCloud+" pending="+pending);
+                    var p=Main.LocalPlayer;
+                    Require(!(bool)Get(nurse,"unsettledNeed") && !(bool)Get(tax,"unconfirmed"),"service holds retire at real boundary");
+                    NativeRecoveryChecks.Save(settings,new RecoveryOptions(nurse:true));
+                    long before=NativeRecoveryServiceChecks.Total(p);
+                    NativeRecoveryChecks.Frame(host,input,tick+200);
+                    long paid=NativeRecoveryServiceChecks.Total(p);
+                    Require(p.statLife==500 && paid<before && p.talkNPC==-1,"new session allows real nurse service");
+                    NativeRecoveryChecks.Save(settings,new RecoveryOptions(tax:true));
+                    long coins=NativeRecoveryServiceChecks.WorldCoins();
+                    NativeRecoveryChecks.Frame(host,input,tick+300);
+                    long after=NativeRecoveryServiceChecks.WorldCoins();
+                    Require(after>coins && p.taxMoney==0 && NativeRecoveryServiceChecks.Total(p)==paid && p.talkNPC==-1,
+                        "new session allows actual tax world drop without direct credit");
+                    NativeRecoveryChecks.Frame(host,input,tick+400);
+                    Require(after==NativeRecoveryServiceChecks.WorldCoins(),"no repeat collection");
+                    NativeRecoveryChecks.Save(settings,new RecoveryOptions());
                 }
-            }
-            finally {syntheticSource=null;scope.Unpatch(delete,HarmonyPatchType.All,scope.Id);}
-        }
-        private static void CheckNewServiceUser(object context,object host,PlayerFileData loaded,PlayerFileData active,object prior)
-        {
-            // The receipt check alone cannot prove the actual service owners
-            // dropped the old session's cached need and dialog state.
-            var old=Main.LocalPlayer;
-            var p=loaded.Player;
-            var input=Get(context,"Input");
-            var settings=(RecoverySettings)Get(host,"Services");
-            var achievements=typeof(Main).GetField("_achievements",Flags);
-            var empty=achievements.GetValue(Main.instance);
-            void Activate(PlayerFileData file,Player body)
-            {
-                Main.ActivePlayerFileData=file;Main.player[Main.myPlayer]=body;
-                Call(context,"UpdateRuntime");
-                NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);
-                NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);
-                Call(Get(context,"nativeNpcs"),"BeginTick");
-            }
-            try
-            {
-                achievements.SetValue(Main.instance,prior);
-                p.whoAmI=Main.myPlayer;p.active=true;p.position=old.position;p.chest=-1;p.SetTalkNPC(-1);
-                p.statLifeMax2=500;p.statLife=400;p.mouseInterface=false;
-                p.bank4.item[0]=NativeCoinChecks.Coin(73,1);
-                Activate(loaded,p);
-                NativeRecoveryChecks.Save(settings,new RecoveryOptions(nurse:true));
-                long before=NativeRecoveryServiceChecks.Total(p);
-                NativeRecoveryChecks.Frame(host,input,3500);
-                long paid=NativeRecoveryServiceChecks.Total(p);
-                Require(p.statLife==500 && paid<before && p.talkNPC==-1,"new file owner gets actual paid nurse service");
-                NativeRecoveryChecks.Save(settings,new RecoveryOptions(tax:true));
-                p.taxMoney=12345;
-                long coins=NativeRecoveryServiceChecks.WorldCoins();
-                NativeRecoveryChecks.Frame(host,input,3600);
-                long after=NativeRecoveryServiceChecks.WorldCoins();
-                Require(after>coins && p.taxMoney==0 && NativeRecoveryServiceChecks.Total(p)==paid && p.talkNPC==-1,
-                    "new file owner receives actual tax world drop without direct credit");
-                NativeRecoveryChecks.Frame(host,input,3700);
-                Require(after==NativeRecoveryServiceChecks.WorldCoins(),"no repeat collection");
             }
             finally
             {
-                NativeRecoveryChecks.Save(settings,new RecoveryOptions());
-                Activate(active,old);achievements.SetValue(Main.instance,empty);
+                Close();old.taxMoney=0;
+                if(settings.Value.Nurse || settings.Value.Tax)NativeRecoveryChecks.Save(settings,new RecoveryOptions());
+                Activate(active);
             }
         }
         private static void Treated(){if(fault==6){fault=0;throw new InvalidOperationException("after-real-treatment");}}

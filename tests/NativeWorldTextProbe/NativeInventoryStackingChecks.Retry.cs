@@ -293,15 +293,11 @@ namespace NativeWorldTextProbe
         {
             var type=world.GetType().Assembly.GetType("JueMingR.TerrariaHost.Items.ItemRetryWrites",true);
             var observe=(Action<Player,Item,Item>)Delegate.CreateDelegate(typeof(Action<Player,Item,Item>),type.GetMethod("Filled",Flags));
-            var drop=(Func<Item.NewItemModifier,Item,Player,Item.NewItemModifier>)Delegate.CreateDelegate(
-                typeof(Func<Item.NewItemModifier,Item,Player,Item.NewItemModifier>),type.GetMethod("ObserveDrop",Flags));
-            var merge=(Action<WorldItem,WorldItem>)Delegate.CreateDelegate(typeof(Action<WorldItem,WorldItem>),type.GetMethod("Combined",Flags));
             var payment=(Func<Item,Item,Item>)Delegate.CreateDelegate(typeof(Func<Item,Item,Item>),type.GetMethod("PaymentCopy",Flags));
             var method=typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread",Flags);
             var allocated=method==null?null:(Func<long>)Delegate.CreateDelegate(typeof(Func<long>),method);
             var source=new Item(ItemID.IronBar);var target=source.Clone();var other=source.Clone();
-            var donor=new WorldItem(source);var receiver=new WorldItem(target);
-            void Probe(){observe(p,source,target);drop(null,source,p);merge(donor,receiver);payment(source,target);}
+            void Probe(){observe(p,source,target);payment(source,target);}
             foreach(bool marked in new[]{false,true})
             {
                 if(marked)Call(guard,"Hold",other);
@@ -311,7 +307,7 @@ namespace NativeWorldTextProbe
                 for(int i=0;i<2048;i++)Probe();
                 long delta=(allocated?.Invoke()??0)-before;
                 Require(delta==0 && !(bool)Call(guard,"Contains",target),"unrelated native writes allocate no retry snapshots or entries");
-                Console.WriteLine("PASS native retry hooks fill/drop/merge/payment sets=2048 marked="+marked+" allocated="+(allocated==null?"NA":delta.ToString()));
+                Console.WriteLine("PASS native retry hooks fill/payment sets=2048 marked="+marked+" allocated="+(allocated==null?"NA":delta.ToString()));
             }
             observe(p,other,target);
             Require((bool)Call(guard,"Contains",target),"cost probe exercises the actual receiver hook");

@@ -255,10 +255,9 @@ namespace JueMingR.TerrariaHost.Blueprint
                     ReportProjectionFailure(item, receipt.FailureScope, receipt.FailureStage, receipt.FailureCode, receipt.FailureDetail);
                     if (receipt.FailureScope == BlueprintProjectionFailureScope.Demand)
                     {
-                        if (item.RequestedCore.Width == 16)
+                        if (item.RequestedCore.Width == 16 || item.CoreSize <= 16)
                         { RejectProjectionCore(item, "这段蓝图超出当前读取上限，原蓝图仍保留。"); continue; }
-                        DropProjectionWindows(item);
-                        if (item.CoreSize > 16) item.CoreSize /= 2; else item.WindowBudgetBlocked = true;
+                        ShrinkProjectionWindow(item);
                         projectionFeedback = "当前蓝图内容较密，正在缩小读取窗口"; continue;
                     }
                     RejectProjectionCore(item, receipt.Error ?? "蓝图读取失败，库中原文件已保留。");
@@ -305,8 +304,20 @@ namespace JueMingR.TerrariaHost.Blueprint
                         item.Windows[item.RequestedCore] = item.Window = effective;
                         continue;
                     }
-                    AdmitProjectionWindow(item, item.RequestedCore, effective);
+                    bool admitted = AdmitProjectionWindow(item, item.RequestedCore, effective);
                     string error; if (item.Renderer.TryTakeError(out error)) ProjectionDrawFailed(item, error);
+                    // Only a following preview needs every visible core before
+                    // confirmation. A failed stage is a draw fault, not pressure.
+                    else if (!admitted && ProjectionMode == BlueprintProjectionMode.Following &&
+                        ReferenceEquals(item, candidateProjection) && item.Denied.ContainsKey(item.RequestedCore))
+                    {
+                        if (item.CoreSize > 16) ShrinkProjectionWindow(item);
+                        else
+                        {
+                            item.WindowBudgetBlocked = true;
+                            projectionFeedback = PreviewTooDense;
+                        }
+                    }
                 }
             }
             BlueprintProjectionCommitReceipt commit;
@@ -425,7 +436,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             // carries the left level and must not replay a missed press.
             // No action, neutral transition or coordinate is authorized here.
             projectionLeft = left; projectionRight = right;
-            if (pressed) projectionFeedback = "本次点击未能确认，请松开后重新点击。";
+            if (pressed) projectionFeedback = candidateProjection?.WindowBudgetBlocked == true ? PreviewTooDense :
+                "本次点击未能确认，请松开后重新点击。";
         }
         private bool AdmitProjection(BlueprintProjectionCommitRequest request)
         {
@@ -624,6 +636,14 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         private void RequestProjectionWindow(BlueprintProjectionPlacement item, BlueprintProjectionBounds bounds)
         { long next = item.WindowGeneration + 1; if (Library.RequestProjectionWindow(item.Identity, next, bounds)) { item.WindowGeneration = next; item.RequestedWindow = bounds; item.HasRequestedWindow = item.WindowPending = true; projectionWindowAdmissions++; } }
+        private const string PreviewTooDense = "蓝图内容太密，当前视野无法完整预览。可按 Esc 取消。";
+        private void ShrinkProjectionWindow(BlueprintProjectionPlacement item)
+        {
+            // Retire the old generation before changing the grid. The next
+            // draw requests only the smaller cores covering the current pose.
+            DropProjectionWindows(item);
+            item.CoreSize /= 2;
+        }
         private void DropProjectionWindows(BlueprintProjectionPlacement item)
         {
             if (item.Windows.Count != 0 || item.Renderer.CommandCount != 0) projectionCapacityRevision++;

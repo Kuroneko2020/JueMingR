@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.IO;
+using System.Linq;
 using JueMingR.Infrastructure.DeathHistory;
 using static JueMingR.ArchitectureTests.DeathArchiveChecks;
 using JueMingR.Features.DeathHistory;
@@ -16,6 +17,7 @@ namespace JueMingR.ArchitectureTests
             try { FinalBusyRead(); } catch (Exception e) { failures.Add("death final read: " + e.Message); }
             try { RootOutcome(true); RootOutcome(false); } catch (Exception e) { failures.Add("death commit: " + e.Message); }
             try { BusyFile(false); BusyFile(true); } catch (Exception e) { failures.Add("death occupied file: " + e.Message); }
+            try { BusyDetail(false); BusyDetail(true); } catch (Exception e) { failures.Add("death occupied detail: " + e.Message); }
             try { LateIdentityCapacity(); RetiredOccurrenceOrder(); FailedPage(); BusyRoot(); } catch (Exception e) { failures.Add("death handoff/query regression: " + e.Message); }
             try { BusyCapacity(false); BusyCapacity(true); } catch (Exception e) { failures.Add("death busy capacity: " + e.Message); }
             var entered = new ManualResetEvent(false); var release = new ManualResetEvent(false);
@@ -121,6 +123,64 @@ namespace JueMingR.ArchitectureTests
                 var check = new DeathArchive(files, pair); check.Load();
                 Require(opens == 4 && check.Count == 2 && old.SameSource(check.Find(old.EventId)) && next.SameSource(check.Find(next.EventId)),
                     $"primary={primary}, opens={opens}, count={check.Count}");
+            }
+            Directory.Delete(folder, true);
+        }
+
+        private static void BusyDetail(bool externalChange)
+        {
+            string pair = new string('e', 64), folder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            string root = Path.Combine(folder, "root.json");
+            var original = Fact(1, 1); var next = Fact(2, 2); var last = Fact(3, 3); var other = Fact(4, 4);
+            string page;
+            byte[] changed = null;
+            using (var files = new FileDeathArchive(folder))
+            {
+                var seed = new DeathArchive(files, pair); seed.Load(); seed.Append(new[] { original });
+                // Hold the only event header (page kind 2), leaving root.json readable.
+                page = Directory.GetFiles(folder, "*.bin", SearchOption.AllDirectories)
+                    .Single(path => BitConverter.ToInt32(File.ReadAllBytes(path), 8) == 2);
+                if (externalChange)
+                {
+                    var first = File.ReadAllBytes(root);
+                    seed.Append(new[] { other }); changed = File.ReadAllBytes(root);
+                    File.WriteAllBytes(root, first);
+                }
+            }
+            int opens = 0;
+            var history = new DeathHistory(_ => { Interlocked.Increment(ref opens); return new FileDeathArchive(folder); });
+            try
+            {
+                history.BeginSession(1);
+                if (!externalChange)
+                {
+                    history.UsePair(pair); history.Request(0, 0, null);
+                    Wait(() => history.Snapshot.Rows.Count == 1);
+                    Require(original.SameSource(history.Snapshot.Rows[0]), "original detail visible");
+                    history.Request(-1, 0, null); Wait(() => history.Snapshot.Request == history.RequestId);
+                }
+                using (var held = new FileStream(page, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    // Cold load must remember the root seen before page validation
+                    // failed, even though it never published a reliable total.
+                    if (externalChange) history.UsePair(pair);
+                    else history.Request(0, 0, null);
+                    Wait(() => Volatile.Read(ref opens) == 3 && history.Snapshot.Revision == 3 && history.Snapshot.Error != null);
+                    Require(history.Snapshot.Rows.Count == 0 && history.Accept(next), "accept after three detail failures");
+                    Wait(() => history.Snapshot.Pending == 1);
+                    if (externalChange) File.WriteAllBytes(root, changed);
+                }
+                Require(history.Accept(last), "same session accepts after unlock");
+            }
+            finally { Require(history.Stop(750), "immediate stop after releasing detail"); }
+            using (var files = new FileDeathArchive(folder))
+            {
+                var check = new DeathArchive(files, pair); check.Load();
+                Require(opens == 4 && original.SameSource(check.Find(original.EventId)), "one last read, original preserved");
+                Require(externalChange ?
+                    check.Count == 2 && other.SameSource(check.Find(other.EventId)) && File.ReadAllBytes(root).SequenceEqual(changed) :
+                    check.Count == 3 && next.SameSource(check.Find(next.EventId)) && last.SameSource(check.Find(last.EventId)),
+                    "only the original root may receive the two accepted events, externalChange=" + externalChange);
             }
             Directory.Delete(folder, true);
         }

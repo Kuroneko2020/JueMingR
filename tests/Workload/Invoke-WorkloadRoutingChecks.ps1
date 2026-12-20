@@ -182,10 +182,10 @@ $stabilityProviders=@{
     'tests/NativeWorldTextProbe/NativeTargetMotionInputChecks.cs'=@('native-BlueprintCpu','native-InformationCpu','native-BrowserCpu',$localFish)
     'tests/NativeWorldTextProbe/NativeChestScanChecks.cs'=@('native-BrowserCpu')
     'tests/NativeWorldTextProbe/NativeQuickItemChecks.cs'=@('native-BlueprintCpu','native-RecoveryCpu','native-CoinDepositCpu',$localFish,$roster)
-    'src/JueMingR.TerrariaHost/Recovery/ServiceCreation.cs'=@('native-RecoveryCpu')
-    'src/JueMingR.TerrariaHost/Recovery/ServiceFileMove.cs'=@('native-RecoveryCpu')
-    'src/JueMingR.TerrariaHost/Items/ItemRetryWrites.Replacements.cs'=@('native-InventoryStackingCpu')
-    'src/JueMingR.TerrariaHost/Items/ItemRetryWrites.Physical.cs'=@('native-InventoryStackingCpu')
+    'src/JueMingR.TerrariaHost/Recovery/NursePayment.cs'=@('native-RecoveryCpu')
+    'src/JueMingR.TerrariaHost/Recovery/TaxRecovery.cs'=@('native-RecoveryCpu')
+    'src/JueMingR.TerrariaHost/Items/ItemRetryWrites.Replacements.cs'=@('native-InventoryStackingCpu','native-CoinConsumersCpu')
+    'src/JueMingR.TerrariaHost/Items/ItemRetryWrites.cs'=@('native-InventoryStackingCpu')
 }
 foreach($case in $ownerCases.Keys){$stabilityProviders['tests/NativeWorldTextProbe/'+$case+'.cs']=@($ownerCases[$case])}
 foreach($helper in @('NativeToolExecutionChecks','NativeToolsChecks')){
