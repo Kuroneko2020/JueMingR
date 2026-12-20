@@ -12,6 +12,7 @@ namespace JueMingR.Infrastructure.Storage
         private readonly bool protectRecovery;
         private readonly bool classifyWriteIo;
         private readonly bool classifyReadIo;
+        private bool reportPrimaryBusy;
         private readonly bool requireClearTemporary;
         private const string MissingIdentity = "missing";
         private readonly string path;
@@ -45,6 +46,11 @@ namespace JueMingR.Infrastructure.Storage
         { classifyReadIo = classifyDocumentIo; this.requireClearTemporary = requireClearTemporary; }
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix)
             : this(fullDocumentPath, maximumBytes, protectRecovery, retainedSourceSuffix, null) { }
+        // A reopened migration-aware setting must check the temporary file
+        // before decoding, while retaining the original source archive policy.
+        public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix, bool requireClearTemporary)
+            : this(fullDocumentPath, maximumBytes, protectRecovery, retainedSourceSuffix)
+        { this.requireClearTemporary = requireClearTemporary; }
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix, string[] additionalRetainedSourceSuffixes)
         {
             if (String.IsNullOrWhiteSpace(fullDocumentPath) || !Path.IsPathRooted(fullDocumentPath))
@@ -64,6 +70,16 @@ namespace JueMingR.Infrastructure.Storage
             // depend on a working directory/drive and are not host-resolved data roots.
             if (!String.Equals(Path.GetPathRoot(fullDocumentPath), Path.GetPathRoot(path), StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("A fully qualified document path is required.", nameof(fullDocumentPath));
+        }
+
+        // Archive readers that can reopen and revalidate a baseline may
+        // handle an occupied primary like an occupied lease. This opt-in
+        // changes no write, backup, migration or temporary-file policy.
+        public static AtomicFileDocument ForArchiveRead(string path, int maximumBytes,
+            string retainedSourceSuffix = null, string[] additionalRetainedSourceSuffixes = null)
+        {
+            return new AtomicFileDocument(path, maximumBytes, true, retainedSourceSuffix, additionalRetainedSourceSuffixes)
+            { reportPrimaryBusy = true };
         }
 
         public PreferenceReadResult Read()
@@ -121,6 +137,8 @@ namespace JueMingR.Infrastructure.Storage
             }
             catch (IOException error)
             {
+                if (reportPrimaryBusy && IsSharingViolation(error))
+                    return RememberFailure(PreferenceReadStatus.Busy, PreferenceWriteStatus.Busy, "document-read-busy");
                 return RememberIoFailure(classifyReadIo && IsSharingViolation(error)
                     ? "document-read-busy" : "document-read-io-failure");
             }

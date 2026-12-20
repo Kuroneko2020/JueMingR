@@ -21,6 +21,7 @@ namespace JueMingR.TerrariaHost.Items
         {
             internal ItemHostObservation World;
             internal ItemValue Slot, Cursor;
+            internal ItemRetryTransfer Transfer;
             internal ItemMaterialPreparation Preparation;
             internal bool MainInventory, Physical;
         }
@@ -32,12 +33,14 @@ namespace JueMingR.TerrariaHost.Items
             internal Item Item { get { return item; } }
             internal ItemValue(Item value)
             { item = value; type = value?.type ?? 0; stack = value?.stack ?? 0; prefix = value?.prefix ?? 0; favorite = value?.favorited ?? false; }
-            internal bool Matches(Item value)
-            { return ReferenceEquals(item, value) && type == (value?.type ?? 0) && stack == (value?.stack ?? 0) && prefix == (value?.prefix ?? 0) && favorite == (value?.favorited ?? false); }
+            internal bool Matches(Item value) => ReferenceEquals(item, value) && SameValue(value);
+            internal bool SameValue(Item value)
+            { return type == (value?.type ?? 0) && stack == (value?.stack ?? 0) && prefix == (value?.prefix ?? 0) && favorite == (value?.favorited ?? false); }
         }
         internal static void Install(HostItems owner, Harmony harmony)
         {
             host = owner;
+            ItemRetryWrites.Install(harmony);
             Type[] slot = { typeof(Item[]), typeof(int), typeof(int) };
             Patch(harmony, typeof(ItemSlot), "Handle", new[] { typeof(Item[]), typeof(int), typeof(int), typeof(bool) }, nameof(Handle));
             Patch(harmony, typeof(ItemSlot), "LeftClick", slot, nameof(ManualLeftSlot));
@@ -63,6 +66,14 @@ namespace JueMingR.TerrariaHost.Items
             Patch(harmony, typeof(Player), "PickAmmo_IterateRange", new[] { typeof(Item), typeof(Item[]), typeof(int[]), typeof(bool) }, nameof(Ammo));
             Patch(harmony, typeof(Player), "ItemCheck_TryStartUse", new[] { typeof(Item), typeof(bool) }, nameof(StartUse));
             Patch(harmony, typeof(Player), "DropSelectedItem", new[] { typeof(int), typeof(Item).MakeByRefType() }, nameof(Drop));
+            // MoveCoins is also used by nearby personal banks without an
+            // open chest. Snapshot only its two actual denomination sets.
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(ChestUI),"MoveCoins",new[]{typeof(Item[]),typeof(Item[]),typeof(int)}),
+                prefix:new HarmonyMethod(typeof(ItemPendingGuards),nameof(BeforeCoins)),
+                finalizer:new HarmonyMethod(typeof(ItemPendingGuards),nameof(FinishTransfer)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(ItemSorting),"SortInventory",new[]{typeof(Chest),typeof(bool),typeof(bool)}),
+                prefix:new HarmonyMethod(typeof(ItemPendingGuards),nameof(BeforeChestSort)),
+                finalizer:new HarmonyMethod(typeof(ItemPendingGuards),nameof(FinishTransfer)));
             Patch(harmony, typeof(Player), "SellItem", new[] { typeof(Item), typeof(int) }, nameof(Sell), postfix: nameof(AfterSell));
             Patch(harmony, typeof(Player), "BuyItem", new[] { typeof(long), typeof(int) }, nameof(Buy));
             Patch(harmony, typeof(Player), "ConsumeItem", new[] { typeof(int), typeof(bool), typeof(bool) }, nameof(Consume), nameof(ItemGuardTranspilers.SelectionReads));
@@ -88,6 +99,17 @@ namespace JueMingR.TerrariaHost.Items
                 postfix == null ? null : new HarmonyMethod(typeof(ItemPendingGuards), postfix), transpiler == null ? null : new HarmonyMethod(typeof(ItemGuardTranspilers).GetMethod(transpiler, BindingFlags.Static | BindingFlags.NonPublic)));
         }
         private static bool Active { get { return host != null && host.World.SessionPlayer != null && !host.World.AutomaticOperation; } }
+        internal static ItemHostObservation RetryWorld => host?.World.HasRetry==true && Active ? host.World : null;
+        internal static ItemHostObservation QuickStackWorld(Item source)
+        {
+            var world=host?.World;
+            if(world==null || !world.HasRetry || world.SessionPlayer==null)return null;
+            return !world.AutomaticOperation || host.Storage.IsActiveSource(source) ? world : null;
+        }
+        internal static void ObserveNativeLock(Player player,int id)
+        {
+            if(host?.World.HasRetry==true)host.Storage.ObserveNativeLock(player,id);
+        }
         private static bool Protected(Item[] array, int slot)
         {
             if(host==null || !Active)return false;
@@ -123,7 +145,16 @@ namespace JueMingR.TerrariaHost.Items
         internal static int ReadAmmoSlotType(Item[] array, int slot)
         { return Protected(array, slot) ? -1 : array[slot].type; }
         private static void Handle(Item[] __0, int __1, int __2, ref bool __3)
-        { Remember(__0, __2); if (Protected(__0, __2) || TrashRange(__0, __2)) __3 = false; }
+        {
+            Remember(__0, __2);
+            if (!__3 || !Active) return;
+            // Handle calls both inner click guards. For a real command let
+            // those guards retire just the intersecting fall loan first, then
+            // recheck every writer. Never turn a disabled interaction back on.
+            if (host.Ownership.HasFallEquipment && (Main.mouseLeft && Main.mouseLeftRelease || Main.mouseRight) &&
+                ItemMaterialPreparation.Current?.NativeMutation != true) return;
+            if (Protected(__0, __2) || TrashRange(__0, __2)) __3 = false;
+        }
         private static bool ManualSlot(Item[] __0, int __1, int __2)
         { if(ItemMaterialPreparation.Current?.AllowsNativeSlot(__0,__1,__2)==true)return true;Remember(__0, __2); return !Protected(__0, __2) && !TrashRange(__0, __2); }
         private static void NotifyManualMutation(Item[] array, int slot)
@@ -132,7 +163,7 @@ namespace JueMingR.TerrariaHost.Items
             // if a later vanilla animation gate declines the write. Hover is
             // neither takeover nor an inventory-mutation notification.
             // Stack evidence retires only after a real slot mutation below.
-            if (Active) host.World.BeforeManualFallSlot?.Invoke(array, slot);
+            if (Active && ItemMaterialPreparation.Current?.NativeMutation != true) host.World.BeforeManualFallSlot?.Invoke(array, slot);
         }
         private static bool GamepadEdge()
         {
@@ -150,13 +181,20 @@ namespace JueMingR.TerrariaHost.Items
             state = default(SlotMutation);
             if (!commandEdge || !Active || array == null || slot < 0 || slot >= array.Length) return;
             int account = Account(host.World.SessionPlayer, array);
+            if (host.World.HasRetry && (host.World.Held(array[slot]) || host.World.Held(Main.mouseItem)))
+            {
+                var p=host.World.SessionPlayer;
+                var extra=account==0 ? (p.chest>=-5 && p.chest<Main.chest.Length?p.GetCurrentContainer()?.item:null) : array;
+                state.Transfer=new ItemRetryTransfer(host.World,p.inventory,extra,directSlot:account==0?slot:p.inventory.Length+slot);
+            }
             if (account != 0 && account != 5 && account != 6) return;
-            state = new SlotMutation { World = host.World, Slot = new ItemValue(array[slot]), Cursor = new ItemValue(Main.mouseItem),
+            state = new SlotMutation { Transfer = state.Transfer, World = host.World, Slot = new ItemValue(array[slot]), Cursor = new ItemValue(Main.mouseItem),
                 Preparation = ItemMaterialPreparation.Current, MainInventory = account == 0 && slot < 50,
                 Physical = PhysicalInventoryCommand && ItemMaterialPreparation.Current?.NativeMutation != true };
         }
         private static Exception AfterSlotMutation(Item[] __0, int __2, SlotMutation __state, Exception __exception)
         {
+            __state.Transfer?.Finish();
             bool slotChanged = __state.World != null && !__state.Slot.Matches(__0[__2]);
             if (__state.World != null && (slotChanged || !__state.Cursor.Matches(Main.mouseItem)))
             {
@@ -260,16 +298,49 @@ namespace JueMingR.TerrariaHost.Items
             get { return Terraria.GameInput.PlayerInput.MouseInfo.LeftButton == Microsoft.Xna.Framework.Input.ButtonState.Pressed ||
                 Terraria.GameInput.PlayerInput.MouseInfo.RightButton == Microsoft.Xna.Framework.Input.ButtonState.Pressed || GamepadEdge(); }
         }
-        private static void BeforeManualSort(out ItemMaterialPreparation.ManualSortState __state)
+        private static void BeforeCoins(Item[] __0,Item[] __1,out ItemRetryTransfer __state)
         {
-            __state = Active && PhysicalInventoryCommand && host.Ownership.ProtectedSlots == 0 ?
+            __state=null;
+            if(!Active || !host.World.HasRetry)return;
+            Player player=host.World.SessionPlayer;
+            if((ReferenceEquals(__0,player.inventory) || ReferenceEquals(__0,player.bank4.item)) &&
+                (HeldCoins(__0) || HeldCoins(__1)))
+                __state=new ItemRetryTransfer(host.World,__0,__1);
+        }
+        private static bool HeldCoins(Item[] items)
+        {
+            if(items!=null)foreach(Item item in items)
+                if(item!=null && item.IsACoin && host.World.Held(item))return true;
+            return false;
+        }
+        private static void BeforeChestSort(Chest __0,out ItemRetryTransfer __state)
+        {
+            __state=RetryWorld!=null && HeldCoins(__0?.item) ? new ItemRetryTransfer(host.World,__0.item) : null;
+        }
+        // An automatic sale can also carry old money or roll back the bag.
+        internal static ItemHostObservation MoneyWorld(Player p) =>
+            host?.World.HasRetry==true && ReferenceEquals(p,host.World.SessionPlayer)?host.World:null;
+        private static Exception FinishTransfer(ItemRetryTransfer __state,Exception __exception)
+        {__state?.Finish();return __exception;}
+        private struct SortState
+        {
+            internal ItemMaterialPreparation.ManualSortState Preparation;
+            internal ItemRetryTransfer Transfer;
+        }
+        private static void BeforeManualSort(out SortState __state)
+        {
+            __state=default(SortState);
+            if(RetryWorld!=null && host.Ownership.ProtectedSlots==0 && HeldCoins(host.World.SessionPlayer.inventory))
+                __state.Transfer=new ItemRetryTransfer(host.World,host.World.SessionPlayer.inventory);
+            __state.Preparation = Active && PhysicalInventoryCommand && host.Ownership.ProtectedSlots == 0 ?
                 ItemMaterialPreparation.Current?.ManualSortItems() : null;
         }
-        private static Exception AfterManualSort(ItemMaterialPreparation.ManualSortState __state, Exception __exception)
+        private static Exception AfterManualSort(SortState __state, Exception __exception)
         {
-            if (__state != null && __exception == null)
+            __state.Transfer?.Finish();
+            if (__state.Preparation != null && __exception == null)
             {
-                ItemMaterialPreparation.Current?.AfterManualSort(__state);
+                ItemMaterialPreparation.Current?.AfterManualSort(__state.Preparation);
                 host.World.InvalidateObservation();
             }
             return __exception;
@@ -289,7 +360,13 @@ namespace JueMingR.TerrariaHost.Items
             if (!conflict) return true;
             __result = false; return false;
         }
-        private static bool Sell(Player __instance, ref bool __result, out Item[] __state)
+        private sealed class SaleSnapshot
+        {
+            internal long Session;
+            internal Item[] Inventory;
+            internal readonly ItemValue[] Before = new ItemValue[58];
+        }
+        private static bool Sell(Player __instance, ref bool __result, out SaleSnapshot __state)
         {
             // Mouse-held shop sales bypass the inventory's cursor override.
             // Every native sale owns the same 58-slot backup/coin footprint.
@@ -298,13 +375,23 @@ namespace JueMingR.TerrariaHost.Items
             if (Active && host.Ownership.SaleBlocked) { __result = false; return false; }
             // Both manual and automatic rejected sales may restore every
             // carried Item from a clone. Keep references only for this call.
-            __state = (Item[])__instance.inventory.Clone();
+            __state = new SaleSnapshot { Session=host.World.SessionGeneration, Inventory=__instance.inventory };
+            for(int i=0;i<58;i++)__state.Before[i]=new ItemValue(__instance.inventory[i]);
             return true;
         }
-        private static void AfterSell(Player __instance, Item[] __state, bool __result)
+        private static void AfterSell(Player __instance, SaleSnapshot __state, bool __result)
         {
-            if (!__result && __state != null && ReferenceEquals(__instance, host.World.SessionPlayer))
-                host.World.FollowSaleRestore(__state, __instance.inventory);
+            if (__result || __state == null || !ReferenceEquals(__instance, host.World.SessionPlayer) ||
+                __state.Session!=host.World.SessionGeneration || !ReferenceEquals(__state.Inventory,__instance.inventory))return;
+            // Native SellItem clones before making change. Verify the whole
+            // rollback against immutable fields, not mutated coin references.
+            for(int i=0;i<58;i++)
+                if(ReferenceEquals(__state.Before[i].Item,__instance.inventory[i]) || !__state.Before[i].SameValue(__instance.inventory[i]))return;
+            // Coins already followed the actual backups at Clone. A coin
+            // object can now contain proceeds or carry from another stack.
+            for(int i=0;i<58;i++)if(!__instance.inventory[i].IsACoin)
+                host.World.FollowSaleRestore(i,__state.Before[i].Item,__instance.inventory[i]);
+            host.World.InvalidateObservation();
         }
         private static bool PlaceTiles(Player __instance)
         {

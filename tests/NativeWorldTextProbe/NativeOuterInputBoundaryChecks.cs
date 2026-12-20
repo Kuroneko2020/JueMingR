@@ -122,7 +122,7 @@ internal static partial class NativeOuterInputBoundaryChecks
     static void ButtonFrame(int buttons, params Keys[] keys)
     {
         keyboard = RawKeyboardSample(keys);
-        mouse = new MouseState(px + frames++ % 2, py, 0, Button(buttons, 1), Button(buttons, 4),
+        mouse = new MouseState(px + frames++ % 2, py, popupWheel, Button(buttons, 1), Button(buttons, 4),
             Button(buttons, 2), Button(buttons, 8), Button(buttons, 16));
         FocusHelper.IsSelectedApplication = foreground && nativeSelected;
         Call(main,"Update",new GameTime(TimeSpan.FromSeconds(1),TimeSpan.FromMilliseconds(250)));
@@ -448,6 +448,24 @@ internal static partial class NativeOuterInputBoundaryChecks
         Frame(false, Keys.Kanji); Frame(false, Keys.Kanji, Keys.W); Frame(false, Keys.Kanji, Keys.W);
         Require(Main.LocalPlayer.controlUp, "native movement after editor release while state key persists");
         Frame(false);
+        foreach (bool original in new[] { false, true })
+        {
+            Main.blockInput = original;
+            Require((bool)Call(text, "Begin", Get(style, "Editor")), "text lease before cleanup failure");
+            Call(text, "BeforeInput", true);
+            failImeDisable = true;
+            try { Call(text, "End", true); throw new Exception("missing IME failure"); }
+            catch (TargetInvocationException error) when (error.InnerException is InvalidOperationException) {}
+            finally { failImeDisable = false; }
+            Require(!((bool)Get(text,"Editing") || (bool)Get(text,"OwnsTextToken") || PlayerInput.WritingText)
+                && Main.blockInput == original, "one failing disable returns prior input without a second cleanup");
+            Call(text,"End",true);
+            Require(Main.blockInput == original, "repeated cleanup leaves returned block unchanged");
+            Main.blockInput = false;
+        }
+        Frame(false, Keys.W, Keys.Space); Frame(false, Keys.W, Keys.Space);
+        Require(Main.LocalPlayer.controlUp && Main.LocalPlayer.controlJump,"movement after failing IME cleanup");
+        Frame(false);
         Require((bool)Call(text, "Begin", Get(style, "Editor")), "same popup can start a new real text edit");
         Frame(false);
         var foreign=new object();foreignFixture=foreign;Terraria.Main.CurrentInputTextTakerOverride=foreign;PlayerInput.WritingText=true;foreground=false;Frame(false);
@@ -458,7 +476,12 @@ internal static partial class NativeOuterInputBoundaryChecks
         Console.WriteLine("PASS real StylePopup text lease / Shell.BeforeInput / focus cancellation preserves foreign owner / original Triggers key resumes");
     }
     static bool ImeComposition(ref string __result){__result="";return false;}
-    static bool ImeToggleSink(bool enabled){PlayerInput.WritingText=enabled;return false;}
+    static bool failImeDisable;
+    static bool ImeToggleSink(bool enabled)
+    {
+        if(!enabled && failImeDisable)throw new InvalidOperationException("isolated IME disable failure");
+        PlayerInput.WritingText=enabled;return false;
+    }
     static void ObserveBeforeNativeInput(){if(expectTextLease)observedTextWriting=Terraria.Main.CurrentInputTextTakerOverride!=null && Terraria.Main.blockInput && PlayerInput.WritingText;}
     static void UseGestureClaim()
     {

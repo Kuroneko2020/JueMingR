@@ -75,6 +75,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         {
             if (current == generation) return;
             generation = current;
+            Locator.ResetDisplay();
             targetFailed = locatorFailed = announcementFailed = knowledgeFailed = false;
         }
 

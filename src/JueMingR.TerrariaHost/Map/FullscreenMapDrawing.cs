@@ -101,11 +101,18 @@ namespace JueMingR.TerrariaHost.Map
             else if (String.IsNullOrEmpty(text) && frame.LandmarkHover != null) text = frame.LandmarkHover;
         }
         private void Post(Vector2 ignoredPosition, float ignoredScale) { if (depth == 1 && Frame != null) Overlay?.Invoke(Frame); }
+        // Last release can run in ProcessExit, before independent archives
+        // drain. Retain the first cleanup fault without calling the game-
+        // thread reporter or abandoning the remaining hooks.
+        internal Exception CleanupError { get; private set; }
         public void Dispose()
         {
             if (references > 1) { references--; return; }
             Ready = false; Main.OnPostFullscreenMapDraw -= Post; if (ReferenceEquals(current, this)) current = null;
-            foreach (var method in patched) harmony.Unpatch(method, HarmonyPatchType.All, Owner); patched.Clear(); Frame = null;
+            foreach (var method in patched)
+                try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); }
+                catch (Exception error) { CleanupError = CleanupError ?? error; }
+            patched.Clear(); Frame = null;
         }
     }
 }

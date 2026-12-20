@@ -31,11 +31,17 @@ namespace JueMingR.TerrariaHost.Map
             }
             catch(Exception){Dispose();}
         }
+        internal Exception CleanupError { get; private set; }
         public void Dispose()
         {
             Enabled=Ready=false;
-            foreach(var method in hooks.GetPatchedMethods().ToArray())
-                hooks.Unpatch(method,HarmonyPatchType.All,hooks.Id);
+            // The map archive owners still have their exit work to do.
+            MethodBase[] methods;
+            try { methods = hooks.GetPatchedMethods().ToArray(); }
+            catch (Exception error) { CleanupError = CleanupError ?? error; return; }
+            foreach (var method in methods)
+                try { hooks.Unpatch(method, HarmonyPatchType.All, hooks.Id); }
+                catch (Exception error) { CleanupError = CleanupError ?? error; }
         }
         private static bool Bright(bool coated,Player perspective,ushort type,short frameX,short frameY)
         {

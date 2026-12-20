@@ -70,7 +70,6 @@ namespace JueMingR.TerrariaHost.F5
             {
                 if(phase=="before-input")consumeFailedSample=true;
                 else if(phase=="input")inputState.RetainNativeUiTail();
-                else inputState.Hotkeys.SuppressHeld();
                 State.CancelControlCapture();
                 if(companionHotkeyPopup) { HotkeyPopup?.Close(); HotkeyPopup?.RetireFailedPointer(); companionHotkeyPopup=false; }
                 CompanionUi?.RetireFailedInput();
@@ -169,7 +168,6 @@ namespace JueMingR.TerrariaHost.F5
             {
                 if(phase=="before-input")consumeFailedSample=true;
                 else if(phase=="input")inputState.RetainNativeUiTail();
-                else inputState.Hotkeys.SuppressHeld();
                 secondaryNavigation++;
                 State.CancelControlCapture();
                 switch(part)
@@ -217,7 +215,7 @@ namespace JueMingR.TerrariaHost.F5
             // Suppress its physical primary; never resubmit a failed command.
             if(key>=256)inputState.RetainFailedMousePress(key);
             else inputState.Hotkeys.SuppressKey(key);
-            inputState.ConsumeHotkeyActions();
+            inputState.FilterOwnedKeyboard();
         }
 
         private bool TrustedAction => inputState.CanStartActions && !inputState.NativeUiTransitionRequest &&

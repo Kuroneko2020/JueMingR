@@ -23,6 +23,11 @@ namespace JueMingR.TerrariaHost.Map
         private PillarHistory history;
         private LandmarkBox[] savedPillars;
         private int savedActive;
+        private long version;
+        private LandmarkRecord pending;
+        private LandmarkSaveReceipt seen;
+        private bool sending, queueWarning;
+        private int retryDelay, retries;
         private bool ready, restored, needSave, warned;
         private string feedback, warning;
         private int sampleDelay;
@@ -142,7 +147,8 @@ namespace JueMingR.TerrariaHost.Map
                         request.Partial ? "地标读取完成，仅显示已同步区域的地形。" :
                         request.World == Guid.Empty ? "地标读取完成，无法识别世界，本次不保存。" : "地标读取完成";
                 }
-                if (needSave) Save();
+                if (needSave) StageSave();
+                if (pending != null) SubmitSave(false);
             }
             catch { Fail("地标读取失败，世界数据暂不可用，请稍后重试。"); }
         }
@@ -169,7 +175,7 @@ namespace JueMingR.TerrariaHost.Map
             if (restored) needSave |= history.FinishSample(Main.netMode == 0);
         }
 
-        private void Save()
+        private void StageSave(bool retry = false)
         {
             needSave = false;
             var target = request;
@@ -180,20 +186,51 @@ namespace JueMingR.TerrariaHost.Map
                 return;
             }
             if (!target.CanSave) return;
-            savedPillars = history.Actual;
-            savedActive = history.ActiveMask;
             // A cloud host can know its world and towers without possessing
             // a full terrain snapshot. A leave mid-scan has the same restriction:
             // carry forward the original terrain bytes' meaning and file stamp.
             bool retain = !ready || target.Partial;
             var prior = target.Guest ? null : target.Prior;
-            var record = new LandmarkRecord(retain ? prior?.Terrain ?? Array.Empty<LandmarkBox>() : Terrain,
-                savedPillars, savedActive, retain ? prior?.Length ?? 0 : target.Length,
+            pending = new LandmarkRecord(retain ? prior?.Terrain ?? Array.Empty<LandmarkBox>() : Terrain,
+                history.Actual, history.ActiveMask, retain ? prior?.Length ?? 0 : target.Length,
                 retain ? prior?.Signature ?? 0 : target.Signature);
+            version++;
+            if (!retry) retries = retryDelay = 0;
 #if DEBUG
             Saves++;
 #endif
-            if (!io.Enqueue(() => target.Save(record))) warning = "地标记录保存任务繁忙，本次位置可能无法保留。";
+        }
+
+        // A pending snapshot outlives admission. Vertical animation alone does
+        // not start a new write but is folded into a retry or final snapshot.
+        private void SubmitSave(bool final)
+        {
+            var receipt = request.LastSave;
+            if (receipt != null && receipt.Status == LandmarkSaveStatus.Failed) { pending = null; return; }
+            if (receipt != null && !ReferenceEquals(receipt, seen))
+            {
+                seen = receipt;
+                sending = false;
+                if (receipt.Status == LandmarkSaveStatus.Saved)
+                {
+                    savedPillars = receipt.Record.Pillars;
+                    savedActive = receipt.Record.Active;
+                    if (receipt.Version == version) { pending = null; return; }
+                }
+                else if (receipt.Version == version) { retries++; retryDelay = 30; }
+            }
+            if (!final && (sending || retries > 2)) return;
+            if (!final && retryDelay > 0) { retryDelay--; return; }
+            if (!final && queueWarning && !io.Available) return;
+            if ((final || queueWarning || retries != 0) &&
+                (pending.Pillars != history.Actual || pending.Active != history.ActiveMask)) StageSave(retry: true);
+            if (io.ScheduleSave(request, version, pending, final))
+            { sending = true; queueWarning = false; }
+            else
+            {
+                queueWarning = true;
+                warning = "地标记录保存任务繁忙，最新位置尚未保存。";
+            }
         }
 
         private void Fail(string error)
@@ -211,9 +248,16 @@ namespace JueMingR.TerrariaHost.Map
 
         private void ResetReading()
         {
-            if (restored && (savedPillars != history.Actual || savedActive != history.ActiveMask)) Save();
+            if (restored)
+            {
+                if (pending == null && (savedPillars != history.Actual || savedActive != history.ActiveMask) ||
+                    pending != null && (pending.Pillars != history.Actual || pending.Active != history.ActiveMask)) StageSave();
+                if (pending != null) SubmitSave(true);
+            }
             request?.Cancel();
             request = null; history = null; scan = null; savedPillars = null;
+            pending = null; seen = null; sending = queueWarning = false;
+            version = retries = retryDelay = 0;
             sampleDelay = 0; ready = restored = needSave = false;
             Terrain = Array.Empty<LandmarkBox>(); feedback = null; timer.Reset();
         }

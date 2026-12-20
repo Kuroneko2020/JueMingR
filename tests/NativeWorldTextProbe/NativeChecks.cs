@@ -1295,7 +1295,9 @@ namespace NativeWorldTextProbe
             if (scope == "ExplorationRelease") scope = "ExplorationCpu";
             if (scope != "Full" && scope != "SelectionCpuCosts" && scope != "SelectionCpuChecks" && scope != "WorkloadCpu" && scope != "InformationCpu" && scope != "GuidanceCpu" && scope != "GuidanceVisual" && scope != "DeathCpu" && scope != "DeathVisual" && scope != "ExplorationCpu" && scope != "MapVisual" && scope != "MapAlignment" && scope != "FootprintsCpu" && scope != "FootprintsVisual" && scope != "FootprintsPopupVisual") throw new ArgumentException("Unknown probe scope");
             if (IntPtr.Size != 4 || typeof(object).Assembly.GetName().Name != "mscorlib") throw new InvalidOperationException("Native workload requires .NET Framework x86.");
-            string isolated = Path.Combine(Path.GetTempPath(), "JueMingR-native-text-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(isolated);
+            // Death pages include two full content hashes below this directory.
+            // Leave room for their real filenames on the .NET Framework host.
+            string isolated = Path.Combine(Path.GetTempPath(), (scope == "DeathCpu" || scope == "ExplorationCpu" ? "" : "JueMingR-native-text-") + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(isolated);
             // Main's beforefieldinit constructor reads Program.SavePath. This is
             // set before a separate no-inline method touches any Main field.
             Terraria.Program.SavePath = isolated;

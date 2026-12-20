@@ -17,9 +17,25 @@ namespace JueMingR.TerrariaHost.Map
         private int outstanding;
         private string error;
         internal string TakeError() => Interlocked.Exchange(ref error, null);
-        internal bool Enqueue(Action job)
+        internal bool Enqueue(Action job) => Schedule(job, false);
+        internal bool Available => Volatile.Read(ref outstanding) < 8;
+        internal bool ScheduleSave(LandmarkRequest request, long version, LandmarkRecord record, bool final)
         {
-            if (Volatile.Read(ref outstanding) >= 8) return false;
+            return Schedule(() =>
+            {
+                var receipt = request.Save(version, record);
+                if (receipt.Status == LandmarkSaveStatus.Busy)
+                    Interlocked.Exchange(ref error, "地标文件正被占用，最新位置尚未保存。");
+                else if (receipt.Status == LandmarkSaveStatus.Failed)
+                    Interlocked.Exchange(ref error, receipt.Write?.CommitUnconfirmed == true ?
+                        "地标记录保存结果未确认，已停止本次保存。" : "地标记录保存失败，请检查文件权限或外部修改。");
+            }, final);
+        }
+        private bool Schedule(Action job, bool final)
+        {
+            // One reserved exit slot keeps the final snapshot ahead of a
+            // subsequent read without blocking the session callback.
+            if (Volatile.Read(ref outstanding) >= (final ? 9 : 8)) return false;
             Interlocked.Increment(ref outstanding);
             tail = tail.ContinueWith(_ =>
             {
@@ -30,6 +46,17 @@ namespace JueMingR.TerrariaHost.Map
             return true;
         }
         internal void Stop(int milliseconds) => tail.Wait(milliseconds);
+    }
+
+    internal enum LandmarkSaveStatus { Saved, Busy, Failed }
+    internal sealed class LandmarkSaveReceipt
+    {
+        internal readonly long Version;
+        internal readonly LandmarkRecord Record;
+        internal readonly LandmarkSaveStatus Status;
+        internal readonly PreferenceWriteResult Write;
+        internal LandmarkSaveReceipt(long version, LandmarkRecord record, LandmarkSaveStatus status, PreferenceWriteResult write)
+        { Version = version; Record = record; Status = status; Write = write; }
     }
 
     // One load incarnation. No Terraria object crosses the worker boundary.
@@ -68,7 +95,7 @@ namespace JueMingR.TerrariaHost.Map
             if (document == null) return;
             try
             {
-                using (var storage = new AtomicFileDocument(document, PreferenceJson.MaximumBytes, true))
+                using (var storage = AtomicFileDocument.ForArchiveRead(document, PreferenceJson.MaximumBytes))
                 {
                     var read = storage.Read();
                     identity = read.Identity;
@@ -113,16 +140,34 @@ namespace JueMingR.TerrariaHost.Map
             finally { Complete = true; }
         }
 
-        internal void Save(LandmarkRecord record)
+        internal volatile LandmarkSaveReceipt LastSave;
+        internal LandmarkSaveReceipt Save(long version, LandmarkRecord record)
         {
-            using (var storage = new AtomicFileDocument(document, PreferenceJson.MaximumBytes, true))
+            // The serial worker alone advances identity. The exit snapshot
+            // may already have been committed by the ordinary in-flight job.
+            var previous = LastSave;
+            if (previous != null && (previous.Status == LandmarkSaveStatus.Failed ||
+                previous.Status == LandmarkSaveStatus.Saved && previous.Version >= version)) return previous;
+            var status = LandmarkSaveStatus.Failed;
+            PreferenceWriteResult write = null;
+            try
             {
-                var current = storage.Read();
-                if (identity == null || current.Identity != identity) throw new IOException();
-                var result = storage.Write(identity, codec.Encode(record));
-                identity = result.Status == PreferenceWriteStatus.Saved ? result.Identity : null;
-                if (identity == null) throw new IOException();
+                using (var storage = AtomicFileDocument.ForArchiveRead(document, PreferenceJson.MaximumBytes))
+                {
+                    var current = storage.Read();
+                    if (current.Status == PreferenceReadStatus.Busy) status = LandmarkSaveStatus.Busy;
+                    else if (identity != null && current.Identity == identity &&
+                        (current.Status == PreferenceReadStatus.Loaded || current.Status == PreferenceReadStatus.Missing))
+                    {
+                        write = storage.Write(identity, codec.Encode(record));
+                        if (write.Status == PreferenceWriteStatus.Saved && !write.CommitUnconfirmed && write.Identity != null)
+                        { identity = write.Identity; status = LandmarkSaveStatus.Saved; }
+                    }
+                }
             }
+            catch { status = LandmarkSaveStatus.Failed; }
+            if (status == LandmarkSaveStatus.Failed) identity = null;
+            return LastSave = new LandmarkSaveReceipt(version, record, status, write);
         }
     }
 }

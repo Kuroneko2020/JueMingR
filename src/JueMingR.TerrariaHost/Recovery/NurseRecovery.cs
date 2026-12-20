@@ -29,17 +29,18 @@ namespace JueMingR.TerrariaHost.Recovery
         internal void ObserveRecovery()
         {
             // A manual treatment can finish while its dialog still excludes
-            // new automation. Never scan inactive services or an in-flight heal.
-            if(!unsettledNeed || Executing || host.Value(2)==0)return;
+            // new automation, even when the service is turned off. Only an
+            // outstanding receipt warrants this check, never an in-flight heal.
+            if(!unsettledNeed || Executing)return;
             Player p=host.Player;
-            if(p!=null && ReferenceEquals(p,Main.ActivePlayerFileData?.Player) && !Need(p))unsettledNeed=false;
+            if(host.Items.World.OwnsSessionPlayer(p) && !Need(p))unsettledNeed=false;
         }
         internal void Update(Player p,ulong tick)
         {
             // Closing the dialog or editing settings cannot charge for the
             // same need twice. A later need is independent after recovery.
-            if(!Need(p)){unsettledNeed=false;return;}
-            if(unsettledNeed)return;
+            if(!Need(p)){ObserveRecovery();return;}
+            if(unsettledNeed || !host.Items.World.OwnsSessionPlayer(p))return;
             if(refused){if(!Target.Valid(p))refused=false;else return;}
             if(tick<next)return;next=tick+60;
             NPC target=Target.Find(p,tick);if(target==null)return;
@@ -57,6 +58,7 @@ namespace JueMingR.TerrariaHost.Recovery
             catch{refused=true;host.Report("护士费用无法确认，未执行治疗。");return;}
             if(cost>funds || zeroPrice && cost==0)return;
             if(!host.Admit(p) || !Target.Valid(p) || !Need(p))return;
+            if(!host.Items.World.OwnsSessionPlayer(p) || unsettledNeed)return;
             bool lease=cost>0;long generation=host.Runtime.Generation,current=++token;
             if(lease && (!payment.Capture(p) || !host.Items.Ownership.TryBeginRecovery(generation,payment.Slots,current)))return;
             bool callStarted=false,completed=false,debitObserved=false;paid=false;payCalls=0;settingsRevision=host.Services.Revision;
@@ -84,21 +86,20 @@ namespace JueMingR.TerrariaHost.Recovery
                             debitObserved=payCalls==1 && funds-after==expectedCost;
                             completed=debitObserved && !Need(p);
                             if(completed)unsettledNeed=false;
-                            else if(!paid && funds==after){refused=true;unsettledNeed=false;}
+                            // A prefix veto (zero admitted calls) can be a new
+                            // slot lock. Do not latch a native refusal for it.
+                            else if(!paid && funds==after){refused=payCalls!=0;unsettledNeed=false;}
                         }
                     }
                 }
                 if(completed)host.Dialog.Success();
             }
-#if DEBUG
             catch(Exception error)
-#else
-            catch(Exception)
-#endif
             {
 #if DEBUG
                 LastFailure=error;
 #endif
+                host.Items.BusinessReport?.Report("recovery","nurse",error,completed?"treated":debitObserved?"paid-not-treated":unsettledNeed?"debit-unconfirmed":"not-paid");
                 if(!callStarted)refused=true;
                 if(!unsettledNeed)host.Report(completed?"护士已收费并完成治疗，对话中断。":"护士服务中断，请查看原版对话。");
             }
@@ -119,7 +120,7 @@ namespace JueMingR.TerrariaHost.Recovery
             return ReferenceEquals(p,host.Player) && host.Dialog.Owns && Target.Valid(p) && Need(p) &&
                 host.Services.Ready && host.Services.Revision==settingsRevision && host.Services.Value.Nurse &&
                 host.Input.CanRunAutomaticActions && !Main.gamePaused && !Main.mapFullscreen && !Main.ServerSideCharacter &&
-                !p.dead && !p.CCed && !p.noItems && !p.HasLockedInventory() && !Main.LocalPlayerHasPendingInventoryActions() &&
+                !p.dead && !p.CCed && !p.noItems && host.Items.World.OwnsSessionPlayer(p) && !Main.LocalPlayerHasPendingInventoryActions() &&
                 payment.Unchanged(p) && currency==-1 && cost==expectedCost && ++payCalls==1;
         }
         internal void Paid(bool success){paid=success;}

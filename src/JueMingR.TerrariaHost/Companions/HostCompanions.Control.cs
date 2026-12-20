@@ -291,6 +291,11 @@ namespace JueMingR.TerrariaHost.Companions
                 !ReferenceEquals(owner, Main.ActivePlayerFileData?.Player) || actor.Profile.PermanentlyDead || actor.PermanentDeathPending || actor.Body.ghost ||
                 actor.Preferences.AutoRespawn)
                 return false;
+            if(!ReviveChannelAvailable(actor))
+            {
+                reason="队友正在离场，不能复活。";
+                return true;
+            }
             int seconds = RespawnSeconds(actor.Body);
             canRevive = seconds == 0;
             if (!canRevive) reason = ManualReviveCountdown(seconds);
@@ -304,20 +309,11 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool TryManualRevive(Guid id, long ownerSession, long activation, long dataEpoch, Player expectedBody)
         {
             if (ownerSession != CreationSessionToken || !actors.TryGetValue(id, out var actor) ||
-                !actor.Ready || actor.Closing || actor.Faulted || !actor.Body.active || !actor.Body.dead ||
-                !ReferenceEquals(Owned(actor.Body), actor) || !profiles.OwnsActivation(id, activation) ||
-                !ReferenceEquals(world, Main.ActiveWorldFileData) || !ReferenceEquals(owner, Main.ActivePlayerFileData?.Player) ||
                 actor.Generation != activation || actor.Profile.DataEpoch != dataEpoch ||
-                !ReferenceEquals(actor.Body, expectedBody) || !actor.Body.dead || actor.Profile.PermanentlyDead ||
-                actor.PermanentDeathPending || actor.Body.ghost || actor.Preferences.AutoRespawn || actor.Body.respawnTimer > 0)
+                !ReferenceEquals(actor.Body, expectedBody) || !ManualReviveState(id,out bool allowed,out _) || !allowed)
                 return Result(false, "队友状态已变化，未执行复活。");
 
-            Spawn(actor, PlayerSpawnContext.ReviveFromDeath);
-            actor.DeathObserved = false;
-            if (actor.Connection != null)
-                using (CompanionHooks.Enter(actor, actor.Aim))
-                    NetMessage.SendData(12, -1, -1, null, actor.Body.whoAmI, (byte)PlayerSpawnContext.ReviveFromDeath);
-            return Result(true, "队友已复活。");
+            return ReviveBody(actor,true);
         }
 
         private static bool FreeHand(Player p)
@@ -542,9 +538,7 @@ namespace JueMingR.TerrariaHost.Companions
             if(a.Body.dead && a.Body.respawnTimer>1 && a.Body.AllowsRespawnTimerSkip())a.Body.SkipRespawnTime();
             if(a.Body.dead && a.Body.respawnTimer<=0)
             {
-                Spawn(a,PlayerSpawnContext.ReviveFromDeath);
-                a.DeathObserved=false;
-                if(a.Connection!=null)using(CompanionHooks.Enter(a,a.Aim))NetMessage.SendData(12,-1,-1,null,a.Body.whoAmI,(byte)PlayerSpawnContext.ReviveFromDeath);
+                ReviveBody(a,false);
             }
             Publish(a);
         }

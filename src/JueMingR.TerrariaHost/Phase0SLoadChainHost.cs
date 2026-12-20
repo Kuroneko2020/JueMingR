@@ -1018,7 +1018,7 @@ namespace JueMingR.TerrariaHost
                 if((PackageId.StartsWith("recovery-buffs-services-",StringComparison.Ordinal) || PackageId.StartsWith("continuous-processing-",StringComparison.Ordinal)))
                 {Recovery=new Recovery.HostRecovery(gameDirectory,runtime.SharedRuntime,items,Input,worldTiles,nativeNpcs);runtime.SharedRuntime.AddFeature(Recovery);}
                 if (objectPackage) { WorldObjects = new WorldObjectText.HostWorldObjectText(gameDirectory, runtime.SharedRuntime, worldTiles, () => items != null && items.World.AutomaticOperation || Blueprint?.AutomaticContainerOperation == true) { LayerStatus = entityLayerStatus }; runtime.SharedRuntime.AddFeature(WorldObjects); }
-                Information = new Information.HostInformation(gameDirectory, runtime, preferences, InformationReadiness, error => RecordBiomeFailure("BIOME_DRAW", error), nativeNpcs);
+                Information = new Information.HostInformation(gameDirectory, runtime, preferences, InformationReadiness, nativeNpcs);
                 runtime.SharedRuntime.AddFeature(Information);
                 Fishing?.AttachInformation(Information);
                 if (guidancePackage) { Guidance = new Guidance.HostGuidance(gameDirectory, runtime.SharedRuntime, nativeNpcs, () => Input.CanStartActions, () => Shell != null && Shell.CanExecuteMerchantInput, () => Input.CanPrepareText, hiddenAccess) { LayerStatus = entityLayerStatus }; runtime.SharedRuntime.AddFeature(Guidance); }

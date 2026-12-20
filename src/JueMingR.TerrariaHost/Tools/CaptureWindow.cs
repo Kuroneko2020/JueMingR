@@ -109,7 +109,7 @@ namespace JueMingR.TerrariaHost.Tools
             bool current=matrix==transform && screen==physical && revision==Revision && renderer.Refresh() && skin==renderer.Generation;
             OwnsPointer=Captured || Contains(point.X,point.Y);int hit=-1;
             if(current){if(close.Contains(point.X,point.Y))hit=-2;else for(int i=0;i<Labels.Length;i++)if(cells[i].Contains(point.X,point.Y)){hit=i;break;}}
-            if(escape && !previousEscape){InputState.Hotkeys.SuppressKey((int)Keys.Escape);InputState.ConsumeHotkeyActions();Close();}previousEscape=escape;
+            if(escape && !previousEscape){InputState.ConsumeCancellation((int)Keys.Escape);Close();}previousEscape=escape;
             if(left && !previousLeft)armed=hit;if(!current)armed=-1;
             if(OwnsPointer){if(left)leftTail=true;if(right)rightTail=true;for(int key=256;key<=260;key++)if(InputState.Hotkeys.IsNew(key))InputState.Hotkeys.SuppressKey(key);}
             if(Visible && !left && previousLeft && armed==hit && hit!=-1){if(hit==-2)Close();else if(Enabled)Toggle(hit);}

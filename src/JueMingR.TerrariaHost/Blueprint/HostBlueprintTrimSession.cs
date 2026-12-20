@@ -154,6 +154,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (trimReadyMapping >= 0)
             {
                 bool current = trimReadyMapping == Input.Mapping && trimCanceledMapping != Input.Mapping &&
+                    World.Presented(Input.Mapping - 1) && World.DisplayedTarget(editorTarget) &&
                     trimReadyRevision == trimPreviewRevision && trimReadyScene == projectionSceneRevision && trimReadyTransaction == projectionTransaction &&
                     Input.CanStartActions && CanRetainWorldInput && CanInvokeConfirmTrim;
                 // Public/certified bindings retain their original narrow gate;

@@ -10,7 +10,16 @@ namespace JueMingR.Features.Combat
     // last reliable value live, but commands serialize within their own file.
     public abstract class HiddenCombatSettings<T> : IDisposable
     {
-        private readonly DocumentWorker<T> worker;
+        private DocumentWorker<T> worker;
+        private readonly SettingsReadLease<T> lease;
+        public bool CanReload => lease.Available && Loaded && !Busy;
+        public bool Reload()
+        {
+            if (!CanReload || !lease.Request(worker)) return false;
+            Loaded = feedback = false;
+            Revision++;
+            return true;
+        }
         private readonly string label;
         private long command;
         private bool feedback;
@@ -28,10 +37,12 @@ namespace JueMingR.Features.Combat
         public long CompletedCommandId {get;private set;}
         public bool CompletionSucceeded {get;private set;}
         public string Message {get;private set;}
-        internal HiddenCombatSettings(IPreferenceStorage storage,string label,T initial,Func<byte[],T> decode,Func<T,byte[]> encode)
+        internal HiddenCombatSettings(IPreferenceStorage storage,string label,T initial,Func<byte[],T> decode,Func<T,byte[]> encode, Func<IPreferenceStorage> reopen = null)
         {
             this.label=label;Value=initial;
-            worker=new DocumentWorker<T>(storage,decode,encode,initial);
+            worker = new DocumentWorker<T>(storage, decode,encode,initial);
+            lease = new SettingsReadLease<T>(reopen, file =>
+                new DocumentWorker<T>(file, decode,encode,initial), verifyWrites: true);
         }
         public bool Set(T value)
         {
@@ -40,17 +51,24 @@ namespace JueMingR.Features.Combat
         }
         public void Poll()
         {
-            DocumentResult<T> result;if(!worker.TryTake(out result))return;
+            DocumentResult<T> result;if(!lease.TryTake(ref worker, out result))return;
+            if (lease.IdentityChanged)
+            {
+                Loaded = Protected = feedback = true;
+                Message = "重新读取时发现设置已在外部更改，已暂停使用，请先核对文件。";
+                Revision++;
+                return;
+            }
             if(result.CommandId==0)Loaded=true;
             else{CompletedCommandId=result.CommandId;CompletionSucceeded=result.Success;}
             Busy=false;Protected=result.IsProtected || result.CommitUnconfirmed || result.CommandId==0 && !result.Success;
             if(result.Success){Value=result.Value;Message=null;feedback=false;}
-            else{Message=FailureMessage(result);feedback=true;}
+            else{Message=FailureMessage(result) + (CanReload ? "处理后请重新进入战斗页。" : "");feedback=true;}
             Revision++;
         }
         public void TakeFeedback(Action<string> display){if(feedback){feedback=false;display(Message);}}
-        public bool Stop(int milliseconds){return worker.Stop(milliseconds);}
-        public void Dispose(){worker.Dispose();}
+        public bool Stop(int milliseconds){return lease.Stop(ref worker, milliseconds);}
+        public void Dispose(){if (!Stop(3000)) throw new TimeoutException("Settings worker still owns storage.");}
         private string FailureMessage(DocumentResult<T> result)
         {
             if(result.CommitUnconfirmed)return label+"保存结果未确认，已暂停并保护文件。";
@@ -64,8 +82,8 @@ namespace JueMingR.Features.Combat
 
     public sealed class SocialEquipmentSettings : HiddenCombatSettings<bool>
     {
-        public SocialEquipmentSettings(IPreferenceStorage storage)
-            :base(storage,"饰品解锁设置",false,Decode,Encode) { }
+        public SocialEquipmentSettings(IPreferenceStorage storage, Func<IPreferenceStorage> reopen = null)
+            :base(storage,"饰品解锁设置",false,Decode,Encode,reopen) { }
         private static bool Decode(byte[] bytes)
         {
             var root=PreferenceJson.Read(bytes,"JueMingR.SocialEquipment","format","version","enabled");
@@ -79,8 +97,8 @@ namespace JueMingR.Features.Combat
 
     public sealed class CombatExperimentSettings : HiddenCombatSettings<CombatExperimentOptions>
     {
-        public CombatExperimentSettings(IPreferenceStorage storage)
-            :base(storage,"隐藏战斗设置",new CombatExperimentOptions(),Decode,Encode) { }
+        public CombatExperimentSettings(IPreferenceStorage storage, Func<IPreferenceStorage> reopen = null)
+            :base(storage,"隐藏战斗设置",new CombatExperimentOptions(),Decode,Encode,reopen) { }
         private static CombatExperimentOptions Decode(byte[] bytes)
         {
             var root=PreferenceJson.Read(bytes,"JueMingR.CombatExperiments",new[]{"format","version","enabledMask"});

@@ -210,7 +210,7 @@ namespace JueMingR.TerrariaHost.F5
             { var row = content.Hit(point.X, point.Y, body); hoveredItem = row?.Cell.ItemType ?? 0; }
             else hoveredItem = 0;
             if (OwnsPointer || ConsumeLeft || ConsumeRight || ConsumeWheel)
-            { for (int key = 256; key <= 260; key++) host.Input.Hotkeys.ConsumePress(key); host.Input.ConsumeHotkeyActions(); }
+            { for (int key = 256; key <= 260; key++) host.Input.ClaimUiMousePress(key); }
             previousLeft = left; RetireTails(left, right, focused);
         }
         private void EndDrag() { if (dragging) { dragging = false; dirty = true; } }

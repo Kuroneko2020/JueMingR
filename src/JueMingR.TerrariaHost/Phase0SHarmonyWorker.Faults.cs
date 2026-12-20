@@ -58,6 +58,7 @@ namespace JueMingR.TerrariaHost
                     case "map-markers": name = "地图标记操作"; break;
                     case "notes": name = "笔记更新"; break;
                     case "blueprint": case "blueprint-toolbar": name = "蓝图显示"; break;
+                    case "zones": name = "禁区显示"; break;
                     case "guidance": name = "方向提示"; break;
                     case "combat-markers": name = "战斗标记"; break;
                     case "mining": name = "采矿标记"; break;
@@ -103,8 +104,10 @@ namespace JueMingR.TerrariaHost
                         // Existing display owners have finer recovery boundaries
                         // (explicit settings change or native resource replacement).
                         // Their local retry must not be shadowed by our outer gate.
-                        if (!CanResumeDisplay(owner)) return;
-                        paused.Remove(owner);
+                        // PrepareHud checks its own recovery signals even while
+                        // suspended. Draw still waits for a successful prepare.
+                        if (CanResumeDisplay(owner)) paused.Remove(owner);
+                        else if (owner != "information" || phase != "prepare") return;
                     }
                 }
                 try { call(this); }
@@ -136,6 +139,9 @@ namespace JueMingR.TerrariaHost
                     case "labels": return Labels?.World.Failure == null;
                     case "world-targets": return WorldTargets?.World.Failure == null;
                     case "world-objects": return WorldObjects?.World.Failure == null;
+                    case "information": return Information?.DisplaySuspended == false;
+                    case "zones": return Shell?.CanResumeZones == true;
+                    case "chest-locator": return Browser?.Locator.DisplaySuspended == false;
                     default: return false;
                 }
             }
@@ -175,8 +181,13 @@ namespace JueMingR.TerrariaHost
                 if (CombatExperiments != null) CombatExperiments.FaultReport = Report;
                 if (Companions != null) Companions.FaultReport = Report;
                 if (onboarding != null) onboarding.FaultReport = Report;
-                if (Browser != null) Browser.Report = Report;
+                if (Browser != null) Browser.Targets.Report = Browser.Report = Report;
                 if (items != null) items.FaultReport = (phase, error, cleanup) => Report.Report("items", phase, error, "automation-stopped", cleanup: cleanup);
+                // Local business failures can preserve the operation owner;
+                // only the source shutdown above reports automation-stopped.
+                if (items != null) items.BusinessReport = Report;
+                if (Processing != null) Processing.BusinessReport = Report;
+                if (Journey != null) Journey.FaultReport = Report;
                 // Optional native hook installations have already decided local
                 // availability. Persist their actual exception without retrying.
                 SetupFailure(items, items?.SetupError);
@@ -185,6 +196,7 @@ namespace JueMingR.TerrariaHost
                 SetupFailure(CoinDeposit, CoinDeposit?.SetupError);
                 SetupFailure(Recovery, Recovery?.SetupError);
                 SetupFailure(Processing, Processing?.SetupError);
+                SetupFailure(Journey, Journey?.SetupError);
                 SetupFailure(Blueprint, Blueprint?.SetupError);
                 SetupFailure(Tools, Tools?.SetupError);
                 SetupFailure(Fishing, Fishing?.SetupError);
@@ -288,14 +300,23 @@ namespace JueMingR.TerrariaHost
                 Optional("world-objects", "draw", c => c.WorldObjects?.World.Draw(), (c, e) => c.WorldObjects?.World.Suspend(e), WorldObjects);
                 Optional("guidance", "draw", c => c.Guidance?.World.Draw(), (c, e) => c.Guidance?.World.DisplayFailed(), Guidance);
                 Optional("combat-markers", "draw", c => c.CombatObservation?.World.Draw(), (c, e) => c.CombatObservation?.World.DisplayFailed(), CombatObservation);
+                Shell?.InvalidateZonePass();
                 if (entityLayerStatus != Rendering.WorldLayerStatus.Ready) return;
                 Optional("mining", "draw", c => c.Tools?.Mining.Draw(), (c, e) => c.Tools?.Mining.DisplayFailed(), Tools);
-                Optional("chest-locator", "draw", c => c.Browser?.Locator.Draw(), (c, e) => c.Browser?.Locator.Clear());
-                Optional("blueprint", "draw", c => c.Blueprint?.World.Draw(), (c, e) => c.Blueprint?.State.Interrupt(), Blueprint);
+                Optional("chest-locator", "draw", c => c.Browser?.Locator.Draw(), (c, e) => c.Browser?.Locator.SuspendDisplay());
+                // These overlays borrow the native batch without replacing its
+                // state. A failed zone atlas upload cannot retire projections.
+                Optional("zones", "draw", c => c.Blueprint?.World.DrawZones(), (c, e) => c.Shell?.SuspendZoneDrawing(), Blueprint);
+                Optional("blueprint", "draw", c => c.Blueprint?.World.Draw(), (c, e) => c.Blueprint?.World.Suspend(), Blueprint);
             }
 
             internal void DrawToolbar()
             {
+                if (paused != null && pausedGeneration == runtime.SharedRuntime.Generation && paused.Contains("blueprint-toolbar"))
+                {
+                    Blueprint?.Toolbar.OmitFromFrame();
+                    return;
+                }
                 Optional("blueprint-toolbar", "draw", c => c.Blueprint?.Toolbar.Draw(), (c, e) => c.Blueprint?.Toolbar.Cancel(), Blueprint);
             }
         }

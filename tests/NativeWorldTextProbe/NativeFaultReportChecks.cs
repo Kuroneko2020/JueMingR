@@ -19,7 +19,7 @@ namespace NativeWorldTextProbe
             return false;
         }
 
-        private static void CheckNotice(object recorder, string expected)
+        private static void CheckNotice(object recorder, string expected, Action whileHidden = null)
         {
             bool hide = Main.hideUI, menu = Main.gameMenu;
             var sink = new Harmony("JueMingR.Tests.FaultReport.LocalNotice");
@@ -35,6 +35,7 @@ namespace NativeWorldTextProbe
                 Main.hideUI = true;
                 Call(recorder, "ShowNotice");
                 Require(notices == 0, "menu and hidden UI must not consume the write result");
+                whileHidden?.Invoke();
                 Main.hideUI = false;
                 Call(recorder, "ShowNotice");
                 Call(recorder, "ShowNotice");
@@ -60,10 +61,19 @@ namespace NativeWorldTextProbe
             catch (ArgumentException error) { return error; }
         }
 
-        private static void Drain(object recorder)
+        internal static void Drain(object recorder)
         {
             object gate = Get(recorder, "pending");
             NativeQuickItemChecks.Until(() => { lock (gate) return !(bool)Get(recorder, "draining"); });
+        }
+
+        internal static void RequireReport(object context, string owner, string phase, string outcome)
+        {
+            Drain(Get(Get(context, "Shell"), "FailureReport"));
+            string faults = Path.Combine((string)Get(context, "gameDirectory"), "JueMingRData", "diagnostics", "faults");
+            Require(Directory.Exists(faults) && Directory.GetFiles(faults, "*.txt").Select(File.ReadAllText).Any(text =>
+                text.Contains("owner=" + owner + "\nphase=" + phase + "\noutcome=" + outcome + "\n") && !text.Contains("private-")),
+                "business exception reaches the shared report without private data: " + owner + "/" + phase);
         }
 
         internal static void Run(object context)
@@ -91,7 +101,7 @@ namespace NativeWorldTextProbe
                     Report("update", Capture("private"), "paused", "attempt=" + i);
                 Drain(recorder);
                 string first = File.ReadAllText(Directory.GetFiles(faults).Single());
-                CheckNotice(recorder, "决明错误记录已保存到游戏目录下的 JueMingRData/diagnostics/faults。");
+                CheckNotice(recorder, "决明本次运行的首条错误记录已保存到游戏目录下的 JueMingRData/diagnostics/faults。");
                 Require(first.Contains("utc=") && first.Contains("build=") && first.Contains("terraria=") &&
                     first.Contains("topology=host-and-play") && first.Contains("owner=fixture") &&
                     first.Contains("phase=update") && first.Contains("outcome=paused") && first.Contains("context=attempt=0") &&
@@ -123,6 +133,18 @@ namespace NativeWorldTextProbe
                     Directory.GetFiles(faults).Select(File.ReadAllText).Any(x => x.Contains("phase=stage-57\n")) &&
                     !Directory.GetFiles(faults).Select(File.ReadAllText).Any(x => x.Contains("phase=stage-58\n")),
                     "first aliases survive rotation, 64 signatures per burst and 16 history slots");
+                // The worker is idle. Advance only the oldest pressure slot
+                // in this isolated recorder, leaving the process clock alone.
+                var recent = Get(recorder, "recent");
+                var entries = ((System.Collections.IEnumerable)recent).Cast<object>().ToArray();
+                Require(entries.Length == 64, "bursts cannot grow the signature table");
+                Call(recent, "Clear");
+                entries[0].GetType().GetField("Item2").SetValue(entries[0], DateTime.MinValue);
+                foreach (var entry in entries) Call(recent,"Enqueue",entry);
+                Report("after-pressure", OtherOrigin(), "paused", null);
+                Drain(recorder);
+                Require(Directory.GetFiles(faults).Select(File.ReadAllText).Count(x => x.Contains("phase=after-pressure\n")) == 1 &&
+                    (int)Get(recent,"Count") == 64, "expired pressure slot admits a later independent failure once");
 
                 // A file blocks the diagnostic directory. It must survive and
                 // the next owner must still be able to report once unblocked.
@@ -135,7 +157,7 @@ namespace NativeWorldTextProbe
                 Report("blocked", OtherOrigin(), "paused", null);
                 Drain(recorder);
                 Require(File.ReadAllText(obstacle) == "unrelated", "failed I/O preserves unrelated files");
-                CheckNotice(recorder, "决明无法保存这次错误记录。");
+                CheckNotice(recorder, "决明本次运行的首条错误记录未能保存。");
                 File.Delete(obstacle);
                 string recovered = Path.Combine(obstacle, "diagnostics", "faults");
                 Directory.CreateDirectory(recovered);
@@ -163,7 +185,56 @@ namespace NativeWorldTextProbe
                 Drain(recorder);
                 Require(File.ReadAllText(Path.Combine(diagnostics, "f5", "first-f5-shell.txt")).Contains("phase=cleanup"),
                     "a local shutdown failure remains diagnosable without a forwarded primary error");
-                CheckNotice(recorder, "决明错误记录已保存到游戏目录下的 JueMingRData/diagnostics/f5。");
+                CheckNotice(recorder, "决明本次运行的首条错误记录已保存到游戏目录下的 JueMingRData/diagnostics/f5。");
+
+                foreach (bool firstSaved in new[] { true, false })
+                {
+                    var scene = Path.Combine(root, firstSaved ? "first-good" : "first-bad");
+                    var directory = Path.Combine(scene, "JueMingRData", "diagnostics", "faults");
+                    Directory.CreateDirectory(directory);
+                    recorder = Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic,
+                        null, new object[] { scene }, null);
+                    void Occupy(bool occupied)
+                    {
+                        for (int i = 0; i < 16; i++)
+                        {
+                            string path = Path.Combine(directory, "fault-" + i.ToString("D2") + ".txt.tmp");
+                            if (occupied) File.WriteAllText(path, "in-use");
+                            else File.Delete(path);
+                        }
+                    }
+                    if (!firstSaved) Occupy(true);
+                    DateTime started = DateTime.UtcNow;
+                    Report("first", OtherOrigin(), "paused", null);
+                    Drain(recorder);
+                    var admitted = (System.Collections.IDictionary)Get(recorder,"admitted");
+                    var signature = admitted.Keys.Cast<object>().Single();
+                    var until = (DateTime)admitted[signature];
+                    int minutes = firstSaved ? 10 : 1;
+                    Require(until >= started.AddMinutes(minutes) && until <= DateTime.UtcNow.AddMinutes(minutes),
+                        "actual I/O result sets the cooldown interval");
+                    Report("first", OtherOrigin(), "paused", null);
+                    Drain(recorder);
+                    Require((DateTime)admitted[signature] == until, "duplicate fault cannot extend the suppression interval");
+                    Require(Directory.GetFiles(directory, "*.txt").Length == (firstSaved ? 1 : 0), "first actual write outcome");
+                    CheckNotice(recorder, firstSaved
+                        ? "决明本次运行的首条错误记录已保存到游戏目录下的 JueMingRData/diagnostics/faults。"
+                        : "决明本次运行的首条错误记录未能保存。", () =>
+                    {
+                        Occupy(firstSaved);
+                        Report("second", OtherOrigin(), "paused", null);
+                        Drain(recorder);
+                    });
+                    string saved = File.ReadAllText(Directory.GetFiles(directory, "*.txt").Single());
+                    Require(saved.Contains(firstSaved ? "phase=first" : "phase=second"), "opposite later result does not replace the first notice");
+                    if (firstSaved) Occupy(false);
+                    admitted[signature] = DateTime.MinValue;
+                    Report("first", OtherOrigin(), "paused", "attempt=2");
+                    Drain(recorder);
+                    Require(Directory.GetFiles(directory,"*.txt").Select(File.ReadAllText).Count(text =>
+                        text.Contains("phase=first\n") && text.Contains("context=attempt=2\n")) == 1,
+                        "a new occurrence reaches disk after cooldown without replaying either earlier report");
+                }
             }
             finally
             {

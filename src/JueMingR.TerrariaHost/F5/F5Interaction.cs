@@ -16,7 +16,7 @@ namespace JueMingR.TerrariaHost.F5
 
     internal sealed class F5Interaction
     {
-        private bool previousF5, previousLeft, leftTail, rightTail, active;
+        private bool previousF5, previousLeft, previousRight, leftTail, rightTail, active;
         private int capture; // 1: title, 2: scrollbar; never a second hover-ownership flag.
         private float grabX, grabY, windowWidth, windowHeight;
         private float dragWidth, dragHeight, dragScale;
@@ -44,7 +44,13 @@ namespace JueMingR.TerrariaHost.F5
         internal readonly F5Layout Layout = new F5Layout();
         internal bool Visible { get; private set; }
         internal bool Ready { get; set; }
-        internal void RestoreVisible() { if (Ready) Visible = true; }
+        internal Action<int> PageEntered { get; set; }
+        internal void RestoreVisible()
+        {
+            if (!Ready || Visible) return;
+            Visible = true;
+            PageEntered?.Invoke(Page);
+        }
         internal Func<int, bool> BeforeLeave { get; set; }
         internal int Page { get; private set; } = 5;
         internal float X { get; private set; }
@@ -99,6 +105,7 @@ namespace JueMingR.TerrariaHost.F5
                 ConsumeLeft = leftTail; ConsumeRight = rightTail;
                 if (input.Focused) { if (!input.Left) leftTail = false; if (!input.Right) rightTail = false; }
                 previousLeft = input.Focused ? input.Left : true;
+                previousRight = input.Focused ? input.Right : true;
                 previousF5 = input.Focused ? input.F5 : true;
                 return;
             }
@@ -133,13 +140,13 @@ namespace JueMingR.TerrariaHost.F5
                 {
                     if (OwnsPointer)
                     {
-                        if (input.Left) leftTail = true;
-                        if (input.Right) rightTail = true;
+                        if (pressed) leftTail = true;
+                        if (input.Right && !previousRight) rightTail = true;
                         ConsumeWheel = true;
                     }
                     if (BeforeLeave == null || BeforeLeave(-1)) Close();
                 }
-                else Visible = true;
+                else RestoreVisible();
             }
             previousF5 = input.F5;
             bool layoutReady = Layout.Matches(input.Width, input.Height, input.Scale, Page);
@@ -164,8 +171,9 @@ namespace JueMingR.TerrariaHost.F5
             }
             if (OwnsPointer)
             {
-                if (input.Left) leftTail = true;
-                if (input.Right) rightTail = true;
+                // A world press crossing the window never starts a UI tail.
+                if (pressed) leftTail = true;
+                if (input.Right && !previousRight) rightTail = true;
                 ConsumeWheel = true;
                 if (layoutReady)
                 {
@@ -233,6 +241,7 @@ namespace JueMingR.TerrariaHost.F5
             if (!input.Left) { FinishTitleDrag(); leftTail = false; capture = 0; armed = null; }
             if (!input.Right) rightTail = false;
             previousLeft = input.Left;
+            previousRight = input.Right;
         }
 
         private static bool IsHiddenTitle(F5Element element)
@@ -256,7 +265,16 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal void ClampScroll() { CancelInvalidScrollCapture(); Scroll = Clamp(Scroll, 0, Layout.MaxScroll); }
         internal void ScrollTo(float value) { float next = Clamp(value, 0, Layout.MaxScroll); if (next != Scroll) CancelTitleGesture(); Scroll = next; }
-        internal void Navigate(int page) { if (page >= 0 && page < F5Layout.Pages.Length) { if (page != Page) CancelTitleGesture(); Page = page; Scroll = 0; } }
+        internal void Navigate(int page)
+        {
+            if (page < 0 || page >= F5Layout.Pages.Length) return;
+            bool changed = page != Page;
+            if (changed) CancelTitleGesture();
+            Page = page; Scroll = 0;
+            // Map and note saves can finish navigation outside Update.
+            // Notify only on actual visible entry, never on a pending request.
+            if (changed && Visible) PageEntered?.Invoke(Page);
+        }
 
         internal F5Element HitButton(float localX, float localY)
         {

@@ -93,10 +93,15 @@ namespace JueMingR.TerrariaHost.Tools
         {
             Runtime=runtime;Items=items;Input=input;Npcs=npcs;
             string[] files={"auto-capture.json","herb-harvest.json","auto-mining.json"};
-            for(int i=0;i<3;i++)Settings[i]=new ToolSettings(new AtomicFileDocument(Path.Combine(directory,"JueMingRData","config","features",files[i]),65536),i);
+            for (int i = 0; i < 3; i++)
+            {
+                string path = Path.Combine(directory,"JueMingRData","config","features",files[i]);
+                Settings[i] = new ToolSettings(new AtomicFileDocument(path, 65536), i,
+                    () => new AtomicFileDocument(path, 65536, false, true, true));
+            }
             Use=new ToolUse(this);Capture=new AutoCapture(this);Herbs=new HerbHarvest(this);Mining=new AutoMining(this);Fishing=new FishingBorrow(this);
-            items.World.SaleRestored += InterruptedTools.FollowClone;
-            items.World.SaleRestored += InterruptedPreparation.FollowClone;
+            items.World.Track(InterruptedTools);
+            items.World.Track(InterruptedPreparation);
             priorProtection=items.World.AdditionalProtection;
             items.World.AdditionalProtection=item=>(priorProtection?.Invoke(item)??false) || Use.ProtectOriginal(item) || Fishing.ProtectRod(item) || Herbs.ProtectSeed(item);
             items.AllowsOwnedTools=Use.Owns;

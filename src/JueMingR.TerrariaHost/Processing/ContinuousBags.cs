@@ -24,7 +24,7 @@ namespace JueMingR.TerrariaHost.Processing
         private ulong claimedSlots;
         internal Exception Failure {get;private set;}
         internal bool Executing {get{return executing;}}
-        internal ContinuousBags(HostProcessing host){this.host=host;release=ReleasePress;host.Items.World.SaleRestored+=interrupted.FollowClone;}
+        internal ContinuousBags(HostProcessing host){this.host=host;release=ReleasePress;host.Items.World.Track(interrupted);}
         private bool PhysicalHold {get{return (host.Input.KeyboardSample.IsKeyDown(Keys.LeftShift) || host.Input.KeyboardSample.IsKeyDown(Keys.RightShift)) &&
             PlayerInput.MouseInfo.RightButton==ButtonState.Pressed && PlayerInput.MouseInfo.LeftButton==ButtonState.Released;}}
         internal bool Holding {get{return host.Value(0) && host.Retain(host.Player) && Main.playerInventory && AllowedContext() && PhysicalHold && Main.mouseItem!=null && Main.mouseItem.IsAir;}}
@@ -55,14 +55,16 @@ namespace JueMingR.TerrariaHost.Processing
         // until its trusted release, independent of Shift and feature state.
         private void ReleasePress()
         {
-            host.Input.ProcessingRightRelease=null;claimed=false;claimedSlots=0;claimedInventory=null;
+            // The common input owner can authenticate this edge while the
+            // feature is disabled or still rearming. The stack veto survives.
+            if (host.Input.ProcessingRightRelease != release) return;
+            host.Input.ProcessingRightRelease=null;claimed=false;claimedSlots=0;claimedInventory=null;stopped=false;
         }
         private static bool Eligible(Item item){return item!=null && item.stack>0 && item.type>0 && item.type<ItemID.Sets.OpenableBag.Length && ItemID.Sets.OpenableBag[item.type];}
         private bool Protected(Player p,Item[] array,int account,int index)
         {var item=array[index];return host.Items.Ownership.IsProtected(account,index) || host.Items.World.ManualMaterials.Contains(item) || account==0 && (index==host.Items.World.ManualSlot || p.inventoryChestStack[index]) || host.Items.World.AdditionalProtection!=null && host.Items.World.AdditionalProtection(item);}
         internal void Update()
         {
-            if(stopped && host.Input.CanStartActions && PlayerInput.MouseInfo.RightButton==ButtonState.Released)stopped=false;
             if(!Holding || stopped){ReleaseIntent();return;}
             // A held physical gesture does not prove the world advanced. Keep
             // its ownership but never repeat consumption in an empty update.
@@ -125,7 +127,12 @@ namespace JueMingR.TerrariaHost.Processing
                     Interrupt();
                 }
             }
-            catch(Exception error) {Failure=error;Interrupt();}
+            catch(Exception error)
+            {
+                Failure=error;Interrupt();
+                bool debited=before==1?bag.IsAir:bag.type==type && bag.stack==before-1;
+                host.BusinessReport?.Report("processing","bag",error,debited?"debited-grant-unknown":"grant-unconfirmed");
+            }
             finally
             {
                 executing=false;host.Items.Ownership.EndProcessing(session,lease,token);

@@ -359,7 +359,6 @@ namespace JueMingR.TerrariaHost.F5
                 autoTeleportRightTail = input.Hotkeys.IsNew(257);
                 input.ClaimUiMousePress(257);
             }
-            input.ConsumeHotkeyActions();
         }
     }
 }

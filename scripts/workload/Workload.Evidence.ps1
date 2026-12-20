@@ -87,14 +87,17 @@ function Get-WorkloadCheckInputs {
         if (Test-WorkloadNonExecutableInput $path) { return $false }
         if ($path.StartsWith('native-content/',[StringComparison]::Ordinal)) {return Test-WorkloadNativeContentRow $path $Name}
         $leaves=@(Get-WorkloadPathChecks $path)
-        if ($leaves.Count) {$leaves -contains $Name}
+        if ($leaves.Count -and $path -cne 'tests/NativeWorldTextProbe/NativeQuickItemChecks.cs') {$leaves -contains $Name}
         elseif ($path -ceq 'tests/Workload/BusinessAssertionProtocol.cs') {$Name -notlike 'fixture-*' -and $Name -notlike 'workload-*'}
         elseif ($path -match '^scripts/workload/|^scripts/(build|test-workload-regressions|test-world-object-text)\.ps1$|^tests/Workload/') {$Name.StartsWith('workload-')}
         elseif ($groups -contains '*' -or $path -notmatch '^(src/|tests/|scripts/)') {$true}
         else {
             if(-not $script:WorkloadPathGroupCache.ContainsKey($path)){$script:WorkloadPathGroupCache[$path]=Get-WorkloadRoute @($path)}
             $route=$script:WorkloadPathGroupCache[$path]
-            $route.unknown.Count -gt 0 -or @($route.groups | Where-Object {$_ -ne 'core' -and $groups -contains $_}).Count -gt 0
+            # Shared providers can add named consumers alongside ordinary
+            # groups. Match both edges exactly as the execution plan does.
+            $route.unknown.Count -gt 0 -or $route.groups -contains ('check:'+$Name) -or
+                @($route.groups | Where-Object {$_ -ne 'core' -and $groups -contains $_}).Count -gt 0
         }
     })
     $script:WorkloadCheckInputCache[$key]=$rows

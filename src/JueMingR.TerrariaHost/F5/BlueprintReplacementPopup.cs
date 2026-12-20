@@ -132,7 +132,7 @@ namespace JueMingR.TerrariaHost.F5
                 (!resourcesPrepared || renderer.ResourcesCurrent && renderer.Generation == rendererGeneration);
             OwnsPointer = Captured || Contains(point.X, point.Y);
             if (escape && !previousEscape)
-            { host.Input.Hotkeys.SuppressKey((int)Keys.Escape); host.Input.ConsumeHotkeyActions(); Close(); }
+            { host.Input.ConsumeCancellation((int)Keys.Escape); Close(); }
             previousEscape = escape;
             int hit = -1;
             if (Visible && current)

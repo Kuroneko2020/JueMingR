@@ -27,6 +27,7 @@ namespace NativeWorldTextProbe
         private static bool False(ref bool __result) { __result = false; return false; }
         private static bool Hitbox(ref Rectangle __result) { __result = new Rectangle(0, 0, 24, 24); return false; }
         private static int sent;
+        private static void FailWorldRead() { throw new InvalidOperationException("private-target"); }
         private static bool Chat() { sent++; return false; }
         private static ReLogic.Content.Asset<Texture2D> Texture(int width, int height)
         {
@@ -183,7 +184,18 @@ namespace NativeWorldTextProbe
                     run.Point = new Vector2(10, 600); run.Neutral(); run.Frame(false, Keys.W); run.Frame(false, Keys.W);
                     Require(PlayerInput.Triggers.Current.Up, "cached native W resumes after owner release");
                     run.Frame(false, Keys.W, Keys.F5); Require((bool)Get(run.State, "Visible"), "fresh F5 restores after all owner/chord tails"); run.Frame(false, Keys.W, Keys.F5); Require((bool)Get(run.State, "Visible"), "held F5 cannot replay"); run.Neutral(); Call(run.Shell, "CloseAndSubmitPosition");
-                    run.Point = new Vector2(30, 328); run.Neutral(); run.Pass(); Call(Get(Get(run.Browser, "Announcements"), "cooldown"), "Clear"); run.Frame(true, run.ChordKeys()); run.NoUse("restored ordinary declaration"); run.Pass(); run.Update(); Require(sent == 1, "after all owners release real announcement reaches intercepted chat exactly once"); run.Neutral(); run.OrdinaryUse();
+                    run.Point = new Vector2(30, 328); run.Neutral(); run.Pass(); Call(Get(Get(run.Browser, "Announcements"), "cooldown"), "Clear");
+                    var observation = run.Targets.GetType().Assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.NativeTargetObservation", true);
+                    var worldRead = observation.GetMethod("World", F);
+                    Patch(chat, worldRead, nameof(FailWorldRead));
+                    try
+                    {
+                        run.Frame(true, run.ChordKeys()); run.Pass(); run.Update();
+                        Require(sent == 0 && !(bool)Get(run.Targets,"Busy"), "unreadable world target cancels without sending");
+                        NativeFaultReportChecks.RequireReport(context, "browser", "world", "gesture-cancelled");
+                    }
+                    finally { chat.Unpatch(worldRead, HarmonyPatchType.Prefix, chat.Id); }
+                    run.Neutral(); run.Pass(); run.Frame(true, run.ChordKeys()); run.NoUse("restored ordinary declaration"); run.Pass(); run.Update(); Require(sent == 1, "after all owners release real announcement reaches intercepted chat exactly once"); run.Neutral(); run.OrdinaryUse();
                     Console.WriteLine("PASS R1 competing owners L2: announcement chord with real F5 button/body/title capture+outside tail/actual Capture popup; actual FootprintMapLayer and BlueprintToolbar owner/command chains, pending repeat and proof isolation; real ItemCheck zero and ordinary click/W/F5 recovery. Map Layout/Completed and toolbar font/skin/layout/clip/presented receipts are explicit controlled preconditions, not Draw/GPU producer evidence.");
                 }
             }
@@ -244,6 +256,11 @@ namespace NativeWorldTextProbe
                 Require((bool)Get(run.Input, "MapPointerOwned") && (int)Get(run.Input, "ReadOnlyMouseMask") == 0, "actual composite map/toolbar early claim protects toolbar primary"); run.Frame(false, run.ChordKeys());
                 Require((bool)Get(state, "Active") && sent == 0 && !(bool)Get(run.Targets, "Busy"), "actual toolbar capture command wins announcement chord without target or use");
                 Call(host, "Toggle"); run.Neutral(); Call(toolbar, "Cancel");
+                Set(toolbar, "visibleKnown", false);
+                Call(toolbar, "OmitFromFrame");
+                Require((bool)Call(toolbar, "OwnsPoint", run.Point), "an incomplete replacement cannot discard a failed visible toolbar");
+                Call(toolbar, "CompleteFrame");
+                Require(!(bool)Call(toolbar, "OwnsPoint", run.Point), "a completely replaced frame frees the omitted toolbar point");
                 p.selectedItemState.Select(3); p.selectedItemState.Update(); run.Point = new Vector2(30, 328); run.Neutral(); run.Pass(); run.Frame(true, run.ChordKeys()); object first = Get(run.Targets, "frozen"); long expires = (long)Get(run.Targets, "expires");
                 run.Frame(false, run.ChordKeys()); run.Frame(true, run.ChordKeys()); run.NoUse("pending repeat with retired toolbar proof");
                 Require(ReferenceEquals(first, Get(run.Targets, "frozen")) && expires == (long)Get(run.Targets, "expires") && !(bool)Call(toolbar, "HitCurrent"), "retired toolbar receipt cannot certify/retarget pending repeat");

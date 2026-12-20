@@ -256,7 +256,8 @@ namespace JueMingR.TerrariaHost.F5
         internal Item PrepareNativeSlotHover()
         {
             if (!Visible || !ready || page != 0 || PasswordPromptVisible || Captured || host.HasItemGesture ||
-                !Main.MouseDisplayItem.IsAir) return null;
+                !Main.MouseDisplayItem.IsAir || drawnNotice.Contains(pointer.X,pointer.Y) ||
+                NoticeBounds(CanDisplayFishNotice()).Contains(pointer.X,pointer.Y)) return null;
             foreach (var c in controls)
             {
                 if (!c.IsSlot || c.ItemType <= 0 || !c.Rect.Contains(pointer.X, pointer.Y)) continue;
@@ -415,7 +416,7 @@ namespace JueMingR.TerrariaHost.F5
             if(right)
             {
                 bool fresh=!previousRight;
-                if(fresh) rightSlot=hit.Key;
+                if(fresh) { rightSlot=hit.Key; repeatPoint=pointer; }
                 if(rightSlot!=null)
                 {
                     int count=RightPickupCount(fresh);

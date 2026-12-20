@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using JueMingR.Features.Text;
 using JueMingR.Platform.Companions;
@@ -73,6 +73,10 @@ namespace JueMingR.TerrariaHost.F5
         private long memberActivation;
         private string selectedUnavailable;
         private string displayedNotice;
+        private F5Rect drawnNotice;
+        private Vector2 armedPoint, repeatPoint;
+        private HostCompanions.FishNotice fishNotice;
+        private readonly System.Diagnostics.Stopwatch fishNoticeClock=new System.Diagnostics.Stopwatch();
         private string observedFeedback;
         private readonly System.Diagnostics.Stopwatch noticeClock = new System.Diagnostics.Stopwatch();
         private Player presentedOwner;
@@ -233,6 +237,9 @@ namespace JueMingR.TerrariaHost.F5
                 pendingCreatedName = null;
             }
             hotkeyAnchorSession = 0;
+            fishNotice=null;
+            drawnNotice=default;
+            fishNoticeClock.Reset();
             notice = displayedNotice = null;
             observedFeedback = host.Feedback;
             noticeClock.Reset();
@@ -260,6 +267,7 @@ namespace JueMingR.TerrariaHost.F5
             RetireFishingPane();
             autoTeleportPopup.Close();
             nursePaymentPopup.Close();
+            drawnNotice=default;
             Visible = false; ready = false; armedKey = null; armedExecute = null; armedActionVersion = 0; confirmingReset = false; deletionTarget = null; CloseSupplyPopup();
             CancelSelectionModes();
             SelectStorage(CompanionInventoryArea.Inventory, false);
@@ -325,12 +333,13 @@ namespace JueMingR.TerrariaHost.F5
             {
                 // A title drag translates the prepared cells without remeasuring
                 // text, rebuilding inventory controls or changing either scroll.
+                drawnNotice=default;
                 Translate(next.X - panel.X, next.Y - panel.Y);
                 generation++; preparedGeneration = generation;
                 RefreshItemPresentation(resources); RefreshDynamicPresentation(); RefreshNotice(); return;
             }
             if (!panel.Equals(next) || matrix != transform || screen != physical || skin != renderer.Generation)
-            { host.CancelItemGesture(); armedKey = null; armedExecute = null; armedActionVersion = 0; rightSlot = null; generation++; }
+            { drawnNotice=default; host.CancelItemGesture(); armedKey = null; armedExecute = null; armedActionVersion = 0; rightSlot = null; generation++; }
             panel = next; matrix = transform; screen = physical; skin = renderer.Generation;
             float row = rowHeight;
             titleBar = new F5Rect(panel.X + 8, panel.Y + 4, width - 56, row);
@@ -505,6 +514,33 @@ namespace JueMingR.TerrariaHost.F5
             notice = message;
             noticeClock.Restart();
         }
+        // A normal action result has its own short lifetime. Let it finish
+        // and let overlapping popups close before acknowledging a stored event.
+        private bool CanDisplayFishNotice() => fishNotice!=null && String.IsNullOrEmpty(displayedNotice) &&
+            !ModelDropdownOpen && !SupplyPopupVisible && !autoTeleportPopup.Visible && !nursePaymentPopup.Visible &&
+            fishingPane?.Visible!=true && !PasswordPromptVisible && Editor==null && !hint.Visible &&
+            (fishNoticeClock.IsRunning ? host.FishNoticeVisible(fishNotice) : ReferenceEquals(fishNotice,host.PendingFishNotice()));
+
+        private F5Rect NoticeBounds(bool fish)
+        {
+            if(fish)return new F5Rect(panel.X+12,bodyView.Bottom-58,panel.Width-24,54);
+            if(String.IsNullOrEmpty(displayedNotice))return default;
+            float width = Math.Min(bodyView.Width - 12, measure(displayedNotice, .65f).Width + 24);
+            return new F5Rect(bodyView.X + (bodyView.Width - width) / 2, bodyView.Bottom - 34, width, 30);
+        }
+
+        private void CancelCoveredPress()
+        {
+            // A pointer can leave the button and come back after a notice
+            // has already expired. Check both origins even between samples.
+            bool covered=drawnNotice.Contains(pointer.X,pointer.Y);
+            if(covered || drawnNotice.Contains(armedPoint.X,armedPoint.Y))
+            { armedKey=null; armedExecute=null; armedActionVersion=0; }
+            if(covered || drawnNotice.Contains(repeatPoint.X,repeatPoint.Y))
+            { rightSlot=null; rightRepeat=0; }
+            if(covered)hint.Hide();
+        }
+
         private void RefreshNotice()
         {
             if (observedFeedback != host.Feedback)
@@ -514,6 +550,12 @@ namespace JueMingR.TerrariaHost.F5
             }
             if (noticeClock.ElapsedMilliseconds >= 3500) { notice = null; noticeClock.Reset(); }
             displayedNotice = notice;
+            if(fishNoticeClock.ElapsedMilliseconds>=3500)
+            {
+                fishNotice=null;
+                fishNoticeClock.Reset();
+            }
+            if(!fishNoticeClock.IsRunning)fishNotice=host.PendingFishNotice();
         }
         private void CaptureView()
         {
@@ -610,6 +652,16 @@ namespace JueMingR.TerrariaHost.F5
             }
             OwnsPointer = Captured || Contains(point.X, point.Y);
             if (OwnsPointer) { if (left) leftTail = true; if (right) rightTail = true; }
+            // Input can run more often than drawing. Only the last submitted
+            // notice occludes controls, not the unread queue or its timer.
+            // Retire the covered press/repeat, preserving any real item draft.
+            if (drawnNotice.Contains(point.X,point.Y))
+            {
+                CancelCoveredPress();
+                ConsumeWheel = wheel != 0;
+                ReleaseTails(left,right,true); previousLeft=left; previousRight=right;
+                return;
+            }
             if (wheel != 0 && Contains(point.X, point.Y))
             {
                 if (!dragging && (page != 0 || !ScrollToolbar(point, wheel)))
@@ -648,6 +700,7 @@ namespace JueMingR.TerrariaHost.F5
                 }
                 else
                 {
+                    armedPoint=point;
                     armedKey = hit?.Key; armedGeneration = generation;
                     armedExecute = hit?.Execute;
                     armedActionVersion = hit?.ActionVersion ?? 0;
@@ -723,13 +776,16 @@ namespace JueMingR.TerrariaHost.F5
                 hintText = fishingPane.Hint(pointer.X, pointer.Y, out target);
             hint.Prepare(hintText, target, new F5Rect(8, 8, screen.X / matrix.M11 - 16, screen.Y / matrix.M11 - 16), renderer, measure);
         }
-        internal void Draw()
+        internal void Draw() => DrawWithPopup(false);
+        internal void DrawWithPopup(bool hotkeyPopup)
         {
+            drawnNotice=default;
             if (!Visible || !ready || !renderer.ResourcesCurrent) return;
             if (PasswordPromptVisible) { DrawPassword(); return; }
             if (page == 0)
             { ownerPreview.Prepare(Main.LocalPlayer,CreationShell,"owner",renderer.Generation); companionPreview.Prepare(host.GetBody(selected),CreationShell,"companion",renderer.Generation); resourceDisplay.Prepare(); }
 
+            bool noticeHover=NoticeBounds(CanDisplayFishNotice()).Contains(pointer.X,pointer.Y);
             renderer.Pass(matrix, panel, () =>
             {
                 UiSurface.Panel(Main.spriteBatch,Terraria.GameContent.TextureAssets.MagicPixel.Value,panel,Terraria.GameContent.TextureAssets.InventoryBack.Value,new Color(165,180,205),roundedOuter:true);
@@ -739,7 +795,7 @@ namespace JueMingR.TerrariaHost.F5
                 foreach (var c in controls)
                 {
                     if(c.ActorOverlay)continue;
-                    bool hover = c.Rect.Contains(pointer.X, pointer.Y);
+                    bool hover = !noticeHover && c.Rect.Contains(pointer.X, pointer.Y);
                     if (c.HotkeyId != null)
                     {
                         DrawKeyboard?.Invoke(c.Rect);
@@ -797,20 +853,39 @@ namespace JueMingR.TerrariaHost.F5
 
             if (host.HasItemGesture && host.CursorItem != null && !host.CursorItem.IsAir)
                 renderer.Pass(matrix,panel,()=>PointDraw(()=> {var r=new F5Rect(pointer.X+10,pointer.Y+10,40,40);renderer.Item(host.CursorItem.type,r);if(host.CursorItem.stack>1)DrawStack(host.CursorItem.stack.ToString(),r);}));
-            if (!String.IsNullOrEmpty(displayedNotice))
-                renderer.Pass(matrix, panel, () =>
-                {
-                    float width = Math.Min(bodyView.Width - 12, measure(displayedNotice, .65f).Width + 24);
-                    var rect = new F5Rect(bodyView.X + (bodyView.Width - width) / 2, bodyView.Bottom - 34, width, 30);
-                    renderer.Panel(rect);
-                    renderer.Text(displayedNotice, new F5Rect(rect.X + 10, rect.Y, rect.Width - 20, rect.Height), Color.White, .65f);
-                });
+            DrawNotice(hotkeyPopup);
             if (SupplyPopupVisible) DrawSupplyPopup();
             autoTeleportPopup.Draw();
             nursePaymentPopup.Draw();
             fishingPane?.DrawPopup(null);
             if (page == ModelPage) DrawModelDropdown();
             if (hint.Visible && Editor == null && !Captured) renderer.Pass(matrix, hint.Panel, () => { renderer.Panel(hint.Panel); foreach (var line in hint.Lines) renderer.Label(new F5Element(F5ElementKind.Text,line.Rect.Offset(hint.Panel.X+8,hint.Panel.Y+8),line.Text,line.TextSize,line.TextScale,F5Command.None)); });
+        }
+        private void DrawNotice(bool hotkeyPopup)
+        {
+            drawnNotice=default;
+            var ticket=!hotkeyPopup && CanDisplayFishNotice() ? fishNotice : null;
+            var rect=NoticeBounds(ticket!=null);
+            if(rect.Width<=0)return;
+            // Capture the exact event drawn, then acknowledge only after
+            // End and the outer renderer's restoration have both succeeded.
+            renderer.Pass(matrix,panel,()=>
+            {
+                renderer.Panel(rect);
+                if(ticket!=null)
+                {
+                    renderer.Text(ticket.Name,new F5Rect(rect.X+10,rect.Y+2,rect.Width-20,24),Color.Gold,.65f);
+                    renderer.Text(ticket.Message,new F5Rect(rect.X+10,rect.Y+26,rect.Width-20,24),Color.White,.65f);
+                }
+                else renderer.Text(displayedNotice,new F5Rect(rect.X+10,rect.Y,rect.Width-20,rect.Height),Color.White,.65f);
+            });
+            drawnNotice=rect;
+            CancelCoveredPress();
+            if(ticket!=null && !fishNoticeClock.IsRunning)
+            {
+                host.FishNoticeDisplayed(ticket);
+                fishNoticeClock.Restart();
+            }
         }
         private void DrawEditor()
         {

@@ -232,6 +232,26 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool FinishItemCommit(Actor actor, List<CompanionItemChange> changes, string message, bool nativeEquip = false)
         {
+            // All real writes have succeeded. Publish quantity ownership
+            // before any notifications, native sync or save can throw.
+            // Same-value cells never wrote, so they cannot donate a veto.
+            var written=new HashSet<Item>();
+            foreach(var change in changes)if(change.Before!=null)written.Add(change.Before);
+            foreach(var change in changes)
+            {
+                if(change.Origins==null)continue;
+                foreach(var origin in change.Origins)
+                {
+                    if(!written.Contains(origin))continue;
+                    var observation=OwnerItems?.World;
+                    bool fish=actor?.FishingLine.Storage?.RetainedSources?.Contains(origin)==true ||
+                        observation?.ReturnedFish.Contains(origin)==true;
+                    observation?.Transfer(origin,change.After);
+                    if(!fish)continue;
+                    if(change.Owner)observation?.ReturnedFish.Hold(change.After);
+                    else RememberUnconfirmedSource(actor,change.After,origin.type);
+                }
+            }
             bool companionChanged = false, backpackChanged = false; string failure = null;
             foreach (var change in changes)
             {

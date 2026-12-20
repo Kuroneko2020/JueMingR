@@ -94,19 +94,26 @@ namespace JueMingR.TerrariaHost.Blueprint
             // F5's one-command lease certifies only the admitted confirmation.
             // Rejection, missing Draw and right-click cannot become a world
             // drag, selection or cancellation through this narrow channel.
-            if (confirmationOnly) { host.ConsumeTrimConfirm(mapping, trusted && !right); return; }
-            if (right && trusted)
+            bool presented = trusted && host.World.Presented(mapping);
+            if (confirmationOnly) { host.ConsumeTrimConfirm(mapping, presented && !right); return; }
+            // A fresh right edge cancels without a coordinate. A right hold
+            // cannot certify a simultaneous fresh left edge on an unseen target.
+            if (right && trusted && (!presented || host.CanCancelProjectionPointer))
             {
                 host.ConsumeTrimConfirm(mapping, false);
-                host.AcceptProjectionPointer(true, left, right, x, y, width, height, subX, subY, keyboard); return;
+                host.CancelWithoutWorldPoint(left);
+                return;
             }
-            if (host.ConsumeTrimConfirm(mapping, trusted)) return;
+            if (host.ConsumeTrimConfirm(mapping, presented && !right)) return;
+            if (presented && freshLeft && !host.DisplayedPress(x, y, subX, subY))
+            { host.MissedProjectionDraw(true, left, right); return; }
             // The Host owns suspension when world editing is unavailable. Do
             // not let an older rejected world sample erase a different confirm
             // that public dispatch has just admitted in the current mapping.
             if (!canEdit) return;
-            if (valid && !drawn && (!host.WorldEditorDragging || left))
+            if (valid && (!drawn || trusted && !presented) && (!host.WorldEditorDragging || left))
             { host.MissedProjectionDraw(freshLeft, left, right); return; }
+            if (trusted && !presented) trusted = false;
             if (valid && drawn && !certified && !ui && freshLeft && !Main.LocalPlayer.mouseInterface &&
                 !Main.mouseText && !host.Toolbar.HitCurrent())
                 host.MissedProjectionDraw(true, left, right);

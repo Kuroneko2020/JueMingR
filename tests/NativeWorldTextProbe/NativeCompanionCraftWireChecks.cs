@@ -27,7 +27,7 @@ namespace NativeWorldTextProbe
         private static int captureBossSlot = -1;
         private static int primaryRecipient, actorRecipient;
         internal enum QuitCase { Approval, DenialAfterEof, FrozenPrefix, ForeignReply, AfterQuitSeal, ApprovalWithFullBag,
-            ReplacedPrimary, UpdateAfterEof, SessionEnd }
+            ReplacedPrimary, UpdateAfterEof, SessionEnd, SlotReuse, SlotBudget, ReviveEnded, ReviveRefused, ReviveAccepted }
 
         internal static void RunCraftDeath(object host, Player human, Player body) => RunWithChest(host, human, body, craftDeath: true);
 
@@ -200,6 +200,17 @@ namespace NativeWorldTextProbe
                     // The fixture deploys locally before attaching this
                     // original client socket. Bind the real archive identity.
                     Call(host, "UpdateArchiveIdentity");
+                    if(scenario==QuitCase.ReviveEnded || scenario==QuitCase.ReviveRefused || scenario==QuitCase.ReviveAccepted)
+                    {
+                        NativeCompanionCraftQuitChecks.CheckRevive(host,actor,connection,body,scenario,sent,wire);
+                        quit(null);
+                        Require(!body.active && (bool)Get(actor,"CloseCaptured"),"revive outcome reaches final capture");
+                        var snapshot=(CompanionProfile)Get(actor,"Profile");
+                        WaitForArchive(profiles,snapshot);
+                        VerifyArchiveReopen(profiles,snapshot,reopened=>Require(reopened.dead==(scenario==QuitCase.ReviveEnded),
+                            "reloaded original life follows the actual spawn even after send refusal"),reopenRoot:Terraria.Program.SavePath);
+                        return;
+                    }
                     var task = Start(tail: true);
                     Require(task.IsActive, "craft exit fixture admits the original task: " + task.Detail);
                     byte[] quitRequest = Issue(actor, sent);
@@ -218,10 +229,18 @@ namespace NativeWorldTextProbe
                     {
                         Action appendAfterSeal = null;
                         bool approved = scenario == QuitCase.Approval || scenario == QuitCase.SessionEnd || scenario == QuitCase.UpdateAfterEof;
+                        bool slotReuse=scenario==QuitCase.SlotReuse || scenario==QuitCase.SlotBudget;
                         bool replacedPrimary = scenario == QuitCase.ReplacedPrimary;
-                        byte[] fish = approved || denied || replacedPrimary || scenario == QuitCase.AfterQuitSeal ?
+                        approved |= scenario==QuitCase.SlotReuse;
+                        byte[] fish = slotReuse || approved || denied || replacedPrimary || scenario == QuitCase.AfterQuitSeal ?
                             NativeCompanionCraftQuitChecks.StageFish(host, actor, body) : null;
-                        if (approved || denied || full || replacedPrimary)
+                        if(slotReuse)
+                        {
+                            Set(actor,"PrimarySlotConfirmed",true);Set(actor,"BirthSubmitted",true);Set(actor,"PrimarySlotSawJoin",true);
+                            QueueOrdinaryFrames(connection,scenario==QuitCase.SlotBudget?96:94);
+                            QueueResponse(reply);QueueResponse(fish);
+                        }
+                        else if (approved || denied || full || replacedPrimary)
                         {
                             QueueOrdinaryFrames(connection, 96);
                             if (approved || replacedPrimary) QueueResponse(fish);
@@ -252,6 +271,16 @@ namespace NativeWorldTextProbe
                             (bool)Call(host, "ArchiveIdentityCurrent"),
                             "no normal receive pump has consumed the original bool before SaveAndQuit");
                         int beforeQuitSends = sent.Count;
+                        if(slotReuse)
+                        {
+                            int slot=body.whoAmI;
+                            Require(!(bool)Call(host,"AcceptPrimarySlotChange",actor,slot,false) && (bool)Get(connection,"Finished"),
+                                "old stream sealed before same-slot reuse");
+                            if(scenario==QuitCase.SlotBudget)Call(host,"PumpConnection",actor);
+                            Require((bool)Call(host,"AcceptPrimarySlotChange",actor,slot,true) &&
+                                !ReferenceEquals(Main.player[slot],body) && body.inventory[45].stack==(approved?7:19),
+                                "replacement settles its predecessor only inside the 96-frame budget");
+                        }
                         quit(appendAfterSeal);
                         Require(sent.Count == beforeQuitSends && sent.Count(CraftFrame) == 1 && !body.active &&
                             (bool)Get(actor, "CloseCaptured") && ReferenceEquals(oldCursor, Main.mouseItem),
@@ -269,7 +298,7 @@ namespace NativeWorldTextProbe
                             int torches = reopened.inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack);
                             if (fish != null)
                             {
-                                bool afterQuitSeal = scenario == QuitCase.AfterQuitSeal || replacedPrimary;
+                                bool afterQuitSeal = scenario == QuitCase.AfterQuitSeal || replacedPrimary || scenario==QuitCase.SlotBudget;
                                 Require(reopened.inventory[45].type == ItemID.Damselfish && reopened.inventory[45].stack == (afterQuitSeal ? 19 : 7) &&
                                     final.FishingDepositUnconfirmedSlots == (afterQuitSeal ? 1UL << 45 : 0UL),
                                     "frame 97 and adjacent craft receipt share one sealed FIFO, post-seal fish stays local: " + scenario);

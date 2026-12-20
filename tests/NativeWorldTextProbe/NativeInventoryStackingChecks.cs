@@ -19,7 +19,7 @@ namespace NativeWorldTextProbe
     // GetItem, Add, locks and serialization stay native. Client cases inject
     // source replies; isolated server cases consume real 5/85 and produce 5/32.
     // Both realms run in this process, without a live friend/Steam connection.
-    internal static class NativeInventoryStackingChecks
+    internal static partial class NativeInventoryStackingChecks
     {
         private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
         private static readonly List<byte[]> packets = new List<byte[]>();
@@ -34,7 +34,7 @@ namespace NativeWorldTextProbe
             audit.Patch(send, postfix: new HarmonyMethod(typeof(NativeInventoryStackingChecks), nameof(Capture)));
             // Match the existing native fishing/AFK fixture: the headless
             // process owns no Steam achievement manager. Item use stays native.
-            foreach (string name in new[] { "HandleSpecialEvent", "HandleMining", "HandleRunning" })
+            foreach (string name in new[] { "HandleSpecialEvent", "HandleMining", "HandleRunning", "HandleOnEquip" })
                 audit.Patch(AccessTools.Method(typeof(Terraria.GameContent.Achievements.AchievementsHelper), name),
                     prefix: new HarmonyMethod(typeof(NativeInventoryStackingChecks), nameof(SkipAchievement)));
             var connection = Netplay.Connection; var buffer = NetMessage.buffer[256]; var sections = Main.sectionManager;
@@ -51,6 +51,8 @@ namespace NativeWorldTextProbe
                 settings = ((JueMingR.Platform.Settings.PreferenceSnapshot<ItemAutomationSettings>)Get(items, "Preferences")).Value;
                 InterruptedDiscard(context, tools, input, items, world, ownership);
                 InterruptedSale(context, tools, input, items, world, ownership);
+                RetryTransfers(context,tools,input,items,world);
+                CheckInterruptedRoutes(context,tools,input,items,world,ownership);
                 var gapFailures = new List<Exception>();
                 foreach (string gap in new[] { "growth", "first", "late" })
                 {
@@ -60,7 +62,7 @@ namespace NativeWorldTextProbe
                 }
                 if (gapFailures.Count != 0) throw new AggregateException("native reply-gap reception", gapFailures);
                 var stacking = ItemAutomationSettings.Default.WithEnabled(ItemActionKind.Stack, true);
-                foreach (string scenario in new[] { "zero", "partial", "all", "many", "limit", "favorite", "replace", "manual", "foreign", "lease", "selected", "selected-disable", "selected-toggle", "selected-rule", "selected-partial-disable", "selected-feedback", "save-lock", "disabled", "unknown", "late", "ammo", "server-zero", "server-partial", "server-all", "death", "bag", "full", "void" })
+                foreach (string scenario in new[] { "zero", "partial", "all", "many", "limit", "favorite", "replace", "manual", "foreign", "lease", "selected", "selected-disable", "selected-toggle", "selected-rule", "selected-partial-disable", "selected-feedback", "save-lock", "disabled", "unknown", "late", "ammo", "server-zero", "server-partial", "server-bank", "server-all", "death", "bag", "full", "void" })
                 {
                     Main.netMode = 0; Call(context, "UpdateRuntime");
                     var p = NativeToolExecutionChecks.Reset(context, tools, input, ItemID.CopperPickaxe, 0, 0);
@@ -71,9 +73,9 @@ namespace NativeWorldTextProbe
                     bool partialCancellation = scenario == "selected-partial-disable";
                     bool cancelled = scenario == "disabled" || scenario == "selected-disable" || scenario == "selected-toggle" || scenario == "selected-rule" || partialCancellation;
                     p.IsVoidVaultEnabled = false; foreach (Item item in p.bank4.item) item.TurnToAir();
-                    int type = scenario == "ammo" ? ItemID.WoodenArrow : scenario == "bag" ? ItemID.Worm : ItemID.DirtBlock;
-                    int source = scenario == "ammo" ? 54 : selected ? 3 : 12;
-                    p.inventory[source].SetDefaults(type); p.inventory[source].stack = scenario == "limit" ? p.inventory[source].maxStack - 1 : 100;
+                    int type = scenario == "server-bank" ? ItemID.Wood : scenario == "ammo" ? ItemID.WoodenArrow : scenario == "bag" ? ItemID.Worm : ItemID.DirtBlock;
+                    int source = scenario == "server-bank" ? 10 : scenario == "ammo" ? 54 : selected ? 3 : 12;
+                    p.inventory[source].SetDefaults(type); p.inventory[source].stack = scenario == "server-bank" ? 7 : scenario == "limit" ? p.inventory[source].maxStack - 1 : 100;
                     int original = p.inventory[source].stack;
                     int banked = scenario == "partial" ? 5 : 0;
                     if (banked != 0)
@@ -100,6 +102,30 @@ namespace NativeWorldTextProbe
                             "personal bank completes and immediately releases its slot while both world sources remain protected");
                     Require(result.State == ItemOperationState.Executing && p.inventoryChestStack[source], "real client request locks original source");
                     byte[][] requestFrames = packets.ToArray();
+                    if(scenario=="server-bank")
+                    {
+                        // Keep the real client lease and vanilla lock through
+                        // the manual action. The existing Serve/5 assertions
+                        // below still require exactly one original settlement.
+                        var bank=(Item[])p.bank.item.Clone();
+                        int previousChest=p.chest;
+                        try
+                        {
+                            for(int i=0;i<bank.Length;i++)p.bank.item[i]=new Item();
+                            p.chest=-2;
+                            p.inventory[11]=new Item(ItemID.StoneBlock){stack=12};
+                            p.bank.item[0]=new Item(ItemID.StoneBlock){stack=30};
+                            Terraria.UI.ChestUI.QuickStack(false);
+                            Require(p.inventory[11].IsAir && p.bank.item[0].stack==42 &&
+                                p.inventory[source].stack==original && p.inventoryChestStack[source] && ownership.IsProtected(source),
+                                "current piggy bank can stack independent stone before the real 5 arrives");
+                            p.bank.item[1]=new Item(type);
+                            Terraria.UI.ChestUI.QuickStack(false);
+                            Require(p.inventory[source].stack==original && p.inventoryChestStack[source] &&
+                                p.bank.item[1].stack==1,"overlapping personal deposit deferred");
+                        }
+                        finally{p.chest=previousChest;Array.Copy(bank,p.bank.item,bank.Length);}
+                    }
                     // A preserved sentinel proves the observer does not clear or
                     // reconfigure vanilla's shared animation logger.
                     Player.GetItemLogger = new Terraria.DataStructures.PlayerGetItemLogger(); Player.GetItemLogger.Start();
@@ -167,7 +193,7 @@ namespace NativeWorldTextProbe
                         Call(storage, "Update");
                     }
                     packets.Clear();
-                    int remaining = scenario == "all" || scenario == "server-all" ? 0 : scenario == "partial" || scenario == "server-partial" || partialCancellation ? 60 : original;
+                    int remaining = scenario == "server-bank" ? 2 : scenario == "all" || scenario == "server-all" ? 0 : scenario == "partial" || scenario == "server-partial" || partialCancellation ? 60 : original;
                     if (partialCancellation || scenario.StartsWith("server-", StringComparison.Ordinal))
                     {
                         if (selected) Select(p, source);
@@ -378,6 +404,10 @@ namespace NativeWorldTextProbe
                         "native credit survives a real mid-sale interruption without retaining the 58-slot execution range");
                 }
                 finally { patch.Unpatch(transfer, HarmonyPatchType.All, patch.Id); }
+                NativeFaultReportChecks.Drain(Get(items,"BusinessReport"));
+                string reports=Path.Combine((string)Get(context,"gameDirectory"),"JueMingRData","diagnostics","faults");
+                Require(Directory.GetFiles(reports).Select(File.ReadAllText).Any(text=>text.Contains("owner=items") &&
+                    text.Contains("phase=sell") && text.Contains("outcome=unconfirmed")),"native sale interruption records real disposition");
                 long credited = NativeReforgeChecks.Total(p);
                 Require(Sell(12).State == ItemOperationState.Rejected && NativeReforgeChecks.Total(p) == credited, "no second credit");
                 Configure(items, selling);
@@ -404,6 +434,34 @@ namespace NativeWorldTextProbe
                 p.inventory[13] = p.inventory[12]; p.inventory[12] = source.Clone();
                 Require(Sell(12).State == ItemOperationState.Completed && p.inventory[12].IsAir && p.inventory[13].stack == 3 &&
                     Sell(13).State == ItemOperationState.Rejected, "independent clone may sell while the moved original remains ineligible");
+                Main.SetNPCShopIndex(0); p.SetTalkNPC(-1);
+                for(int i=10;i<50;i++) if(i!=13)p.inventory[i].TurnToAir();
+                Item receiver=p.inventory[10]=new Item(ItemID.IronBar);
+                Terraria.UI.ItemSorting.SortInventory();
+                int merged=Array.IndexOf(p.inventory,receiver);
+                Require(merged>=10 && merged<50 && receiver.stack==4,"real sort moves the old three into the independent lower stack");
+                p.SetTalkNPC(0); Main.SetNPCShopIndex(1);
+                long afterSort=NativeReforgeChecks.Total(p);
+                Require(Sell(merged).State==ItemOperationState.Rejected && NativeReforgeChecks.Total(p)==afterSort,
+                    "merged old quantity cannot receive another payment");
+                // The middle stack supplies one and receives one. Its net
+                // count is unchanged, but the first receiver now also holds
+                // disputed units. An unrelated full stack merely moves.
+                Main.SetNPCShopIndex(0);p.SetTalkNPC(-1);
+                p.inventory[merged]=new Item();
+                Item first=p.inventory[10]=new Item(ItemID.IronBar){stack=receiver.maxStack-1};
+                p.inventory[13]=receiver;
+                p.inventory[14]=new Item(ItemID.IronBar);
+                Item unrelated=p.inventory[15]=new Item(ItemID.IronBar){stack=receiver.maxStack};
+                Terraria.UI.ItemSorting.SortInventory();
+                int firstIndex=Array.IndexOf(p.inventory,first);
+                int middleIndex=Array.IndexOf(p.inventory,receiver);
+                p.SetTalkNPC(0);Main.SetNPCShopIndex(1);
+                Require(firstIndex>=10 && middleIndex>=10 && receiver.stack==4 && first.stack==first.maxStack &&
+                    Sell(firstIndex).State==ItemOperationState.Rejected && Sell(middleIndex).State==ItemOperationState.Rejected &&
+                    !(bool)Call(Get(Get(items,"World"),"Interrupted"),"Contains",unrelated),
+                    "equal-count intermediate propagates only to the actual receiving object");
+                p.inventory[13]=receiver;if(middleIndex!=13)p.inventory[middleIndex]=new Item();
                 Main.ActiveWorldFileData = new WorldFileData(Path.Combine(Terraria.Program.SavePath, "sale-new-world.wld"), false) { UniqueId = Guid.NewGuid() };
                 Call(context, "UpdateRuntime");
                 Require(Sell(13).State == ItemOperationState.Completed && p.inventory[13].IsAir, "confirmed different world retires the old retry restriction");

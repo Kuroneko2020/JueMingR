@@ -37,7 +37,10 @@ namespace JueMingR.TerrariaHost.Combat
         internal bool FreshGesture {get{return sampledFrame==Tools.Input.Frame && Tools.Input.CanStartActions;}}
         internal HostCombat(string directory,HostTools tools)
         {
-            Tools=tools;Settings=new CombatSettings(new AtomicFileDocument(Path.Combine(directory,"JueMingRData","config","features","combat.json"),65536));
+            Tools = tools;
+            string path = Path.Combine(directory,"JueMingRData","config","features","combat.json");
+            Settings = new CombatSettings(new AtomicFileDocument(path, 65536, false, true, false),
+                () => new AtomicFileDocument(path, 65536, false, true, true));
             Use=new CombatUse(this);
             Handoff=new CombatHandoff(this);
             Facing=new CombatFacing(this);

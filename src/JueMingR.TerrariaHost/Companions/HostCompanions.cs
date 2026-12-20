@@ -54,6 +54,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool? CraftResultEvidenceUpdate;
             internal CompanionConnection ExpiredCraftConnection;
             internal bool RecallAfterItemReceipt, RetiringForOwner;
+            internal long ReceiveRound;
+            internal int FramesReceived;
             // A draining body still owns receipts and released native tails,
             // unlike Closing, but cannot originate another action.
             internal bool DrainingActions => RetiringForOwner || RecallAfterItemReceipt || Connection?.Finished == true;
@@ -409,7 +411,10 @@ namespace JueMingR.TerrariaHost.Companions
                 if (firstClose && a.ExpiredCraftConnection != null && ReferenceEquals(a.Connection, a.ExpiredCraftConnection))
                     a.TerminalFailure = (a.TerminalFailure == null ? "" : a.TerminalFailure + " ") + CraftUnconfirmedMessage;
                 if (firstClose && fishEvidence != 0)
+                {
+                    NotifyFishUnconfirmed(a);
                     a.TerminalFailure = (a.TerminalFailure == null ? "" : a.TerminalFailure + " ") + "存鱼结果尚未确认，已保留涉及的背包格。";
+                }
                 if(a.PermanentDeathPending){a.Profile=profiles.MarkPermanentDeath(a.Profile.Id,a.Generation);a.PermanentDeathPending=false;}
                 RetireProjectiles(a);profiles.EndPlay(a.Body);
                 CaptureActorState(a,fishingDepositUnconfirmedSlots:fishEvidence==0?(ulong?)null:fishEvidence);
@@ -546,6 +551,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal void EndNativeWorld(bool saveAndQuit = false)
         {
+            if(saveAndQuit || Main.gameMenu)Fishing.FishingChum.Clear();
             CompanionZones.End();
             // The menu flag may precede either exit hook. Only an intact
             // native client context can consume this archive's actor FIFOs.
@@ -682,6 +688,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Native bodies borrow Main.myPlayer in a bounded scope. Such a
             // callback is neither a new human owner nor a missing file identity.
             if(CompanionHooks.CurrentActor!=null)return;
+            receiveRound++;
             CompanionZones.Pump(zoneGameDirectory);
             UpdateArchiveIdentity();
             F5.CompanionCreationSession.Validate(this);

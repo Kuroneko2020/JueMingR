@@ -65,7 +65,8 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(Player),"GrabItems",nameof(UseBefore),finalizer:nameof(ScopeFinal));
             Patch(typeof(Player), nameof(Player.IsStackingItems), nameof(CompanionIsStackingItems));
             Patch(typeof(Player),"GetItem_FillIntoOccupiedSlot",nameof(CompanionStoragePickupSlot));
-            Patch(typeof(Player),"GetItem_FillEmptyInventorySlot",nameof(CompanionStoragePickupSlot));
+            Patch(typeof(Player),"GetItem_FillEmptyInventorySlot",nameof(BeforeEmptyPickup),finalizer:nameof(AfterEmptyPickup));
+            Patch(typeof(Player),"GetItem_FillEmptyInventorySlot_VoidBag",nameof(BeforeVoidPickup),finalizer:nameof(AfterEmptyPickup));
             Patch(typeof(Player), nameof(Player.DoCoins), nameof(CompanionCoinSource), transpiler: nameof(CompanionCoinDestinations));
             Patch(typeof(Player),"PurgeDD2EnergyCrystals",transpiler:nameof(TrackEnergyPurge));
             Patch(typeof(WorldItem),"UpdateItem",postfix:nameof(ItemOwner));
@@ -236,6 +237,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal readonly HostCompanions.Actor Actor;private readonly Scope previous;
             internal bool PacketAccepted;
+            internal CompanionConnection SpawnAcceptedBy;
             internal CompanionConnection FishStorageConnection;
             internal int FishStorageSourceCount, FishStorageSourcesAccepted;
             internal bool FishStorageMayHaveSent;
@@ -560,6 +562,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (fishDeposit) current.FishStorageMayHaveSent = false;
                 throw;
             }
+            if (current.PacketAccepted && copy[2]==MessageID.PlayerSpawn && copy.Length>3 && copy[3]==current.Actor.Body.whoAmI)
+                current.SpawnAcceptedBy=connection;
             if (fishDeposit) current.FishStorageMayHaveSent = current.PacketAccepted;
             if (current.FishStorageSourceCount != 0 && copy[2] == 5 && current.PacketAccepted) current.FishStorageSourcesAccepted++;
             if (teleport) host.ObserveWormholeSend(current.Actor, copy, current.PacketAccepted);
@@ -679,6 +683,40 @@ namespace JueMingR.TerrariaHost.Companions
             // only its owner may release it. All other bodies keep vanilla.
             __result = true;
             return false;
+        }
+
+        private static bool BeforeEmptyPickup(Player __instance,int i,ref bool __result,out HostCompanions.FishingGearLoan __state)
+        {
+            __state=null;
+            var actor=host?.Owned(__instance);
+            if(actor==null)return true;
+            if(host.TaskChestSourceHeld(actor,i)){__result=false;return false;}
+            __state=PickupLoan(actor,__instance.inventory,i);
+            return true;
+        }
+
+        private static void BeforeVoidPickup(Player __instance,Item[] inv,int i,out HostCompanions.FishingGearLoan __state)
+        {
+            var actor=host?.Owned(__instance);
+            __state=actor==null?null:PickupLoan(actor,inv,i);
+        }
+
+        private static HostCompanions.FishingGearLoan PickupLoan(HostCompanions.Actor actor,Item[] array,int slot)
+        {
+            if(array[slot].type!=0)return null;
+            foreach(var loan in actor.FishingLine.Gear.Loans)
+                if(loan.DisplacedType==0 && loan.SourceSlot==slot && ReferenceEquals(loan.Source,array) &&
+                    ReferenceEquals(loan.Pickup??loan.Displaced,array[slot]))return loan;
+            return null;
+        }
+
+        private static Exception AfterEmptyPickup(HostCompanions.FishingGearLoan __state,Item returnItem,Exception __exception)
+        {
+            // This exact GetItem write precedes the text/achievement
+            // tail. Never infer a native pickup from an equal replacement.
+            if(__state!=null && ReferenceEquals(__state.Source[__state.SourceSlot],returnItem))
+                __state.Pickup=returnItem;
+            return __exception;
         }
 
         private static bool CompanionStoragePickupSlot(Player __instance, int i, ref bool __result)

@@ -22,6 +22,8 @@ namespace JueMingR.TerrariaHost.F5
         }
         private Cell[] above, row, below;
         private Texture2D atlas;
+        internal bool ResourcesCurrent => atlas == null || !atlas.IsDisposed &&
+            ReferenceEquals(atlas.GraphicsDevice, Main.spriteBatch?.GraphicsDevice);
         private const int Span = 16, AtlasWidth = Span * 16 + 48, Band = 16 + 32 + 48;
         private readonly Color[] ink = new Color[3];
         private static readonly Color Highlight = Color.White * .82f;

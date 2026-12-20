@@ -11,7 +11,16 @@ namespace JueMingR.Features.Processing
 {
     public sealed class ProcessingSettings : IDisposable
     {
-        private readonly DocumentWorker<ProcessingOptions> worker;
+        private DocumentWorker<ProcessingOptions> worker;
+        private readonly SettingsReadLease<ProcessingOptions> lease;
+        public bool CanReload => lease.Available && Loaded && !Busy;
+        public bool Reload()
+        {
+            if (!CanReload || !lease.Request(worker)) return false;
+            Loaded = feedback = false;
+            Revision++;
+            return true;
+        }
         private readonly bool reforge;
         private ProcessingOptions pending,latest;
         public ProcessingOptions Selection => latest??pending??Value;
@@ -28,12 +37,14 @@ namespace JueMingR.Features.Processing
         public long CompletedCommandId {get;private set;}
         public bool CompletionSucceeded {get;private set;}
         public string Message {get;private set;}
-        public ProcessingSettings(IPreferenceStorage storage,int domain,Action retainLegacy=null)
+        public ProcessingSettings(IPreferenceStorage storage,int domain,Action retainLegacy=null, Func<IPreferenceStorage> reopen = null, Action<IPreferenceStorage> retainReopened = null)
         {
             if(domain<0 || domain>2)throw new ArgumentOutOfRangeException(nameof(domain));
             string identity="JueMingR."+new[]{"ContinuousBags","Extraction","Reforge"}[domain];
             reforge=domain==2;
-            worker=new DocumentWorker<ProcessingOptions>(storage,bytes=>Decode(bytes,identity,domain,retainLegacy),value=>Encode(value,identity,domain),Value);
+            worker = new DocumentWorker<ProcessingOptions>(storage, bytes=>Decode(bytes,identity,domain,retainLegacy),value=>Encode(value,identity,domain),Value);
+            lease = new SettingsReadLease<ProcessingOptions>(reopen, file =>
+                new DocumentWorker<ProcessingOptions>(file, bytes=>Decode(bytes,identity,domain,() => retainReopened?.Invoke(file)),value=>Encode(value,identity,domain),new ProcessingOptions()));
         }
         public bool Set(ProcessingOptions value)
         {
@@ -54,7 +65,7 @@ namespace JueMingR.Features.Processing
         }
         public void Poll()
         {
-            DocumentResult<ProcessingOptions> r;if(!worker.TryTake(out r))return;
+            DocumentResult<ProcessingOptions> r;if(!lease.TryTake(ref worker, out r))return;
             if(r.CommandId==0)Loaded=true;
             else {CompletedCommandId=r.CommandId;CompletionSucceeded=r.Success;}
             var next=latest;latest=pending=null;
@@ -65,7 +76,7 @@ namespace JueMingR.Features.Processing
             if(r.Success && next!=null && !Set(next)){Message="最新前缀选择未保存，请重新选择。";feedback=true;}
         }
         public void TakeFeedback(Action<string> display){if(feedback){feedback=false;display(Message);}}
-        public bool Stop(int milliseconds){var next=latest;return worker.Stop(milliseconds,current=>next??current);}
+        public bool Stop(int milliseconds){var next=latest;return lease.Stop(ref worker, milliseconds,current=>next??current);}
         public void Dispose(){if(!Stop(3000))throw new TimeoutException("Processing settings worker is still active.");}
         private static ProcessingOptions Decode(byte[] bytes,string identity,int domain,Action retainLegacy)
         {

@@ -130,6 +130,25 @@ namespace NativeWorldTextProbe
                 human.inventory[54].SetDefaults(ItemID.TruffleWorm);
                 SeedRod(first);
                 SeedRod(second);
+                if(!echoes)
+                {
+                    var loanActor=Call(host,"Owned",first);
+                    for(int source=48;source<=49;source++)
+                    {
+                        Item hat=first.inventory[source]=new Item(ItemID.AnglerHat);
+                        Require(first.armor[0].IsAir,"real loan starts with empty head");
+                        Call(host,"UpdateFishingGear",loanActor,true,0);
+                        Require(ReferenceEquals(first.armor[0],hat) && first.inventory[source].IsAir,"borrow headgear from "+source);
+                        Require(first.GetItem(new Item(ItemID.Bass),new GetItemSettings(NoText:true,NoSound:true)).IsAir &&
+                            first.inventory[49].type==ItemID.Bass,"actual GetItem fills the last legal slot");
+                        Item bass=first.inventory[49];
+                        Require((bool)Call(host,"RestoreFishingGear",loanActor,true,false) && first.armor[0].IsAir &&
+                            first.inventory.Take(50).Count(item=>ReferenceEquals(item,hat))==1 && ReferenceEquals(first.inventory[49],bass),
+                            "loan "+source+" returns the actual hat beside the original catch");
+                        first.inventory[49]=new Item();
+                        first.inventory[Array.IndexOf(first.inventory,hat)]=new Item();
+                    }
+                }
                 first.inventory[10].SetDefaults(ItemID.SonarPotion);
                 first.inventory[10].stack = 2;
                 first.inventory[11].SetDefaults(ItemID.FishingPotion);
@@ -257,6 +276,16 @@ namespace NativeWorldTextProbe
                 {
                     VerifyWaterAndStop(context, host, input, human, first, second, a, replacement, earring, oldWear);
                     NativeCompanionFishingOpeningChecks.Run(context, host, input, first, second, a, b);
+                    // Extra catches consume real simulation time and RNG. Keep
+                    // them out of the fixed no-bite defense measurement.
+                    Require((bool)Call(host,"Recall",a.Id),"retire first angler before independent loan fixture");
+                    NativeQuickItemChecks.Until(()=>{Call(host,"Update",0UL);return !(bool)Call(host,"IsJoined",a.Id);});
+                    var loan = Create(host,context,"钓鱼借装",new FishingOptions(equipment:true,storeMode:1,filterMode:2));
+                    var borrower = (Player)Call(host,"GetBody",loan.Id);
+                    borrower.Bottom = human.Bottom;
+                    borrower.velocity = Vector2.Zero;
+                    SeedRod(borrower);
+                    VerifyPickupLoan(host,loan,borrower,()=>Step(context,input,borrower,second));
                     return;
                 }
 
@@ -562,7 +591,12 @@ namespace NativeWorldTextProbe
                     "old exact 27/29 on either stream cannot replace the next native float");
                 var ping = new byte[] { 3, 0, 154 };
                 Require(outgoing.Any(f => f[2] == 154), "native 29 submitted before its originating FIFO ping");
-                SideFrame(actor, sender, ping);
+                // Isolate the exact generation advance in ObserveDeath, with
+                // both transport endpoints, body and committed stop unchanged.
+                long activation=(long)Get(actor,"Generation");
+                Set(actor,"Generation",activation+1);
+                try {SideFrame(actor, sender, ping);}
+                finally {Set(actor,"Generation",activation);}
                 Call(host, "FlushSourceRequests");
                 Require(primary.Packets.Any(f => f[2] == 154) && otherWire.Any(f => f[2] == 154),
                     "sender drain requests a later prefix from both original receive streams");
@@ -644,6 +678,140 @@ namespace NativeWorldTextProbe
                 " requested=" + GetOptional(activity, "RequestedFeet") + " goal=" + GetOptional(activity, "FeetGoal") +
                 " supported=" + Get(nav, "Supported") + " hold=" + GetOptional(activity, "Hold") +
                 " search=" + GetOptional(activity, "Status") + " issued=" + Get(line, "Issued");
+        }
+
+        private static void VerifyPickupLoan(object host, CompanionProfile profile, Player body, Action step)
+        {
+            var hat = new Item(ItemID.AnglerHat);
+            var chest = Main.chest[0];
+            Require(body.armor[0].IsAir && body.inventory.All(i=>i.type!=ItemID.Bass) &&
+                body.inventory[48].IsAir && body.inventory[49].IsAir,"fresh angler without fish or displaced headgear");
+            int Count() => chest.item.Where(item => item.type == ItemID.Bass).Sum(item => item.stack);
+            int before = Count();
+            foreach (int source in new[]{48,49})
+            {
+                body.inventory[source] = hat;
+                Require((bool)Call(host,"SetFishing",profile.OwnerId,profile.Id,true),"restart for loan "+source);
+                for (int round = 0; round < 2; round++)
+                {
+                    for (int i=0; i<420 && WetBobber(body)==null; i++) step();
+                    var bobber = WetBobber(body);
+                    Require(bobber != null && ReferenceEquals(body.armor[0],hat) && body.inventory[49].IsAir,
+                        "wet cast actually borrowed hat from "+source);
+                    DefineBite(bobber,ItemID.Bass);
+                    bool seen = false;
+                    for (int i=0; i<280 && Count()==before; i++)
+                    {
+                        step();
+                        seen |= body.inventory[49].type == ItemID.Bass && body.inventory[49].stack == 1;
+                    }
+                    Require(seen && Count()==before+1 && body.inventory[49].IsAir && ReferenceEquals(body.armor[0],hat),
+                        $"each native catch fills 49 then stores while wearing hat from {source}, seen={seen} chest={Count()} before={before}");
+                    before++;
+                }
+                if(source==49)VerifyLoanReceipts(host,profile,body,hat,step);
+                else Require((bool)Call(host,"SetFishing",profile.OwnerId,profile.Id,false),"stop after stored catches");
+                for (int i=0; i<200 && (OwnedBobber(body)!=null || !body.armor[0].IsAir); i++) step();
+                Require(OwnedBobber(body)==null && body.armor[0].IsAir && ReferenceEquals(body.inventory[source],hat) &&
+                    body.inventory.Count(item=>ReferenceEquals(item,hat))==1, "return the one real hat after storage "+source);
+                if(source==48)body.inventory[source] = new Item();
+            }
+            Require((bool)Call(host,"Recall",profile.Id),"recall after both returns");
+            NativeQuickItemChecks.Until(()=>{Call(host,"Update",0UL);return !(bool)Call(host,"IsJoined",profile.Id);});
+            Require((bool)Call(host,"Join",profile.Id),"join from the saved loan inventory");
+            var restored=(Player)Call(host,"GetBody",profile.Id);
+            Require(!ReferenceEquals(restored,body) && restored.armor[0].IsAir && restored.inventory[49].type==ItemID.AnglerHat &&
+                restored.inventory.Count(item=>item.type==ItemID.AnglerHat)==1 && restored.inventory.All(i=>i.type!=ItemID.Bass) &&
+                Count()==before && restored.bank.item[0].type==ItemID.Bass && restored.bank.item[0].stack==restored.bank.item[0].maxStack,
+                "one restored hat, the local chest receives four catches and the private bank keeps its one extra fish");
+            Console.WriteLine("PASS two real wet casts per loan at 48 and 49, native catches, storage and gear return");
+        }
+
+        private static void VerifyLoanReceipts(object host, CompanionProfile profile, Player body, Item hat, Action step)
+        {
+            var actor=Call(host,"Owned",body);
+            var state=Get(Get(actor,"FishingLine"),"Storage");
+            var queued=(IList)Get(state,"Queued");
+            var profiles=Get(host,"profiles");
+            int x=(int)(body.Center.X/16)-4,y=(int)(body.Center.Y/16);
+            var tiles=new[]{Main.tile[x,y],Main.tile[x+1,y]};
+            var original=Netplay.Connection;
+            var oldSlots=GetOptional(actor,"NetworkSlotIds");
+            var buffer=NetMessage.buffer[256];
+            var sections=Main.sectionManager;
+            int mode=Main.netMode;
+            var wire=new List<byte[]>();
+            var stream=host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection",true);
+            using(var relay=(IDisposable)Activator.CreateInstance(stream,BindingFlags.Instance|BindingFlags.NonPublic,
+                null,new object[]{(Action<byte[]>)wire.Add,(Action)(()=>{})},null))
+            try
+            {
+                for(int i=0;i<2;i++)
+                {
+                    Main.tile[x+i,y]=new Tile{type=TileID.PiggyBank,frameX=(short)(i*18)};
+                    Main.tile[x+i,y].active(true);
+                }
+                var bank=body.bank.item;
+                for(int i=1;i<bank.Length;i++)bank[i]=new Item(ItemID.Wood);
+                bank[0]=new Item(ItemID.Bass);
+                bank[0].stack=bank[0].maxStack-1;
+                Require(body.GetItem(new Item(ItemID.Bass){stack=2},new GetItemSettings(NoText:true,NoSound:true)).IsAir &&
+                    body.inventory[49].stack==2,"actual occupied return slot before a new native grant");
+                // Keep the real actor local during flight. Connect its isolated
+                // relay only for each storage interval, preserving backoff.
+                var outlet=new Harmony("JueMingR.Tests.QuickItemOutlets");
+                outlet.Unpatch(AccessTools.Method(typeof(NetMessage),"SendPacket"),HarmonyPatchType.Prefix,outlet.Id);
+                int prior=2;
+                foreach(int remainder in new[]{2,1,0})
+                {
+                    for(int i=0;i<420 && WetBobber(body)==null;i++)step();
+                    var wet=WetBobber(body);
+                    Require(wet!=null && ReferenceEquals(body.armor[0],hat),"borrowed hat remains through the receipt series");
+                    var fish=body.inventory[49];
+                    DefineBite(wet,ItemID.Bass);
+                    for(int i=0;i<180 && queued.Count==0;i++)step();
+                    Require(queued.Count==1 && ReferenceEquals(body.inventory[49],fish) && fish.stack==prior+1,
+                        "confirmed pickup in loan slot can stack and join a new opportunity");
+                    wire.Clear();
+                    Netplay.Connection=new RemoteServer{Socket=new CombatSocket(),State=10};
+                    NetMessage.buffer[256]=new MessageBuffer{whoAmI=256};
+                    Main.sectionManager=new WorldSections(1,1);Main.sectionManager.SetAllSectionsLoaded();
+                    Set(actor,"Connection",relay);
+                    Set(actor,"NetworkSlotIds",new[]{PlayerItemSlotID.Inventory0+49});
+                    Main.netMode=1;
+                    Call(host,"AdvanceFishStorage",actor);
+                    var prepared=(CompanionProfile)Get(actor,"Profile");
+                    int expected=remainder==1?3:2;
+                    Require(bank[0].stack==bank[0].maxStack && body.inventory[49].stack==expected &&
+                        prepared.FishingDepositUnconfirmedSlots==1UL<<49 && wire.Count==0 && body.inventoryChestStack[49],
+                        $"only private remainder staged, expected={expected} actual={body.inventory[49].stack} bank={bank[0].stack} held={body.inventoryChestStack[49]}");
+                    NativeCompanionCraftWireChecks.WaitForArchive(profiles,prepared);
+                    Call(host,"AdvanceFishStorage",actor);
+                    Require(wire.Select(p=>p[2]).SequenceEqual(new byte[]{5,85}) &&
+                        BitConverter.ToInt16(wire[0],6)==expected && body.inventoryChestStack[49],"one real remainder sent after save");
+                    if(remainder==0)Require((bool)Call(host,"SetFishing",profile.OwnerId,profile.Id,false) &&
+                        body.inventoryChestStack[49] && body.inventory[49].stack==2,"stop before reply leaves the protected fish in place");
+                    Call(relay,"ReceiveRelay",Reply(body.whoAmI,49,remainder==0?0:ItemID.Bass,remainder));
+                    Call(host,"PumpConnection",actor);
+                    var settled=(CompanionProfile)Get(actor,"Profile");
+                    Require(!body.inventoryChestStack[49] && !ReferenceEquals(body.inventory[49],fish) &&
+                        body.inventory[49].stack==remainder && settled.FishingDepositUnconfirmedSlots==0 &&
+                        ReferenceEquals(body.armor[0],hat),"case 5 replaces the exact fish without losing the hat, remainder="+remainder);
+                    NativeCompanionCraftWireChecks.WaitForArchive(profiles,settled);
+                    prior=remainder;
+                    Main.netMode=mode; Netplay.Connection=original;
+                    Set(actor,"Connection",null);
+                    if(remainder==2)for(int i=0;i<121;i++)step();
+                }
+                Console.WriteLine("PASS loan 49 private +1, original 5/85 and native reply remainders 2/1/0, stop in flight");
+            }
+            finally
+            {
+                Main.netMode=mode;Netplay.Connection=original;NetMessage.buffer[256]=buffer;Main.sectionManager=sections;
+                Set(actor,"Connection",null);
+                Set(actor,"NetworkSlotIds",oldSlots);
+                for(int i=0;i<2;i++)Main.tile[x+i,y]=tiles[i];
+            }
         }
 
         private static void SeedRod(Player p)

@@ -51,8 +51,17 @@ namespace NativeWorldTextProbe
                     // The generic UiFrame simulates mapped controls. Here the
                     // editor must see the physical sample even when Mouse1 is
                     // removed *before* vanilla maps the action.
-                    void Sample(Vector2 point, bool down)
+                    int mapping = 0;
+                    void Present()
                     {
+                        graphics.Pixels(() => Call(Get(blueprint, "World"), "DrawZones"), Main.GameViewMatrix.ZoomMatrix);
+                        graphics.Pixels(() => Call(shell, "DrawLayer"), Main.UIScaleMatrix);
+                    }
+                    void Sample(Vector2 point, bool down, bool? draw = null)
+                    {
+                        bool due = round == 0 || (mapping & 1) == round - 1;
+                        mapping++;
+                        if (draw ?? due) Present();
                         Call(input, "BeginUpdate"); Call(shell, "BeforeInput");
                         NativeToolsUiChecks.Mouse(point, down);
                         var mouse = new List<string>();
@@ -87,7 +96,14 @@ namespace NativeWorldTextProbe
                         Tool(0); Tool(1); Tool(2);
                         graphics.Image(System.IO.Path.Combine(output, "companion-zone-hint.png"),
                             () => Call(shell, "DrawLayer"), Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
-                        Sample(Tile(14, 10), true); Sample(Tile(50, 35), false);
+                        Sample(Tile(14, 10), true);
+                        Main.screenPosition = new Vector2(16, 0);
+                        Sample(Tile(24, 24), true, false);
+                        Main.screenPosition = Vector2.Zero;
+                        Sample(Tile(24, 24), true); Sample(Tile(50, 35), false);
+                        Require(!((bool)Get(draft, "CanUndo")), "a changed camera invalidates only the old gesture");
+                        Sample(Tile(14, 10), true); Sample(Tile(24,24), true, false);
+                        Sample(Tile(42, 27), true); Sample(Tile(50, 35), false);
                     }
                     else
                     {
@@ -98,7 +114,10 @@ namespace NativeWorldTextProbe
                                 Call(shell, "DrawZones", new WorldTargetView(0, 0, 80, 50, 1));
                                 Call(shell, "DrawLayer");
                             }, Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
-                        Sample(Tile(25, 25), true); Sample(Tile(24, 24), false);
+                        // Both phases of a 2:1 input-to-draw cadence, including
+                        // a press on the very last mapping before the redraw.
+                        mapping = 0;
+                        Sample(Tile(25, 25), false); Sample(Tile(25,25), true); Sample(Tile(24, 24), false);
                     }
                     Require(Value(Get(draft, "Map"), 24) == (round == 0 ? 7 : 0) &&
                         Value(Get(draft, "Map"), 25) == (round == 0 ? 7 : 0) &&

@@ -59,11 +59,29 @@ namespace JueMingR.TerrariaHost.Fishing
         internal void Poll(){Settings.Poll();}
         internal void SyncStorage()
         {
-            bool retained=Session.StorageSession;
-            int mode=retained?Settings.Value.StoreMode:0;
-            if(Settings.Busy && Settings.Requested.StoreMode!=mode)mode=0;
-            int quest=mode==2 && !Main.anglerQuestFinished && Main.anglerQuest>=0 && Main.anglerQuest<Main.anglerQuestItemNetIDs.Length?Main.anglerQuestItemNetIDs[Main.anglerQuest]:0;
-            Tools.Items.Feature.SetFishingStorage(Tools.Runtime.Generation,retained?Session.Token:0,mode,quest,Ready && CanStore());
+            // Update, pre-grant and confirmed reception share this read.
+            // No item mutation has started here. Do not let an optional
+            // read retire the shared player observation or abort vanilla Give.
+            long token;
+            int mode, quest;
+            bool admitted;
+            try
+            {
+                bool retained=Session.StorageSession;
+                token=retained?Session.Token:0;
+                mode=retained?Settings.Value.StoreMode:0;
+                if(Settings.Busy && Settings.Requested.StoreMode!=mode)mode=0;
+                quest=mode==2 && !Main.anglerQuestFinished && Main.anglerQuest>=0 && Main.anglerQuest<Main.anglerQuestItemNetIDs.Length?Main.anglerQuestItemNetIDs[Main.anglerQuest]:0;
+                admitted=Ready && CanStore();
+            }
+            catch(Exception error)
+            {
+                Tools.Items.Feature.InvalidateFishingStorage();
+                Tools.Items.BusinessReport?.Report("fishing","storage-read",error,"intent-cancelled");
+                return;
+            }
+            // A failure during publication is not a read-only fault.
+            Tools.Items.Feature.SetFishingStorage(Tools.Runtime.Generation,token,mode,quest,admitted);
         }
         private bool CanStore()
         {
@@ -110,7 +128,7 @@ namespace JueMingR.TerrariaHost.Fishing
             if(endedNotice!=null){string notice=endedNotice;endedNotice=null;display(notice);if(Error==notice)feedback=false;}
             if(feedback){feedback=false;display(Error);}
         }
-        public void OnSessionStarted(){FishingChum.Clear();Angler.Clear();Session.Reset();Observation.Clear();Catalog.Clear();Display?.Clear();Rename.Clear();Equipment.StartSession();Error=endedNotice;feedback=false;}
+        public void OnSessionStarted(){Angler.Clear();Session.Reset();Observation.Clear();Catalog.Clear();Display?.Clear();Rename.Clear();Equipment.StartSession();Error=endedNotice;feedback=false;}
         public void OnSessionEnded()
         {
             // SaveAndQuit enters gameMenu before UI feedback can run. Retain
@@ -118,7 +136,8 @@ namespace JueMingR.TerrariaHost.Fishing
             // retain item objects or an old character's restoration journal.
             bool pending=Equipment.Active;Equipment.EndSession();
             if(pending){endedNotice="上一会话的部分钓鱼装备未归还，已保留在角色实际物品格中；请手动检查。";Error=endedNotice;}
-            FishingChum.Clear();Angler.Clear();Session.Reset();Observation.Clear();Catalog.Clear();Display?.Clear();Rename.Clear();
+            if(Main.gameMenu)FishingChum.Clear();
+            Angler.Clear();Session.Reset();Observation.Clear();Catalog.Clear();Display?.Clear();Rename.Clear();
         }
         public void Update(ulong tick)
         {

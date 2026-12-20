@@ -149,12 +149,53 @@ namespace NativeWorldTextProbe
             body.inventory[45].stack++;
             Require(!(bool)Call(host, "CanStoreFishSource", actor, 45), "a new same-type catch cannot automatically resend the old stack");
             body.inventory[45].stack--;
+            var gesture = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionItemGesture", true);
+            bool Click(int slot, string button = "Left") =>
+                (bool)Call(host, "ItemGesture", id, false, CompanionInventoryArea.Inventory, slot, Enum.Parse(gesture, button));
+            Item oldFish = body.inventory[45];
+            bool OwnerClick(int slot)=>(bool)Call(host,"ItemGesture",id,true,CompanionInventoryArea.Inventory,slot,Enum.Parse(gesture,"Left"));
+            Require(Click(45),"start reversible old fish cursor");
+            Call(host,"CancelItemGesture");
+            Require(ReferenceEquals(body.inventory[45],oldFish) && !(bool)Call(host,"CanStoreFishSource",actor,45),
+                "cancellation does not mutate either the old stack or its veto");
+            var owner=Main.ActivePlayerFileData.Player;
+            Require(owner.inventory[38].IsAir && owner.inventory[39].IsAir && Click(45) && OwnerClick(38) &&
+                OwnerClick(38) && OwnerClick(39) && OwnerClick(39) && Click(45) && owner.inventory[39].IsAir &&
+                !(bool)Call(host,"CanStoreFishSource",actor,45),"owner-only middle edit preserves the old stack across both handoffs");
+            oldFish=body.inventory[45];
+            Require(Click(45) && Click(44) && body.inventory[45].IsAir && body.inventory[44].stack == 19 &&
+                !ReferenceEquals(body.inventory[44], oldFish), "active inventory draft really commits a new object");
+            body.inventory[44].stack++;
+            body.inventory[43] = new Item(ItemID.Damselfish);
+            Require(!(bool)Call(host, "CanStoreFishSource", actor, 44) && (bool)Call(host, "CanStoreFishSource", actor, 43),
+                "only the mixed 19+1 stack remains ineligible after the draft commits");
+            body.inventory[44].stack--;
+            Require(Click(44, "Right") && Click(43) && body.inventory[44].stack == 18 && body.inventory[43].stack == 2 &&
+                !(bool)Call(host, "CanStoreFishSource", actor, 44) && !(bool)Call(host, "CanStoreFishSource", actor, 43),
+                "split and merge retain the actual two receivers");
+            body.inventory[43].stack--;
+            Require(Click(43) && Click(44) && Click(44) && Click(45) && !(bool)Call(host, "CanStoreFishSource", actor, 45),
+                "recombined old quantity stays excluded back in its original slot");
+            Check(body);
             Call(host, "CaptureActorState", actor, null, null);
             var recovered = (CompanionProfile)Get(actor, "Profile");
             Require(recovered.FishingDepositUnconfirmedSlots == 0 && recovered.DataEpoch == old.DataEpoch &&
                 recovered.OwnerId == old.OwnerId && recovered.Id == old.Id, "only the ready activation retires the old evidence");
             NativeCompanionCraftWireChecks.WaitForArchive(archive, recovered);
             NativeCompanionCraftWireChecks.VerifyArchiveReopen(archive, recovered, Check, reopenRoot: Terraria.Program.SavePath);
+            // The original equal-value second cell is not written. It
+            // stays independent while the old 19 ends in the first cell.
+            Terraria.UI.ItemSorting.SetupWhiteLists();
+            for(int i=0;i<58;i++)if(i!=45)body.inventory[i]=new Item();
+            body.selectedItemState.Select(8);
+            int cap=body.inventory[45].maxStack;
+            body.inventory[0]=new Item(ItemID.Damselfish){stack=cap-19};
+            var untouched=body.inventory[1]=new Item(ItemID.Damselfish){stack=19};
+            var operation=host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionBulkOperation",true);
+            Require((bool)Call(host,"BulkItems",id,CompanionInventoryArea.Inventory,Enum.Parse(operation,"Sort")) &&
+                body.selectedItem!=0 && ReferenceEquals(untouched,body.inventory[1]) && body.inventory[0].stack==cap && body.inventory[45].IsAir &&
+                !(bool)Call(host,"CanStoreFishSource",actor,0) && (bool)Call(host,"CanStoreFishSource",actor,1),
+                "real bulk sort folds the equal unwritten alias into the actual receiver only");
             Console.WriteLine("PASS offline storage recovery v8 slot 45 Damselfish x19, preview, join, re-save and reopen.");
             return body;
         }
@@ -208,7 +249,60 @@ namespace NativeWorldTextProbe
             Call(host, "PumpConnection", actor);
             Require(ReferenceEquals(body.inventory[45], replacement) && replacement.stack == 19,
                 "a delayed id5 cannot overwrite a replacement with identical net state");
+            var notice=Call(host,"PendingFishNotice");
+            Require(notice!=null && (Guid)Get(notice,"Profile")==profile.Id && (string)Get(notice,"Name")==profile.Name &&
+                ((string)Get(notice,"Message")).Contains("核对背包和箱子"),"archive mark cleared without consuming the offline notice");
+            Call(host,"NotifyFishUnconfirmed",actor);
+            Call(host,"FishNoticeDisplayed",notice);
+            var refreshed=Call(host,"PendingFishNotice");
+            Require(!ReferenceEquals(notice,refreshed) && (int)Get(refreshed,"Count")==2,
+                "a stale draw cannot consume the newer equal-text event");
+            Call(host,"FishNoticeDisplayed",refreshed);
+            Require(Call(host,"PendingFishNotice")==null && ReferenceEquals(body.inventory[45],replacement) &&
+                !(bool)Call(host,"CanStoreFishSource",actor,44),"consuming a notice does not settle the deposit");
             Console.WriteLine("PASS fish storage live timeout with frozen receive prefix and identical replacement.");
+        }
+
+        private static int spawnPackets;
+        private static bool declineSpawn;
+        private static void ObserveSpawnPacket(object __instance,byte[] __0)
+        {
+            if(__0[2]!=MessageID.PlayerSpawn)return;
+            spawnPackets++;
+            if(declineSpawn)Call(__instance,"Disconnect","隔离复活拒发");
+        }
+
+        internal static void CheckRevive(object host,object actor,object connection,Player body,QuitCase scenario,
+            System.Collections.Generic.List<byte[]> sent,Harmony wire)
+        {
+            var profile=(CompanionProfile)Get(actor,"Profile");
+            var settings=profile.Behavior;
+            settings.AutoRespawn=false;
+            Require((bool)Call(host,"SetBehavior",profile.Id,settings),"turn off automatic revival before death");
+            body.KillMe(Terraria.DataStructures.PlayerDeathReason.ByCustomReason("隔离复活回包"),999,0);
+            body.respawnTimer=0;
+            Require(body.dead && (bool)Get(actor,"DeathObserved"),"actual death opens the original manual action");
+            bool ended=scenario==QuitCase.ReviveEnded;
+            bool accepted=scenario==QuitCase.ReviveAccepted;
+            if(ended)
+            {
+                NativeCompanionCraftWireChecks.QueueOrdinaryFrames(connection,193);
+                Call(connection,"Disconnect","隔离复活前断线");
+            }
+            spawnPackets=0;
+            declineSpawn=scenario==QuitCase.ReviveRefused;
+            wire.Patch(AccessTools.Method(connection.GetType(),"TrySend"),
+                prefix:new HarmonyMethod(typeof(NativeCompanionCraftQuitChecks),nameof(ObserveSpawnPacket)));
+            var state=new object[]{profile.Id,null,null};
+            Require((bool)Call(host,"ManualReviveState",state) && (bool)state[1]==!ended,
+                "button admission agrees with transport before spawn");
+            sent.Clear();
+            bool Revive()=>(bool)Call(host,"TryManualRevive",profile.Id,(long)Get(host,"CreationSessionToken"),
+                (long)Get(actor,"Generation"),profile.DataEpoch,body);
+            Require(Revive()==accepted && body.dead==ended && (bool)Get(actor,"DeathObserved")==ended &&
+                !Revive() && spawnPackets==(ended?0:1) && sent.FindAll(p=>p[2]==MessageID.PlayerSpawn).Count==(accepted?1:0),
+                "one 12 at most, accepted only by this actor transport, no automatic local replay "+scenario);
+            Console.WriteLine("PASS revive "+scenario+" dead="+body.dead+" attempts="+spawnPackets);
         }
 
         private static bool SkipVisualCleanup() => false;

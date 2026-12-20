@@ -301,8 +301,21 @@ namespace JueMingR.TerrariaHost.Input
         internal void Release(bool cancel)
         {
             if (!leased) return;
+            int version = leaseVersion;
+            try
+            {
+                if (!OtherTextOwner && suspendedLease != version) FinishComposition(cancel);
+            }
+            finally
+            {
+                // Final composition may call out into another editor; never
+                // return that editor's lease or lose ours on a failing disable.
+                if (leased && leaseVersion == version) ReturnLease();
+            }
+        }
+        private void ReturnLease()
+        {
             bool other = OtherTextOwner;
-            if (!other && suspendedLease != leaseVersion) FinishComposition(cancel);
             if (ReferenceEquals(Main.CurrentInputTextTakerOverride, owner)) Main.CurrentInputTextTakerOverride = null;
             // Return our block lease even when chat/sign/chest takes over. Those
             // owners keep their own text/IME gates; leaving our bool set here

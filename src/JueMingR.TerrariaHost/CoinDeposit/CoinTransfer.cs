@@ -13,6 +13,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         private long token;
         private readonly ItemRetryGuard interrupted = new ItemRetryGuard();
         internal void BeginSession() { interrupted.Clear(); }
+        internal bool Interrupted(Item item) => interrupted.Contains(item);
         internal bool HasInterruptedSource(Player p)
         {
             for (int i=0;i<58;i++)
@@ -28,7 +29,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
 #if DEBUG
         internal long NativeCalls, Snapshots, SeedCalls;
 #endif
-        internal CoinTransfer(HostCoinDeposit host) { this.host = host; host.Items.World.SaleRestored += interrupted.FollowClone; }
+        internal CoinTransfer(HostCoinDeposit host) { this.host = host; host.Items.World.Track(interrupted); }
         internal CoinOutcome Execute(CoinRange.Entrance entrance, long generation)
         {
             Amount = 0;
@@ -43,12 +44,17 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                 Snapshots++;
 #endif
             }
-            catch { return Outcome = CoinOutcome.Rejected; }
+            catch(Exception error)
+            {
+                host.Items.BusinessReport?.Report("coins","capture",error,"rejected");
+                return Outcome = CoinOutcome.Rejected;
+            }
             if (!before.Unchanged() || !host.Admit(entrance, generation, out sources) || sources != before.SourceMask ||
                 !host.Items.Ownership.TryBeginCoins(host.Runtime.Generation, sources, ++token)) return Outcome = CoinOutcome.Cancelled;
             Executing = true; Outcome = CoinOutcome.Executing;
             host.Items.World.AutomaticOperation = true;
             CoinSnapshot seedBasis = null;
+            Exception failure = null;
             long nativeRuntime = host.Runtime.Generation, nativeSession = host.Session, nativeLease = token;
             try
             {
@@ -79,12 +85,13 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                 }
                 Outcome = CoinOutcome.None;
             }
-            catch { return Unknown(player); }
+            catch(Exception error) { failure = error; return Unknown(player); }
             finally
             {
                 host.Items.World.AutomaticOperation = false; Executing = false;
                 host.Items.Ownership.EndCoins(nativeRuntime, nativeLease);
                 host.Items.World.InvalidateObservation();
+                if(failure!=null)host.Items.BusinessReport?.Report("coins","move",failure,"unconfirmed");
             }
             // The old lease grants no seed permission. A new admission/lease
             // must prove the post-native snapshot still describes reality.
@@ -105,13 +112,18 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                 if (source < 0 || target < 0) return Outcome = CoinOutcome.None;
                 empty = new Item(); // Prepared before changing either endpoint.
             }
-            catch { return Outcome = CoinOutcome.Rejected; }
+            catch(Exception error)
+            {
+                host.Items.BusinessReport?.Report("coins","prepare-seed",error,"rejected");
+                return Outcome = CoinOutcome.Rejected;
+            }
             if (!fresh.Unchanged() || !host.Admit(entrance, generation, out sources) || sources != fresh.SourceMask)
                 return Outcome = CoinOutcome.Cancelled;
             long runtime = host.Runtime.Generation, session = host.Session;
             ulong selected = 1UL << source; long lease = ++token;
             if (!host.Items.Ownership.TryBeginCoins(runtime, selected, lease)) return Outcome = CoinOutcome.Cancelled;
             Executing = true; Outcome = CoinOutcome.Executing; host.Items.World.AutomaticOperation = true;
+            Exception failure = null, cleanup = null;
             try
             {
 #if DEBUG
@@ -125,8 +137,9 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                 if (!CoinRules.TryValue(fresh.WalletValues[source].type, fresh.WalletValues[source].stack, out expected) || Amount != expected || Amount <= 0) return Unknown(player);
                 return Outcome = host.HasMovableCoins(player) ? CoinOutcome.Partial : CoinOutcome.Completed;
             }
-            catch
+            catch(Exception error)
             {
+                failure = error;
                 // Recovery is limited to our exact two writes while the same
                 // native identity/intent and exclusive lease still hold. Any
                 // outside mutation fails this proof; never refill a wallet.
@@ -143,7 +156,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                         }
                     }
                 }
-                catch { }
+                catch(Exception secondary) { cleanup = secondary; }
                 return Unknown(player);
             }
             finally
@@ -151,6 +164,8 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                 host.Items.World.AutomaticOperation = false; Executing = false;
                 host.Items.Ownership.EndCoins(runtime, lease);
                 host.Items.World.InvalidateObservation();
+                if(failure!=null)host.Items.BusinessReport?.Report("coins","seed",failure,
+                    Outcome==CoinOutcome.Failed?"restored":"unconfirmed",cleanup:cleanup);
             }
         }
         // Two-phase exact reference move: an interrupted first write does not
@@ -168,7 +183,8 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             // zero pass before a seed. Retire that instruction and remember
             // only the surviving movable money, never the now-empty slots.
             host.Intent.Unconfirmed();
-            interrupted.Clear();
+            // A separate failure must not forget earlier, currently
+            // favorited stacks. Only explicit re-enable/session change resets.
             Item[] items=player.inventory;
             for(int i=0;items!=null && i<58 && i<items.Length;i++)
             {

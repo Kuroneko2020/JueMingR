@@ -44,7 +44,22 @@ namespace JueMingR.TerrariaHost.Fishing
         internal bool WantsBackground {get{return host.KeepsSession && host.Settings.Value.Auto && (!host.Settings.Busy || host.Settings.Requested.Auto) &&
             (Active?Identity() && player.statLife>=life:PendingCastIdentity()) &&
             Tools.CanRetainFishingUse(host.Player,true) && (Tools.CanFishingInterface?.Invoke()??true);}}
-        internal FishingSession(HostFishing host){this.host=host;}
+        internal FishingSession(HostFishing host)
+        {
+            this.host=host;
+            Tools.Items.World.SaleRestored+=AfterRejectedSale;
+        }
+        private void AfterRejectedSale(int slot,Item previous,Item restored)
+        {
+            if(restored.fishingPole<=0 || restored.stack<=0)return;
+            // A native rollback clones the same slot. Only rebind a rod we
+            // still own. Selection, generation and cast checks remain live.
+            if(Active && ReferenceEquals(player,host.Player) && generation==Tools.Runtime.Generation &&
+                selection==Tools.SelectionIntent && rodSlot==slot && ReferenceEquals(previous,rod) && restored.type==rodType)
+                rod=restored;
+            if(manualCast && ReferenceEquals(lastPlayer,host.Player) && lastGeneration==Tools.Runtime.Generation &&
+                lastSlot==slot && lastPlayer.selectedItem==slot && ReferenceEquals(previous,lastRod))lastRod=restored;
+        }
         private HostTools Tools {get{return host.Tools;}}
         private bool PendingCastIdentity()
         {return manualCast && ReferenceEquals(lastPlayer,host.Player) && lastGeneration==Tools.Runtime.Generation && lastSlot>=0 && lastSlot<50 &&
