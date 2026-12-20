@@ -28,7 +28,8 @@ namespace NativeWorldTextProbe
             Item Bar(int count=1)=>new Item(ItemID.IronBar){stack=count};
             bool Held(Item item)=>(bool)Call(guard,"Contains",item);
             foreach(string route in new[]{"nearby","consolidate","mouse","mouse-partial","craft","quick-craft",
-                "manual-zero","manual-partial","manual-replaced","manual-socket","manual-void","manual-gone","paired","ammo","trash","reforge"})
+                "manual-zero","manual-partial","manual-replaced","manual-socket","manual-void","manual-gone","paired","ammo","trash","reforge",
+                "left-slot","left-slot-partial","left-cursor","left-cursor-partial"})
             {
                 try
                 {
@@ -48,7 +49,8 @@ namespace NativeWorldTextProbe
                         Call(context,"UpdateRuntime");
                     }
                     bool bag=route=="manual-void";
-                    var original=route=="ammo"?new Item(ItemID.WoodenArrow):Bar(client || route=="mouse-partial"?3:1);
+                    var original=route=="ammo"?new Item(ItemID.WoodenArrow):
+                        Bar(client || route=="mouse-partial" || route.StartsWith("left-",StringComparison.Ordinal)?3:1);
                     if(route=="reforge")
                     {
                         // Let the fixed game's actual item catalogue decide
@@ -62,6 +64,8 @@ namespace NativeWorldTextProbe
                     int max=original.maxStack;
                     int receiver=10;
                     int independent=-1;
+                    int heldRemainder=-1;
+                    int expected=max;
                     if(route=="nearby")RetryCost(world,guard,p);
                     Call(guard,"Hold",original);
                     if(client)
@@ -109,6 +113,35 @@ namespace NativeWorldTextProbe
                             Console.WriteLine("PASS interrupted native route "+route);
                             continue;
                         }
+                    }
+                    else if(route.StartsWith("left-",StringComparison.Ordinal))
+                    {
+                        bool partial=route.EndsWith("-partial",StringComparison.Ordinal);
+                        bool oldSlot=route.StartsWith("left-slot",StringComparison.Ordinal);
+                        var fresh=Bar(partial?max-1:1);
+                        Main.mouseItem=oldSlot?fresh:original;
+                        p.inventory[10]=oldSlot?original:fresh;
+                        independent=12;p.inventory[independent]=Bar();
+                        int mode=Main.cursorOverride;bool down=Main.mouseLeft,release=Main.mouseLeftRelease;
+                        try
+                        {
+                            Main.cursorOverride=0;Main.mouseLeft=Main.mouseLeftRelease=true;
+                            ItemSlot.LeftClick(p.inventory,0,10);
+                            expected=partial?max:4;
+                            Require(ReferenceEquals(p.inventory[10],oldSlot?fresh:original) && p.inventory[10].stack==expected &&
+                                (partial?ReferenceEquals(Main.mouseItem,oldSlot?original:fresh) && Main.mouseItem.stack==2:Main.mouseItem.IsAir),
+                                "native left click swaps references before merging");
+                            if(partial)
+                            {
+                                Main.mouseLeft=Main.mouseLeftRelease=true;
+                                ItemSlot.LeftClick(p.inventory,0,11);
+                                Require(Main.mouseItem.IsAir && p.inventory[11].stack==2 && Held(p.inventory[11])==oldSlot,
+                                    "native remainder retains only its own provenance");
+                                if(oldSlot)heldRemainder=11;else independent=11;
+                            }
+                            Require(!Held(p.inventory[12]),"a separate third pile stays independent");
+                        }
+                        finally{Main.cursorOverride=mode;Main.mouseLeft=down;Main.mouseLeftRelease=release;}
                     }
                     else if(route=="nearby" || route=="consolidate")
                     {
@@ -220,12 +253,19 @@ namespace NativeWorldTextProbe
                     var sale=port.Execute(new SellItemRequest(observation.Session,observation.ShopIdentity,observation.Slots[receiver]));
                     Require(sale.State==ItemOperationState.Rejected && NativeReforgeChecks.Total(p)==before && Held(p.inventory[receiver]),
                         "actual receiver cannot be paid twice after "+route);
+                    if(heldRemainder>=0)
+                    {
+                        Require(((IItemObservationSource)world).TryObserve(out observation),"observe native remainder");
+                        var denied=port.Execute(new SellItemRequest(observation.Session,observation.ShopIdentity,observation.Slots[heldRemainder]));
+                        Require(denied.State==ItemOperationState.Rejected && p.inventory[heldRemainder].stack==2 &&
+                            NativeReforgeChecks.Total(p)==before,"old remainder cannot sell after native cursor placement");
+                    }
                     if(independent>=0)
                     {
                         Require(((IItemObservationSource)world).TryObserve(out observation),"observe independent native withdrawal");
                         var allowed=port.Execute(new SellItemRequest(observation.Session,observation.ShopIdentity,observation.Slots[independent]));
                         Require(allowed.State==ItemOperationState.Completed && p.inventory[independent].IsAir &&
-                            NativeReforgeChecks.Total(p)>before && p.inventory[receiver].stack==max && Held(p.inventory[receiver]),
+                            NativeReforgeChecks.Total(p)>before && p.inventory[receiver].stack==expected && Held(p.inventory[receiver]),
                             "independent receiver sells for real without disturbing old quantity");
                     }
                     Console.WriteLine("PASS interrupted native route "+route);

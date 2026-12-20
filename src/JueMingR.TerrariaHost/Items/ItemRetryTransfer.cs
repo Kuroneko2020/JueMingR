@@ -52,14 +52,14 @@ namespace JueMingR.TerrariaHost.Items
                 var from=before[i];
                 if(!from.Held || from.Stack<=0 || from.Type<=0)continue;
                 if(from.Coin){coinTransfer=true;continue;}
-                // A click exchanges the cursor and its one addressed slot.
-                // Bulk/shift transfers can have independent donors of the
-                // same type and are observed at their native writes instead.
+                // LeftClick swaps the references first, then merges back
+                // into the slot. Either endpoint can now hold the receiver,
+                // even the donor's former slot. Compare each actual object
+                // with its own prior count. Bulk writers have separate hooks.
                 if(directSlot<0 || i!=directSlot && i!=before.Length-1)continue;
                 if(from.Remaining>=from.Stack && StillPresent(from.Original))continue;
-                Item target=At(i==directSlot?before.Length-1:directSlot);
-                if(target!=null && !target.IsAir && from.Matches(target) && Gained(target))
-                    world.Transfer(from.Original,target);
+                FollowGain(from,At(directSlot));
+                FollowGain(from,Main.mouseItem);
             }
             if(coinTransfer)
             {
@@ -122,6 +122,12 @@ namespace JueMingR.TerrariaHost.Items
                         }
                     }
             }
+        }
+
+        private void FollowGain(Source from,Item target)
+        {
+            if(target!=null && !target.IsAir && !ReferenceEquals(target,from.Original) && from.Matches(target) && Gained(target))
+                world.Transfer(from.Original,target);
         }
 
         private bool Gained(Item target)
