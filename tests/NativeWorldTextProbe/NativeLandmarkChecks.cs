@@ -129,6 +129,13 @@ namespace NativeWorldTextProbe
                 string path = Path.Combine(Path.GetDirectoryName(document), id.ToString("N") + ".json");
                 var codec = new LandmarkCodec(id, 256, 320);
                 Read(controls); Call(io, "Stop", 5000); Call(controls, "Update");
+                void ExpectNotice(string expected)
+                {
+                    string actual = null;
+                    Call(host, "TakeFeedback", (Action<string>)(message => actual = message));
+                    Require(actual == expected, "landmark feedback at the real map outlet: " + actual);
+                }
+                ExpectNotice("地标读取完成");
                 using (var held = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
                 {
                     Main.npc[0] = new NPC { active = true, type = 517, Center = new Vector2(480, 210 * 16) };
@@ -136,6 +143,7 @@ namespace NativeWorldTextProbe
                     Call(io, "Stop", 5000);
                     Require(Get(Get(Get(controls, "request"), "LastSave"), "Status").ToString() == "Busy" &&
                         codec.Decode(File.ReadAllBytes(path)).Pillars.Length == 0, "busy before write preserves the prior terrain record");
+                    ExpectNotice("地标文件正被占用，最新位置尚未保存。");
                 }
                 for (int i = 0; i < 40; i++) Call(controls, "Update");
                 Call(io, "Stop", 5000);
@@ -151,11 +159,13 @@ namespace NativeWorldTextProbe
                         Main.npc[0].active = false;
                         for (int i = 0; i < 6; i++) Call(controls, "Update");
                         Require((bool)Get(controls, "queueWarning"), "queue rejection retains defeat");
+                        ExpectNotice("地标记录保存任务繁忙，最新位置尚未保存。");
                     }
                     finally { release.Set(); Call(io, "Stop", 5000); }
                 }
                 Call(controls, "Update"); Call(io, "Stop", 5000);
                 Require(codec.Decode(File.ReadAllBytes(path)).Active == 0, "stationary defeat retried after queue capacity returned");
+                ExpectNotice(null);
             }
             finally
             {

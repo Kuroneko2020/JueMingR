@@ -18,6 +18,7 @@ namespace JueMingR.ArchitectureTests
             try { BusyReentry(0); BusyReentry(100); } catch (Exception e) { failures.Add("world time read recovery: " + e.Message); }
             try { RecoverAtCapacity(); } catch (Exception e) { failures.Add("world time capacity: " + e.Message); }
             try { PartialConfirmation(); } catch (Exception e) { failures.Add("world time suffix: " + e.Message); }
+            try { ProtectedWrite(); } catch (Exception e) { failures.Add("world time protected write: " + e.Message); }
             string folder = Path.Combine(Path.GetTempPath(), "JueMingR-time-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(folder);
             long now = 0; var time = new WorldTimeHistory(pair => new AtomicFileDocument(Path.Combine(folder, pair + ".json"), 65536, true), () => now);
             bool stopped = false;
@@ -106,9 +107,28 @@ namespace JueMingR.ArchitectureTests
                 DeathArchiveChecks.Require(time.Total == 120 && writes == 2, "successful periodic prefix was not re-added after final failure");
                 time.BeginSession(3); time.UsePair(pair);
                 DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Known; });
-                DeathArchiveChecks.Require(time.Total == 120 && writes == 3, "only the unconfirmed-by-receipt suffix was saved once");
+                DeathArchiveChecks.Require(time.Total == 120 && writes == 3, "only the known unwritten suffix was saved once");
             }
             finally { release.Set(); DeathArchiveChecks.Require(time.Stop(3000), "suffix drain"); entered.Dispose(); release.Dispose(); }
+        }
+        private static void ProtectedWrite()
+        {
+            int opened = 0;
+            var time = new WorldTimeHistory(key =>
+            {
+                opened++;
+                return new RetryTime(() => null, bytes => new PreferenceWriteResult(PreferenceWriteStatus.Conflict, null, "external-change", false, true));
+            }, () => 0);
+            string pair = new string('a', 64);
+            try
+            {
+                time.BeginSession(1); time.UsePair(pair); time.Advance(123);
+                time.BeginSession(2); time.UsePair(pair);
+                DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Error != null; });
+                DeathArchiveChecks.Require(!time.Known && !time.CommitUnconfirmed && opened == 1 && time.Error == "external-change",
+                    "a protected conflict cannot be treated as a transient initial read or an unknown commit");
+            }
+            finally { DeathArchiveChecks.Require(time.Stop(3000), "protected write drain"); }
         }
         private static void BusyReentry(int initial)
         {

@@ -11,6 +11,7 @@ namespace JueMingR.ArchitectureTests
         internal static void Check(IList<string> failures)
         {
             try { LateIdentityCapacity(); RetiredOccurrenceOrder(); FailedPage(); BusyRoot(); } catch (Exception e) { failures.Add("death handoff/query regression: " + e.Message); }
+            try { BusyCapacity(false); BusyCapacity(true); } catch (Exception e) { failures.Add("death busy capacity: " + e.Message); }
             var entered = new ManualResetEvent(false); var release = new ManualResetEvent(false);
             int foreground = Thread.CurrentThread.ManagedThreadId; bool background = false;
             var history = new DeathHistory(pair => { background = Thread.CurrentThread.ManagedThreadId != foreground; entered.Set(); release.WaitOne(); return new DeathArchiveChecks.MemoryArchive(); });
@@ -102,6 +103,49 @@ namespace JueMingR.ArchitectureTests
             finally { DeathArchiveChecks.Require(history.Stop(3000), "busy archive worker drain"); }
             var check = new DeathArchive(files, pair); check.Load();
             DeathArchiveChecks.Require(check.Count == 2 && files.RootWrites == 2, "reacquired baseline deduplicates accepted facts");
+        }
+        private static void BusyCapacity(bool outstanding)
+        {
+            var files = new Dictionary<string, DeathArchiveChecks.MemoryArchive>();
+            string Key(int n) => n.ToString("x64");
+            for (int i=0; i<17; i++) files.Add(Key(i), new DeathArchiveChecks.MemoryArchive { Busy = i < 8 });
+            var history = new DeathHistory(pair => files[pair]);
+            try
+            {
+                for (int i=0; i<8; i++)
+                {
+                    history.BeginSession(i+1); history.UsePair(Key(i));
+                    Wait(() => history.Snapshot.Error != null);
+                    if (!outstanding) continue;
+                    DeathArchiveChecks.Require(history.Accept(DeathArchiveChecks.Fact(i,i+1)), "busy archive retains one fact");
+                    Wait(() => history.Snapshot.Pending == 1);
+                }
+                if (outstanding)
+                {
+                    for (int i=8; i<16; i++)
+                    {
+                        history.BeginSession(i+1); history.UsePair(Key(i));
+                        DeathArchiveChecks.Require(!history.HasPair && history.Accept(DeathArchiveChecks.Fact(i,i+1)),
+                            "all eight retired handoffs keep their own admission reservation");
+                    }
+                    history.BeginSession(17); history.UsePair(Key(16));
+                    DeathArchiveChecks.Require(!history.Accept(DeathArchiveChecks.Fact(16,17)) && history.Error == "death-history-handoff-capacity",
+                        "seventeenth fact is explicitly refused without displacing the oldest");
+                    foreach (var file in files.Values) file.Busy=false;
+                }
+                int next = outstanding ? 16 : 8;
+                history.BeginSession(18);
+                Wait(() => { history.UsePair(Key(next)); return history.HasPair && history.Snapshot.Known; });
+                DeathArchiveChecks.Require(history.Accept(DeathArchiveChecks.Fact(next,next+1)), "a free lease can accept a fresh event");
+                Wait(() => history.Snapshot.Count == 1 && history.Snapshot.Pending == 0);
+            }
+            finally { DeathArchiveChecks.Require(history.Stop(5000), "busy leases and FIFO transfers drained"); }
+            for (int i=outstanding ? 0 : 8; i <= (outstanding ? 16 : 8); i++)
+            {
+                var archive = new DeathArchive(files[Key(i)], Key(i)); archive.Load();
+                DeathArchiveChecks.Require(archive.Count == 1 && archive.Find(DeathArchiveChecks.Fact(i,i+1).EventId) != null &&
+                    files[Key(i)].RootWrites == 1, "one retained fact at index " + i);
+            }
         }
         private static void RetiredOccurrenceOrder()
         {

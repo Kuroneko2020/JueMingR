@@ -29,7 +29,8 @@ namespace NativeWorldTextProbe
         internal static void Run(string output)
         {
             Main.dedServ = true; try { System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(CaptureManager).TypeHandle); } finally { Main.dedServ = false; }
-            string root = Path.Combine(Terraria.Program.SavePath, "map-composition"); Directory.CreateDirectory(root);
+            // The coexistence case writes the same two-hash death page paths as DeathCpu.
+            string root = Path.Combine(Terraria.Program.SavePath, "m"); Directory.CreateDirectory(root);
             string config = Program.ProductionConfiguration;
             var assembly = Assembly.LoadFrom(Path.Combine(Program.Repository, "artifacts/build/" + config + "/work/bin/JueMingR.TerrariaHost/x86/" + config + "/net472/JueMingR.TerrariaHost.dll"));
             Require((typeof(ExplorationCounter).GetField("CellReads", Flags) == null) == (config == "Release"), "cost probe production Features configuration matches Host");

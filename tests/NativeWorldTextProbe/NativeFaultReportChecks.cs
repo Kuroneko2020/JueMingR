@@ -133,6 +133,18 @@ namespace NativeWorldTextProbe
                     Directory.GetFiles(faults).Select(File.ReadAllText).Any(x => x.Contains("phase=stage-57\n")) &&
                     !Directory.GetFiles(faults).Select(File.ReadAllText).Any(x => x.Contains("phase=stage-58\n")),
                     "first aliases survive rotation, 64 signatures per burst and 16 history slots");
+                // The worker is idle. Advance only the oldest pressure slot
+                // in this isolated recorder, leaving the process clock alone.
+                var recent = Get(recorder, "recent");
+                var entries = ((System.Collections.IEnumerable)recent).Cast<object>().ToArray();
+                Require(entries.Length == 64, "bursts cannot grow the signature table");
+                Call(recent, "Clear");
+                entries[0].GetType().GetField("Item2").SetValue(entries[0], DateTime.MinValue);
+                foreach (var entry in entries) Call(recent,"Enqueue",entry);
+                Report("after-pressure", OtherOrigin(), "paused", null);
+                Drain(recorder);
+                Require(Directory.GetFiles(faults).Select(File.ReadAllText).Count(x => x.Contains("phase=after-pressure\n")) == 1 &&
+                    (int)Get(recent,"Count") == 64, "expired pressure slot admits a later independent failure once");
 
                 // A file blocks the diagnostic directory. It must survive and
                 // the next owner must still be able to report once unblocked.
@@ -192,8 +204,18 @@ namespace NativeWorldTextProbe
                         }
                     }
                     if (!firstSaved) Occupy(true);
+                    DateTime started = DateTime.UtcNow;
                     Report("first", OtherOrigin(), "paused", null);
                     Drain(recorder);
+                    var admitted = (System.Collections.IDictionary)Get(recorder,"admitted");
+                    var signature = admitted.Keys.Cast<object>().Single();
+                    var until = (DateTime)admitted[signature];
+                    int minutes = firstSaved ? 10 : 1;
+                    Require(until >= started.AddMinutes(minutes) && until <= DateTime.UtcNow.AddMinutes(minutes),
+                        "actual I/O result sets the cooldown interval");
+                    Report("first", OtherOrigin(), "paused", null);
+                    Drain(recorder);
+                    Require((DateTime)admitted[signature] == until, "duplicate fault cannot extend the suppression interval");
                     Require(Directory.GetFiles(directory, "*.txt").Length == (firstSaved ? 1 : 0), "first actual write outcome");
                     CheckNotice(recorder, firstSaved
                         ? "决明本次运行的首条错误记录已保存到游戏目录下的 JueMingRData/diagnostics/faults。"
@@ -205,6 +227,13 @@ namespace NativeWorldTextProbe
                     });
                     string saved = File.ReadAllText(Directory.GetFiles(directory, "*.txt").Single());
                     Require(saved.Contains(firstSaved ? "phase=first" : "phase=second"), "opposite later result does not replace the first notice");
+                    if (firstSaved) Occupy(false);
+                    admitted[signature] = DateTime.MinValue;
+                    Report("first", OtherOrigin(), "paused", "attempt=2");
+                    Drain(recorder);
+                    Require(Directory.GetFiles(directory,"*.txt").Select(File.ReadAllText).Count(text =>
+                        text.Contains("phase=first\n") && text.Contains("context=attempt=2\n")) == 1,
+                        "a new occurrence reaches disk after cooldown without replaying either earlier report");
                 }
             }
             finally
