@@ -110,8 +110,8 @@ function Get-WorkloadRoute {
             '^tests/NativeWorldTextProbe/ProbeGraphics\.cs$' { [void]$groups.Add('shared-host'); continue }
             # The stage reader is loaded by build, package and original-ZIP
             # verification; retain both tool consumer groups when it changes.
-            '^scripts/workload/(AimStage\.Development|DevelopmentCandidate)\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
-            '^scripts/(build-phase0s-validation-package|test-phase0s)\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
+            '^scripts/workload/(AimStage\.Development|DevelopmentCandidate|Workload\.Cleanup)\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
+            '^scripts/(build-phase0s-validation-package|test-phase0s)\.ps1$|^scripts/phase0s/(ManualTestBuild\.Support|PackageCleanup\.Support|TransientBuildCleanup)\.ps1$|^tests/Phase0S/Invoke-PackageCleanupChecks\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
             '^scripts/workload/|^scripts/(build|test-workload-regressions|test-world-object-text)\.ps1$|^tests/Workload/' { [void]$groups.Add('workload-tools'); continue }
             # These capture/alignment/effect owners and their real Probe driver
             # are also consumed by the private Native Worker. Bind both sides

@@ -223,6 +223,8 @@ foreach($consumer in @('native-NpcCaster','native-NpcWorkerFields','native-Journ
     Assert-Route ((Get-WorkloadCheckFingerprint ([pscustomobject]@{inputs=@($dispatchPath+':A')}) $consumer) -cne (Get-WorkloadCheckFingerprint ([pscustomobject]@{inputs=@($dispatchPath+':B')}) $consumer)) ('shared native dispatcher invalidates actual consumer '+$consumer)
 }
 $twoFileTools=@('scripts/build-setup-from-existing-pair.ps1','scripts/phase0s/Read-TwoFilePackageMetadata.ps1')
+$cleanupTools=@('scripts/phase0s/ManualTestBuild.Support.ps1','scripts/phase0s/PackageCleanup.Support.ps1',
+    'scripts/phase0s/TransientBuildCleanup.ps1','tests/Phase0S/Invoke-PackageCleanupChecks.ps1','tests/TwoFileDistribution/TransientBuildCleanupChecks.ps1')
 $deploymentGroups=@('core','package-tools','workload-tools')
 foreach($path in (@('src/JueMingR.Bootstrap/BundlePayload.cs','src/JueMingR.Setup/InstallService.cs','scripts/TwoFileBundle.Support.ps1','tests/TwoFileDistribution/SetupChecks.ps1','tests/TwoFileColdStart/Program.cs','tests/Phase0S/Invoke-TwoFileColdStartChecks.ps1')+$twoFileTools)){
     $route=Get-WorkloadRoute @($path)
@@ -234,7 +236,9 @@ $toolChecks=@('workload-Routing','workload-Evidence','workload-Failure','workloa
 foreach($toolInput in @(
     @{label='existing-pair Setup';paths=@($twoFileTools[0])},
     @{label='isolated metadata reader';paths=@($twoFileTools[1])},
-    @{label='combined pair tools';paths=$twoFileTools}
+    @{label='combined pair tools';paths=$twoFileTools},
+    @{label='shared cleanup lease';paths=@('scripts/workload/Workload.Cleanup.ps1')},
+    @{label='post-package cleanup';paths=$cleanupTools}
 )){
     $route=Get-WorkloadRoute $toolInput.paths
     Assert-Route ($route.unknown.Count -eq 0 -and (($route.groups|Sort-Object)-join ',') -ceq (($deploymentGroups|Sort-Object)-join ',')) ('exact deployment groups: '+$toolInput.label)
