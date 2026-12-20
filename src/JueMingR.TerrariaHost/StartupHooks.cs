@@ -12,6 +12,7 @@ namespace JueMingR.TerrariaHost
     internal sealed class StartupHooks : IDisposable
     {
         [ThreadStatic] private static StartupHooks collecting;
+        internal static bool IsCollecting => collecting != null;
         private readonly HarmonyBatch batch;
         private readonly List<Request> requests = new List<Request>();
         private readonly List<Installation> installations = new List<Installation>();

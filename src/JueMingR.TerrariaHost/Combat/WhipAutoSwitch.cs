@@ -60,7 +60,7 @@ namespace JueMingR.TerrariaHost.Combat
         }
 
         private readonly HostCombat host;
-        private readonly WhipCombatHooks hooks;
+        private WhipCombatHooks hooks;
         private readonly TargetLedger[] recent = new TargetLedger[16];
         private int recentCount;
         private TargetLedger current, outstanding;
@@ -89,9 +89,18 @@ namespace JueMingR.TerrariaHost.Combat
         internal WhipAutoSwitch(HostCombat host)
         {
             this.host = host;
-            if (!host.Tools.Available || !host.Tools.Items.Available) return;
-            try { hooks = new WhipCombatHooks(this); }
-            catch (Exception error) { Error = error; }
+            if (!host.Tools.CanInstallDependentHooks) return;
+            // ItemCheck and Damage_PVE_Inner must bind before Companions.
+            // Tools' large wrappers may still be queued. Publish only after
+            // Tools succeeds, or retire all three outlets on failure/abort.
+            WhipCombatHooks pendingHooks = null;
+            StartupHooks.Install(() => pendingHooks = new WhipCombatHooks(this),
+                error => { Error = error; pendingHooks?.Dispose(); },
+                () =>
+                {
+                    if (host.Tools.Available) hooks = pendingHooks;
+                    else pendingHooks.Dispose();
+                });
         }
 
         private bool Enabled { get { return host.IsEnabled(CombatOptions.WhipAutoSwitchFeature); } }

@@ -85,6 +85,10 @@ namespace JueMingR.TerrariaHost.Tools
             }
         }
         internal bool Available {get;private set;}
+        // Only for dependent constructors during this synchronous composition.
+        // They must bind in declaration order and confirm Available at commit.
+        internal bool CanInstallDependentHooks => Items.Available &&
+            (Available || (StartupHooks.IsCollecting && SetupError == null));
         internal Exception SetupError {get;private set;}
         internal string Error {get;private set;}
         internal Player Player {get{return Runtime.IsSessionActive?Items.World.Player:null;}}

@@ -33,6 +33,42 @@ namespace NativeWorldTextProbe
         private static IEnumerable<CodeInstruction> Reject(IEnumerable<CodeInstruction> instructions)
         { rejected++; throw new InvalidOperationException("isolated hook ABI mismatch"); }
 
+        // The Tools snapshot alone cannot prove that constructors encountered
+        // before commit installed their real consumers. Compare the three
+        // original outlets and the relative order shared with other owners.
+        internal static bool HasWhipCallbacks()
+        {
+            const string whip = "JueMingR.Combat.WhipAutoSwitch";
+            const string tools = "JueMingR.Tools", companions = "JueMingR.Companions";
+            bool Ordered(MethodInfo target, IEnumerable<Patch> entries, string callback, string prior = null, string later = null)
+            {
+                var patches = entries.ToArray();
+                var owned = patches.Where(p => p.owner == whip).ToArray();
+                if (owned.Length != 1 || owned[0].PatchMethod.Name != callback) return false;
+                var sorted = PatchProcessor.GetSortedPatchMethods(target, patches);
+                int at = sorted.IndexOf(owned[0].PatchMethod);
+                bool Has(string owner, IEnumerable<MethodInfo> slice) =>
+                    patches.Any(p => p.owner == owner && slice.Contains(p.PatchMethod));
+                return at >= 0 && (prior == null || Has(prior, sorted.Take(at))) &&
+                    (later == null || Has(later, sorted.Skip(at + 1)));
+            }
+            var item = AccessTools.DeclaredMethod(typeof(Terraria.Player), "ItemCheck", Type.EmptyTypes);
+            var shot = AccessTools.DeclaredMethod(typeof(Terraria.Player), "ItemCheck_Shoot",
+                new[] { typeof(int), typeof(Terraria.Item), typeof(int), typeof(bool) });
+            var damage = AccessTools.DeclaredMethod(typeof(Terraria.Projectile), "Damage_PVE_Inner",
+                new[] { typeof(int), typeof(Terraria.NPC), typeof(Microsoft.Xna.Framework.Rectangle),
+                    typeof(float), typeof(int[]), typeof(bool).MakeByRefType() });
+            var itemHooks = Harmony.GetPatchInfo(item);
+            var shotHooks = Harmony.GetPatchInfo(shot);
+            var hitHooks = Harmony.GetPatchInfo(damage);
+            return itemHooks != null && shotHooks != null && hitHooks != null &&
+                Ordered(item, itemHooks.Transpilers, "ItemWindow") &&
+                Ordered(item, itemHooks.Finalizers, "ItemFinal", tools, companions) &&
+                Ordered(shot, shotHooks.Prefixes, "ShotBefore", tools) &&
+                Ordered(shot, shotHooks.Finalizers, "ShotFinal", tools) &&
+                Ordered(damage, hitHooks.Transpilers, "HitOutlets", "JueMingR.Combat.ProjectileReceipts", companions);
+        }
+
         internal static void Run(Assembly host)
         {
             Type type = host.GetType("JueMingR.TerrariaHost.StartupHooks", true);
