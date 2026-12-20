@@ -59,7 +59,13 @@ namespace NativeWorldTextProbe
                 Main.gameMenu=true;Call(context,"UpdateRuntime");Main.gameMenu=false;Call(context,"UpdateRuntime");NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);Call(Get(context,"nativeNpcs"),"BeginTick");
                 NativeRecoveryChecks.Save(settings,new RecoveryOptions(tax:true));Call(tax,"Reset");p.SetTalkNPC(-1);Main.npcChatText="";p.taxMoney=12345;fault=4;
                 NativeRecoveryChecks.Frame(host,input,2500);Require(p.taxMoney==12345 && (bool)Get(tax,"unconfirmed"),"actual first world-coin request fault retains unknown cycle; fault="+fault+" admit="+Call(host,"Admit",p)+" tax="+p.taxMoney+" error="+GetOptional(tax,"LastFailure"));
-                calls=(long)Get(tax,"NativeCalls");p.taxMoney+=500;p.SetTalkNPC(-1);Main.npcChatText="";
+                calls=(long)Get(tax,"NativeCalls");
+                p.SetTalkNPC(-1);Main.npcChatText="";
+                Main.gameMenu=true;Call(context,"UpdateRuntime");Main.gameMenu=false;Call(context,"UpdateRuntime");
+                NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);NativeQuickItemChecks.Sample(input,new Microsoft.Xna.Framework.Input.Keys[0]);Call(Get(context,"nativeNpcs"),"BeginTick");
+                NativeRecoveryChecks.Frame(host,input,2550);
+                Require((long)Get(tax,"NativeCalls")==calls && p.taxMoney==12345,"same character re-entry cannot replay an unsettled native world drop");
+                p.taxMoney+=500;p.SetTalkNPC(-1);Main.npcChatText="";
                 for(ulong t=2560;t<2800;t+=60)NativeRecoveryChecks.Frame(host,input,t);
                 Require((long)Get(tax,"NativeCalls")==calls,"balance growth never replays partial tax request");
                 p.taxMoney=0;Call(host,"Poll");p.taxMoney=12345;fault=5;NativeRecoveryChecks.Frame(host,input,2900);

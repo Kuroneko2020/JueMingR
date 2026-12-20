@@ -45,7 +45,23 @@ namespace JueMingR.TerrariaHost.Fishing
         internal int OperationDepth {get{return depth;}}
         internal string Status {get;private set;}
         internal FishingEquipment(HostFishing host,HostKeepFavorited favorites,Func<Item,bool> priorProtection)
-        {this.host=host;this.favorites=favorites;this.priorProtection=priorProtection;}
+        {
+            this.host=host;this.favorites=favorites;this.priorProtection=priorProtection;
+            host.Tools.Items.World.SaleRestored+=AfterRejectedSale;
+        }
+        private void AfterRejectedSale(int slot,Item previous,Item restored)
+        {
+            if(entries.Count==0 || !Identity() || depth!=0 || player.dead || !ReferenceEquals(player.inventory[slot],restored))return;
+            foreach(var e in entries)
+            {
+                if(!e.Applied || e.Unknown || e.Loadout!=player.CurrentLoadoutIndex || e.ShareEpoch!=shareEpochs[e.Target] ||
+                    !ReferenceEquals(player.armor[e.Target],e.Borrowed) || !ReferenceEquals(e.Original,previous) ||
+                    !Same(restored,e.OriginalType,e.OriginalPrefix,e.OriginalStack))continue;
+                // Only the displaced original was in the rollback domain.
+                // Keep the loan and all later return-address checks intact.
+                e.Original=restored;dirty=true;haveFingerprint=false;
+            }
+        }
         private bool Identity()
         {return player!=null && ReferenceEquals(player,Main.LocalPlayer) && ReferenceEquals(world,Main.ActiveWorldFileData) && networkMode==Main.netMode && ReferenceEquals(socket,Main.netMode==1?Netplay.Connection.Socket:null) && generation==host.Tools.Runtime.Generation;}
         internal bool Protect(Item item)

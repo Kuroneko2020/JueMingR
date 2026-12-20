@@ -62,6 +62,32 @@ namespace NativeWorldTextProbe
                 Require(!available(), "an effect in another wet column of this pond prevents a second throw");
                 helper.OnPreUpdateAllProjectiles();
                 Require(available(), "native absence after expiry allows planning again");
+                var world=Main.ActiveWorldFileData;
+                int selected=p.selectedItem;
+                var partner=new Player {position=p.position};
+                partner.inventory[15]=new Item(ItemID.ChumBucket);
+                partner.selectedItemState.Select(15);
+                p.selectedItemState.Select(15);
+                p.selectedItemState.Update();
+                Require(p.selectedItem==15 && partner.selectedItem==15,"both players actually selected their bucket");
+                bool Commit(Player owner)=>(bool)type.GetMethod("TryCommit",Flags).Invoke(null,new object[]{owner,15,target,Vector2.Zero});
+                try
+                {
+                    Require(Commit(p) && !Commit(partner),"one shared flight occupies an otherwise empty pond");
+                    Call(host,"OnSessionEnded");
+                    Call(host,"OnSessionStarted");
+                    Require(!Commit(partner),"a human feature restart on the same pond cannot grant a second flight");
+                    Main.ActiveWorldFileData=new Terraria.IO.WorldFileData(System.IO.Path.Combine(Terraria.Program.SavePath,"other-pond.wld"),false);
+                    Require(Commit(partner) && !Commit(p) && p.inventory[15].stack==startStack && partner.inventory[15].stack==1,
+                        "the same location in a different world accepts only the first actor, without debiting before ItemCheck");
+                }
+                finally
+                {
+                    Main.ActiveWorldFileData=world;
+                    p.selectedItemState.Select(selected);
+                    p.selectedItemState.Update();
+                }
+                Require(available(),"a reservation never crosses the qualifying world boundary");
                 long probes = Counter(type,"Probes"), steps = Counter(type,"Steps");
                 Save(host, new FishingOptions(auto:true));
                 var bobber = CastToWaiting(context,input);

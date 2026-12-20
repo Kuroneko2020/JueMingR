@@ -57,7 +57,7 @@ namespace JueMingR.TerrariaHost.Recovery
             Potions=new RecoverySettings(potionsFile,0,new RetainingPotionCodec(potionsFile));
             Buffs=new RecoverySettings(new AtomicFileDocument(Path.Combine(root,"recovery-buffs.json"),65536),1);
             Services=new RecoverySettings(new AtomicFileDocument(Path.Combine(root,"nearby-services.json"),65536),2);
-            Items.World.SaleRestored+=InterruptedUses.FollowClone;
+            Items.World.Track(InterruptedUses);
             PotionsUse=new PotionRecovery(this);BuffUse=new BuffRecovery(this);Learning=new BuffLearning(this);Furniture=new FurnitureRecovery(this,tiles);Catalog=new RecoveryCatalog(this);
             Dialog=new ServiceDialog(this);Nurse=new NurseRecovery(this,npcs);Tax=new TaxRecovery(this,npcs);
             try{RecoveryHooks.Install(this);Available=Items.Available;}
@@ -98,7 +98,9 @@ namespace JueMingR.TerrariaHost.Recovery
         {
             return Available && p!=null && ReferenceEquals(p,Player) && !Main.gamePaused &&
                 !p.dead && !p.CCed && !p.cursed && !p.noItems && !p.isOperatingAnotherEntity &&
-                !p.HasLockedInventory() && !Main.LocalPlayerHasPendingInventoryActions() && !Items.World.Busy &&
+                // Busy includes pending crafts and the fake cursor. Native
+                // stack replies own their source, not an unrelated potion.
+                !Items.World.Busy &&
                 p.chest==-1 && p.talkNPC<0 && p.sign<0 && Main.npcShop==0 && Main.mouseItem!=null && Main.mouseItem.IsAir &&
                 !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && !PlayerInput.WritingText && !Main.blockInput &&
                 !Main.ServerSideCharacter && (Main.ActivePlayerFileData==null || !Main.ActivePlayerFileData.ServerSideCharacter) && !WorldGen.isGeneratingOrLoadingWorld;
@@ -106,7 +108,7 @@ namespace JueMingR.TerrariaHost.Recovery
         internal bool Protected(Player p,Item[] array,int account,int slot)
         {
             Item item=array[slot];
-            return item==null || item.IsAir || InterruptedUses.Contains(item) || ReferenceEquals(item,Main.mouseItem) || Items.Ownership.IsProtected(account,slot) ||
+            return item==null || item.IsAir || account==4 && p.disableVoidBag>=0 || InterruptedUses.Contains(item) || ReferenceEquals(item,Main.mouseItem) || Items.Ownership.IsProtected(account,slot) ||
                 Items.World.ManualMaterials.Contains(item) || account==0 && (slot==Items.World.ManualSlot || p.inventoryChestStack[slot]) ||
                 Items.World.AdditionalProtection!=null && Items.World.AdditionalProtection(item);
         }
@@ -127,7 +129,8 @@ namespace JueMingR.TerrariaHost.Recovery
             Items.World.RefreshManualRelease();
             if(Value(0)!=0)PotionsUse.Heal(p);
             if(Value(1)!=0)PotionsUse.Mana(p);
-            if(Value(2)!=0)Nurse.Update(p,tick);
+            // Payment can make change in any of four personal accounts.
+            if(Value(2)!=0 && !p.HasLockedInventory())Nurse.Update(p,tick);
             if(!Admit(p))return;
             if(Value(3)!=0)Furniture.Update(p,tick);
             if(Value(4)!=0)BuffUse.Update(p,tick);

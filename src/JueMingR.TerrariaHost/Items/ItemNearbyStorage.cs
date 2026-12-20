@@ -95,6 +95,7 @@ namespace JueMingR.TerrariaHost.Items
             if (ConsolidationOverlaps(mask) || !ownership.TryBeginStore(request.Session, mask))
                 return Result(ItemOperationState.Rejected, "storage-range-busy");
             ItemOperationResult result;
+            Exception failure=null;
             try
             {
                 world.AutomaticOperation = true;
@@ -178,7 +179,7 @@ namespace JueMingR.TerrariaHost.Items
                     new ItemOperationResult(moved == 0 ? ItemOperationState.NotApplicable : remaining == 0 ? ItemOperationState.Completed : ItemOperationState.PartiallyCompleted, moved) :
                     Result(ItemOperationState.Unconfirmed, "local-transfer-conservation-not-confirmed");
             }
-            catch { result = Result(ItemOperationState.Unconfirmed, "storage-interrupted-after-admission"); }
+            catch (Exception error) { failure=error; result = Result(ItemOperationState.Unconfirmed, "storage-interrupted-after-admission"); }
             finally { world.AutomaticOperation = false; }
             if (result.State == ItemOperationState.Unconfirmed)
             {
@@ -207,6 +208,7 @@ namespace JueMingR.TerrariaHost.Items
                 }
             }
             ownership.FinishStore(request.Session, result, AwaitingReplies);
+            if(failure!=null)world.BusinessReport?.Report("items","storage",failure,AwaitingReplies?"awaiting-replies":"unconfirmed");
             if (result.State == ItemOperationState.NotApplicable) RememberNoCapacity(identity, player.position);
             return result;
         }

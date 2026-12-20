@@ -29,7 +29,7 @@ namespace JueMingR.TerrariaHost.Processing
         internal Exception Failure {get;private set;}
         internal bool Active {get{return player!=null;}}
         internal long Operation {get{return token;}}
-        internal AutomaticExtraction(HostProcessing host){this.host=host;host.Items.World.SaleRestored+=interrupted.FollowClone;}
+        internal AutomaticExtraction(HostProcessing host){this.host=host;host.Items.World.Track(interrupted);}
         private bool Admitted(Player p,bool retain=false)
         {
             return host.Value(1) && host.Settings[1].Value.Materials!=0 && (retain?host.RetainAutomatic(p):host.AdmitAutomatic(p)) && p.chest==-1 && p.talkNPC<0 && p.sign<0 && Main.npcShop==0 &&
@@ -133,7 +133,13 @@ namespace JueMingR.TerrariaHost.Processing
         {
             if(!entered || operation!=token || !ReferenceEquals(p,player))return;
             RestoreMouse();inCheck=false;
-            if(error!=null){Failure=error;Fail();return;}
+            if(error!=null)
+            {
+                Failure=error;Fail();
+                host.BusinessReport?.Report("processing","extract",error,
+                    dropReturns==0?"product-unconfirmed":material.stack==expected-1?"drop-and-debit":"drop-debit-unconfirmed");
+                return;
+            }
             int after=material.stack;
             if(dropReturns>0)
             {

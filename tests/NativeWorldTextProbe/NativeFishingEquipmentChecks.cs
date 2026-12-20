@@ -46,6 +46,16 @@ namespace NativeWorldTextProbe
         {
             var p=Reset();var old=Put(p.armor,0,ItemID.CopperHelmet);var hat=Put(p.inventory,12,5591);Cast(new FishingOptions(equipment:true));
             Require(ReferenceEquals(p.armor[0],hat),"return-only fixture acquired real equipment");
+            if(!writeFailure)
+            {
+                for(int i=0;i<54;i++)if(p.inventory[i].IsAir)p.inventory[i]=new Item(ItemID.StoneBlock);
+                Item rod=p.HeldItem;
+                Require(!p.SellItem(new Item(ItemID.IronBar)) && !ReferenceEquals(p.inventory[12],old) &&
+                    !ReferenceEquals(rod,p.HeldItem) && p.inventory[12].type==old.type &&
+                    (bool)Call(Get(host,"Session"),"Protect",p.HeldItem) && (bool)Call(owner,"Protect",p.inventory[12]),
+                    "a rejected native sale restores clones and keeps the live rod and return item");
+                old=p.inventory[12];
+            }
             Main.mouseItem.SetDefaults(ItemID.StoneBlock);
             var settings=(FishingSettings)Get(host,"Settings");
             if(writeFailure)

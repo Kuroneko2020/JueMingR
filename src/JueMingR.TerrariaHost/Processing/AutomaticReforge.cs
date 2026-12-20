@@ -168,7 +168,10 @@ namespace JueMingR.TerrariaHost.Processing
                 ?"重铸已生效，提示中断。松开后可再次按住重铸。"
                 :paid || debitObserved?"重铸已扣款，前缀未确认。请先查看物品，松开后可重新操作。"
                 :"重铸扣款未确认。请先核对钱币，松开后可重新操作。";
+            string outcome=prefixApplied && ReferenceEquals(item,Main.reforgeItem)?"prefix-applied":
+                paid || debitObserved?"paid-prefix-unconfirmed":"debit-unconfirmed";
             Finish();host.Report(message);
+            if(error!=null)host.BusinessReport?.Report("processing","reforge",error,outcome);
         }
         private void Finish()
         {

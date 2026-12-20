@@ -101,7 +101,7 @@ namespace JueMingR.TerrariaHost.Movement
 #endif
         }
         internal SmartFallBorrowOwner(HostItems items,Func<long> generation,Func<Item,SmartFallFamily,bool> matcher,FishingEquipment fishing=null)
-        {this.items=items;currentGeneration=generation;matches=matcher;this.fishing=fishing;if(items!=null)items.World.SaleRestored+=interruptedCobweb.FollowClone;}
+        {this.items=items;currentGeneration=generation;matches=matcher;this.fishing=fishing;if(items!=null)items.World.Track(interruptedCobweb);}
         private bool Identity(Player value,long epoch)
         {return (items==null || Thread.CurrentThread.ManagedThreadId==items.ThreadId) && value!=null && ReferenceEquals(value,player) && ReferenceEquals(value,Main.LocalPlayer) && epoch>0 && epoch==generation && epoch==(currentGeneration?.Invoke()??0);}
         private bool Permitted(Player p,long epoch)

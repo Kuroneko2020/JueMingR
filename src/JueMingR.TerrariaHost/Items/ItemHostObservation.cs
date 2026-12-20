@@ -16,6 +16,7 @@ namespace JueMingR.TerrariaHost.Items
     {
         private sealed class Entry { internal int Type, Prefix; }
         private ConditionalWeakTable<Item, Entry> entries;
+        internal bool Active => entries != null;
         internal void Clear() { entries = null; }
         internal void Hold(Item item)
         {
@@ -32,11 +33,16 @@ namespace JueMingR.TerrariaHost.Items
             entries.Remove(item);
             return false;
         }
+        // Only committed native/draft edges call this. A split of a mixed
+        // stack cannot identify individual units, so both nonempty parts may
+        // contain the disputed quantity. No independent same-type scan.
         internal void FollowClone(Item original, Item current)
         {
             Entry entry;
             if (entries != null && original != null && entries.TryGetValue(original, out entry) &&
-                current != null && current.type == entry.Type && current.prefix == entry.Prefix) Hold(current);
+                current != null && !current.IsAir &&
+                (current.type == entry.Type && current.prefix == entry.Prefix ||
+                    current.IsACoin && entry.Type >= 71 && entry.Type <= 74)) Hold(current);
         }
     }
 
@@ -44,20 +50,42 @@ namespace JueMingR.TerrariaHost.Items
     internal sealed class ItemHostObservation : IItemObservationSource
     {
         internal readonly ItemRetryGuard Interrupted = new ItemRetryGuard();
-        internal event Action<Item, Item> SaleRestored;
-        // Called only on the known synchronous clone-restore branch of
-        // Player.SellItem. Ordinary equal replacements remain independent.
-        internal void FollowSaleRestore(Item[] before, Item[] current)
+        // Fish handed to the owner can later return via a different draft.
+        // This veto applies only to subsequent companion storage, never sale.
+        internal readonly ItemRetryGuard ReturnedFish = new ItemRetryGuard();
+        private readonly List<ItemRetryGuard> retries = new List<ItemRetryGuard>();
+        internal void Track(ItemRetryGuard guard) { retries.Add(guard); }
+        internal bool HasRetry
         {
-            if (before == null || current == null || current.Length < 58) return;
-            for (int i = 0; i < 58; i++)
-                if (ReferenceEquals(before[i], current[i])) return;
-            for (int i = 0; i < 58; i++)
+            get
             {
-                Interrupted.FollowClone(before[i], current[i]);
-                SaleRestored?.Invoke(before[i], current[i]);
+                if (Interrupted.Active || ReturnedFish.Active) return true;
+                foreach (var guard in retries) if (guard.Active) return true;
+                return false;
             }
         }
+        internal bool Held(Item item)
+        {
+            if (Interrupted.Contains(item) || ReturnedFish.Contains(item)) return true;
+            foreach (var guard in retries) if (guard.Contains(item)) return true;
+            return false;
+        }
+        internal void Transfer(Item before, Item after)
+        {
+            if (before == null || after == null || after.IsAir) return;
+            Interrupted.FollowClone(before, after);
+            ReturnedFish.FollowClone(before, after);
+            foreach (var guard in retries) guard.FollowClone(before, after);
+        }
+        internal event Action<int, Item, Item> SaleRestored;
+        // Called only on the known synchronous clone-restore branch of
+        // Player.SellItem. Ordinary equal replacements remain independent.
+        internal void FollowSaleRestore(int slot, Item before, Item current)
+        {
+            Transfer(before, current);
+            SaleRestored?.Invoke(slot, before, current);
+        }
+        internal F5.F5FailureReport BusinessReport { get; set; }
         private readonly Func<long> generation;
         private readonly ItemOperationOwnership ownership;
         private readonly Func<bool> canStartActions;
@@ -129,7 +157,7 @@ namespace JueMingR.TerrariaHost.Items
             {
                 bool changed = !ReferenceEquals(owner, retryPlayer) || !ReferenceEquals(world, retryWorld) ||
                     retryMode != Main.netMode || socket != null && retrySocket != null && !ReferenceEquals(socket, retrySocket);
-                if (changed) Interrupted.Clear();
+                if (changed) { Interrupted.Clear(); ReturnedFish.Clear(); }
                 retryPlayer = owner; retryWorld = world; retryMode = Main.netMode;
                 if (changed || socket != null) retrySocket = socket;
             }

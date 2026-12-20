@@ -24,7 +24,33 @@ namespace JueMingR.TerrariaHost.Fishing
         internal const int ReadLimit = 65536;
         internal static long Probes { get; private set; }
         internal static long Steps { get; private set; }
-        internal static void Clear() => Flights.Clear();
+        // Runtime generations include the selected character and can restart
+        // just one feature. A committed flight belongs to the shared world,
+        // including when only companions continue to probe it. Weak identity
+        // prevents a failed/disabled module from keeping the old world alive.
+        private static WeakReference flightWorld, flightSocket;
+        private static int flightMode;
+        internal static void Clear()
+        {
+            Flights.Clear();
+            flightWorld=flightSocket=null;
+        }
+
+        private static bool ObserveWorld()
+        {
+            var world=Main.ActiveWorldFileData;
+            var socket=Main.netMode==1?Netplay.Connection?.Socket:null;
+            if(Main.gameMenu || world==null || Main.netMode==1 && socket==null)return false;
+            if(flightMode!=Main.netMode || !ReferenceEquals(flightWorld?.Target,world) ||
+                !ReferenceEquals(flightSocket?.Target,socket))
+            {
+                Clear();
+                flightMode=Main.netMode;
+                flightWorld=new WeakReference(world);
+                if(socket!=null)flightSocket=new WeakReference(socket);
+            }
+            return true;
+        }
 
         internal static bool TryPlan(Player p, int slot, Point wetCell, out Vector2 aim) =>
             Check(p, slot, wetCell, false, out aim);
@@ -39,7 +65,7 @@ namespace JueMingR.TerrariaHost.Fishing
                 Main.instance?.ChumBucketProjectileHelper == null || Main.projectile == null) return false;
             var item = p.inventory[slot];
             if (item == null || item.type != ItemID.ChumBucket || item.stack <= 0 ||
-                item.shoot != ProjectileID.ChumBucket || item.shootSpeed <= 0) return false;
+                item.shoot != ProjectileID.ChumBucket || item.shootSpeed <= 0 || !ObserveWorld()) return false;
             Probes++;
             if (!EmptyPond(cell, out int left, out int right)) return false;
             uint now = Main.GameUpdateCount;

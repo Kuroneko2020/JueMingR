@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using JueMingR.Features.Text;
 using JueMingR.Platform.Companions;
@@ -73,6 +73,8 @@ namespace JueMingR.TerrariaHost.F5
         private long memberActivation;
         private string selectedUnavailable;
         private string displayedNotice;
+        private HostCompanions.FishNotice fishNotice;
+        private readonly System.Diagnostics.Stopwatch fishNoticeClock=new System.Diagnostics.Stopwatch();
         private string observedFeedback;
         private readonly System.Diagnostics.Stopwatch noticeClock = new System.Diagnostics.Stopwatch();
         private Player presentedOwner;
@@ -233,6 +235,8 @@ namespace JueMingR.TerrariaHost.F5
                 pendingCreatedName = null;
             }
             hotkeyAnchorSession = 0;
+            fishNotice=null;
+            fishNoticeClock.Reset();
             notice = displayedNotice = null;
             observedFeedback = host.Feedback;
             noticeClock.Reset();
@@ -505,6 +509,12 @@ namespace JueMingR.TerrariaHost.F5
             notice = message;
             noticeClock.Restart();
         }
+        // A normal action result has its own short lifetime. Let it finish
+        // and let overlapping popups close before acknowledging a stored event.
+        private bool CanDisplayFishNotice() => fishNotice!=null && String.IsNullOrEmpty(displayedNotice) &&
+            !ModelDropdownOpen && !SupplyPopupVisible && !autoTeleportPopup.Visible && !nursePaymentPopup.Visible &&
+            fishingPane?.Visible!=true && !PasswordPromptVisible && Editor==null && !hint.Visible;
+
         private void RefreshNotice()
         {
             if (observedFeedback != host.Feedback)
@@ -514,6 +524,12 @@ namespace JueMingR.TerrariaHost.F5
             }
             if (noticeClock.ElapsedMilliseconds >= 3500) { notice = null; noticeClock.Reset(); }
             displayedNotice = notice;
+            if(fishNoticeClock.ElapsedMilliseconds>=3500)
+            {
+                fishNotice=null;
+                fishNoticeClock.Reset();
+            }
+            if(!fishNoticeClock.IsRunning)fishNotice=host.PendingFishNotice();
         }
         private void CaptureView()
         {
@@ -797,7 +813,24 @@ namespace JueMingR.TerrariaHost.F5
 
             if (host.HasItemGesture && host.CursorItem != null && !host.CursorItem.IsAir)
                 renderer.Pass(matrix,panel,()=>PointDraw(()=> {var r=new F5Rect(pointer.X+10,pointer.Y+10,40,40);renderer.Item(host.CursorItem.type,r);if(host.CursorItem.stack>1)DrawStack(host.CursorItem.stack.ToString(),r);}));
-            if (!String.IsNullOrEmpty(displayedNotice))
+            if (CanDisplayFishNotice())
+            {
+                // Pass completes the actual batch and restores the outer
+                // renderer. A skipped or failed draw cannot consume a ticket.
+                renderer.Pass(matrix,panel,()=>
+                {
+                    var rect=new F5Rect(panel.X+12,bodyView.Bottom-58,panel.Width-24,54);
+                    renderer.Panel(rect);
+                    renderer.Text(fishNotice.Name,new F5Rect(rect.X+10,rect.Y+2,rect.Width-20,24),Color.Gold,.65f);
+                    renderer.Text(fishNotice.Message,new F5Rect(rect.X+10,rect.Y+26,rect.Width-20,24),Color.White,.65f);
+                });
+                if(!fishNoticeClock.IsRunning)
+                {
+                    host.FishNoticeDisplayed(fishNotice);
+                    fishNoticeClock.Restart();
+                }
+            }
+            else if (!String.IsNullOrEmpty(displayedNotice))
                 renderer.Pass(matrix, panel, () =>
                 {
                     float width = Math.Min(bodyView.Width - 12, measure(displayedNotice, .65f).Width + 24);

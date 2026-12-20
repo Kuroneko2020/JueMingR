@@ -105,7 +105,9 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         internal void SetEnabled(bool enabled) { if (ControlsEnabled && Settings.Set(enabled)) Poll(); }
         internal void Poll()
         {
-            Settings.Poll(); Intent.Configure(Settings.Enabled, Settings.Revision);
+            Settings.Poll();
+            if (Settings.Enabled && !Intent.Enabled) Transfer.BeginSession();
+            Intent.Configure(Settings.Enabled, Settings.Revision);
             // Only explicit re-enable starts a new request for the same money.
             if (!Intent.Faulted) faultReported = false;
             if (Intent.Faulted) { UnconfirmedStatus(); return; }
@@ -190,9 +192,13 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             hasCoins = HasMovableCoins(p);
             if (Intent.Faulted)
             {
+            if (hasCoins && Transfer.HasInterruptedSource(p))
+            {
+                hasCoins=false; UnconfirmedStatus(); return;
+            }
                 // Only after a complete wallet read. Native MoveCoins cannot
                 // omit one uncertain stack while transferring its neighbours.
-                if (!hasCoins || Transfer.HasInterruptedSource(p)) { hasCoins=false; UnconfirmedStatus(); return; }
+                if (!hasCoins) { hasCoins=false; UnconfirmedStatus(); return; }
                 Intent.NewSources(); faultReported=false;
             }
             if (!hasCoins) { Status = "没有可存钱币"; Detail = "手持或收藏的钱币不自动存入。"; return; }
@@ -320,7 +326,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             {
                 Item item = p.inventory[i]; if (item == null || item.stack < 0) return false;
                 if (!CoinRules.IsCoin(item.type) || item.stack <= 0 || item.favorited) continue;
-                if (Items.World.IsProtected(p, item, i)) return false;
+                if (Transfer.Interrupted(item) || Items.World.IsProtected(p, item, i)) return false;
                 mask |= 1UL << i;
             }
             return mask != 0;

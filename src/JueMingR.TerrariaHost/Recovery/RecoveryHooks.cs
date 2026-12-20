@@ -17,6 +17,8 @@ namespace JueMingR.TerrariaHost.Recovery
         {
             host=value;
             RecoveryBankGuards.Install(value,harmony);
+            foreach(string move in new[]{"MoveToCloud","MoveToLocal"})
+                Patch(typeof(Terraria.IO.PlayerFileData),move,Type.EmptyTypes,nameof(BeforeFileMove),nameof(AfterFileMove));
             Patch(typeof(Player),"QuickHeal_GetItemToUse",Type.EmptyTypes,nameof(HealSelection),nameof(LearnSelection));
             Patch(typeof(Player),"QuickMana_GetItemToUse",Type.EmptyTypes,nameof(ManaSelection));
             Patch(typeof(Player),"QuickMana",Type.EmptyTypes,nameof(ManaStart));
@@ -33,6 +35,16 @@ namespace JueMingR.TerrariaHost.Recovery
             Patch(typeof(Player),"InteractWithCraftingStation",new[]{typeof(Terraria.GameContent.UI.NewCraftingUI.RecipeFilter)},nameof(Crafting));
             Patch(typeof(Player),"SetTalkNPC",new[]{typeof(int)},nameof(TalkChanged));
             Patch(typeof(Player),"BuyItem",new[]{typeof(long),typeof(int)},nameof(PaymentStart),nameof(PaymentEnd));
+        }
+        private static string FileKey(Terraria.IO.PlayerFileData file)
+        {return string.IsNullOrEmpty(file.Path)?null:Onboarding.CharacterIdentity.Key(file.Path,file.IsCloudSave);}
+        private static void BeforeFileMove(Terraria.IO.PlayerFileData __instance,out string __state)
+        {__state=FileKey(__instance);}
+        private static void AfterFileMove(Terraria.IO.PlayerFileData __instance,string __state)
+        {
+            string next=FileKey(__instance);
+            host?.Tax.Receipts.Migrate(__state,next);
+            host?.Nurse.Receipts.Migrate(__state,next);
         }
         internal static void Patch(Type type,string name,Type[] args,string prefix=null,string postfix=null,string finalizer=null,string transpiler=null)
         {

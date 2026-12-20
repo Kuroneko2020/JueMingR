@@ -13,6 +13,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         private long token;
         private readonly ItemRetryGuard interrupted = new ItemRetryGuard();
         internal void BeginSession() { interrupted.Clear(); }
+        internal bool Interrupted(Item item) => interrupted.Contains(item);
         internal bool HasInterruptedSource(Player p)
         {
             for (int i=0;i<58;i++)
@@ -28,7 +29,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
 #if DEBUG
         internal long NativeCalls, Snapshots, SeedCalls;
 #endif
-        internal CoinTransfer(HostCoinDeposit host) { this.host = host; host.Items.World.SaleRestored += interrupted.FollowClone; }
+        internal CoinTransfer(HostCoinDeposit host) { this.host = host; host.Items.World.Track(interrupted); }
         internal CoinOutcome Execute(CoinRange.Entrance entrance, long generation)
         {
             Amount = 0;
@@ -168,7 +169,8 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             // zero pass before a seed. Retire that instruction and remember
             // only the surviving movable money, never the now-empty slots.
             host.Intent.Unconfirmed();
-            interrupted.Clear();
+            // A separate failure must not forget earlier, currently
+            // favorited stacks. Only explicit re-enable/session change resets.
             Item[] items=player.inventory;
             for(int i=0;items!=null && i<58 && i<items.Length;i++)
             {

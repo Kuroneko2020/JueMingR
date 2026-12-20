@@ -120,6 +120,17 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
         private const int CompanionReceiveBudget = 96;
+        private long receiveRound;
+
+        private int RemainingReceiveBudget(Actor actor)
+        {
+            if(actor.ReceiveRound!=receiveRound)
+            {
+                actor.ReceiveRound=receiveRound;
+                actor.FramesReceived=0;
+            }
+            return Math.Max(0,CompanionReceiveBudget-actor.FramesReceived);
+        }
 
         private void PumpConnection(Actor a)
         {
@@ -129,10 +140,15 @@ namespace JueMingR.TerrariaHost.Companions
             AdvanceReservedSpawn(a);
             // Bound native work per outer update, while retaining the byte
             // transport's own overflow failure instead of dropping resource data.
+            // Once per active actor per Update. A later primary 14 or a
+            // different actor's 3 must not grant this connection a second 96.
+            a.ReceiveRound=receiveRound;
+            a.FramesReceived=0;
             int n = 0;
             for(;n<CompanionReceiveBudget;n++)
             {
                 var packet=source.Receive();if(packet==null)break;
+                a.FramesReceived++;
                 var fish = a.FishingLine.Storage;
                 bool fishEligible = fish?.Sent == true && ReferenceEquals(fish.Connection, source) && fish.ReceiveRemaining != 0;
                 if (fishEligible && fish.ReceiveRemaining > 0) fish.ReceiveRemaining--;
@@ -299,6 +315,32 @@ namespace JueMingR.TerrariaHost.Companions
             // any in-service queue. A full world exit has no next tick but
             // remains bounded by the transport's already sealed byte limit.
             if (!actor.RetiringForOwner || actor.Closing || actor.Connection == null) return true;
+            return DrainSealedReceipts(actor,budget==int.MaxValue?budget:Math.Min(budget,RemainingReceiveBudget(actor)));
+        }
+
+        private void SettleBeforeSlotReuse(Actor actor,int slot)
+        {
+            // Once vanilla installs a successor, native case 5 would target
+            // the wrong body. Only the current exclusive holder may use the
+            // unread part of its budget. Anything later remains unconfirmed
+            // in the old archive. Never delay or replay into the next player.
+            if(actor.Closing || actor.Connection==null || !actor.Ready ||
+                !ReferenceEquals(OwnedSlot(slot),actor) || !CanDrainOriginalArchive() || Decoding!=null ||
+                !FishDepositSubmitted(actor) && !taskCrafts.ContainsKey(actor))return;
+            try
+            {
+                actor.Connection.TrySealReceivedOnPrimaryOff("队友连接已断开。");
+                SealActorReceipts(actor);
+                DrainSealedReceipts(actor,RemainingReceiveBudget(actor));
+            }
+            catch(Exception error)
+            {
+                FaultReport?.Report("companion","slot-reuse",error,"retained-unconfirmed");
+            }
+        }
+
+        private bool DrainSealedReceipts(Actor actor,int budget)
+        {
             var source = actor.Connection;
             if (!taskCrafts.TryGetValue(actor, out var craft) || !craft.SettlingOnExit || !CraftReceiptCurrent(craft)) craft = null;
             var fish = actor.FishingLine.Storage;
@@ -310,7 +352,9 @@ namespace JueMingR.TerrariaHost.Companions
                 bool receiveCraft = craft?.Sent == true && n < craft.ReceiveRemaining;
                 if (!receiveFish && !receiveCraft) break;
                 var packet = source.Receive();
-                if (packet == null || packet[0] == MessageID.Kick) return true;
+                if (packet == null) return true;
+                actor.FramesReceived++;
+                if (packet[0] == MessageID.Kick) return true;
                 if (receiveFish) fish.ReceiveRemaining--;
                 if (receiveFish && packet[0] == MessageID.SyncEquipment) DecodeFishStorageReply(actor, packet);
                 else if (receiveCraft) ConsumeTaskCraftResponse(actor, source, packet, n);
@@ -420,6 +464,7 @@ namespace JueMingR.TerrariaHost.Companions
             // reuse a lost socket before broadcasting a separate off.
             if (a.Connection.Finished || !active || a.PrimarySlotSawJoin)
             {
+                if(installed!=null)SettleBeforeSlotReuse(a,slot);
                 CloseActor(a, a.Connection.Error ?? "队友连接已断开。");
                 if (active) Main.player[slot].active = false;
                 return true;
@@ -437,7 +482,11 @@ namespace JueMingR.TerrariaHost.Companions
             if (previous == null) joiningSlots.TryGetValue(slot, out previous);
             // A fresh native 3 on another socket is already proof that the
             // server reassigned this numeric slot.
-            if (previous != null) CloseActor(previous, "队友连接已断开。");
+            if (previous != null)
+            {
+                SettleBeforeSlotReuse(previous,slot);
+                CloseActor(previous,"队友连接已断开。");
+            }
             a.ReservedSlot=slot;a.Body.whoAmI=slot;a.NetworkSlotIds=NetworkSlots(a.Body);a.ReservedBodySpawned=false;
             joiningSlots.Add(slot,a);
         }
@@ -491,7 +540,7 @@ namespace JueMingR.TerrariaHost.Companions
                 using(var scope=CompanionHooks.Enter(a,a.Body.Center))
                 {
                     NetMessage.SendData(12,-1,-1,null,slot,(byte)PlayerSpawnContext.SpawningIntoWorld);
-                    if(!scope.PacketAccepted)throw new IOException("队友连接已结束。");
+                    if(!ReferenceEquals(scope.SpawnAcceptedBy,a.Connection))throw new IOException("队友连接已结束。");
                     a.BirthSubmitted=true;
                 }
                 // The server admits ordinary 36 only after its native 12.
@@ -499,6 +548,47 @@ namespace JueMingR.TerrariaHost.Companions
             }
             finally{Main.player[slot]=previous;}
         }
+        private static bool ReviveChannelAvailable(Actor actor) =>
+            !actor.DrainingActions && !actor.Closing && !actor.Faulted &&
+            (Main.netMode==0 ? actor.Connection==null : Main.netMode==1 && actor.Connection!=null);
+
+        private bool ReviveBody(Actor actor,bool manual)
+        {
+            var recipient=actor.Connection;
+            if(!ReviveChannelAvailable(actor))
+                return manual && Result(false,"队友正在离场，未执行复活。");
+            // Spawn mutates the real body before 12. Failure beyond that
+            // boundary must never roll back the body or submit another spawn.
+            try
+            {
+                Spawn(actor,PlayerSpawnContext.ReviveFromDeath);
+                actor.DeathObserved=actor.Body.dead;
+                if(actor.Body.dead)throw new InvalidOperationException("队友仍处于死亡状态。");
+                if(recipient==null)return !manual || Result(true,"队友已复活。");
+                if(ReferenceEquals(recipient,actor.Connection) && ReviveChannelAvailable(actor))
+                    using(var scope=CompanionHooks.Enter(actor,actor.Aim))
+                    {
+                        NetMessage.SendData(12,-1,-1,null,actor.Body.whoAmI,(byte)PlayerSpawnContext.ReviveFromDeath);
+                        if(ReferenceEquals(scope.SpawnAcceptedBy,recipient))
+                            return !manual || Result(true,"已发送队友复活请求。");
+                    }
+                throw new IOException("队友复活消息未能发送。");
+            }
+            catch(Exception error)
+            {
+                actor.DeathObserved=actor.Body.dead;
+                string failure=actor.Body.dead?"队友复活未完成。":recipient!=null?
+                    "队友已在本地复活，联机结果未确认。":"队友已复活，后续处理未完成。";
+                // An ambiguous life cannot take further actions. Preserve
+                // queued receipts on the original connection until retirement.
+                if(recipient!=null && ReferenceEquals(recipient,actor.Connection))recipient.Disconnect(failure);
+                else if(actor.Body.dead)actor.Faulted=true;
+                actor.Status=failure;
+                FaultReport?.Report("companion","revive",error,actor.Body.dead?"still-dead":"local-alive");
+                return Result(false,failure);
+            }
+        }
+
         private void Spawn(Actor a,PlayerSpawnContext context)
         {
             SpawnBody(a,context);

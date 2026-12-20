@@ -37,6 +37,33 @@ namespace NativeWorldTextProbe
             p.inventory[10].SetDefaults(ItemID.IronskinPotion);p.inventory[10].stack=3;var original=p.inventory[10];p.chest=-3;
             try{ChestUI.DepositAll();Require(ReferenceEquals(p.inventory[10],original) && p.inventory[10].stack==3,"bank deposit cannot move protected main medication source");}
             finally{ownership.EndRecovery(session,mask,809);p.chest=-1;}
+            var previous=Main.chest[0];
+            Require(ownership.TryBeginStore(session,1UL<<10),"nearby source held");
+            try
+            {
+                Main.chest[0]=null;Chest.CreateWorldChest(0,43,41);p.chest=0;
+                var chest=Main.chest[0].item;chest[0]=new Item(ItemID.StoneBlock){stack=30};
+                p.inventory[10]=new Item(ItemID.Wood){stack=7};p.inventoryChestStack[10]=true;
+                p.inventory[11]=new Item(ItemID.StoneBlock){stack=12};
+                ChestUI.QuickStack();
+                Require(chest[0].stack==42 && p.inventory[11].IsAir && p.inventory[10].stack==7 &&
+                    p.inventoryChestStack[10] && ownership.IsProtected(10),"current chest accepts stone without touching the outstanding wood");
+                chest[1]=new Item(ItemID.Wood){stack=20};
+                ChestUI.QuickStack();
+                Require(chest[1].stack==20 && p.inventory[10].stack==7,"same type may not be forwarded a second time");
+                chest[1].stack=chest[1].maxStack;
+                ChestUI.QuickStack();
+                Require(chest[2].IsAir && p.inventory[10].stack==7,"full matching stack with an empty slot remains a conflict");
+                for(int i=2;i<Main.chest[0].maxItems;i++)chest[i]=new Item(ItemID.DirtBlock);
+                p.inventory[11]=new Item(ItemID.StoneBlock);
+                ChestUI.QuickStack();
+                Require(chest[0].stack==43 && p.inventory[10].stack==7,"full chest without wood capacity can still merge stone");
+            }
+            finally
+            {
+                p.chest=-1;Main.chest[0]=previous;p.inventoryChestStack[10]=false;
+                ownership.FinishStore(session,new ItemOperationResult(ItemOperationState.Completed));
+            }
             Console.WriteLine("PASS G07 ownership: native bank coin/Air, manual payment, shift/bulk/sort, void receiver, main source and independent bank.");
         }
     }

@@ -60,7 +60,7 @@ namespace NativeWorldTextProbe
             catch (ArgumentException error) { return error; }
         }
 
-        private static void Drain(object recorder)
+        internal static void Drain(object recorder)
         {
             object gate = Get(recorder, "pending");
             NativeQuickItemChecks.Until(() => { lock (gate) return !(bool)Get(recorder, "draining"); });

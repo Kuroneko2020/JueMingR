@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using JueMingR.Platform.Companions;
 using Terraria;
 
@@ -13,6 +14,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal int StoredLoadout = -1;
         internal Item[] Array;
         internal Item Before, After;
+        internal HashSet<Item> Origins;
         internal Player TrashOwner;
         internal bool OwnerTrash { get { return TrashOwner != null; } }
         internal void Apply()
@@ -41,6 +43,21 @@ namespace JueMingR.TerrariaHost.Companions
         internal readonly object World;
         private readonly List<Cell> cells = new List<Cell>();
         internal Item Cursor { get; private set; } = new Item();
+
+        // Edges stay inside this reversible draft. Whole moves and swaps keep
+        // the preview reference. Only real split/merge steps need a new edge.
+        // Weak keys let discarded cursor versions die during a long gesture.
+        private readonly ConditionalWeakTable<Item, HashSet<Item>> origins =
+            new ConditionalWeakTable<Item, HashSet<Item>>();
+        internal void Contribute(Item from, Item to)
+        {
+            if(from==null || to==null || ReferenceEquals(from,to) || !origins.TryGetValue(from,out var parts))return;
+            origins.GetOrCreateValue(to).UnionWith(parts);
+        }
+        private HashSet<Item> Contributors(Item item)
+        {
+            return item!=null && !item.IsAir && origins.TryGetValue(item,out var parts)?parts:null;
+        }
         internal int DependencyCount { get { return cells.Count; } }
         internal bool DependsOn(Item[] array, int slot)
         {
@@ -81,6 +98,7 @@ namespace JueMingR.TerrariaHost.Companions
             var original = array[slot];
             cell = new Cell { Owner = owner, Area = area, Slot = slot, Array = array, Original = original,
                 Baseline = original?.Clone() ?? new Item(), Preview = original?.Clone() ?? new Item() };
+            if(!cell.Preview.IsAir)origins.GetOrCreateValue(cell.Preview).Add(original);
             cells.Add(cell); UsesCompanion |= !owner;
             return cell;
         }
@@ -149,6 +167,7 @@ namespace JueMingR.TerrariaHost.Companions
             var original = Owner.trashItem;
             cells.Add(new Cell { Owner = true, OwnerTrash = true, Original = original,
                 Baseline = original?.Clone() ?? new Item(), Preview = source.Preview.Clone(), Written = true });
+            Contribute(source.Preview,cells[cells.Count-1].Preview);
             source.Preview = new Item(); source.Written = true;
             return true;
         }
@@ -230,6 +249,7 @@ namespace JueMingR.TerrariaHost.Companions
                     Cursor.stack = 0;
                     if (cell.Preview.stack != 1 || CompanionItemRules.EquipmentContext(area, slot) >= 0) Cursor.favorited = false;
                 }
+                Contribute(cell.Preview,Cursor);
                 Cursor.stack += amount;
                 cell.Preview = Remainder(cell.Preview, amount);
                 cell.Written = true;
@@ -252,6 +272,7 @@ namespace JueMingR.TerrariaHost.Companions
                 next.stack = (cell.Preview.IsAir ? 0 : cell.Preview.stack) + count;
                 if (!Accepts(owner, area, slot, next)) { message = "此物品不能放入该槽位。"; return false; }
                 if (CompanionItemRules.EquipmentContext(area, slot) >= 0) next.favorited = false;
+                Contribute(cell.Preview,next);Contribute(Cursor,next);
                 cell.Preview = next; Cursor = Remainder(Cursor, count); cell.Written = true;
                 return true;
             }
@@ -313,6 +334,7 @@ namespace JueMingR.TerrariaHost.Companions
             foreach (var placement in placements)
             {
                 var cell = Touch(!fromOwner, targetArea, placement.Item1);
+                Contribute(source.Preview,placement.Item2);Contribute(cell.Preview,placement.Item2);
                 cell.Preview = placement.Item2; cell.Written = true;
             }
             source.Preview = Remainder(source.Preview, requested - remaining); source.Written = true;
@@ -320,8 +342,11 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private static Item Remainder(Item item, int removed)
-        { if (removed >= item.stack) return new Item(); var copy = item.Clone(); copy.stack -= removed; return copy; }
+        private Item Remainder(Item item, int removed)
+        {
+            if (removed >= item.stack) return new Item();
+            var copy = item.Clone(); copy.stack -= removed; Contribute(item,copy); return copy;
+        }
 
         // Bulk operations calculate over one detached projection per endpoint.
         // Capturing each consulted slot makes capacity and ordering real
@@ -338,9 +363,37 @@ namespace JueMingR.TerrariaHost.Companions
             for (int slot = 0; slot < projection.Length; slot++)
             {
                 var cell = Find(owner, area, slot);
-                if (Same(projection[slot], cell.Baseline)) continue;
+                if (ReferenceEquals(projection[slot], cell.Preview) && Same(projection[slot], cell.Baseline)) continue;
                 cell.Preview = projection[slot];
                 cell.Written = true;
+            }
+        }
+
+        // Projected A -> B -> C is physically A -> C if equal B never
+        // writes. Walk only those aliases. A skipped original stays in its
+        // own cell and must not donate its own veto to a changed receiver.
+        private void ResolveUnwrittenOrigins(List<CompanionItemChange> changes)
+        {
+            Dictionary<Item,HashSet<Item>> skipped=null;
+            foreach(var cell in cells)
+            {
+                if(!cell.Written || cell.OwnerTrash || cell.Original==null || cell.Original.IsAir ||
+                    !Same(cell.Preview,cell.Baseline))continue;
+                var originsHere=Contributors(cell.Preview);
+                if(originsHere==null)continue;
+                if(skipped==null)skipped=new Dictionary<Item,HashSet<Item>>();
+                skipped[cell.Original]=originsHere;
+            }
+            if(skipped==null)return;
+            foreach(var change in changes)
+            {
+                if(change.Origins==null || !change.Origins.Overlaps(skipped.Keys))continue;
+                var pending=new Queue<Item>(change.Origins);
+                while(pending.Count>0)
+                {
+                    if(!skipped.TryGetValue(pending.Dequeue(),out var next))continue;
+                    foreach(var origin in next)if(change.Origins.Add(origin))pending.Enqueue(origin);
+                }
             }
         }
 
@@ -357,8 +410,9 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!cell.OwnerTrash && cell.StoredLoadout < 0 && !ReferenceEquals(cell.Preview, cell.InPlaceModeItem) && cell.Preview.IsNotTheSameAs(cell.Baseline) &&
                     !Accepts(cell.Owner, cell.Area, cell.Slot, cell.Preview)) return false;
                 changes.Add(new CompanionItemChange { Owner = cell.Owner, Area = cell.Area, Slot = cell.Slot, Array = cell.Array,
-                    StoredLoadout = cell.StoredLoadout, Before = cell.Original, After = cell.Preview.Clone(), TrashOwner = cell.OwnerTrash ? Owner : null });
+                    StoredLoadout = cell.StoredLoadout, Before = cell.Original, After = cell.Preview.Clone(), Origins=Contributors(cell.Preview), TrashOwner = cell.OwnerTrash ? Owner : null });
             }
+            ResolveUnwrittenOrigins(changes);
             // Accepts can add read dependencies. Recheck those before exposing
             // any replacement; no disk/network/native callback belongs here.
             return Validate();

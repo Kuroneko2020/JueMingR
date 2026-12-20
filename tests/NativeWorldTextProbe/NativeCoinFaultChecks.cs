@@ -73,6 +73,30 @@ namespace NativeWorldTextProbe
                 Require(!intent.Faulted && (long)Get(transfer,"NativeCalls")==calls+1 && p.inventory[50].IsAir &&
                     Total(p.bank2.item,40)==501 && interrupted.stack==5, "replacement coins deposit once in an independent account without restoring previous money");
                 calls++;
+                // Reproduce both ways an unresolved source used to bypass
+                // revalidation: changing denomination and a temporary favorite.
+                NativeCoinMatrix.Reset(p,host); Main.tile[40,40].type=29;
+                p.inventory[50]=Coin(72,99);fault=1;
+                NativeCoinMatrix.Tick(host,0,200);
+                Require(intent.Faulted && (long)Get(transfer,"NativeCalls")==++calls,"99 silver retained after empty-bank fault");
+                p.GetItem(Coin(72,1),new GetItemSettings(NoText:true,NoSound:true));
+                Require(p.inventory[50].type==73 && p.inventory[50].stack==1,"native pickup carries silver into gold");
+                NativeCoinMatrix.Tick(host,200,400);
+                Require((long)Get(transfer,"NativeCalls")==calls && Total(p.inventory,58)==10000 &&
+                    Total(p.bank.item,40)==0,"the real carry cannot reauthorize moving unresolved silver");
+                p.inventory[50].favorited=true;p.inventory[51]=Coin(71,1);Main.tile[40,40].type=0;
+                Call(Get(host,"Range"),"Clear");
+                NativeCoinMatrix.Tick(host,400,520);
+                Require(!intent.Faulted && Total(p.inventory,58)==10001,"independent copper can start an independent intent");
+                p.inventory[51].TurnToAir();p.inventory[50].favorited=false;Main.tile[40,40].type=29;
+                NativeCoinMatrix.Tick(host,520,820);
+                Require((long)Get(transfer,"NativeCalls")==calls && Total(p.inventory,58)==10000 &&
+                    Total(p.bank.item,40)==0,"restoring the old source after the warning cleared cannot deposit it");
+                p.inventory[50].favorited=true;p.inventory[51]=Coin(73,1);p.bank.item[0]=Coin(71,1);
+                NativeCoinMatrix.Tick(host,820,1120);
+                Require((long)Get(transfer,"NativeCalls")==++calls && Total(p.bank.item,40)==10001 &&
+                    p.inventory[50].favorited && p.inventory[50].stack==1 && p.inventory[51].IsAir,
+                    "an independent equal coin deposits exactly once while the old coin stays favorited");
                 if (!worldRecovery) return;
                 var world = Main.ActiveWorldFileData;
                 try { Main.ActiveWorldFileData = null; Call(context, "UpdateRuntime"); }

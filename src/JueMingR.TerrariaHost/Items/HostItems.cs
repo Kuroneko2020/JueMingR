@@ -28,6 +28,7 @@ namespace JueMingR.TerrariaHost.Items
         private string reportedCapability, reportedSource;
         internal readonly SingleFeatureRuntime Runtime;
         internal Action<string, Exception, Exception> FaultReport { get; set; }
+        internal F5.F5FailureReport BusinessReport { get { return World.BusinessReport; } set { World.BusinessReport=value; if(Operations.DiscardFeedback!=null)Operations.DiscardFeedback.BusinessReport=value; } }
         private sealed class SourceFailure
         {
             internal string Phase;

@@ -130,6 +130,25 @@ namespace NativeWorldTextProbe
                 human.inventory[54].SetDefaults(ItemID.TruffleWorm);
                 SeedRod(first);
                 SeedRod(second);
+                if(!echoes)
+                {
+                    var loanActor=Call(host,"Owned",first);
+                    for(int source=48;source<=49;source++)
+                    {
+                        Item hat=first.inventory[source]=new Item(ItemID.AnglerHat);
+                        Require(first.armor[0].IsAir,"real loan starts with empty head");
+                        Call(host,"UpdateFishingGear",loanActor,true,0);
+                        Require(ReferenceEquals(first.armor[0],hat) && first.inventory[source].IsAir,"borrow headgear from "+source);
+                        Require(first.GetItem(new Item(ItemID.Bass),new GetItemSettings(NoText:true,NoSound:true)).IsAir &&
+                            first.inventory[49].type==ItemID.Bass,"actual GetItem fills the last legal slot");
+                        Item bass=first.inventory[49];
+                        Require((bool)Call(host,"RestoreFishingGear",loanActor,true,false) && first.armor[0].IsAir &&
+                            first.inventory.Take(50).Count(item=>ReferenceEquals(item,hat))==1 && ReferenceEquals(first.inventory[49],bass),
+                            "loan "+source+" returns the actual hat beside the original catch");
+                        first.inventory[49]=new Item();
+                        first.inventory[Array.IndexOf(first.inventory,hat)]=new Item();
+                    }
+                }
                 first.inventory[10].SetDefaults(ItemID.SonarPotion);
                 first.inventory[10].stack = 2;
                 first.inventory[11].SetDefaults(ItemID.FishingPotion);
@@ -562,7 +581,12 @@ namespace NativeWorldTextProbe
                     "old exact 27/29 on either stream cannot replace the next native float");
                 var ping = new byte[] { 3, 0, 154 };
                 Require(outgoing.Any(f => f[2] == 154), "native 29 submitted before its originating FIFO ping");
-                SideFrame(actor, sender, ping);
+                // Isolate the exact generation advance in ObserveDeath, with
+                // both transport endpoints, body and committed stop unchanged.
+                long activation=(long)Get(actor,"Generation");
+                Set(actor,"Generation",activation+1);
+                try {SideFrame(actor, sender, ping);}
+                finally {Set(actor,"Generation",activation);}
                 Call(host, "FlushSourceRequests");
                 Require(primary.Packets.Any(f => f[2] == 154) && otherWire.Any(f => f[2] == 154),
                     "sender drain requests a later prefix from both original receive streams");

@@ -378,6 +378,10 @@ namespace NativeWorldTextProbe
                         "native credit survives a real mid-sale interruption without retaining the 58-slot execution range");
                 }
                 finally { patch.Unpatch(transfer, HarmonyPatchType.All, patch.Id); }
+                NativeFaultReportChecks.Drain(Get(items,"BusinessReport"));
+                string reports=Path.Combine((string)Get(context,"gameDirectory"),"JueMingRData","diagnostics","faults");
+                Require(Directory.GetFiles(reports).Select(File.ReadAllText).Any(text=>text.Contains("owner=items") &&
+                    text.Contains("phase=sell") && text.Contains("outcome=unconfirmed")),"native sale interruption records real disposition");
                 long credited = NativeReforgeChecks.Total(p);
                 Require(Sell(12).State == ItemOperationState.Rejected && NativeReforgeChecks.Total(p) == credited, "no second credit");
                 Configure(items, selling);
@@ -404,6 +408,34 @@ namespace NativeWorldTextProbe
                 p.inventory[13] = p.inventory[12]; p.inventory[12] = source.Clone();
                 Require(Sell(12).State == ItemOperationState.Completed && p.inventory[12].IsAir && p.inventory[13].stack == 3 &&
                     Sell(13).State == ItemOperationState.Rejected, "independent clone may sell while the moved original remains ineligible");
+                Main.SetNPCShopIndex(0); p.SetTalkNPC(-1);
+                for(int i=10;i<50;i++) if(i!=13)p.inventory[i].TurnToAir();
+                Item receiver=p.inventory[10]=new Item(ItemID.IronBar);
+                Terraria.UI.ItemSorting.SortInventory();
+                int merged=Array.IndexOf(p.inventory,receiver);
+                Require(merged>=10 && merged<50 && receiver.stack==4,"real sort moves the old three into the independent lower stack");
+                p.SetTalkNPC(0); Main.SetNPCShopIndex(1);
+                long afterSort=NativeReforgeChecks.Total(p);
+                Require(Sell(merged).State==ItemOperationState.Rejected && NativeReforgeChecks.Total(p)==afterSort,
+                    "merged old quantity cannot receive another payment");
+                // The middle stack supplies one and receives one. Its net
+                // count is unchanged, but the first receiver now also holds
+                // disputed units. An unrelated full stack merely moves.
+                Main.SetNPCShopIndex(0);p.SetTalkNPC(-1);
+                p.inventory[merged]=new Item();
+                Item first=p.inventory[10]=new Item(ItemID.IronBar){stack=receiver.maxStack-1};
+                p.inventory[13]=receiver;
+                p.inventory[14]=new Item(ItemID.IronBar);
+                Item unrelated=p.inventory[15]=new Item(ItemID.IronBar){stack=receiver.maxStack};
+                Terraria.UI.ItemSorting.SortInventory();
+                int firstIndex=Array.IndexOf(p.inventory,first);
+                int middleIndex=Array.IndexOf(p.inventory,receiver);
+                p.SetTalkNPC(0);Main.SetNPCShopIndex(1);
+                Require(firstIndex>=10 && middleIndex>=10 && receiver.stack==4 && first.stack==first.maxStack &&
+                    Sell(firstIndex).State==ItemOperationState.Rejected && Sell(middleIndex).State==ItemOperationState.Rejected &&
+                    !(bool)Call(Get(Get(items,"World"),"Interrupted"),"Contains",unrelated),
+                    "equal-count intermediate propagates only to the actual receiving object");
+                p.inventory[13]=receiver;if(middleIndex!=13)p.inventory[middleIndex]=new Item();
                 Main.ActiveWorldFileData = new WorldFileData(Path.Combine(Terraria.Program.SavePath, "sale-new-world.wld"), false) { UniqueId = Guid.NewGuid() };
                 Call(context, "UpdateRuntime");
                 Require(Sell(13).State == ItemOperationState.Completed && p.inventory[13].IsAir, "confirmed different world retires the old retry restriction");

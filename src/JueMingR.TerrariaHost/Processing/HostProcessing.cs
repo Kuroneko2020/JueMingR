@@ -32,6 +32,7 @@ namespace JueMingR.TerrariaHost.Processing
         private object identityWorld,identitySocket;
         private int identityMode;
         internal bool Available {get;private set;}
+        internal F5.F5FailureReport BusinessReport {get;set;}
         internal Exception SetupError {get;private set;}
         internal string Error {get;private set;}
         private bool feedback;

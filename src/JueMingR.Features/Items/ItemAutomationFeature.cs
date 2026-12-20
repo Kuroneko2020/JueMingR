@@ -15,7 +15,7 @@ namespace JueMingR.Features.Items
         private readonly Dictionary<ItemIdentity,ItemAcquisitionOpportunity> fishingAcquisitions=new Dictionary<ItemIdentity,ItemAcquisitionOpportunity>();
         private long fishingToken;
         private int fishingMode,questType;
-        private bool fishingAdmitted;
+        private bool fishingAdmitted, fishingUnavailable;
         private readonly Func<bool> canStartActions;
         private readonly Func<ulong> fishingClock;
         private readonly HashSet<int> sellTypes = new HashSet<int>(), discardTypes = new HashSet<int>();
@@ -27,8 +27,8 @@ namespace JueMingR.Features.Items
         private int nextSlot;
         public bool HasFailed { get; private set; }
         public bool OrdinaryEnabled {get{return !HasFailed && (settings.StackEnabled || settings.SellEnabled || settings.DiscardEnabled);}}
-        public bool Enabled { get { return !HasFailed && (OrdinaryEnabled || fishingMode!=0); } }
-        public bool FishingStorageEnabled {get{return !HasFailed && active && fishingMode!=0;}}
+        public bool Enabled { get { return OrdinaryEnabled || FishingStorageEnabled; } }
+        public bool FishingStorageEnabled {get{return !HasFailed && active && !fishingUnavailable && fishingMode!=0;}}
         public ItemAutomationFeature(IItemObservationSource source, IItemOperationPort operations, Func<bool> canStartActions = null,Func<ulong> fishingClock=null)
         {
             this.source = source ?? throw new ArgumentNullException(nameof(source));
@@ -65,7 +65,17 @@ namespace JueMingR.Features.Items
         public void DiscardPendingAcquisitions()
         { acquisitions.Clear();fishingAcquisitions.Clear(); ResetAttempts(); hasTick = false; immediate = true; }
         public void FailClosed() { HasFailed = true; active = false; acquisitions.Clear();ClearFishing(); }
-        private void ClearFishing(){fishingAcquisitions.Clear();fishingToken=0;fishingMode=questType=0;fishingAdmitted=false;}
+        private void ClearFishing(){fishingAcquisitions.Clear();fishingToken=0;fishingMode=questType=0;fishingAdmitted=fishingUnavailable=false;}
+        // A failed read revokes capture as well as dispatch. Keep the last
+        // tuple only for change detection: a recovered read of that same
+        // tuple must not revive attempts for unrelated inventory slots.
+        // Sent requests and their receipts belong to the operation port.
+        public void InvalidateFishingStorage()
+        {
+            fishingUnavailable=true;
+            fishingAdmitted=false;
+            fishingAcquisitions.Clear();
+        }
         // Retained session intent and momentary action admission are distinct.
         // Pausing input/persistence must not renew or consume finite products.
         public void SetFishingStorage(long ownerSession,long token,int mode,int currentQuestType,bool admitted)
@@ -76,11 +86,12 @@ namespace JueMingR.Features.Items
             {fishingAcquisitions.Clear();ResetAttempts();immediate=true;}
             else if(!fishingAdmitted && admitted)immediate=true;
             fishingToken=token;fishingMode=mode;questType=currentQuestType;fishingAdmitted=admitted;
+            fishingUnavailable=false;
         }
         public void RegisterFishingAcquisitions(long token,IEnumerable<ItemIdentity> identities,ItemInventoryObservation inventory,ulong tick)
         {
             if(identities==null)throw new ArgumentNullException(nameof(identities));
-            if(!active || HasFailed || fishingMode!=1 || token!=fishingToken || inventory==null || inventory.Session!=session)return;
+            if(!FishingStorageEnabled || fishingMode!=1 || token!=fishingToken || inventory==null || inventory.Session!=session)return;
             tick=FishingTime(tick);
             Prune(fishingAcquisitions,null,tick);
             var types=new HashSet<int>();foreach(var identity in identities)if(identity.Type>0 && !ItemAutomationSettings.IsCoin(identity.Type))types.Add(identity.Type);

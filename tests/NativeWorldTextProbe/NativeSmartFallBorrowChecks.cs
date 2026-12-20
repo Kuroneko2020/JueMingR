@@ -362,7 +362,11 @@ namespace NativeWorldTextProbe
                 // Native action1 intentionally ignores an occupied same-signature
                 // swap. A player can replace it by removing/storing S first,
                 // then equipping the twin into the now-empty legal armor slot.
-                Click(p.armor,8,2);Require(ReferenceEquals(Main.mouseItem,rescue) && p.armor[2].IsAir,"native player click removes the exact borrowed object before replacement");
+                Main.mouseLeft=Main.mouseLeftRelease=true;
+                ItemSlot.Handle(p.armor,8,2,false);
+                Require((bool)Get(owner,"HasPending") && Main.mouseItem.IsAir,"disabled outer slot cannot signal a takeover");
+                ItemSlot.Handle(p.armor,8,2,true);Main.mouseLeft=false;
+                Require(ReferenceEquals(Main.mouseItem,rescue) && p.armor[2].IsAir,"native player click removes the exact borrowed object before replacement");
                 Click(p.inventory,0,19);Click(p.inventory,0,18);Click(p.armor,8,2);
                 Return(p);Require(!(bool)Get(owner,"HasPending") && (SmartFallResult)Get(owner,"ReturnResult")==SmartFallResult.TakenOver && ReferenceEquals(p.armor[2],twin) && ReferenceEquals(p.inventory[19],rescue),"real native same-signature manual exchange is permitted and cannot be replaced by old restoration");
                 Require((long)Get(world,"Revision")>revision,"actual native manual inventory/equipment transfers invalidate source hints even with Items automatic processing off");

@@ -217,6 +217,10 @@ namespace NativeWorldTextProbe
                 Set(window, "selected", first); Set(window, "page", 1);
                 frame(Vector2.Zero, false, neutral);
 
+                // Follow/recall live in Action now. Drive the tab itself
+                // before looking up its actual keyboard icon.
+                click("configuration-action");
+                frame(Vector2.Zero,false,neutral);
                 click("binding-" + firstAction);
                 Require(!(bool)Get(popup, "Visible") && (string)Get(popup, "TrackingTarget") == firstAction,
                     "the real first click survives while both the main F5 and popup are hidden");
@@ -231,6 +235,8 @@ namespace NativeWorldTextProbe
                 bind(firstAction, Keys.F14);
                 frame(Vector2.Zero, false, neutral);
                 click("profile:" + second);
+                click("configuration-general");
+                frame(Vector2.Zero,false,neutral);
                 // This real first click publishes the unbound selected entry.
                 click("binding-" + secondAction);
                 bind(secondAction, Keys.F15);

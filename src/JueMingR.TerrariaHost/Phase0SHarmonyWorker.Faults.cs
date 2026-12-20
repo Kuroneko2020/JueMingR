@@ -177,6 +177,10 @@ namespace JueMingR.TerrariaHost
                 if (onboarding != null) onboarding.FaultReport = Report;
                 if (Browser != null) Browser.Report = Report;
                 if (items != null) items.FaultReport = (phase, error, cleanup) => Report.Report("items", phase, error, "automation-stopped", cleanup: cleanup);
+                // Local business failures can preserve the operation owner;
+                // only the source shutdown above reports automation-stopped.
+                if (items != null) items.BusinessReport = Report;
+                if (Processing != null) Processing.BusinessReport = Report;
                 // Optional native hook installations have already decided local
                 // availability. Persist their actual exception without retrying.
                 SetupFailure(items, items?.SetupError);

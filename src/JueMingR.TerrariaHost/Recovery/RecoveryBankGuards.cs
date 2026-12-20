@@ -59,7 +59,38 @@ namespace JueMingR.TerrariaHost.Recovery
         private static bool Sources(Item[] array,int first,int count)
         {for(int i=first;i<first+count;i++)if(Owned(array,i) && !array[i].IsAir && !array[i].favorited && !array[i].IsACoin)return true;return false;}
         private static bool Deposit(){return !Active || Current() && !Sources(host.Player.inventory,10,40);}
-        private static bool Stack(bool __0){return !Active || Current() && !Sources(__0?host.Player.bank4.item:host.Player.inventory,__0?0:10,40);}
+        private static bool Stack(bool __0)
+        {
+            if(!Active)return true;
+            var p=host.Player;
+            if(p.chest>=Main.chest.Length || p.chest< -5 || !Current())return false;
+            if(__0 || p.chest<0)return !Sources(__0?p.bank4.item:p.inventory,__0?0:10,40);
+            if(!ReferenceEquals(p,Main.LocalPlayer))return false;
+            var chest=Main.chest[p.chest];
+            if(chest?.item==null || chest.maxItems<=0 || chest.maxItems>chest.item.Length ||
+                !ReferenceEquals(p.GetCurrentContainer(),chest) || Account(chest.item)>=0)return false;
+            // A world chest first selects types, merges compatible stacks,
+            // then uses empties even if every existing match was full. Only
+            // prove disjointness here. Vanilla owns ordering, writes and sync.
+            for(int i=10;i<50;i++)
+            {
+                if(!Owned(p.inventory,i) && !p.inventoryChestStack[i])continue;
+                Item source=p.inventory[i];
+                if(source==null)return false;
+                bool selected=false,empty=false;
+                for(int j=0;j<chest.maxItems;j++)
+                {
+                    Item target=chest.item[j];
+                    if(target==null || ReferenceEquals(source,target))return false;
+                    if(target.IsAir){empty=true;continue;}
+                    if(source.IsAir || source.favorited || source.IsACoin || source.type!=target.type)continue;
+                    selected=true;
+                    if(target.stack!=target.maxStack && Item.CanStack(source,target))return false;
+                }
+                if(selected && empty)return false;
+            }
+            return true;
+        }
         private static bool Restock()
         {
             if(!Active)return true;if(!Current())return false;

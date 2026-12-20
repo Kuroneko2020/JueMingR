@@ -27,6 +27,14 @@ namespace NativeWorldTextProbe
                 throwGrant=true;NativeProcessingChecks.SampleWorld(input,true);Call(context,"UpdateRuntime");
                 Require(!throwGrant && p.inventory.Any(i=>i.type==2002 && i.stack>0) && p.inventory[12].stack==20,"injected exception follows real grant and precedes bag debit");
                 Require(!ownership.AnyProtected && !ownership.SaleBlocked,"grant fault leaves no physical bag, product or sale lease");
+                // The trusted release can arrive while the feature isn't scheduled.
+                NativeProcessingUiChecks.Save(settings[0],new ProcessingOptions(false));
+                NativeProcessingChecks.SampleWorld(input,false);Call(context,"UpdateRuntime");
+                NativeProcessingUiChecks.Save(settings[0],new ProcessingOptions(true));
+                p.inventory[14]=new Item(4345){stack=2};
+                NativeProcessingChecks.SampleWorld(input,true);Call(context,"UpdateRuntime");
+                Require(p.inventory[12].stack==20 && p.inventory[14].stack==1,"first new press after disabled release opens only independent bags");
+                p.inventory[14].TurnToAir();
                 int stock=p.inventory.Where(i=>i.type==2002).Sum(i=>i.stack);
                 for(int i=0;i<10;i++){NativeProcessingChecks.SampleWorld(input,i%2==0);Call(context,"UpdateRuntime");}
                 NativeProcessingUiChecks.Save(settings[0],new ProcessingOptions(false));NativeProcessingUiChecks.Save(settings[0],new ProcessingOptions(true));
@@ -83,6 +91,12 @@ namespace NativeWorldTextProbe
                 Require(before-NativeReforgeChecks.Total(p)==fee && !ownership.AnyProtected,"a real new press after a feedback fault pays for exactly one new roll");
             }
             finally{audit.Unpatch(popup,HarmonyPatchType.All,audit.Id);throwPopup=false;}
+            NativeFaultReportChecks.Drain(Get(host,"BusinessReport"));
+            string directory=System.IO.Path.Combine((string)Get(context,"gameDirectory"),"JueMingRData","diagnostics","faults");
+            var reports=System.IO.Directory.GetFiles(directory).Select(System.IO.File.ReadAllText).ToArray();
+            foreach(string outcome in new[]{"grant-unconfirmed","paid-prefix-unconfirmed","prefix-applied"})
+                Require(reports.Any(text=>text.Contains("owner=processing") && text.Contains("outcome="+outcome)),
+                    "native processing fault reaches the report with its real outcome: "+outcome);
             Main.InReforgeMenu=false;p.SetTalkNPC(-1);FreshWorld(context,input);NativeProcessingUiChecks.Save(settings[2],new ProcessingOptions());Main.playerInventory=false;
             Console.WriteLine("PASS G08 faults: true grant, payment and popup failures preserve effects without replay, refund or frozen sales.");
         }
