@@ -30,7 +30,8 @@ namespace JueMingR.TerrariaHost.Recovery
         internal void ObserveRecovery()
         {
             // A manual treatment can finish while its dialog still excludes
-            // new automation. Never scan inactive services or an in-flight heal.
+            // new automation, even when the service is turned off. Only an
+            // outstanding receipt warrants this check, never an in-flight heal.
             if(!Receipts.Any || Executing)return;
             Player p=host.Player;
             if(Receipts.Bind(p,out unsettledNeed) && unsettledNeed && !Need(p))

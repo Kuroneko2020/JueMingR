@@ -19,7 +19,7 @@ namespace NativeWorldTextProbe
     // GetItem, Add, locks and serialization stay native. Client cases inject
     // source replies; isolated server cases consume real 5/85 and produce 5/32.
     // Both realms run in this process, without a live friend/Steam connection.
-    internal static class NativeInventoryStackingChecks
+    internal static partial class NativeInventoryStackingChecks
     {
         private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
         private static readonly List<byte[]> packets = new List<byte[]>();
@@ -51,6 +51,7 @@ namespace NativeWorldTextProbe
                 settings = ((JueMingR.Platform.Settings.PreferenceSnapshot<ItemAutomationSettings>)Get(items, "Preferences")).Value;
                 InterruptedDiscard(context, tools, input, items, world, ownership);
                 InterruptedSale(context, tools, input, items, world, ownership);
+                RetryTransfers(context,tools,input,items,world);
                 var gapFailures = new List<Exception>();
                 foreach (string gap in new[] { "growth", "first", "late" })
                 {

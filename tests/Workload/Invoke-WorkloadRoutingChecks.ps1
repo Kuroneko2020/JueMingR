@@ -153,6 +153,7 @@ foreach($name in @('DeathHost','DeathSource')){
 Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs') -join '|') -ceq 'native-RuntimeFailureCpu|native-JourneyCloseCpu|native-PageCompositionCpu|native-FishingCpu|native-ProcessingCpu|native-InventoryStackingCpu') 'fault report reader reaches the recorder and business consumers'
 Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeInformationFailureChecks.cs') -join '|') -ceq 'native-InformationCpu') 'information failures are run by the CPU fixture'
 Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeAnnouncementInputChecks.cs') -join '|') -ceq 'native-BrowserCpu') 'announcement input runs inside browser composition'
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Retry.cs') -join '|') -ceq 'native-InventoryStackingCpu') 'retry transfers run in the inventory stacking probe'
 foreach($helper in @('NativeBrowserLocatorVisualChecks','NativeBrowserLifecycleChecks')){
     $visualRoute=Get-WorkloadRoute @(('tests/NativeWorldTextProbe/'+$helper+'.cs'))
     Assert-Route ($visualRoute.unknown.Count -eq 0 -and $visualRoute.groups -contains 'browser-host') 'browser graphical helpers keep the browser group without fabricating a GPU run'

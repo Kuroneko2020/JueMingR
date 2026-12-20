@@ -756,6 +756,7 @@ function Get-WorkloadLeafChecks {
     # Keep production providers on their existing domain propagation. These
     # new assertion bodies alone have exclusive leaf ownership.
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.cs']=@('native-InventoryStackingCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Retry.cs']=@('native-InventoryStackingCpu')
     $leaves['tests/NativeWorldTextProbe/NativeCoinContinuationChecks.cs']=@('native-CoinContinuationCpu','native-CoinDepositCpu')
     $leaves['tests/NativeWorldTextProbe/NativeAfkOuterBackgroundChecks.cs']=@('native-AfkOuterBackground')
     $leaves['tests/NativeWorldTextProbe/NativeAfkUiChecks.cs']=@('native-AfkModeVisual')

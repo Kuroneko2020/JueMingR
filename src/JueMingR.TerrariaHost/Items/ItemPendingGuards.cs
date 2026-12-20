@@ -40,6 +40,7 @@ namespace JueMingR.TerrariaHost.Items
         internal static void Install(HostItems owner, Harmony harmony)
         {
             host = owner;
+            ItemRetryWrites.Install(harmony);
             Type[] slot = { typeof(Item[]), typeof(int), typeof(int) };
             Patch(harmony, typeof(ItemSlot), "Handle", new[] { typeof(Item[]), typeof(int), typeof(int), typeof(bool) }, nameof(Handle));
             Patch(harmony, typeof(ItemSlot), "LeftClick", slot, nameof(ManualLeftSlot));
@@ -65,12 +66,11 @@ namespace JueMingR.TerrariaHost.Items
             Patch(harmony, typeof(Player), "PickAmmo_IterateRange", new[] { typeof(Item), typeof(Item[]), typeof(int[]), typeof(bool) }, nameof(Ammo));
             Patch(harmony, typeof(Player), "ItemCheck_TryStartUse", new[] { typeof(Item), typeof(bool) }, nameof(StartUse));
             Patch(harmony, typeof(Player), "DropSelectedItem", new[] { typeof(int), typeof(Item).MakeByRefType() }, nameof(Drop));
-            // Observe committed quantities, not Item.Clone (also used for
-            // previews). Finalizers see partial writes before vanilla unwinds.
-            foreach(string method in new[]{"DepositAll","LootAll","Restock","QuickStack"})
-                harmony.Patch(AccessTools.DeclaredMethod(typeof(ChestUI),method,method=="QuickStack"?new[]{typeof(bool)}:Type.EmptyTypes),
-                    prefix:new HarmonyMethod(typeof(ItemPendingGuards),nameof(BeforeChest)),
-                    finalizer:new HarmonyMethod(typeof(ItemPendingGuards),nameof(FinishTransfer)));
+            // MoveCoins is also used by nearby personal banks without an
+            // open chest. Snapshot only its two actual denomination sets.
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(ChestUI),"MoveCoins",new[]{typeof(Item[]),typeof(Item[]),typeof(int)}),
+                prefix:new HarmonyMethod(typeof(ItemPendingGuards),nameof(BeforeCoins)),
+                finalizer:new HarmonyMethod(typeof(ItemPendingGuards),nameof(FinishTransfer)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Player),"DoCoins",new[]{typeof(int)}),
                 prefix:new HarmonyMethod(typeof(ItemPendingGuards),nameof(BeforeCarry)),
                 finalizer:new HarmonyMethod(typeof(ItemPendingGuards),nameof(FinishTransfer)));
@@ -102,6 +102,11 @@ namespace JueMingR.TerrariaHost.Items
                 postfix == null ? null : new HarmonyMethod(typeof(ItemPendingGuards), postfix), transpiler == null ? null : new HarmonyMethod(typeof(ItemGuardTranspilers).GetMethod(transpiler, BindingFlags.Static | BindingFlags.NonPublic)));
         }
         private static bool Active { get { return host != null && host.World.SessionPlayer != null && !host.World.AutomaticOperation; } }
+        internal static ItemHostObservation RetryWorld => host?.World.HasRetry==true && Active ? host.World : null;
+        internal static void ObserveNativeLock(Player player,int id)
+        {
+            if(RetryWorld!=null)host.Storage.ObserveNativeLock(player,id);
+        }
         private static bool Protected(Item[] array, int slot)
         {
             if(host==null || !Active)return false;
@@ -177,7 +182,7 @@ namespace JueMingR.TerrariaHost.Items
             {
                 var p=host.World.SessionPlayer;
                 var extra=account==0 ? (p.chest>=-5 && p.chest<Main.chest.Length?p.GetCurrentContainer()?.item:null) : array;
-                state.Transfer=new ItemRetryTransfer(host.World,p.inventory,extra);
+                state.Transfer=new ItemRetryTransfer(host.World,p.inventory,extra,directSlot:account==0?slot:p.inventory.Length+slot);
             }
             if (account != 0 && account != 5 && account != 6) return;
             state = new SlotMutation { Transfer = state.Transfer, World = host.World, Slot = new ItemValue(array[slot]), Cursor = new ItemValue(Main.mouseItem),
@@ -290,17 +295,24 @@ namespace JueMingR.TerrariaHost.Items
             get { return Terraria.GameInput.PlayerInput.MouseInfo.LeftButton == Microsoft.Xna.Framework.Input.ButtonState.Pressed ||
                 Terraria.GameInput.PlayerInput.MouseInfo.RightButton == Microsoft.Xna.Framework.Input.ButtonState.Pressed || GamepadEdge(); }
         }
-        private static void BeforeChest(out ItemRetryTransfer __state)
+        private static void BeforeCoins(Item[] __0,Item[] __1,out ItemRetryTransfer __state)
         {
             __state=null;
             if(!Active || !host.World.HasRetry)return;
             Player player=host.World.SessionPlayer;
-            if(player.chest< -5 || player.chest>=Main.chest.Length)return;
-            __state=new ItemRetryTransfer(host.World,player.inventory,player.GetCurrentContainer()?.item);
+            if((ReferenceEquals(__0,player.inventory) || ReferenceEquals(__0,player.bank4.item)) &&
+                (HeldCoins(__0) || HeldCoins(__1)))
+                __state=new ItemRetryTransfer(host.World,__0,__1);
+        }
+        private static bool HeldCoins(Item[] items)
+        {
+            if(items!=null)foreach(Item item in items)
+                if(item!=null && item.IsACoin && host.World.Held(item))return true;
+            return false;
         }
         private static void BeforeChestSort(Chest __0,out ItemRetryTransfer __state)
         {
-            __state=Active && host.World.HasRetry && __0?.item!=null ? new ItemRetryTransfer(host.World,__0.item,sort:true) : null;
+            __state=RetryWorld!=null && HeldCoins(__0?.item) ? new ItemRetryTransfer(host.World,__0.item) : null;
         }
         private static void BeforeCarry(Player __instance,int __0,out ItemRetryTransfer __state)
         {
@@ -320,8 +332,8 @@ namespace JueMingR.TerrariaHost.Items
         private static void BeforeManualSort(out SortState __state)
         {
             __state=default(SortState);
-            if(Active && host.World.HasRetry && host.Ownership.ProtectedSlots==0)
-                __state.Transfer=new ItemRetryTransfer(host.World,host.World.SessionPlayer.inventory,sort:true);
+            if(RetryWorld!=null && host.Ownership.ProtectedSlots==0 && HeldCoins(host.World.SessionPlayer.inventory))
+                __state.Transfer=new ItemRetryTransfer(host.World,host.World.SessionPlayer.inventory);
             __state.Preparation = Active && PhysicalInventoryCommand && host.Ownership.ProtectedSlots == 0 ?
                 ItemMaterialPreparation.Current?.ManualSortItems() : null;
         }

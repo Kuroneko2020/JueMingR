@@ -30,17 +30,15 @@ namespace JueMingR.TerrariaHost.Items
         private readonly long session;
         private readonly Item[] primary, other;
         private readonly Source[] before;
-        private readonly int first, end;
-        private readonly bool sort;
+        private readonly int directSlot;
         private Item At(int index) => index<primary.Length?primary[index]:
             index<before.Length-1?other[index-primary.Length]:Main.mouseItem;
 
-        internal ItemRetryTransfer(ItemHostObservation world,Item[] array,Item[] extra=null,bool sort=false)
+        internal ItemRetryTransfer(ItemHostObservation world,Item[] array,Item[] extra=null,int directSlot=-1)
         {
             this.world=world; owner=world.SessionPlayer;session=world.SessionGeneration;
-            primary=array;other=ReferenceEquals(extra,array)?null:extra;this.sort=sort;
-            first=ReferenceEquals(owner.inventory,array)?10:0;
-            end=first==10?50:primary.Length;
+            primary=array;other=ReferenceEquals(extra,array)?null:extra;
+            this.directSlot=directSlot;
             before=new Source[array.Length+(other?.Length??0)+1];
             for(int i=0;i<before.Length;i++)before[i]=new Source(At(i),world);
         }
@@ -54,23 +52,14 @@ namespace JueMingR.TerrariaHost.Items
                 var from=before[i];
                 if(!from.Held || from.Stack<=0 || from.Type<=0)continue;
                 if(from.Coin){coinTransfer=true;continue;}
-                if(sort && i>=first && i<end && !from.Excluded && !from.Coin && from.Original.ammo==0)
-                {
-                    FollowSort(before,first,i,from,world.Transfer);
-                    continue;
-                }
-                // A cursor move or shift can replace the entire source with a
-                // clone. Only actual gains of the moved kind inherit its veto.
+                // A click exchanges the cursor and its one addressed slot.
+                // Bulk/shift transfers can have independent donors of the
+                // same type and are observed at their native writes instead.
+                if(directSlot<0 || i!=directSlot && i!=before.Length-1)continue;
                 if(from.Remaining>=from.Stack && StillPresent(from.Original))continue;
-                for(int j=0;j<before.Length;j++)
-                {
-                    Item target=At(j);
-                    if(target==null || target.IsAir || !from.Matches(target))continue;
-                    // Pure rearrangement of another stack is not a gain.
-                    // Match its original reference even when sorting moved it.
-                    if(!Gained(target))continue;
+                Item target=At(i==directSlot?before.Length-1:directSlot);
+                if(target!=null && !target.IsAir && from.Matches(target) && Gained(target))
                     world.Transfer(from.Original,target);
-                }
             }
             if(coinTransfer)
             {

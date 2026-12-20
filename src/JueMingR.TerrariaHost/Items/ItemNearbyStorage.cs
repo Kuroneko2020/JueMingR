@@ -238,6 +238,7 @@ namespace JueMingR.TerrariaHost.Items
             {
                 if (Main.netMode == 1 && start >= 0 && length > 0 && start < buffer.readBuffer.Length && buffer.readBuffer[start] == 32) Interlocked.Exchange(ref capacityChanged, 1);
                 Pending current = pending;
+                if (current==null && manual!=null) return BeforeManualReply(buffer,start,length);
                 if (current == null || Main.netMode != 1 || Main.ServerSideCharacter || current.Request.Session != world.SessionGeneration ||
                     !ReferenceEquals(world.SessionPlayer, current.Player) || !ReferenceEquals(current.Socket, Netplay.Connection?.Socket) || start < 0 || length < 10 || start > buffer.readBuffer.Length - 10) return default(Receipt);
                 byte[] data = buffer.readBuffer;
@@ -260,6 +261,11 @@ namespace JueMingR.TerrariaHost.Items
         }
         internal void AfterMessage(Receipt receipt)
         {
+            if(receipt.Manual!=null)
+            {
+                lock(receiptGate) FinishManualReply(receipt);
+                return;
+            }
             if (receipt.Batch == null) return;
             lock (receiptGate)
             {
@@ -357,7 +363,7 @@ namespace JueMingR.TerrariaHost.Items
                 }
             }
         }
-        internal void EndSession() { lock (receiptGate) { pending = null; deferredConsolidations.Clear(); capacityWaits.Clear(); } }
+        internal void EndSession() { lock (receiptGate) { pending = null; manual=null; deferredConsolidations.Clear(); capacityWaits.Clear(); } }
         internal void InvalidateCapacity()
         { lock (receiptGate) { if (capacityWaits.Count == 0) return; capacityWaits.Clear(); world.InvalidateObservation(); } }
         private void RememberNoCapacity(ItemIdentity identity, Vector2 position)
@@ -391,11 +397,13 @@ namespace JueMingR.TerrariaHost.Items
         internal readonly struct Receipt
         {
             internal readonly Pending Batch;
+            internal readonly ManualSource Manual;
+            internal Receipt(ManualSource manual,int quantity) : this() { Manual=manual;Quantity=quantity; }
             internal readonly bool Duplicate;
             internal Receipt(bool duplicate) : this() { Duplicate = duplicate; }
             internal readonly int Index, Type, Quantity;
             internal readonly byte Prefix;
-            internal Receipt(Pending batch, int index, int type, byte prefix, int quantity)
+            internal Receipt(Pending batch, int index, int type, byte prefix, int quantity) : this()
             { Duplicate = false; Batch = batch; Index = index; Type = type; Prefix = prefix; Quantity = quantity; }
         }
         internal sealed class Pending
