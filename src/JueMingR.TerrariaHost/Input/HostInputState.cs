@@ -128,9 +128,9 @@ namespace JueMingR.TerrariaHost.Input
             OwnedMouseMask = mouseTail; mapWheelOwned = claims;
             ReadOnlyMouseMask = readOnlyTail;
             FilterOwnedMouseSources(mouseKeys);
-            // The delayed keyboard press must leave an independent live
-            // mouse source for the same action available to vanilla.
-            if (consumeInventoryOnNextMapping && GetInventoryBindings() is List<string> bindings)
+            // A popup can claim Escape later in this same mapping. Keep an
+            // independent, unfiltered mouse source even without a delayed key.
+            if (mouseKeys != null && mouseKeys.Count != 0 && GetInventoryBindings() is List<string> bindings)
                 foreach (string token in mouseKeys) inventoryHasUnownedMouseMapping |= bindings.Contains(token);
             if (reliable) { mouseTail &= down; readOnlyTail &= down; uiMouseTail &= down; previousMouse = down; }
         }

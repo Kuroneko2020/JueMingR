@@ -96,17 +96,15 @@ namespace JueMingR.TerrariaHost.Blueprint
             // drag, selection or cancellation through this narrow channel.
             bool presented = trusted && host.World.Presented(mapping);
             if (confirmationOnly) { host.ConsumeTrimConfirm(mapping, presented && !right); return; }
-            if (right && trusted)
+            // A fresh right edge cancels without a coordinate. A right hold
+            // cannot certify a simultaneous fresh left edge on an unseen target.
+            if (right && trusted && (!presented || host.CanCancelProjectionPointer))
             {
                 host.ConsumeTrimConfirm(mapping, false);
-                if (!presented)
-                {
-                    host.CancelWithoutWorldPoint(left);
-                    return;
-                }
-                host.AcceptProjectionPointer(true, left, right, x, y, width, height, subX, subY, keyboard); return;
+                host.CancelWithoutWorldPoint(left);
+                return;
             }
-            if (host.ConsumeTrimConfirm(mapping, presented)) return;
+            if (host.ConsumeTrimConfirm(mapping, presented && !right)) return;
             if (presented && freshLeft && !host.DisplayedPress(x, y, subX, subY))
             { host.MissedProjectionDraw(true, left, right); return; }
             // The Host owns suspension when world editing is unavailable. Do

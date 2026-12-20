@@ -57,9 +57,10 @@ namespace JueMingR.TerrariaHost.Blueprint
                 if (preview) host.ProjectionPose(host.Pointer.CellX, host.Pointer.CellY, out ox, out oy);
                 if (host.ProjectionCandidateVisible && (preview || projection?.Positioned == true) && !DrawProjection(projection, ox, oy)) return;
                 foreach (var fixedProjection in host.ProjectionScene)
-                    if (!ReferenceEquals(fixedProjection,host.ProjectionMovingSource))
+                    if (!ReferenceEquals(fixedProjection,host.ProjectionMovingSource) &&
                         Outline(fixedProjection.OriginX,fixedProjection.OriginY,fixedProjection.Summary.Width,fixedProjection.Summary.Height,view,
-                            ReferenceEquals(fixedProjection,host.ProjectionEditTarget) ? Color.FromNonPremultiplied(255,210,75,220) : Color.FromNonPremultiplied(90,215,240,180));
+                            ReferenceEquals(fixedProjection,host.ProjectionEditTarget) ? Color.FromNonPremultiplied(255,210,75,220) : Color.FromNonPremultiplied(90,215,240,180)))
+                        fixedProjection.RecordOutline(Pass);
                 if (host.ProjectionEditing && host.ProjectionCandidateVisible && projection?.Summary != null)
                 {
                     int x = ox + (projection.Summary.Width - 1) / 2, y = oy + (projection.Summary.Height - 1) / 2;
@@ -178,7 +179,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             Main.spriteBatch.Draw(pixel, new Rectangle((int)center.X - 6, (int)center.Y - 1, 13, 2), ink);
             Main.spriteBatch.Draw(pixel, new Rectangle((int)center.X - 1, (int)center.Y - 6, 2, 13), ink);
         }
-        private static void Outline(int x, int y, int width, int height, Platform.WorldTargets.WorldTargetView view, Color color)
+        private static bool Outline(int x, int y, int width, int height, Platform.WorldTargets.WorldTargetView view, Color color)
         {
             // Clip the four real edges before pixel conversion. Very large
             // offscreen bounds never become overflowing destination rectangles.
@@ -186,6 +187,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             int l = Math.Max(x, view.X), r = Math.Min(right, vr), t = Math.Max(y, view.Y), b = Math.Min(bottom, vb);
             if (l < r) { if (y >= view.Y && y < vb) FillPixels(l * 16f, y * 16f, r * 16f, y * 16f + 1, color); if (bottom > view.Y && bottom <= vb) FillPixels(l * 16f, bottom * 16f - 1, r * 16f, bottom * 16f, color); }
             if (t < b) { if (x >= view.X && x < vr) FillPixels(x * 16f, t * 16f, x * 16f + 1, b * 16f, color); if (right > view.X && right <= vr) FillPixels(right * 16f - 1, t * 16f, right * 16f, b * 16f, color); }
+            return l < r && t < b && (y >= view.Y || bottom <= vb || x >= view.X || right <= vr);
         }
         private static void Fill(int left, int top, int right, int bottom, Color color)
         { FillPixels(left * 16f, top * 16f, right * 16f, bottom * 16f, color); }

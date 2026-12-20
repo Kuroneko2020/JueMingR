@@ -537,6 +537,7 @@ namespace JueMingR.TerrariaHost.F5
             this.showCompanionAiPages = showCompanionAiPages;
             State.Layout.About.AttachHidden(hiddenAccess);
             State.TitleGestureCancelled = State.Layout.About.CancelGesture;
+            State.PageEntered = ReopenSettings;
             if (hiddenMilliseconds != null) State.TitleMilliseconds = hiddenMilliseconds;
             onboardingOverlap = OverlapsOnboarding;
             State.Layout.About.Attach(new NotesClipboard(() => Main.instance.Window.Handle).TryCopy);
@@ -640,7 +641,7 @@ namespace JueMingR.TerrariaHost.F5
                 BlueprintUi?.RequestLeave(); BlueprintMaterialsUi?.Close(); CloseBlueprintReplacementConfiguration();
                 HotkeyPopup?.Close(); StylePopup?.Close(); DeathPopup?.Close(); MapPopup?.Suspend(); FootprintPopup?.Close();
                 CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel();
-                State.RestoreVisible(); State.Navigate(6); State.CancelControlCapture(); BlueprintPlacedUi.Open();
+                State.Navigate(6); State.RestoreVisible(); State.CancelControlCapture(); BlueprintPlacedUi.Open();
                 State.Layout.SetBlueprintLibraryVisible(true);
             };
             // Toolbar navigation observes the same Notes safe-leave boundary as
@@ -1161,7 +1162,6 @@ namespace JueMingR.TerrariaHost.F5
                     try { goblin?.Process(inputActive && !State.Visible && !f5 && !popupPointer && !adjusting && CompanionUi?.Visible!=true && !Main.blockInput,pointer,PlayerInput.ScrollWheelDeltaForUI); if (smartFallPopup?.ConsumeLeft == true) inputState.ClaimUiMousePress(256); }
                     catch(Exception error) { ClosePart(Part.Goblin,"input",error);return; }
                 if (smartFallPopup?.ConsumeRight == true) inputState.ClaimUiMousePress(257);
-                int previousSettingsPage = State.Visible ? State.Page : -1;
                 State.Update(new F5Input
                 {
                     Width = screen.X, Height = screen.Y, Scale = matrix.M11, X = pointer.X, Y = pointer.Y,
@@ -1176,8 +1176,6 @@ namespace JueMingR.TerrariaHost.F5
                     Wheel = PlayerInput.ScrollWheelDeltaForUI,
                     PageWheelHandled = CompanionUi?.ConsumeWheel == true || CompanionUi?.OwnsPointer == true || BlueprintReplacementPopup?.ConsumeWheel == true || materialsWasVisible || BlueprintMaterialsUi?.ConsumeWheel == true || (CombatInterval?.ConsumeWheel==true || CombatRadius?.ConsumeWheel==true || ViewZoom?.ConsumeWheel==true) || smartFallPopup?.ConsumeWheel == true || FishingUi!=null && FishingUi.BlocksPageWheel || CaptureUi != null && CaptureUi.OwnsPointer || RecoveryUi != null && RecoveryUi.ConsumeWheel || HotkeyPopup != null && HotkeyPopup.ConsumeWheel || StylePopup != null && StylePopup.ConsumeWheel || DeathPopup != null && DeathPopup.Visible || MapPopup != null && MapPopup.Visible || FootprintPopup != null && FootprintPopup.Visible || inputActive && (notes.Wheel(pointer.X, pointer.Y, PlayerInput.ScrollWheelDeltaForUI) || Browser != null && Browser.Wheel(pointer.X, pointer.Y, PlayerInput.ScrollWheelDeltaForUI))
                 });
-                if (inputActive && State.Visible && State.Page != previousSettingsPage)
-                    ReopenSettings(State.Page);
                 if (smartFallPopup?.Visible == true && !SmartFallParentCurrent) smartFallPopup.Close();
                 // Blueprint's ProcessInput below owns hidden-view teardown and
                 // distinguishes focus suspension from an explicit departure.

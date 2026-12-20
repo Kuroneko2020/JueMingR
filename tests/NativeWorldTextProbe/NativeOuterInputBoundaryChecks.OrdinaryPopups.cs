@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using HarmonyLib;
+using JueMingR.Features.MapMarkers;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
@@ -27,6 +28,7 @@ namespace NativeWorldTextProbe
             var popup = Get(shell, "DeathPopup");
             var bindings = PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard].KeyStatus;
             var originalJump = bindings["Jump"];
+            var originalInventory = bindings["Inventory"];
             var originalLoadout = bindings["NextLoadout"];
             var footprints = Get(context, "Footprints");
             var originalMain = Main.instance;
@@ -149,6 +151,15 @@ namespace NativeWorldTextProbe
                 Require(loadoutRequests == 2, "trusted K release and re-press request one more loadout");
                 bindings["NextLoadout"] = originalLoadout;
                 Step(neutral, false, Keys.W);
+                Open("DeathConfigure", popup);
+                bindings["Inventory"] = new List<string> { nameof(Keys.Escape), "Mouse4" };
+                px = (int)neutral.X; py = (int)neutral.Y;
+                MouseFrame(false, true, Keys.W, Keys.Escape);
+                Require(!Visible(popup) && Visible(state) && Main.LocalPlayer.controlInv &&
+                    PlayerInput.Triggers.JustPressed.Inventory && Suppressed(Keys.Escape),
+                    "popup Escape leaves an independent same-frame Mouse4 Inventory press available");
+                bindings["Inventory"] = originalInventory;
+                Step(neutral, false, Keys.W);
                 bindings["Jump"] = new List<string> { nameof(Keys.Space), "Mouse1" };
                 var title = PopupTestCenter(Get(layout, "Title"), (float)Get(state,"X"), (float)Get(state,"Y"));
                 Step(title,true, Keys.W);
@@ -253,6 +264,40 @@ namespace NativeWorldTextProbe
                     ExpectUnclaimedW();
                     Step(neutral, false, Keys.W);
                 }
+                // Stage a real isolated rename. Keep the same live Shell and
+                // invoke the real save continuation only after its acknowledgement.
+                var maps = Get(shell, "maps");
+                var markers = (MarkerLibrary)Get(maps, "Markers");
+                var workspace = (MarkerWorkspace)Get(maps, "Workspace");
+                Open("MarkerManage", Get(shell, "MapPopup"));
+                if (Get(markers, "requestedPair") == null) markers.UsePair(new string('a', 64));
+                void DrainMarkers() => NativeQuickItemChecks.Until(() =>
+                { markers.Poll(); workspace.Poll(); return markers.Loaded && !markers.Busy; });
+                DrainMarkers();
+                var record = new MarkerRecord(Guid.NewGuid().ToString("N"), 1, 1, 8, "导航");
+                Require(markers.Create(record) != 0, "isolated marker created for delayed navigation");
+                DrainMarkers();
+                Require(workspace.BeginEdit(record.Id) && workspace.Editor.Insert("已保存"), "dirty map editor");
+                var entered = (Action<int>)Get(state, "PageEntered");
+                int requests = 0;
+                Set(state, "PageEntered", (Action<int>)(page => { entered(page); requests++; }));
+                try
+                {
+                    Require(!((Func<int,bool>)Get(state, "BeforeLeave"))(8) && markers.Busy && requests == 0 &&
+                        (int)Get(state,"Page") == 2, "map save admission cannot reopen the destination early");
+                    DrainMarkers();
+                    Require(workspace.Find(record.Id).Name == "已保存" && (int)Get(state,"Page") == 8 && requests == 1,
+                        "actual map save continuation requests exactly one settings reopen");
+                    Call(state,"Navigate",8); Step(neutral,false); Step(neutral,false);
+                    Require(requests == 1, "staying on the same page does not retry");
+                    Click(Navigation(1));
+                    Require((int)Get(state,"Page") == 1 && requests == 2, "ordinary navigation reopens settings once");
+                    Call(state,"Close"); Call(Get(shell,"BlueprintUi"),"Reveal");
+                    Require(Visible(state) && (int)Get(state,"Page")==6 && requests==3,
+                        "direct blueprint reveal never reopens the previously hidden settings page");
+                    Call(state,"Navigate",1);
+                }
+                finally { Set(state, "PageEntered", entered); }
                 Step(neutral, false, Keys.F5); Step(neutral, false);
                 AutomaticTeleportPopupInput(resources, Step, originalJump, outside);
                 Console.WriteLine("PASS real native ordinary popup clicks: Death, Map and Footprint preserve unrelated W, protect source-specific press/release, and recover correctly after focus loss.");
@@ -260,6 +305,7 @@ namespace NativeWorldTextProbe
             finally
             {
                 popupWheel = 0;
+                bindings["Inventory"] = originalInventory;
                 bindings["NextLoadout"] = originalLoadout;
                 bindings["Jump"] = originalJump;
                 foreground = nativeSelected = true;

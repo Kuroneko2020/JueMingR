@@ -45,7 +45,11 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal bool Submitted { get; private set; }
         internal bool SubmittedPoint { get; private set; }
         private int observeX, observeY;
-        internal void ObservePoint(int x, int y) { observeX = x; observeY = y; }
+        private int hiddenBits;
+        internal void ObservePoint(int x, int y) { observeX = x; observeY = y; hiddenBits = 0; }
+        internal bool MatchedPoint(int x, int y) =>
+            hiddenBits != 0 && observeX == x && observeY == y && TryGetMatch(x, y, out var match) &&
+            (hiddenBits & match.MatchBits) != 0;
         internal sealed class WindowStage
         {
             internal Dictionary<long, Segment> Segments;
@@ -249,7 +253,7 @@ namespace JueMingR.TerrariaHost.Blueprint
 
         internal void Draw(int originX, int originY, int width = 0, bool mirrored = false)
         {
-            Submitted = SubmittedPoint = false;
+            Submitted = SubmittedPoint = false; hiddenBits = 0;
             SetPose(width,mirrored);
             try { DrawCore(originX, originY); }
             catch (Exception error) when (LocalFailure(error))
@@ -267,8 +271,9 @@ namespace JueMingR.TerrariaHost.Blueprint
             for (int i = 0; i < commands.Count; i++)
             {
                 var command = commands[i]; var texture = textures[commandSlots[i]];
-                BlueprintWorldMatchResult matched;
-                if (!ResolveMatch(ref command, out matched)) continue;
+                BlueprintWorldMatchResult matched = default(BlueprintWorldMatchResult);
+                bool observed = command.CellX == observeX && command.CellY == observeY;
+                if (!observed && !ResolveMatch(ref command, out matched)) continue;
                 if (texture == null || texture.IsDisposed || !ReferenceEquals(texture.GraphicsDevice, Main.spriteBatch.GraphicsDevice)) continue;
                 Rectangle source = command.Source; Vector2 position = command.Position + offset;
                 if (command.Texture == BlueprintProjectionTexture.ChristmasTree && command.Type == 4)
@@ -296,6 +301,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 }
                 if (!BlueprintProjectionRendererCommands.Clip(ref position, ref source, ref scale, effects,
                     command.Texture == BlueprintProjectionTexture.Pixel, Main.maxTilesX * 16f, Main.maxTilesY * 16f)) continue;
+                if (observed && !ResolveObserved(ref command, out matched)) continue;
                 bool reverse = Main.LocalPlayer != null && Main.LocalPlayer.gravDir == -1f;
                 position -= Main.screenPosition;
                 position = Main.ReverseGravitySupport(position, source.Height * scale.Y);
@@ -304,7 +310,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 // We only use its existing reverse-gravity screen conversion.
                 Main.spriteBatch.Draw(texture, position, source, command.Color, 0, Vector2.Zero, scale, effects, 0);
                 Submitted = true;
-                if (command.CellX == observeX && command.CellY == observeY) SubmittedPoint = true;
+                if (observed) SubmittedPoint = true;
                 conflictMarkers |= command.ConflictMarker && (matched.ConflictBits & command.SemanticBits) != 0;
             }
             // Keep all pixel edges in one texture pass. Interleaving a white
@@ -334,6 +340,15 @@ namespace JueMingR.TerrariaHost.Blueprint
             Main.spriteBatch.Draw(pixel, new Rectangle(left, top + 15, 16, 1), red);
             Main.spriteBatch.Draw(pixel, new Rectangle(left, top + 1, 1, 14), red);
             Main.spriteBatch.Draw(pixel, new Rectangle(left + 15, top + 1, 1, 14), red);
+        }
+
+        // Only the observed cell defers Match until texture, source rectangle
+        // and clipping checks succeed. No resource miss can claim its outline.
+        private bool ResolveObserved(ref BlueprintProjectionCommand command, out BlueprintWorldMatchResult matched)
+        {
+            if (ResolveMatch(ref command, out matched)) return true;
+            hiddenBits |= matched.MatchBits & command.SemanticBits;
+            return false;
         }
 
         // Geometry/adjacency and the permanent mask stay unchanged. Semantic

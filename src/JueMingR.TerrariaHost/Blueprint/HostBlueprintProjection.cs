@@ -29,6 +29,18 @@ namespace JueMingR.TerrariaHost.Blueprint
         private long displayedPass;
         private int displayedX, displayedY;
         private bool displayedPoint;
+        private long outlinePass = -1;
+        private BlueprintProjectionView outlineView;
+        private int outlineX, outlineY;
+        internal void RecordOutline(long pass)
+        {
+            outlinePass = pass; outlineView = View;
+            outlineX = OriginX; outlineY = OriginY;
+        }
+        internal bool MatchedOutline(long pass, int x, int y) =>
+            pass == outlinePass && outlineX == OriginX && outlineY == OriginY &&
+            ReferenceEquals(View, outlineView) && !ReferenceEquals(DrawFailureView, View) &&
+            Renderer.MatchedPoint(View.SourceX(x - OriginX), y - OriginY);
         internal void RecordDisplay(long pass, int x, int y, bool point)
         {
             displayedPass = pass; displayedView = View;
@@ -397,12 +409,13 @@ namespace JueMingR.TerrariaHost.Blueprint
             projectionLeft = projectionRight = true; projectionBaseline = false; hoveredProjection = null;
             projectionBlockedKey = Keys.None; ProjectionWaitHint = null;
         }
+        internal bool CanCancelProjectionPointer => ProjectionEditing && !projectionNeedsNeutral && !projectionRight;
         internal void CancelWithoutWorldPoint(bool left)
         {
             // A UI-certified fresh right edge can still cancel. Neither a
             // simultaneous left nor a release receives an unseen coordinate.
             if (State.Active) State.Interrupt();
-            if (ProjectionEditing && !projectionNeedsNeutral && !projectionRight) CancelProjection();
+            if (CanCancelProjectionPointer) CancelProjection();
             else MissedProjectionDraw(false, left, true);
         }
         internal void MissedProjectionDraw(bool pressed, bool left, bool right)
@@ -469,7 +482,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             // HitProjection starts the exact bounded point load on a miss.
             // Its later completion cannot stand in for pixels at this press.
             var target = HitProjection(x, y, subX, subY, true);
-            return target != null && target.WasDisplayed(World.Pass, target.OriginX, target.OriginY, true);
+            return target != null && (target.WasDisplayed(World.Pass, target.OriginX, target.OriginY, true) ||
+                ProjectionMode == BlueprintProjectionMode.SelectingRemove && target.MatchedOutline(World.Pass, x, y));
         }
         internal void AcceptProjectionPointer(bool trusted, bool left, bool right, int x, int y, int width, int height, float subX, float subY, KeyboardState keyboard)
         {

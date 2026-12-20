@@ -118,7 +118,7 @@ namespace JueMingR.TerrariaHost.F5
             EndEdit(); mode = View.Capture; selected = Guid.Empty; deleteConfirm = null; validation = null; objectIndex = 0; objects = null;
             objectsHandle = Guid.Empty; objectFailed = false; failedPreviews.Clear(); failedSummaries.Clear(); Reveal(); shell.ScrollTo(0);
         }
-        private void Reveal() { focusSuspended = false; shell.RestoreVisible(); shell.Navigate(6); dirty = true; armed = null; }
+        private void Reveal() { focusSuspended = false; shell.Navigate(6); shell.RestoreVisible(); dirty = true; armed = null; }
         private long explicitOpenGeneration;
         private void RequestList(int page, Guid? asset = null)
         { CancelRead(); pageMaterials.Clear(); requestedPage = Math.Max(0, page); selectAfterList = asset; listGeneration = ++readGeneration; wantList = true; listFailed = false; dirty = true; }

@@ -146,6 +146,16 @@ namespace NativeWorldTextProbe
                 right=true;frame(false,false,0);frame(false,false,1);
                 right=false;frame(false,false,1);
                 Require(Get(host,"ProjectionMode").ToString()=="Following","uncertified right press cannot cancel from a later hold");
+                void UnseenLeftDuringRightHold(string mode)
+                {
+                    right = true; frame(false,false,0);
+                    target = false; frame(true,false,1);
+                    target = true; frame(true,false,1);
+                    right = false; frame(false,false,1); frame(false,false,1);
+                    Require(Get(host,"ProjectionMode").ToString()==mode && GetOptional(host,"editorTarget")==null,
+                        "unseen left during a missed right hold cannot act or replay on resumed drawing: "+mode);
+                }
+                UnseenLeftDuringRightHold("Following");
                 foreach (bool rightFirst in new[] { false, true })
                 {
                     right = true;
@@ -185,10 +195,12 @@ namespace NativeWorldTextProbe
                 frame(true,true,2);frame(true,true,1);
                 Require(Get(host,"ProjectionMode").ToString()=="Committing","first fresh press after a skipped release reaches the worker exactly once");
                 NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return Get(host,"ProjectionMode").ToString()=="Fixed";});
-                foreach (string action in new[] { "MoveProjection", "RemoveProjection" })
+                foreach (string action in new[] { "MoveProjection", "RemoveProjection", "MirrorProjection" })
                 {
                     Call(host,action); string selection = Get(host,"ProjectionMode").ToString();
+                    Require(selection.StartsWith("Selecting"),action+" enters actual selection");
                     frame(false,false,1); frame(false,false,1);
+                    UnseenLeftDuringRightHold(selection);
                     right = true; frame(false,false,0); frame(false,false,1);
                     right = false; frame(false,false,1); frame(false,false,1);
                     Require(Get(host,"ProjectionMode").ToString()==selection,"held missed right does not cancel "+selection);

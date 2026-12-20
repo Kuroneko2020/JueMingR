@@ -324,9 +324,25 @@ namespace NativeWorldTextProbe
                     NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Get(restored,"Opened");});
                     if(!cancelBeforeOpen)
                     {
+                        long request=(long)Get(host,"projectionTransaction");
+                        Require(ReferenceEquals(GetOptional(host,"editorTarget"),restored) && (bool)Call(host,"EditorTargetCurrent") &&
+                            GetOptional(restored,"MirrorProfile")==null,"first click locks the unqualified restored source before its native profile is bound");
                         NativeBlueprintWorldMatchChecks.AwaitMovable(context,host,restored);
-                        Call(host,"AcceptWorldPointer",true,false,false,21,21,120,120);Call(host,"AcceptWorldPointer",true,true,false,21,21,120,120);
-                        Require(Mode(host)=="Moving","fresh click selects the restored source after actual Open and complete zero-Match proof"); Call(host,"CancelProjection");
+                        // Qualification replaces the effective view with its
+                        // native profile. An old pick cannot cross that change.
+                        Require(GetOptional(restored,"MirrorProfile")!=null && Mode(host)=="Fixed" &&
+                            GetOptional(host,"editorTarget")==null && (long)Get(host,"projectionTransaction")>request &&
+                            ((string)Get(host,"projectionFeedback")).Contains("本次移动已取消"),
+                            "binding the native profile revokes the old pick and explains cancellation");
+                        NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());Call(host,"MoveProjection");
+                        Call(host,"AcceptWorldPointer",true,true,false,21,21,120,120);
+                        Require(Mode(host)=="SelectingMove","held left cannot revive the pre-Open pick");
+                        Call(host,"AcceptWorldPointer",true,false,false,21,21,120,120);
+                        Call(host,"AcceptWorldPointer",true,true,false,21,21,120,120);
+                        Require(Mode(host)=="Moving" && ReferenceEquals(Get(host,"ProjectionMovingSource"),restored),
+                            "fresh selection moves only the restored source with current zero-Match proof");
+                        Call(host,"AcceptWorldPointer",true,true,false,21,21,120,120);
+                        Require(Mode(host)=="Moving","holding the selection click cannot commit"); Call(host,"CancelProjection");
                     }
                     // No camera/window update after selection: unchanged source
                     // coverage must already have its rollback drawing commands.
