@@ -71,9 +71,6 @@ namespace JueMingR.TerrariaHost.Items
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ChestUI),"MoveCoins",new[]{typeof(Item[]),typeof(Item[]),typeof(int)}),
                 prefix:new HarmonyMethod(typeof(ItemPendingGuards),nameof(BeforeCoins)),
                 finalizer:new HarmonyMethod(typeof(ItemPendingGuards),nameof(FinishTransfer)));
-            harmony.Patch(AccessTools.DeclaredMethod(typeof(Player),"DoCoins",new[]{typeof(int)}),
-                prefix:new HarmonyMethod(typeof(ItemPendingGuards),nameof(BeforeCarry)),
-                finalizer:new HarmonyMethod(typeof(ItemPendingGuards),nameof(FinishTransfer)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ItemSorting),"SortInventory",new[]{typeof(Chest),typeof(bool),typeof(bool)}),
                 prefix:new HarmonyMethod(typeof(ItemPendingGuards),nameof(BeforeChestSort)),
                 finalizer:new HarmonyMethod(typeof(ItemPendingGuards),nameof(FinishTransfer)));
@@ -103,9 +100,15 @@ namespace JueMingR.TerrariaHost.Items
         }
         private static bool Active { get { return host != null && host.World.SessionPlayer != null && !host.World.AutomaticOperation; } }
         internal static ItemHostObservation RetryWorld => host?.World.HasRetry==true && Active ? host.World : null;
+        internal static ItemHostObservation QuickStackWorld(Item source)
+        {
+            var world=host?.World;
+            if(world==null || !world.HasRetry || world.SessionPlayer==null)return null;
+            return !world.AutomaticOperation || host.Storage.IsActiveSource(source) ? world : null;
+        }
         internal static void ObserveNativeLock(Player player,int id)
         {
-            if(RetryWorld!=null)host.Storage.ObserveNativeLock(player,id);
+            if(host?.World.HasRetry==true)host.Storage.ObserveNativeLock(player,id);
         }
         private static bool Protected(Item[] array, int slot)
         {
@@ -314,14 +317,9 @@ namespace JueMingR.TerrariaHost.Items
         {
             __state=RetryWorld!=null && HeldCoins(__0?.item) ? new ItemRetryTransfer(host.World,__0.item) : null;
         }
-        private static void BeforeCarry(Player __instance,int __0,out ItemRetryTransfer __state)
-        {
-            __state=null;
-            if(host==null || !host.World.HasRetry || !ReferenceEquals(__instance,host.World.SessionPlayer))return;
-            Item source=__instance.inventory[__0];
-            if(source.stack==100 && source.type>=71 && source.type<=73 && host.World.Held(source))
-                __state=new ItemRetryTransfer(host.World,__instance.inventory);
-        }
+        // An automatic sale can also carry old money or roll back the bag.
+        internal static ItemHostObservation MoneyWorld(Player p) =>
+            host?.World.HasRetry==true && ReferenceEquals(p,host.World.SessionPlayer)?host.World:null;
         private static Exception FinishTransfer(ItemRetryTransfer __state,Exception __exception)
         {__state?.Finish();return __exception;}
         private struct SortState
@@ -389,7 +387,10 @@ namespace JueMingR.TerrariaHost.Items
             // rollback against immutable fields, not mutated coin references.
             for(int i=0;i<58;i++)
                 if(ReferenceEquals(__state.Before[i].Item,__instance.inventory[i]) || !__state.Before[i].SameValue(__instance.inventory[i]))return;
-            for(int i=0;i<58;i++)host.World.FollowSaleRestore(i,__state.Before[i].Item,__instance.inventory[i]);
+            // Coins already followed the actual backups at Clone. A coin
+            // object can now contain proceeds or carry from another stack.
+            for(int i=0;i<58;i++)if(!__instance.inventory[i].IsACoin)
+                host.World.FollowSaleRestore(i,__state.Before[i].Item,__instance.inventory[i]);
             host.World.InvalidateObservation();
         }
         private static bool PlaceTiles(Player __instance)

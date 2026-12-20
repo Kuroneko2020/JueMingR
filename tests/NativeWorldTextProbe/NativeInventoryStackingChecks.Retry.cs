@@ -28,7 +28,7 @@ namespace NativeWorldTextProbe
             Item Bar(int count=1)=>new Item(ItemID.IronBar){stack=count};
             bool Held(Item item)=>(bool)Call(guard,"Contains",item);
             foreach(string route in new[]{"nearby","consolidate","mouse","mouse-partial","craft","quick-craft",
-                "manual-zero","manual-partial","manual-replaced","manual-socket","manual-void","manual-gone","paired","ammo","trash","reforge",
+                "manual-zero","manual-partial","manual-replaced","manual-socket","manual-void","manual-gone","manual-gone-partial","manual-gone-full","paired","ammo","trash","reforge",
                 "left-slot","left-slot-partial","left-cursor","left-cursor-partial"})
             {
                 try
@@ -82,17 +82,19 @@ namespace NativeWorldTextProbe
                         packets.Clear();
                         QuickStacking.QuickStackToNearbyChests(p);
                         Require((bag?p.disableVoidBag==1:p.inventoryChestStack[10]) && packets.Count(f=>f[2]==85)==1,"native manual request owns the real lock");
-                        int accepted=route=="manual-partial"?1:0;
+                        int accepted=route=="manual-partial" || route=="manual-gone-partial"?1:route=="manual-gone-full"?3:0;
                         var result=Serve(p,packets.ToArray(),ItemID.IronBar,accepted);
                         if(route=="manual-replaced")p.inventory[10]=original.Clone();
                         if(route=="manual-socket")Netplay.Connection=new RemoteServer{PendingTermination=true};
-                        if(route=="manual-gone")
+                        if(route.StartsWith("manual-gone",StringComparison.Ordinal))
                         {
                             Require(GetOptional(Get(items,"Storage"),"manual")!=null,"manual source is actually awaiting its native reply");
                             var prior=Main.ActiveWorldFileData;
                             Main.ActiveWorldFileData=null;
-                            try{Call(context,"UpdateRuntime");Require(GetOptional(Get(items,"Storage"),"manual")==null,"end session drops native manual proof");}
+                            long generation=((IItemObservationSource)world).SessionGeneration;
+                            try{Call(context,"UpdateRuntime");}
                             finally{Main.ActiveWorldFileData=prior;Call(context,"UpdateRuntime");}
+                            Require(((IItemObservationSource)world).SessionGeneration>generation,"missing world retired the old command");
                         }
                         var reply=new MessageBuffer{whoAmI=256};
                         foreach(var frame in result.Item3.Where(f=>f[2]==5))ReceiveFrame(reply,frame);
@@ -107,11 +109,15 @@ namespace NativeWorldTextProbe
                         }
                         else Require(!p.inventoryChestStack[10] && !ReferenceEquals(p.inventory[10],original) &&
                             p.inventory[10].stack+accepted==3 && result.Item1==accepted,"manual source5 reads back real remaining stock");
-                        if(route=="manual-replaced" || route=="manual-socket" || route=="manual-gone")
+                        if(route=="manual-replaced" || route=="manual-socket" || route=="manual-gone-full")
                         {
                             Require(!Held(p.inventory[10]),"same slot/value across ownership replacement cannot acquire an old manual receipt");
                             Console.WriteLine("PASS interrupted native route "+route);
                             continue;
+                        }
+                        if(route.StartsWith("manual-gone",StringComparison.Ordinal))
+                        {
+                            independent=12;p.inventory[independent]=Bar();expected=3-accepted;
                         }
                     }
                     else if(route.StartsWith("left-",StringComparison.Ordinal))
@@ -287,19 +293,25 @@ namespace NativeWorldTextProbe
         {
             var type=world.GetType().Assembly.GetType("JueMingR.TerrariaHost.Items.ItemRetryWrites",true);
             var observe=(Action<Player,Item,Item>)Delegate.CreateDelegate(typeof(Action<Player,Item,Item>),type.GetMethod("Filled",Flags));
+            var drop=(Func<Item.NewItemModifier,Item,Player,Item.NewItemModifier>)Delegate.CreateDelegate(
+                typeof(Func<Item.NewItemModifier,Item,Player,Item.NewItemModifier>),type.GetMethod("ObserveDrop",Flags));
+            var merge=(Action<WorldItem,WorldItem>)Delegate.CreateDelegate(typeof(Action<WorldItem,WorldItem>),type.GetMethod("Combined",Flags));
+            var payment=(Func<Item,Item,Item>)Delegate.CreateDelegate(typeof(Func<Item,Item,Item>),type.GetMethod("PaymentCopy",Flags));
             var method=typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread",Flags);
             var allocated=method==null?null:(Func<long>)Delegate.CreateDelegate(typeof(Func<long>),method);
             var source=new Item(ItemID.IronBar);var target=source.Clone();var other=source.Clone();
+            var donor=new WorldItem(source);var receiver=new WorldItem(target);
+            void Probe(){observe(p,source,target);drop(null,source,p);merge(donor,receiver);payment(source,target);}
             foreach(bool marked in new[]{false,true})
             {
                 if(marked)Call(guard,"Hold",other);
                 Require((bool)Get(world,"HasRetry")==marked,"native retry cost precondition");
-                for(int i=0;i<16;i++)observe(p,source,target);
+                for(int i=0;i<16;i++)Probe();
                 long before=allocated?.Invoke()??0;
-                for(int i=0;i<2048;i++)observe(p,source,target);
+                for(int i=0;i<2048;i++)Probe();
                 long delta=(allocated?.Invoke()??0)-before;
                 Require(delta==0 && !(bool)Call(guard,"Contains",target),"unrelated native writes allocate no retry snapshots or entries");
-                Console.WriteLine("PASS native retry hook unrelated writes=2048 marked="+marked+" allocated="+(allocated==null?"NA":delta.ToString()));
+                Console.WriteLine("PASS native retry hooks fill/drop/merge/payment sets=2048 marked="+marked+" allocated="+(allocated==null?"NA":delta.ToString()));
             }
             observe(p,other,target);
             Require((bool)Call(guard,"Contains",target),"cost probe exercises the actual receiver hook");

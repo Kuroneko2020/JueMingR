@@ -20,7 +20,7 @@ namespace JueMingR.TerrariaHost.Information
         private readonly Stopwatch startup = Stopwatch.StartNew();
         private bool stopping;
         private bool hudFailed;
-        private object displayFont;
+        private object displayFont, displayFontValue;
         private int enabledBeforeFailure;
         internal bool DisplaySuspended => hudFailed;
         private string reportedSettings, reportedPosition;
@@ -155,7 +155,8 @@ namespace JueMingR.TerrariaHost.Information
                     int reopened = enabled & ~enabledBeforeFailure;
                     enabledBeforeFailure = enabled;
                     var current = Terraria.GameContent.FontAssets.MouseText;
-                    if (current != null && !ReferenceEquals(displayFont, current)) ResetDisplay(63);
+                    if (current != null && (!ReferenceEquals(displayFont, current) ||
+                        !ReferenceEquals(displayFontValue, current.Value))) ResetDisplay(63);
                     else if (reopened != 0) ResetDisplay(hudFailed ? 63 : reopened);
                     if (hudFailed) return;
                 }
@@ -170,7 +171,9 @@ namespace JueMingR.TerrariaHost.Information
             var matrix = Terraria.Main.UIScaleMatrix; var screen = ScreenSize();
             if (matrix.M11 <= 0 || matrix.M22 <= 0) { Hud.Clear(); return; }
             displayFont = Terraria.GameContent.FontAssets.MouseText;
-            Hud.Prepare(Terraria.GameContent.FontAssets.MouseText?.Value, screen.X / matrix.M11, screen.Y / matrix.M22, Adjustment.Active, Adjustment.Draft);
+            var font = Terraria.GameContent.FontAssets.MouseText?.Value;
+            displayFontValue = font;
+            Hud.Prepare(font, screen.X / matrix.M11, screen.Y / matrix.M22, Adjustment.Active, Adjustment.Draft);
             hudMatrix = matrix;
             Adjustment.BindGeometry(Hud.GeometryVersion);
         }

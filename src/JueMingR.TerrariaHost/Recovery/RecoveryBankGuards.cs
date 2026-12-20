@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using HarmonyLib;
+using JueMingR.Features.CoinDeposit;
 using Terraria;
 using Terraria.GameContent;
 using Terraria.UI;
@@ -64,30 +65,64 @@ namespace JueMingR.TerrariaHost.Recovery
             if(!Active)return true;
             var p=host.Player;
             if(p.chest>=Main.chest.Length || p.chest< -5 || !Current())return false;
-            if(__0 || p.chest<0)return !Sources(__0?p.bank4.item:p.inventory,__0?0:10,40);
             if(!ReferenceEquals(p,Main.LocalPlayer))return false;
-            var chest=Main.chest[p.chest];
+            bool personal=p.chest<=-2;
+            var chest=p.GetCurrentContainer();
             if(chest?.item==null || chest.maxItems<=0 || chest.maxItems>chest.item.Length ||
-                !ReferenceEquals(p.GetCurrentContainer(),chest) || Account(chest.item)>=0)return false;
-            // A world chest first selects types, merges compatible stacks,
-            // then uses empties even if every existing match was full. Only
-            // prove disjointness here. Vanilla owns ordering, writes and sync.
-            for(int i=10;i<50;i++)
+                (personal ? Account(chest.item)!=-p.chest-1 || chest.maxItems!=chest.item.Length :
+                    p.chest<0 || !ReferenceEquals(Main.chest[p.chest],chest) || Account(chest.item)>=0))return false;
+            var source=__0?p.bank4.item:p.inventory;
+            if(ReferenceEquals(source,chest.item))return false;
+            int first=__0?0:10, end=__0?p.bank4.maxItems:personal?54:50;
+            int count=__0?source.Length:58;
+            if(end>count || count>source.Length)return false;
+
+            // Personal QuickStack runs MoveCoins before selecting noncoins.
+            // Even a full bank can gain a free cell (e.g. two single silvers)
+            // or consume the last one. Only count the normalized denominations;
+            // assignment, overflow and all actual writes belong to vanilla.
+            int spaces=0,coins=0;
+            long value=0;
+            for(int j=0;j<chest.maxItems;j++)
             {
-                if(!Owned(p.inventory,i) && !p.inventoryChestStack[i])continue;
-                Item source=p.inventory[i];
-                if(source==null)return false;
-                bool selected=false,empty=false;
+                Item target=chest.item[j];
+                if(target==null)return false;
+                if(target.IsAir)spaces++;
+                else if(personal && CoinRules.TryValue(target.type,target.stack,out long amount))
+                {coins++;value+=amount;}
+            }
+            for(int i=0;i<count;i++)
+            {
+                Item item=source[i];
+                if(item==null)return false;
+                bool held=Owned(source,i) || !__0 && p.inventoryChestStack[i];
+                if(coins!=0 && !item.favorited && CoinRules.TryValue(item.type,item.stack,out long amount) && amount>0)
+                {
+                    if(held)return false;
+                    value+=amount;
+                }
+                if(!held)continue;
+                for(int k=0;k<count;k++)if(i!=k && ReferenceEquals(item,source[k]))return false;
+                for(int j=0;j<chest.maxItems;j++)if(ReferenceEquals(item,chest.item[j]))return false;
+            }
+            if(coins!=0)
+            {
+                spaces+=coins;
+                for(int d=0;d<3;d++,value/=100)if(value%100!=0)spaces--;
+                spaces-=(int)((value+Item.CommonMaxStack-1)/Item.CommonMaxStack);
+            }
+            // A full stack still selects that type for the empty-slot pass.
+            for(int i=first;i<end;i++)
+            {
+                if(!Owned(source,i) && (__0 || !p.inventoryChestStack[i]))continue;
+                Item item=source[i];
+                if(item.IsAir || item.favorited || item.IsACoin)continue;
                 for(int j=0;j<chest.maxItems;j++)
                 {
                     Item target=chest.item[j];
-                    if(target==null || ReferenceEquals(source,target))return false;
-                    if(target.IsAir){empty=true;continue;}
-                    if(source.IsAir || source.favorited || source.IsACoin || source.type!=target.type)continue;
-                    selected=true;
-                    if(target.stack!=target.maxStack && Item.CanStack(source,target))return false;
+                    if(!target.IsAir && item.type==target.type &&
+                        (spaces>0 || target.stack!=target.maxStack && Item.CanStack(item,target)))return false;
                 }
-                if(selected && empty)return false;
             }
             return true;
         }

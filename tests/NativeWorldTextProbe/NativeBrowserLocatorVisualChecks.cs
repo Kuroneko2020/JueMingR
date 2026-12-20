@@ -55,6 +55,10 @@ namespace NativeWorldTextProbe
                 Require(((IList)Get(locator, "Results")).Count == 2 && ((IList)Get(locator, "Details")).Count > 2 &&
                     ((string)Get(locator, "Status")).Contains("坐标") && closes == 1,
                     "paused display keeps both new coordinate results without closing the page");
+                Call(locator,"ResetDisplay");
+                Main.screenWidth=960; Main.screenHeight=640; Main.GameViewMatrix.SetViewportOverride(new Viewport(0,0,960,640));
+                NativeChestScanChecks.MarkerEdges(locator,update,
+                    ()=>graphics.Pixels(()=>Call(locator,"Draw"),Main.GameViewMatrix.ZoomMatrix,960,640),()=>closes);
             }
             finally { ((IDisposable)locator).Dispose(); Main.netMode = 0; Main.LocalPlayer.gravDir = 1; }
         }

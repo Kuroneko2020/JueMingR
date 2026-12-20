@@ -81,7 +81,8 @@ namespace NativeWorldTextProbe
                 try { new LandmarkCodec(Guid.NewGuid(), 256, 128).Decode(bytes); }
                 catch (PreferenceFormatException) { mismatch = true; }
                 Require(mismatch, "reject cross-world record");
-                BusyPillar(host, controls, document);
+                BusyPillar(host, controls, document, false);
+                BusyPillar(host, controls, document, true);
                 PartialRead(host, controls, document, codec);
                 Read(controls);
 
@@ -114,7 +115,7 @@ namespace NativeWorldTextProbe
             Console.WriteLine("PASS: landmark read gate, world isolation, bounded scan and persistence, lunar rounds.");
         }
 
-        private static void BusyPillar(object host, object controls, string document)
+        private static void BusyPillar(object host, object controls, string document, bool primary)
         {
             var world = Main.ActiveWorldFileData;
             var tiles = Main.tile; var npc = Main.npc[0];
@@ -136,15 +137,19 @@ namespace NativeWorldTextProbe
                     Require(actual == expected, "landmark feedback at the real map outlet: " + actual);
                 }
                 ExpectNotice("地标读取完成");
-                using (var held = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                byte[] original = File.ReadAllBytes(path);
+                Require(codec.Decode(original).Pillars.Length == 0, "start from terrain only");
+                using (var held = new FileStream(primary ? path : path + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 {
                     Main.npc[0] = new NPC { active = true, type = 517, Center = new Vector2(480, 210 * 16) };
                     for (int i = 0; i < 6; i++) Call(controls, "Update");
                     Call(io, "Stop", 5000);
-                    Require(Get(Get(Get(controls, "request"), "LastSave"), "Status").ToString() == "Busy" &&
-                        codec.Decode(File.ReadAllBytes(path)).Pillars.Length == 0, "busy before write preserves the prior terrain record");
+                    var receipt = Get(Get(controls, "request"), "LastSave");
+                    Require(Get(receipt, "Status").ToString() == "Busy" && GetOptional(receipt, "Write") == null,
+                        "busy before write, primary=" + primary + ", receipt=" + Get(receipt, "Status"));
                     ExpectNotice("地标文件正被占用，最新位置尚未保存。");
                 }
+                Require(Convert.ToBase64String(original) == Convert.ToBase64String(File.ReadAllBytes(path)), "prior bytes unchanged before retry");
                 for (int i = 0; i < 40; i++) Call(controls, "Update");
                 Call(io, "Stop", 5000);
                 var result = codec.Decode(File.ReadAllBytes(path));

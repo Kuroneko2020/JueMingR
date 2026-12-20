@@ -42,6 +42,10 @@ namespace NativeWorldTextProbe
                 NativeCoinMatrix.Tick(host, 0, 130);
                 Require(intent.Faulted && Get(transfer, "Outcome").ToString() == "Unconfirmed", "exception after real native write retains unknown boundary");
                 Require(Total(p.inventory, 58) + Total(p.bank.item, 40) == sum && Total(p.inventory, 58) == 0, "catch never refills pre-transfer wallet or duplicates deposited money");
+                NativeFaultReportChecks.Drain(Get(Get(host,"Items"),"BusinessReport"));
+                Require(System.IO.Directory.GetFiles(System.IO.Path.Combine((string)Get(context,"gameDirectory"),"JueMingRData","diagnostics","faults"))
+                    .Select(System.IO.File.ReadAllText).Any(s=>s.Contains("owner=coins") && s.Contains("phase=move") &&
+                        s.Contains("outcome=unconfirmed") && s.Contains("first=NativeWorldTextProbe.NativeCoinFaultChecks+AfterMoveFailure ") && s.Contains(".MoveCoins")), "preserve actual native coin fault and disposition");
                 calls = (long)Get(transfer, "NativeCalls");
                 var settings = (CoinSettings)Get(host, "Settings");
                 Require(settings.Set(false), "faulted preference can turn off"); NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return !settings.Busy; });
@@ -97,6 +101,102 @@ namespace NativeWorldTextProbe
                 Require((long)Get(transfer,"NativeCalls")==++calls && Total(p.bank.item,40)==10001 &&
                     p.inventory[50].favorited && p.inventory[50].stack==1 && p.inventory[51].IsAir,
                     "an independent equal coin deposits exactly once while the old coin stays favorited");
+                NativeCoinMatrix.Reset(p,host);Main.tile[40,40].type=29;
+                var silver=p.inventory[53]=Coin(72,99);
+                p.inventory[52]=Coin(73,1);
+                fault=1;NativeCoinMatrix.Tick(host,0,180);
+                Require(intent.Faulted && (long)Get(transfer,"NativeCalls")==++calls,"interrupted carry source");
+                NativeProcessingFlowChecks.InitializeShop();
+                Main.playerInventory=true;p.SetTalkNPC(0);Main.SetNPCShopIndex(1);p.currentShoppingSettings.PriceAdjustment=1f;
+                p.inventory[12]=new Item(84);
+                Main.cursorOverride=10;
+                typeof(ItemSlot).GetMethod("OverrideLeftClick",Flags).Invoke(null,new object[]{p.inventory,0,12});
+                Main.cursorOverride=0;Main.SetNPCShopIndex(0);p.SetTalkNPC(-1);Main.playerInventory=false;
+                Require(p.inventory[12].IsAir && ReferenceEquals(silver,p.inventory[53]) && silver.stack==39 &&
+                    silver.type==72 && p.inventory[52].type==73 && p.inventory[52].stack==2,"actual carry retires 100 and refills 39 silver");
+                p.inventory[52].favorited=true;
+                NativeCoinMatrix.Tick(host,180,480);
+                Require(silver.stack==39 && Total(p.bank.item,40)==3900 && p.inventory[53].IsAir &&
+                    (long)Get(transfer,"NativeCalls")==++calls,"39 independent new silver can deposit once");
+                p.inventory[52].favorited=false;
+                NativeCoinMatrix.Tick(host,480,720);
+                Require(Total(p.inventory,58)==20000 && Total(p.bank.item,40)==3900 &&
+                    (long)Get(transfer,"NativeCalls")==calls,"both original gold remain in the wallet");
+                var pool=Main.item;var popups=PopupText.popupText;
+                try
+                {
+                    Main.item=Enumerable.Range(0,pool.Length).Select(i=>new WorldItem(new Item()){whoAmI=i}).ToArray();
+                    PopupText.popupText=Enumerable.Range(0,20).Select(i=>new PopupText()).ToArray();
+                    var lost=p.DropCoins();
+                    var drop=Main.item.Single(i=>i.type==73);
+                    var guard=Get(transfer,"interrupted");
+                    Require(lost==10000 && drop.stack==1 && p.inventory[52].stack==1 &&
+                        (bool)Call(guard,"Contains",drop.inner) && (bool)Call(guard,"Contains",p.inventory[52]),
+                        "softcore coin drop preserves both the old remainder and actual world credit");
+                    drop.grabDelayTime=0;
+                    AccessTools.Method(typeof(Player),"PickupItem").Invoke(p,new object[]{drop});
+                    Require(drop.IsAir && Total(p.inventory,58)==20000,"real pickup restores the dropped quantity");
+                    NativeCoinMatrix.Tick(host,720,980);
+                    Require((long)Get(transfer,"NativeCalls")==calls && Total(p.inventory,58)==20000,
+                        "pickup of the old coin is not an independent receipt");
+                }
+                finally { Main.item=pool;PopupText.popupText=popups; }
+                NativeCoinMatrix.Reset(p,host);Main.tile[40,40].type=29;
+                for(int i=0;i<52;i++)p.inventory[i]=new Item(Terraria.ID.ItemID.StoneBlock);
+                silver=p.inventory[53]=Coin(72,99);p.inventory[52]=Coin(73,1);
+                fault=1;NativeCoinMatrix.Tick(host,0,180);
+                Require(intent.Faulted && (long)Get(transfer,"NativeCalls")==++calls,"real unresolved source before rollback");
+                p.currentShoppingSettings.PriceAdjustment=1.5f;
+                Require(!p.SellItem(new Item(84)) && p.inventory[53].stack==99 && p.inventory[52].stack==1 &&
+                    !ReferenceEquals(silver,p.inventory[53]) && (bool)Call(Get(transfer,"interrupted"),"Contains",p.inventory[53]),
+                    "copper cannot fit after carry, original protected silver is restored from backup");
+                p.currentShoppingSettings.PriceAdjustment=1f;
+                NativeCoinMatrix.Tick(host,180,480);
+                Require((long)Get(transfer,"NativeCalls")==calls && Total(p.inventory,58)==19900,"rollback cannot reauthorize old coins");
+                foreach(bool change in new[]{true,false})
+                {
+                    NativeCoinMatrix.Reset(p,host); Main.tile[40,40].type=29;
+                    p.inventory[change?50:53]=change?Coin(73,1):Coin(72,3);
+                    var original=p.inventory[change?50:53];
+                    fault=1;
+                    NativeCoinMatrix.Tick(host,0,180);
+                    Require(intent.Faulted && (long)Get(transfer,"NativeCalls")==++calls,"empty bank left payment source unresolved");
+                    NativeProcessingFlowChecks.InitializeShop();
+                    Main.playerInventory=true;p.SetTalkNPC(0);Main.SetNPCShopIndex(1);
+                    p.discountAvailable=false;p.currentShoppingSettings.PriceAdjustment=1f;
+                    var shop=Main.instance.shop[1];
+                    var potion=shop.item[0]=new Item(Terraria.ID.ItemID.LesserHealingPotion){isAShopItem=true};
+                    p.GetItemExpectedPrice(potion,out _,out long price);
+                    Require(price==300,"native standard merchant price "+price);
+                    Main.cursorOverride=0;Main.mouseRight=true;Main.stackSplit=Main.superFastStack=0;
+                    ItemSlot.RightClick(shop.item,15,0);
+                    Main.mouseRight=false;Main.mouseLeft=Main.mouseLeftRelease=true;
+                    ItemSlot.LeftClick(p.inventory,0,15);
+                    Main.mouseLeft=false;
+                    Require(Main.mouseItem.IsAir && p.inventory[15].type==potion.type && p.inventory[15].stack==1 &&
+                        Total(p.inventory,58)==(change?9700:0),"actual shop purchase and manual placement consume exactly 300");
+                    if(change)
+                        Require(p.inventory[53].type==72 && p.inventory[53].stack==97 && !ReferenceEquals(p.inventory[53],original),
+                            "change comes from the single old gold");
+                    else
+                    {
+                        p.inventory[12]=new Item(84);
+                        p.GetItemExpectedPrice(p.inventory[12],out long sell,out _);
+                        Main.cursorOverride=10;
+                        typeof(ItemSlot).GetMethod("OverrideLeftClick",Flags).Invoke(null,new object[]{p.inventory,0,12});
+                        Main.cursorOverride=0;
+                        Require(sell/5==4000 && p.inventory[12].IsAir && ReferenceEquals(p.inventory[53],original) &&
+                            original.type==72 && original.stack==40,"native proceeds reuse the actual exhausted silver object");
+                    }
+                    Main.SetNPCShopIndex(0);p.SetTalkNPC(-1);Main.playerInventory=false;
+                    for(int account=0;account<4;account++)Require(Total(Bank(p,account).item,40)==0,"no hidden payment source");
+                    Require(Main.mouseItem.IsAir && p.inventory[58].IsAir,"no payment in transit");
+                    NativeCoinMatrix.Tick(host,180,480);
+                    Require(Total(p.inventory,58)==(change?9700:0) && Total(p.bank.item,40)==(change?0:4000) &&
+                        (long)Get(transfer,"NativeCalls")==calls+(change?0:1),
+                        "only actual change inherits a disputed payment, change="+change+" wallet="+Total(p.inventory,58));
+                    if(!change)calls++;
+                }
                 if (!worldRecovery) return;
                 var world = Main.ActiveWorldFileData;
                 try { Main.ActiveWorldFileData = null; Call(context, "UpdateRuntime"); }
@@ -117,6 +217,7 @@ namespace NativeWorldTextProbe
             finally { fault = 0; audit.Unpatch(native, HarmonyPatchType.All, audit.Id); }
             Console.WriteLine("PASS: true native alias admission and post-write exception; no rollback, replay or false success.");
         }
-        private static void AfterNative() { if (fault == 1) { fault = 0; throw new InvalidOperationException("isolated-after-real-money-write"); } }
+        private sealed class AfterMoveFailure : InvalidOperationException { }
+        private static void AfterNative() { if (fault == 1) { fault = 0; throw new AfterMoveFailure(); } }
     }
 }

@@ -210,7 +210,7 @@ namespace JueMingR.TerrariaHost.Items
         internal bool CanObserve
         { get { return SourceAvailable && (Feature.OrdinaryEnabled || Storage.HasPendingReception || (ObservesProcessing?.Invoke()??false)); } }
         public void OnSessionStarted()
-        { SourceMessage = null; Ownership.SetSession(Runtime.Generation); World.BeginSession(); actionPlayerAvailable = World.Player != null; Feature.OnSessionStarted(); }
+        { SourceMessage = null; Ownership.SetSession(Runtime.Generation); World.BeginSession(); Storage.RecheckManualSources(); actionPlayerAvailable = World.Player != null; Feature.OnSessionStarted(); }
         public void OnSessionEnded()
         { Feature.OnSessionEnded(); Ownership.SetSession(0); Storage.EndSession(); World.EndSession(); ItemSourceHooks.EndSession(); }
         public void Update(ulong tick)

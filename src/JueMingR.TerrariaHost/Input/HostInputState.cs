@@ -549,13 +549,10 @@ namespace JueMingR.TerrariaHost.Input
         }
         internal void ConsumeCancellation(int key)
         {
-            // A picker accepting Esc also consumes the pending close action
-            // in this sample. A held Inventory, mouse co-binding or gamepad
-            // source retains its own native level and release history.
-            var triggers = PlayerInput.Triggers;
-            if (key == (int)Keys.Escape && triggers.Current.Inventory && !triggers.Old.Inventory &&
-                !inventoryHasUnownedMouseMapping && (!triggers.Current.LatestInputMode.TryGetValue("Inventory", out var source) ||
-                source == InputMode.Keyboard)) ConsumeMappedInventory();
+            // Cancellation is observed after the native keyboard refresh.
+            // Current.Inventory already belongs to an earlier keyboard sample
+            // or this mapping's mouse/gamepad. Filter the actual cancellation
+            // key from the cache before it maps, never erase those sources.
             ConsumeUiCommand(key);
         }
         internal void ConsumeUiCommand(int key)

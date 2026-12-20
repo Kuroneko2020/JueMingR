@@ -18,7 +18,7 @@ namespace JueMingR.Features.DeathHistory
             internal bool InUse, Closing, Initialized, Known, Conflict;
             internal int Outstanding, Failures;
             internal int ReadFailures;
-            internal bool Reentered, RootBusy;
+            internal bool Reentered, RootBusy, FinalBusyRead;
             internal long ReadDue;
             internal string ReadError, VerifiedRoot;
             internal long Due, Revision;
@@ -104,7 +104,7 @@ namespace JueMingR.Features.DeathHistory
             {
                 while (!cancelled)
                 {
-                    Lease lease = null; List<DeathFact> incoming = null; Query query = null; bool close = false;
+                    Lease lease = null; List<DeathFact> incoming = null; Query query = null; bool close = false, reload = false;
                     lock (gate)
                     {
                         PumpHandoffs();
@@ -116,10 +116,18 @@ namespace JueMingR.Features.DeathHistory
                                 item.Reentered = false;
                                 if (item.ReadError != null) { item.ReadFailures = 0; item.ReadDue = 0; }
                             }
-                            if (!item.Initialized || item.Incoming.Count != 0 || !ReferenceEquals(item.Desired, item.Processed) ||
-                                CanReload(item) && (stopping || clock.ElapsedMilliseconds >= item.ReadDue) ||
+                            bool changed = !ReferenceEquals(item.Desired, item.Processed);
+                            // Decide once under the handoff gate. Stop wakes the worker
+                            // before ReadDue, but a persistently busy first pair must
+                            // not spend the whole exit budget retrying ahead of others.
+                            reload = !item.Initialized || CanReload(item) &&
+                                (stopping || clock.ElapsedMilliseconds >= item.ReadDue || changed && item.Desired != null);
+                            if (reload || item.Incoming.Count != 0 || changed ||
                                 CanAppend(item) && (stopping || clock.ElapsedMilliseconds >= item.Due))
-                            { lease = item; break; }
+                            {
+                                if (reload && stopping && item.RootBusy) item.FinalBusyRead = true;
+                                lease = item; break;
+                            }
                             if (eviction && !item.InUse && item.Outstanding == 0) { lease = item; close = item.Closing = true; break; }
                         }
                         if (lease == null) { if (stopping) break; Monitor.Wait(gate, NextWait()); continue; }
@@ -127,7 +135,7 @@ namespace JueMingR.Features.DeathHistory
                     }
                     if (close)
                     { lease.Files?.Dispose(); lock (gate) { leases.Remove(lease); eviction = false; } continue; }
-                    Process(lease, incoming, query);
+                    Process(lease, incoming, query, reload);
                 }
             }
             catch (Exception e)
@@ -179,7 +187,8 @@ namespace JueMingR.Features.DeathHistory
         // occasional further attempts without user input. Eight busy leases
         // can otherwise strand the entire handoff queue after a short lock.
         private bool CanReload(Lease item) => item.ReadError != null &&
-            (item.ReadFailures < 3 || item.RootBusy && item.Outstanding > 0 && !stopping) && !item.Conflict &&
+            (item.RootBusy && stopping ? item.Outstanding > 0 && !item.FinalBusyRead :
+             item.ReadFailures < 3 || item.RootBusy && item.Outstanding > 0) && !item.Conflict &&
             (!item.Known || !item.Archive.IsProtected) && (item.InUse || item.Outstanding != 0);
         private void FailedRead(Lease lease, Exception error)
         {
@@ -187,14 +196,13 @@ namespace JueMingR.Features.DeathHistory
             lease.ReadFailures = Math.Min(3, lease.ReadFailures + 1);
             lease.ReadDue = clock.ElapsedMilliseconds + (lease.ReadFailures == 1 ? 250 : lease.ReadFailures == 2 ? 1000 : 5000);
         }
-        private void Process(Lease lease, List<DeathFact> incoming, Query query)
+        private void Process(Lease lease, List<DeathFact> incoming, Query query, bool reload)
         {
             int released = 0;
             // Only the worker reopens the lease. A failed lookup can leave
             // accepted facts of unknown membership. Reconcile them in FIFO
             // order against the verified root before accepting an append.
-            if (!lease.Initialized || CanReload(lease) && (stopping || clock.ElapsedMilliseconds >= lease.ReadDue ||
-                query != null && !ReferenceEquals(query, lease.Processed)))
+            if (reload)
             {
                 DeathArchive next = null;
                 try

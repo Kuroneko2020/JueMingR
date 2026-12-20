@@ -12,10 +12,12 @@ namespace JueMingR.TerrariaHost.Items
 {
     // Observe only the exact native writers. Do not hook Item.Clone or
     // Item.CanStack globally: both also run for previews and failed checks.
-    internal static class ItemRetryWrites
+    internal static partial class ItemRetryWrites
     {
         internal static void Install(Harmony harmony)
         {
+            InstallReplacements(harmony);
+            InstallPhysicalTransfers(harmony);
             var paired=new HarmonyMethod(typeof(ItemRetryWrites),nameof(StackWrites));
             foreach(string name in new[]{"QuickStack","Restock","DepositAll","DepositAll_IntoLocalChest",
                 "DepositAll_IntoWorldChest","TryPlacingInChest"})
@@ -54,13 +56,25 @@ namespace JueMingR.TerrariaHost.Items
         {
             // Check the weak entry directly. The source can already be at
             // zero here and a live-item query would erase its evidence.
-            ItemPendingGuards.RetryWorld?.Transfer(source,target);
+            Handoff(ItemPendingGuards.RetryWorld,source,target);
+        }
+
+        private static void QuickStackMoved(Item source,Item target) =>
+            Handoff(ItemPendingGuards.QuickStackWorld(source),source,target);
+
+        private static void Handoff(ItemHostObservation world,Item source,Item target)
+        {
+            if(world==null)return;
+            world.Transfer(source,target);
+            // Retire only after observing the receiver, before this same
+            // now-empty object can be refilled with unrelated goods.
+            if(source!=null && source.IsAir)world.Held(source);
         }
 
         private static void Filled(Player owner,Item source,Item target)
         {
             var world=ItemPendingGuards.RetryWorld;
-            if(world!=null && ReferenceEquals(owner,world.SessionPlayer))world.Transfer(source,target);
+            if(world!=null && ReferenceEquals(owner,world.SessionPlayer))Handoff(world,source,target);
         }
 
         // Record the receiver of an original stfld without replacing that
@@ -86,7 +100,8 @@ namespace JueMingR.TerrariaHost.Items
             var count=generator.DeclareLocal(typeof(int));
             var stack=AccessTools.Field(typeof(Item),"stack");
             var clone=AccessTools.Method(typeof(Item),"Clone",Type.EmptyTypes);
-            var moved=AccessTools.Method(typeof(ItemRetryWrites),nameof(Moved));
+            var moved=AccessTools.Method(typeof(ItemRetryWrites),
+                original.DeclaringType==typeof(QuickStacking)?nameof(QuickStackMoved):nameof(Moved));
             bool shortcut=original.DeclaringType==typeof(ItemSlot);
             var trash=AccessTools.Field(typeof(Player),"trashItem");
             var reforge=AccessTools.Field(typeof(Main),"reforgeItem");

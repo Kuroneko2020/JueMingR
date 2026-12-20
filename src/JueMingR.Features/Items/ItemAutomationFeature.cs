@@ -98,12 +98,12 @@ namespace JueMingR.Features.Items
             var captured=new HashSet<ItemIdentity>();
             foreach(var slot in inventory.Slots)
             {
-                if(!slot.IsCandidate || !types.Contains(slot.Identity.Type) || !captured.Add(slot.Identity))continue;
+                if(!slot.IsCandidate || slot.FishingStorageBlocked || !types.Contains(slot.Identity.Type) || !captured.Add(slot.Identity))continue;
                 ItemAcquisitionOpportunity opportunity;
                 if(!fishingAcquisitions.TryGetValue(slot.Identity,out opportunity))
-                {opportunity=new ItemAcquisitionOpportunity(tick);fishingAcquisitions.Add(slot.Identity,opportunity);}
+                {opportunity=new ItemAcquisitionOpportunity(tick, fishing:true);fishingAcquisitions.Add(slot.Identity,opportunity);}
                 opportunity.Capture(slot.Identity,inventory);
-                foreach(var member in inventory.Slots)if(member.Identity.Equals(slot.Identity))attemptedRevision[member.Slot]=Int64.MinValue;
+                foreach(var member in inventory.Slots)if(!member.FishingStorageBlocked && member.Identity.Equals(slot.Identity))attemptedRevision[member.Slot]=Int64.MinValue;
             }
             Prune(fishingAcquisitions,inventory,tick);immediate=true;
         }
@@ -185,7 +185,7 @@ namespace JueMingR.Features.Items
                     if (operations.Ownership.DiscardBlocked) continue;
                     result = operations.Execute(new DiscardItemRequest(session, slot));
                 }
-                bool fishStore=fishingDemand && (fishingMode==2?slot.Identity.Type==questType:fishOpportunity!=null && fishOpportunity.Contains(slot));
+                bool fishStore=fishingDemand && FishingMember(slot,fishOpportunity);
                 if ((result == null || result.State == ItemOperationState.NotApplicable) &&
                     (fishStore || settings.StackEnabled && slot.MaximumStack > 1 && opportunity != null && opportunity.Contains(slot)))
                 {
@@ -193,7 +193,7 @@ namespace JueMingR.Features.Items
                     var group = new List<ItemSlotObservation>();ulong fishSlots=0;
                     foreach (ItemSlotObservation candidate in inventory.Slots)
                     {
-                        bool fishMember=fishingDemand && (fishingMode==2?candidate.Identity.Type==questType:fishOpportunity!=null && fishOpportunity.Contains(candidate));
+                        bool fishMember=fishingDemand && FishingMember(candidate,fishOpportunity);
                         bool ordinaryMember=settings.StackEnabled && candidate.MaximumStack>1 && opportunity!=null && opportunity.Contains(candidate);
                         if (candidate.IsCandidate && !operations.Ownership.IsProtected(candidate.Slot) &&
                             candidate.Identity.Equals(slot.Identity) && (fishMember || ordinaryMember))
@@ -231,6 +231,9 @@ namespace JueMingR.Features.Items
                 return; // One admitted attempt per observation; no stale batch walks.
             }
         }
+        private bool FishingMember(ItemSlotObservation slot, ItemAcquisitionOpportunity opportunity) =>
+            !slot.FishingStorageBlocked && (fishingMode==2 ? slot.Identity.Type==questType : opportunity!=null && opportunity.Contains(slot));
+
         // Storage proves the exact local movement; existing opportunities alone
         // decide whether its resulting stacks retain storage permission. No new
         // origin, first-age, settings epoch or fishing token is manufactured.

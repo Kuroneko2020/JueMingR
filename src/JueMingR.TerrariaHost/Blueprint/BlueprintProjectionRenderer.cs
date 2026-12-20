@@ -44,6 +44,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal int CommandCount { get { return commands == null ? 0 : commands.Count; } }
         internal bool Submitted { get; private set; }
         internal bool SubmittedPoint { get; private set; }
+        internal bool PreviewComplete { get; private set; }
         private int observeX, observeY;
         private int hiddenBits;
         internal void ObservePoint(int x, int y) { observeX = x; observeY = y; hiddenBits = 0; }
@@ -254,6 +255,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal void Draw(int originX, int originY, int width = 0, bool mirrored = false)
         {
             Submitted = SubmittedPoint = false; hiddenBits = 0;
+            PreviewComplete = commands != null && (commands.Count != 0 || segments.Count == 0);
             SetPose(width,mirrored);
             try { DrawCore(originX, originY); }
             catch (Exception error) when (LocalFailure(error))
@@ -274,7 +276,8 @@ namespace JueMingR.TerrariaHost.Blueprint
                 BlueprintWorldMatchResult matched = default(BlueprintWorldMatchResult);
                 bool observed = command.CellX == observeX && command.CellY == observeY;
                 if (!observed && !ResolveMatch(ref command, out matched)) continue;
-                if (texture == null || texture.IsDisposed || !ReferenceEquals(texture.GraphicsDevice, Main.spriteBatch.GraphicsDevice)) continue;
+                if (texture == null || texture.IsDisposed || !ReferenceEquals(texture.GraphicsDevice, Main.spriteBatch.GraphicsDevice))
+                { if (PreviewComplete && MissingInView(command, offset)) PreviewComplete = false; continue; }
                 Rectangle source = command.Source; Vector2 position = command.Position + offset;
                 if (command.Texture == BlueprintProjectionTexture.ChristmasTree && command.Type == 4)
                     source.Y = 130 * Main.tileFrame[BlueprintChristmasTreeMembers.TileType];
@@ -287,7 +290,8 @@ namespace JueMingR.TerrariaHost.Blueprint
                     source = new Rectangle(source.X * width, source.Y * height, width, height);
                     if (command.Centered) position -= new Vector2(width / 2f, height / 2f);
                 }
-                if (source.X < 0 || source.Y < 0 || source.Width <= 0 || source.Height <= 0 || source.Right > texture.Width || source.Bottom > texture.Height) continue;
+                if (source.X < 0 || source.Y < 0 || source.Width <= 0 || source.Height <= 0 || source.Right > texture.Width || source.Bottom > texture.Height)
+                { if (PreviewComplete && MissingInView(command, offset)) PreviewComplete = false; continue; }
                 var effects = command.Effects;
                 // Reflect the complete SOURCE pixel rectangle, after native
                 // texture-sized bodies and offsets are resolved. Semantic
@@ -322,6 +326,22 @@ namespace JueMingR.TerrariaHost.Blueprint
                 if (command.ConflictMarker && TryGetMatch(command.CellX, command.CellY, out value) && (value.ConflictBits & command.SemanticBits) != 0)
                     DrawConflictMarker(originX + (mirroredHorizontally ? poseWidth - 1 - command.CellX : command.CellX), originY + command.CellY);
             }
+        }
+
+        // Cores extend far beyond the screen. An unloaded texture there
+        // cannot invalidate an otherwise empty, visible follow preview.
+        // Texture-sized special bodies have unknown extents until loaded.
+        private bool MissingInView(BlueprintProjectionCommand command, Vector2 offset)
+        {
+            if (command.Columns > 0) return true;
+            var p = command.Position + offset;
+            int w = command.Source.Width, h = command.Source.Height;
+            if (mirroredHorizontally) p.X = offset.X + poseWidth * 16f - command.Position.X - w;
+            p = Main.ReverseGravitySupport(p - Main.screenPosition, h);
+            var zoom = Main.GameViewMatrix.ZoomMatrix;
+            var near = Vector2.Transform(p, zoom);
+            var far = Vector2.Transform(p + new Vector2(w, h), zoom);
+            return near.X < Main.screenWidth && near.Y < Main.screenHeight && far.X > 0 && far.Y > 0;
         }
 
         private static void DrawConflictMarker(int x, int y)

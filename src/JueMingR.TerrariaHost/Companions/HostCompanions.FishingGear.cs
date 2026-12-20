@@ -169,6 +169,39 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
+        // The return location stays reserved for planning and for bank
+        // destinations. A real GetItem pickup in formerly empty space is
+        // nevertheless movable stock, unlike displaced armor.
+        private static bool FishingLoanAllowsDeposit(Actor actor, int slot)
+        {
+            var p = actor.Body;
+            foreach (var loan in actor.FishingLine.Gear.Loans)
+            {
+                if (loan.SourceSlot != slot || !ReferenceEquals(loan.Source,p.inventory)) continue;
+                return loan.DisplacedType == 0 && ReferenceEquals(loan.Pickup,p.inventory[slot]) &&
+                    loan.Loadout == p.CurrentLoadoutIndex && StillWearing(loan,p.armor[loan.WearSlot]);
+            }
+            return true;
+        }
+
+        private static bool StillWearing(FishingGearLoan loan, Item item) =>
+            ReferenceEquals(item,loan.Borrowed) && item.type == loan.BorrowedType && item.prefix == loan.BorrowedPrefix &&
+            item.stack == 1 && item.favorited == loan.BorrowedFavorite;
+
+        // Native free-slot storage swaps in an empty object. An authenticated
+        // 5 replaces even a partial remainder. Only those committed writes
+        // can replace the pickup proof before the next gear recheck.
+        private static void FollowStoredPickup(Actor actor, FishSource source, Item actual)
+        {
+            if (ReferenceEquals(source.Item,actual) || actual == null ||
+                !actual.IsAir && (actual.type != source.Type || actual.prefix != source.Prefix ||
+                actual.stack > source.Stack || actual.favorited)) return;
+            foreach (var loan in actor.FishingLine.Gear.Loans)
+                if (loan.DisplacedType == 0 && loan.SourceSlot == source.Slot &&
+                    ReferenceEquals(loan.Source,actor.Body.inventory) && ReferenceEquals(loan.Pickup,source.Item) &&
+                    ReferenceEquals(loan.Source[source.Slot],actual)) loan.Pickup = actual;
+        }
+
         private bool FishingGearSource(Actor a, Item[] array, int slot)
         {
             var p = a.Body;
@@ -253,8 +286,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var displaced = source[loan.SourceSlot];
                 // A later concrete manual edit owns the affected item/slot.
                 // A matching item type alone cannot revive this obligation.
-                if (ReferenceEquals(item, loan.Borrowed) && item.type == loan.BorrowedType && item.prefix == loan.BorrowedPrefix &&
-                    item.stack == 1 && item.favorited == loan.BorrowedFavorite &&
+                if (StillWearing(loan,item) &&
                     (loan.Pickup!=null && ReferenceEquals(displaced,loan.Pickup) ||
                     ReferenceEquals(displaced, loan.Displaced) && displaced.type == loan.DisplacedType &&
                     displaced.prefix == loan.DisplacedPrefix && displaced.stack == loan.DisplacedStack &&
@@ -294,7 +326,8 @@ namespace JueMingR.TerrariaHost.Companions
                 Item[] source = ReferenceEquals(loan.Source, p.armor) ? wear : loan.Source;
                 int account = ReferenceEquals(source, p.inventory) ? 0 : ReferenceEquals(source, p.bank4.item) ? 4 : -1;
                 int destination=loan.SourceSlot;
-                if(loan.Pickup!=null && !loan.Pickup.IsAir)
+                if(loan.Pickup!=null && (!loan.Pickup.IsAir ||
+                    account==0 && (p.inventoryChestStack[destination] || TaskChestSourceHeld(a,destination))))
                 {
                     destination=EmptyFishingReturn(a,loan);
                     if(destination<0)

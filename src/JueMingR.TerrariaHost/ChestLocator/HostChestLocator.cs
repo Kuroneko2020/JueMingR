@@ -16,6 +16,7 @@ namespace JueMingR.TerrariaHost.ChestLocator
 {
     internal sealed class ChestMatch
     {
+        internal bool Marked;
         internal Chest Chest; internal WorldObject Object; internal long Revision, ObservedTick;
         internal readonly List<KeyValuePair<int, long>> Counts = new List<KeyValuePair<int, long>>();
         internal readonly Dictionary<int, int> Slots = new Dictionary<int, int>();
@@ -97,7 +98,11 @@ namespace JueMingR.TerrariaHost.ChestLocator
             if (markerDrawn)
             {
                 markerDrawn = false;
-                if (Results.Count > 0) PositiveResult?.Invoke();
+                // Revalidation may have removed the only visible match.
+                bool valid = false;
+                foreach (var match in Results) valid |= match.Marked;
+                if (valid) PositiveResult?.Invoke();
+                else RetainDetails();
             }
             if (!scanning) return;
             for (int budget = 0; budget < 512 && scanning; budget++)
@@ -193,7 +198,11 @@ namespace JueMingR.TerrariaHost.ChestLocator
                 Main.spriteBatch.Draw(TextureAssets.MagicPixel.Value, new Rectangle(box.X, box.Y, 2, box.Height), border);
                 Main.spriteBatch.Draw(TextureAssets.MagicPixel.Value, new Rectangle(box.Right - 2, box.Y, 2, box.Height), border);
                 Utils.DrawBorderString(Main.spriteBatch, result.WorldLabel, new Vector2(box.Center.X, box.Y - 22), Color.LightGreen, .7f, .5f);
-                visible = true;
+                // The spare 24 pixels in the coarse cull are not proof of
+                // any submitted ink. Count the actual filled chest rectangle.
+                if (awaitingMarker && Math.Max(0, near.X) < Math.Min(Main.screenWidth, far.X) &&
+                    Math.Max(0, Vector2.Transform(new Vector2(box.Left, box.Top), zoom).Y) < Math.Min(Main.screenHeight, far.Y))
+                    result.Marked = visible = true;
             }
             if (!awaitingMarker) return;
             if (!visible) { RetainDetails(); return; }

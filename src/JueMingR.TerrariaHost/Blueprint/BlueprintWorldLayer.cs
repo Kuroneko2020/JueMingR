@@ -15,6 +15,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             if (host.HasSession && Rendering.WorldPresentation.CanDraw && Main.spriteBatch != null &&
                 geometry.TryView(0,out var view)) host.Shell?.DrawZones(view);
+            else host.Shell?.InvalidateZonePass();
         }
         private long displayedMapping = -1;
         internal long Pass { get; private set; }
@@ -64,7 +65,13 @@ namespace JueMingR.TerrariaHost.Blueprint
                 if (host.ProjectionEditing && host.ProjectionCandidateVisible && projection?.Summary != null)
                 {
                     int x = ox + (projection.Summary.Width - 1) / 2, y = oy + (projection.Summary.Height - 1) / 2;
-                    Cross(x, y);
+                    bool anchor = Cross(x, y);
+                    // Following has no hit entity. A completely read, empty
+                    // view is usable, but neither a pending core nor a missing
+                    // on-screen sprite can be certified by the cross alone.
+                    if (anchor && host.ProjectionMode == BlueprintProjectionMode.Following && preview &&
+                        projection.Renderer.PreviewComplete && CoresReady(projection))
+                        projection.RecordDisplay(Pass, ox, oy, false);
                     if (host.WaitingForPlacementRelease && host.ProjectionWaitHint != null && host.CanRetainEdit && !Main.hideUI)
                         DrawPlacementHint(x, y, host.ProjectionWaitHint);
                     Outline(ox, oy, projection.Summary.Width, projection.Summary.Height, view, Color.FromNonPremultiplied(255,210,75,220));
@@ -122,12 +129,24 @@ namespace JueMingR.TerrariaHost.Blueprint
                 }
             }
         }
+        private static bool CoresReady(BlueprintProjectionPlacement item)
+        {
+            var area = item.Coverage;
+            int size = item.CoreSize;
+            if (!item.Opened || area.Width <= 0 || area.Height <= 0 ||
+                ReferenceEquals(item.DrawFailureView, item.View)) return false;
+            for (int y = area.Top; y < area.Bottom; y += size)
+                for (int x = area.Left; x < area.Right; x += size)
+                    if (!item.Windows.ContainsKey(new BlueprintProjectionBounds(x, y, size, size))) return false;
+            return true;
+        }
         private bool DrawProjection(BlueprintProjectionPlacement projection, int x, int y)
         {
             projection.Renderer.ObservePoint(projection.View.SourceX(host.Pointer.CellX - x), host.Pointer.CellY - y);
             projection.Renderer.Draw(x, y, projection.Summary.Width,projection.MirroredHorizontally);
             string error; if (projection.Renderer.TryTakeError(out error)) { host.ProjectionDrawFailed(projection, error); return false; }
-            if (projection.Renderer.Submitted) projection.RecordDisplay(Pass,x,y,projection.Renderer.SubmittedPoint);
+            if (projection.Renderer.Submitted && !(host.ProjectionMode == BlueprintProjectionMode.Following &&
+                ReferenceEquals(host.ProjectionCandidate, projection))) projection.RecordDisplay(Pass,x,y,projection.Renderer.SubmittedPoint);
             return true;
         }
         private static void DrawTrimGeometry(BlueprintTrimGeometry selected,int originX,int originY,Platform.WorldTargets.WorldTargetView view,Color fill,Color edgeInk)
@@ -171,13 +190,24 @@ namespace JueMingR.TerrariaHost.Blueprint
             point = Vector2.Transform(point, Matrix.Invert(zoom));
             Utils.DrawBorderStringFourWay(Main.spriteBatch, font, text, point.X, point.Y, Color.Gold, Color.Black, Vector2.Zero, 1f / zoom.M11);
         }
-        private static void Cross(int x, int y)
+        private static bool Cross(int x, int y)
         {
-            if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY) return;
+            if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY) return false;
             var center = Main.ReverseGravitySupport(new Vector2(x * 16f + 8, y * 16f + 8) - Main.screenPosition);
             var pixel = TextureAssets.MagicPixel.Value; var ink = Color.FromNonPremultiplied(120, 220, 255, 210);
-            Main.spriteBatch.Draw(pixel, new Rectangle((int)center.X - 6, (int)center.Y - 1, 13, 2), ink);
-            Main.spriteBatch.Draw(pixel, new Rectangle((int)center.X - 1, (int)center.Y - 6, 2, 13), ink);
+            var horizontal = new Rectangle((int)center.X - 6, (int)center.Y - 1, 13, 2);
+            var vertical = new Rectangle((int)center.X - 1, (int)center.Y - 6, 2, 13);
+            Main.spriteBatch.Draw(pixel, horizontal, ink);
+            Main.spriteBatch.Draw(pixel, vertical, ink);
+            return Visible(horizontal) || Visible(vertical);
+        }
+        private static bool Visible(Rectangle rect)
+        {
+            Matrix transform = Main.GameViewMatrix.ZoomMatrix;
+            var first = Vector2.Transform(new Vector2(rect.Left, rect.Top), transform);
+            var last = Vector2.Transform(new Vector2(rect.Right, rect.Bottom), transform);
+            return Math.Max(0, first.X) < Math.Min(Main.screenWidth, last.X) &&
+                Math.Max(0, first.Y) < Math.Min(Main.screenHeight, last.Y);
         }
         private static bool Outline(int x, int y, int width, int height, Platform.WorldTargets.WorldTargetView view, Color color)
         {
@@ -194,12 +224,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 // and the game layer's positive, axis-aligned zoom. An earlier
                 // visible edge never suppresses submission of the remaining ones.
                 Rectangle rect = FillPixels(x1, y1, x2, y2, color);
-                if (visible || rect.Width <= 0 || rect.Height <= 0) return;
-                Matrix transform = Main.GameViewMatrix.ZoomMatrix;
-                var first = Vector2.Transform(new Vector2(rect.Left, rect.Top), transform);
-                var last = Vector2.Transform(new Vector2(rect.Right, rect.Bottom), transform);
-                visible = Math.Max(0, first.X) < Math.Min(Main.screenWidth, last.X) &&
-                    Math.Max(0, first.Y) < Math.Min(Main.screenHeight, last.Y);
+                if (!visible && rect.Width > 0 && rect.Height > 0) visible = Visible(rect);
             }
             if (y >= view.Y) Edge(l * 16f, y * 16f, r * 16f, y * 16f + 1);
             if (bottom <= vb) Edge(l * 16f, bottom * 16f - 1, r * 16f, bottom * 16f);

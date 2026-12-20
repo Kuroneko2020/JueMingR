@@ -17,10 +17,16 @@ namespace JueMingR.Platform.Persistence
         // Only storage can identify an unavailable first read. Decode errors,
         // oversized input and every write receipt stay on their own paths.
         public bool InitialReadUnavailable { get; private set; }
+        // A failed read can also mean retained recovery material or access
+        // denial. Only a sharing conflict proves this narrower condition.
+        public bool InitialReadBusy { get; private set; }
         internal static DocumentResult<T> ReadFailure(PreferenceReadResult read)
         {
             return new DocumentResult<T>(0, false, default(T), read.Error ?? read.Status.ToString())
-            { InitialReadUnavailable = read.Status == PreferenceReadStatus.Busy || read.Status == PreferenceReadStatus.IoFailure };
+            {
+                InitialReadBusy = read.Status == PreferenceReadStatus.Busy,
+                InitialReadUnavailable = read.Status == PreferenceReadStatus.Busy || read.Status == PreferenceReadStatus.IoFailure
+            };
         }
         // Opaque identity supplied by storage for the exact accepted bytes.
         public string StorageIdentity { get; }

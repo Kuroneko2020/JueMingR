@@ -86,29 +86,39 @@ namespace JueMingR.TerrariaHost.Companions
             if(index>=0)fishNotices[index]=next;
             else
             {
-                // Discard receipts for a previous owner and removed profiles
-                // only once this owner's archive is positively available.
-                if(profiles.Ready && profiles.OwnerId==profile.OwnerId)
-                    fishNotices.RemoveAll(n=>n.Owner!=profile.OwnerId || profiles.Find(n.Profile)==null);
+                if(profiles.Ready && ArchiveIdentityCurrent()) fishNotices.RemoveAll(RetiredFishNotice);
                 fishNotices.Add(next);
             }
         }
 
+        // The default owner is only the creation destination. An unavailable
+        // roster entry (including deletion in progress) may return on retry.
+        private bool RetiredFishNotice(FishNotice ticket)
+        {
+            var profile=profiles.Find(ticket.Profile);
+            return profile==null ? profiles.IsDeletionComplete(ticket.Profile) : profile.OwnerId!=ticket.Owner;
+        }
+
+        internal bool FishNoticeVisible(FishNotice ticket) => ticket!=null && profiles.Ready &&
+            ArchiveIdentityCurrent() && profiles.Find(ticket.Profile)?.OwnerId==ticket.Owner;
+
         internal FishNotice PendingFishNotice()
         {
             if(fishNotices.Count==0 || !profiles.Ready || !ArchiveIdentityCurrent())return null;
-            while(fishNotices.Count!=0)
+            for(int i=0;i<fishNotices.Count;i++)
             {
-                var next=fishNotices[0];
-                if(next.Owner==profiles.OwnerId && profiles.Find(next.Profile)!=null)return next;
-                fishNotices.RemoveAt(0);
+                var next=fishNotices[i];
+                if(RetiredFishNotice(next))fishNotices.RemoveAt(i--);
+                else if(profiles.Find(next.Profile)!=null)return next;
             }
             return null;
         }
 
         internal void FishNoticeDisplayed(FishNotice drawn)
         {
-            if(drawn!=null && ReferenceEquals(PendingFishNotice(),drawn))fishNotices.RemoveAt(0);
+            // A previously unavailable earlier entry may have become visible
+            // during presentation. Remove only this exact, still valid event.
+            if(FishNoticeVisible(drawn))fishNotices.Remove(drawn);
         }
 
         private Player fishStorageClientSnapshot;
@@ -272,7 +282,7 @@ namespace JueMingR.TerrariaHost.Companions
                     item.prefix == touched.Prefix && item.stack == touched.Stack) return false;
                 manual.Remove(slot);
             }
-            return !FishingGearSourceHeld(a, p.inventory, slot);
+            return FishingLoanAllowsDeposit(a, slot);
         }
 
         private static void FishingManualItemCommitted(Actor a, int slot, Item actual)
@@ -377,6 +387,7 @@ namespace JueMingR.TerrariaHost.Companions
                             FishSource previous = batch[i];
                             RememberTaskSlot(state, p, previous.Slot);
                             Item item = slots[i].Item;
+                            FollowStoredPickup(a,previous,item);
                             if (item.IsAir) continue;
                             items[remaining] = item; slots[remaining] = slots[i];
                             batch[remaining++] = new FishSource
@@ -415,6 +426,7 @@ namespace JueMingR.TerrariaHost.Companions
                     foreach (var source in batch)
                     {
                         Item item = p.inventory[source.Slot];
+                        FollowStoredPickup(a,source,item);
                         moved |= item.IsAir || item.type == source.Type && item.prefix == source.Prefix && item.stack < source.Stack;
                         RememberTaskSlot(state, p, source.Slot);
                     }
@@ -502,7 +514,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!FishSourceCurrent(p, source) || source.Slot == p.selectedItem || !p.inventoryChestStack[source.Slot] ||
                     state.RetainedSources?.Contains(source.Item)==true || (state.ExpiredSlots & (1UL<<source.Slot))!=0 ||
                     itemDraft?.DependsOn(p.inventory,source.Slot)==true || SupplySlotBlocked(p,p.inventory,source.Slot) ||
-                    (TaskChestHeldSlots(actor) & (1UL<<source.Slot))!=0 || FishingGearSourceHeld(actor,p.inventory,source.Slot) ||
+                    (TaskChestHeldSlots(actor) & (1UL<<source.Slot))!=0 || !FishingLoanAllowsDeposit(actor,source.Slot) ||
                     CompanionProjectileMaterial(p,source.Item))
                 { CancelUnsentFishStorage(actor); return; }
                 items[i] = source.Item;
@@ -762,6 +774,7 @@ namespace JueMingR.TerrariaHost.Companions
                 p.inventoryChestStack[slot] = true; // Keep protecting an unmatched source; do not restore the old item.
                 return;
             }
+            FollowStoredPickup(a,source,actual);
             state.HeldSlots &= ~bit;
             a.ResolvedDepositSlots |= bit;
             a.Dirty = true;

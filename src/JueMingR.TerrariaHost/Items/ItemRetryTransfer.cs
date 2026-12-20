@@ -57,9 +57,13 @@ namespace JueMingR.TerrariaHost.Items
                 // even the donor's former slot. Compare each actual object
                 // with its own prior count. Bulk writers have separate hooks.
                 if(directSlot<0 || i!=directSlot && i!=before.Length-1)continue;
-                if(from.Remaining>=from.Stack && StillPresent(from.Original))continue;
+                // A disappeared but unchanged original need not have merged.
+                // EquipSwap clones *both* ends, even for identical hooks;
+                // those exact directions are observed at the native writer.
+                if(from.Remaining>=from.Stack)continue;
                 FollowGain(from,At(directSlot));
                 FollowGain(from,Main.mouseItem);
+                if(from.Original.IsAir)world.Held(from.Original);
             }
             if(coinTransfer)
             {
@@ -136,12 +140,6 @@ namespace JueMingR.TerrariaHost.Items
                 if(ReferenceEquals(prior.Original,target))
                     return !prior.Matches(target) || prior.Stack<target.stack;
             return true;
-        }
-
-        private bool StillPresent(Item item)
-        {
-            for(int i=0;i<before.Length;i++)if(ReferenceEquals(At(i),item))return true;
-            return false;
         }
 
         // The companion window invokes the same native sort on a detached

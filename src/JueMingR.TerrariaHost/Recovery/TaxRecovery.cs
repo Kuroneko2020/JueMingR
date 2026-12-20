@@ -69,11 +69,22 @@ namespace JueMingR.TerrariaHost.Recovery
             else unbound=null;
         }
 
-        internal void Migrate(string from, string to)
+        internal void CopyStatus(string from,string to)
         {
-            if(from==null || to==null || from==to || !balances.TryGetValue(from,out var elapsed))return;
-            balances.Remove(from);
-            balances[to]=elapsed;
+            if(from==null || to==null || from==to)return;
+            // Successful replacement gives the target the source's actual
+            // status, including no pending service. A failed delete is a copy.
+            if(balances.TryGetValue(from,out var elapsed))balances[to]=elapsed;
+            else balances.Remove(to);
+            if(key==to || key==from)Detach();
+        }
+
+        // Only a successful native creation may supersede the old occupant.
+        // A fresh Player object or a shorter reported play time is also
+        // possible on a load/rollback and does not retire this receipt.
+        internal void Replaced(string createdKey)
+        {
+            if(createdKey!=null && balances.Remove(createdKey) && key==createdKey)Detach();
         }
     }
 

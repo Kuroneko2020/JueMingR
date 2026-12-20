@@ -185,17 +185,19 @@ namespace NativeWorldTextProbe
 
         // v3 allowed a manual selection that today's game excludes. Keep
         // that field in the fixture and use a real native inventory stream.
-        internal static string WriteLegacySelection(CompanionProfile seed, Guid id)
+        internal static string WriteLegacySelection(CompanionProfile seed, Guid id, Guid? originalOwner=null)
         {
             string game = Path.Combine(Terraria.Program.SavePath, "composition");
-            string path = ProfilePath(game, seed.OwnerId, id);
+            Guid owner=originalOwner??seed.OwnerId;
+            string path = ProfilePath(game, owner, id);
             Require(Within(path, Program.OutputDirectory) && !File.Exists(path), "new isolated legacy character");
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
             var body = seed.Rename("小白").NativeData;
             using (var stream = new MemoryStream())
             using (var writer = new BinaryWriter(stream, new UTF8Encoding(false, true)))
             {
                 writer.Write("JueMingR.Companion"); writer.Write(3);
-                writer.Write(id.ToByteArray()); writer.Write(seed.OwnerId.ToByteArray());
+                writer.Write(id.ToByteArray()); writer.Write(owner.ToByteArray());
                 writer.Write("小白"); writer.Write(7L); writer.Write(3L);
                 writer.Write(false); writer.Write(true); writer.Write(true); writer.Write(false);
                 writer.Write(false); writer.Write(false);

@@ -151,10 +151,19 @@ namespace NativeWorldTextProbe
                 Require(!(bool)Get(host, "MarkersEnabled") && !(bool)Get(layer, "Picking"), "actual full-map common hotkey disables marker picker"); neutral();
                 var hotkeys = (JueMingR.Platform.Hotkeys.HotkeyInput)Get(input, "Hotkeys");
                 pick(); heldW = true; frame(451, 301, false, false, Keys.None, null);
-                frame(451, 301, false, false, Keys.Escape, "Inventory"); PlayerInput.Triggers.Current.CopyInto(Main.LocalPlayer);
+                // Mapping consumes the previous keyboard sample. The fresh
+                // Esc below cannot already have produced Inventory.
+                frame(451, 301, false, false, Keys.Escape, null); PlayerInput.Triggers.Current.CopyInto(Main.LocalPlayer);
                 Require(!(bool)Get(layer, "Picking") && !Main.LocalPlayer.controlInv && Main.mapFullscreen &&
                     Main.LocalPlayer.controlUp && !hotkeys.IsSuppressed((int)Keys.W),
-                    "picker Esc cancels only picker, consumes Inventory and leaves held W unclaimed");
+                    "picker Esc cancels only picker and leaves held W unclaimed");
+                Require(Main.keyState.IsKeyUp(Keys.Escape), "the next mapping cannot reopen Inventory from this Esc");
+                heldW = false; neutral();
+                pick(); frame(451,301,false,false,Keys.U,null);
+                frame(451,301,false,false,Keys.Escape,"Inventory");
+                PlayerInput.Triggers.Current.CopyInto(Main.LocalPlayer);
+                Require(!(bool)Get(layer,"Picking") && Main.LocalPlayer.controlInv && Main.keyState.IsKeyUp(Keys.Escape),
+                    "the picker's new Esc cannot cancel a separately mapped Inventory from U");
                 heldW = false; neutral();
                 pick(); heldW = true; frame(451, 301, false, true, Keys.None, null); frame(451, 301, false, false, Keys.None, null);
                 Require(!(bool)Get(layer, "Picking") && !hotkeys.IsSuppressed((int)Keys.W), "picker native right-click cancellation cannot claim held W");

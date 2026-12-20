@@ -578,7 +578,9 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             projectionWindowAdmissions = 0;
             UpdateProjectionPoint();
-            if (candidateProjection?.Positioned == true) UpdateInstanceWindow(candidateProjection, view);
+            if (candidateProjection?.Positioned == true ||
+                ProjectionMode == BlueprintProjectionMode.Following && Pointer.HasPoint)
+                UpdateInstanceWindow(candidateProjection, view);
             int count = projectionScene.Count;
             for (int n = 0; n < count; n++) { var item = projectionScene[(projectionWindowCursor + n) % count]; if (!ReferenceEquals(item, restoreProjection)) UpdateInstanceWindow(item, view); }
             if (count != 0) projectionWindowCursor = (projectionWindowCursor + 1) % count;
@@ -595,7 +597,14 @@ namespace JueMingR.TerrariaHost.Blueprint
             }
             if (editorPickPending && ReferenceEquals(item,projectionPointTarget)) return;
             int size = item.CoreSize;
-            int left = Math.Max(-halo, view.X - item.OriginX - halo), top = Math.Max(-halo, view.Y - item.OriginY - halo), right = Math.Min(item.Summary.Width + halo, view.X + view.Width - item.OriginX + halo), bottom = Math.Min(item.Summary.Height + halo, view.Y + view.Height - item.OriginY + halo);
+            // Draw follows the *captured* pointer before that sample has passed
+            // UI certification. Load that pose without committing its origin.
+            int ox = item.OriginX, oy = item.OriginY;
+            if (ReferenceEquals(item, candidateProjection) && ProjectionMode == BlueprintProjectionMode.Following && Pointer.HasPoint)
+                ProjectionPose(Pointer.CellX, Pointer.CellY, out ox, out oy);
+            int left = Math.Max(-halo, view.X - ox - halo), top = Math.Max(-halo, view.Y - oy - halo),
+                right = Math.Min(item.Summary.Width + halo, view.X + view.Width - ox + halo),
+                bottom = Math.Min(item.Summary.Height + halo, view.Y + view.Height - oy + halo);
             if (left >= right || top >= bottom) { if (item.HasRequestedWindow || item.Denied.Count != 0) DropProjectionWindows(item); item.Coverage = default(BlueprintProjectionBounds); return; }
             if (item.MirroredHorizontally) { int sourceLeft = checked(item.Summary.Width - right); right = checked(item.Summary.Width - left); left = sourceLeft; }
             // Stable coverage and per-segment commands retain useful in-flight

@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.IO;
+using JueMingR.Infrastructure.DeathHistory;
+using static JueMingR.ArchitectureTests.DeathArchiveChecks;
 using JueMingR.Features.DeathHistory;
 using JueMingR.Platform.DeathHistory;
 
@@ -10,6 +13,9 @@ namespace JueMingR.ArchitectureTests
     {
         internal static void Check(IList<string> failures)
         {
+            try { FinalBusyRead(); } catch (Exception e) { failures.Add("death final read: " + e.Message); }
+            try { RootOutcome(true); RootOutcome(false); } catch (Exception e) { failures.Add("death commit: " + e.Message); }
+            try { BusyFile(false); BusyFile(true); } catch (Exception e) { failures.Add("death occupied file: " + e.Message); }
             try { LateIdentityCapacity(); RetiredOccurrenceOrder(); FailedPage(); BusyRoot(); } catch (Exception e) { failures.Add("death handoff/query regression: " + e.Message); }
             try { BusyCapacity(false); BusyCapacity(true); } catch (Exception e) { failures.Add("death busy capacity: " + e.Message); }
             var entered = new ManualResetEvent(false); var release = new ManualResetEvent(false);
@@ -39,6 +45,86 @@ namespace JueMingR.ArchitectureTests
             catch (Exception e) { failures.Add("death history worker: " + e.Message); }
             finally { release.Set(); if (!history.Stop(3000)) failures.Add("death worker retains storage after stop timeout"); else { entered.Dispose(); release.Dispose(); } }
         }
+        private static void FinalBusyRead()
+        {
+            string a = new string('a', 64), b = new string('b', 64);
+            var first = new MemoryArchive { Busy = true };
+            var second = new MemoryArchive { Busy = true };
+            var history = new DeathHistory(key => key == a ? first : second);
+            var fact = Fact(1, 1);
+            try
+            {
+                // Each completed load attempt and the accepted event advance
+                // the published revision. The ReadRoot counter alone can race
+                // the third Busy return and schedule Stop before it fails.
+                history.BeginSession(1); history.UsePair(a); Require(history.Accept(fact), "accept first");
+                Wait(() => Volatile.Read(ref first.RootReads) == 3 && history.Snapshot.Revision == 4 && history.Snapshot.Pending == 1 && history.Snapshot.Error == "busy");
+                history.BeginSession(2); history.UsePair(b); Require(history.Accept(fact), "accept second");
+                Wait(() => Volatile.Read(ref second.RootReads) == 3 && history.Snapshot.Revision == 4 && history.Snapshot.Pending == 1 && history.Snapshot.Error == "busy");
+                second.Busy = false;
+                history.EndSession();
+                Require(first.RootReads == 3 && second.RootReads == 3, "fixture escaped the retry window");
+            }
+            finally { Require(history.Stop(750), "bounded immediate death drain"); }
+            int reads = second.RootReads;
+            var reopened = new DeathArchive(second, b); reopened.Load();
+            Require(first.RootReads == 4 && first.RootWrites == 0 && reads == 4 && second.RootWrites == 1 &&
+                reopened.Count == 1 && fact.SameSource(reopened.Find(fact.EventId)),
+                $"first reads/writes {first.RootReads}/{first.RootWrites}, second {reads}/{second.RootWrites}, reopened {reopened.Count}");
+        }
+
+        private static void RootOutcome(bool ambiguous)
+        {
+            var files = new MemoryArchive { ThrowAfterCommit = ambiguous, RejectBeforeCommit = !ambiguous };
+            var history = new DeathHistory(_ => files); string pair = new string('a', 64); var fact = Fact(1, 1);
+            try
+            {
+                history.BeginSession(1); history.UsePair(pair); Require(history.Accept(fact), "accept before commit fault");
+                Wait(() => history.Snapshot.Error != null);
+                Require(history.Snapshot.CommitUnconfirmed == ambiguous, "commit outcome reported");
+                history.BeginSession(2); history.UsePair(pair);
+                Require(history.Accept(fact), "duplicate accepted for reconciliation");
+            }
+            finally { Require(history.Stop(750), "stop with unresolved write"); }
+            var check = new DeathArchive(files, pair); check.Load();
+            Require(ambiguous ? files.RootWrites == 1 && check.Count == 1 && fact.SameSource(check.Find(fact.EventId)) :
+                files.RootWrites == 3 && check.Count == 0, "ambiguous never replayed, known precommit bounded");
+        }
+
+        private static void BusyFile(bool primary)
+        {
+            string pair = new string('d', 64), folder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            var old = Fact(1, 1); var next = Fact(2, 2);
+            using (var files = new FileDeathArchive(folder))
+            {
+                var seed = new DeathArchive(files, pair); seed.Load(); seed.Append(new[] { old });
+            }
+            int opens = 0;
+            var history = new DeathHistory(_ => { Interlocked.Increment(ref opens); return new FileDeathArchive(folder); });
+            try
+            {
+                using (var held = new FileStream(Path.Combine(folder, primary ? "root.json" : "root.json.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    history.BeginSession(1); history.UsePair(pair);
+                    if (!primary) Require(history.Accept(next), "accept before busy");
+                    Wait(() => Volatile.Read(ref opens) == 3 && history.Snapshot.Revision >= (primary ? 3 : 4) && history.Snapshot.Error != null);
+                    if (primary) Require(history.Accept(next), "same idle lease accepts after three busy reads");
+                    Wait(() => history.Snapshot.Pending == 1);
+                }
+                if (primary)
+                    Require(SpinWait.SpinUntil(() => history.Snapshot.Pending == 0 && history.Snapshot.Count == 2, 8000),
+                        "primary not retried in-session: " + history.Snapshot.Error);
+            }
+            finally { Require(history.Stop(750), "direct Stop owns retirement"); }
+            using (var files = new FileDeathArchive(folder))
+            {
+                var check = new DeathArchive(files, pair); check.Load();
+                Require(opens == 4 && check.Count == 2 && old.SameSource(check.Find(old.EventId)) && next.SameSource(check.Find(next.EventId)),
+                    $"primary={primary}, opens={opens}, count={check.Count}");
+            }
+            Directory.Delete(folder, true);
+        }
+
         private static void LateIdentityCapacity()
         {
             var entered = new ManualResetEvent(false); var release = new ManualResetEvent(false);

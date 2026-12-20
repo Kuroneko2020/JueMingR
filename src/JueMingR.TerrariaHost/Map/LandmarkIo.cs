@@ -95,7 +95,7 @@ namespace JueMingR.TerrariaHost.Map
             if (document == null) return;
             try
             {
-                using (var storage = new AtomicFileDocument(document, PreferenceJson.MaximumBytes, true))
+                using (var storage = AtomicFileDocument.ForArchiveRead(document, PreferenceJson.MaximumBytes))
                 {
                     var read = storage.Read();
                     identity = read.Identity;
@@ -152,7 +152,7 @@ namespace JueMingR.TerrariaHost.Map
             PreferenceWriteResult write = null;
             try
             {
-                using (var storage = new AtomicFileDocument(document, PreferenceJson.MaximumBytes, true))
+                using (var storage = AtomicFileDocument.ForArchiveRead(document, PreferenceJson.MaximumBytes))
                 {
                     var current = storage.Read();
                     if (current.Status == PreferenceReadStatus.Busy) status = LandmarkSaveStatus.Busy;

@@ -150,10 +150,74 @@ foreach($helper in @('','Behavior','Continuous','Lifecycle','Persistence','Predi
 foreach($name in @('DeathHost','DeathSource')){
     Assert-Route ((@(Get-WorkloadPathChecks ('tests/NativeWorldTextProbe/Native'+$name+'Checks.cs')) -join '|') -ceq 'native-DeathCpu') 'death checks exercise the isolated full Host'
 }
-Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs') -join '|') -ceq 'native-RuntimeFailureCpu|native-JourneyCloseCpu|native-PageCompositionCpu|native-FishingCpu|native-ProcessingCpu|native-InventoryStackingCpu') 'fault report reader reaches the recorder and business consumers'
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs') -join '|') -ceq 'native-RuntimeFailureCpu|native-JourneyCloseCpu|native-PageCompositionCpu|native-FishingCpu|native-ProcessingCpu|native-InventoryStackingCpu|native-CoinConsumersCpu|native-CoinDepositCpu|native-RecoveryCpu') 'fault report reader reaches the recorder and business consumers'
 Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeInformationFailureChecks.cs') -join '|') -ceq 'native-InformationCpu') 'information failures are run by the CPU fixture'
 Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeAnnouncementInputChecks.cs') -join '|') -ceq 'native-BrowserCpu') 'announcement input runs inside browser composition'
 Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Retry.cs') -join '|') -ceq 'native-InventoryStackingCpu') 'retry transfers run in the inventory stacking probe'
+# Test the real dispatcher and the evidence projection independently. Partial
+# class names alone cannot identify which probe actually runs a new case.
+$ownerCases=@{
+    'NativeInventoryStackingChecks.Sale'='native-InventoryStackingCpu'
+    'NativeInventoryStackingChecks.ReturnedFish'='native-CompanionSharedRosterCpu'
+    'NativeBlueprintFollowChecks'='native-BlueprintCpu'
+    'NativeCompanionZoneInputChecks'='native-BlueprintCpu'
+}
+foreach($case in $ownerCases.Keys){
+    $path='tests/NativeWorldTextProbe/'+$case+'.cs'
+    Assert-Route ((@(Get-WorkloadPathChecks $path) -join '|') -ceq $ownerCases[$case]) ('actual private body owner '+$case)
+}
+$roster='native-CompanionSharedRosterCpu'
+$localFish='native-CompanionLocalFishingCpu'
+$stabilityProviders=@{
+    'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs'=@('native-CoinConsumersCpu','native-CoinDepositCpu','native-RecoveryCpu')
+    'tests/NativeWorldTextProbe/NativePlayerRenameChecks.cs'=@('native-RecoveryCpu')
+    'tests/NativeWorldTextProbe/NativeProcessingFlowChecks.cs'=@('native-CoinConsumersCpu','native-CoinDepositCpu','native-ProcessingCpu','native-InventoryStackingCpu','native-FishingAnglerContinuousCpu','native-FishingCpu')
+    'tests/NativeWorldTextProbe/NativeCoinChecks.cs'=@('native-InventoryStackingCpu','native-ProcessingCpu','native-CoinConsumersCpu','native-CoinDepositCpu','native-RecoveryCpu','native-RuntimeFailureActiveCpu','native-CompanionSuppliesCpu','native-BackgroundCpu','native-F5AutomationCpu')
+    'tests/NativeWorldTextProbe/NativeBlueprintSupplyLifecycleChecks.cs'=@('native-InventoryStackingCpu','native-BlueprintConstructionCpu','native-BlueprintWiringCpu','native-BlueprintSupplyContinuationCpu')
+    'tests/NativeWorldTextProbe/NativeInventoryStackingChecks.cs'=@('native-InventoryStackingCpu',$roster)
+    'tests/NativeWorldTextProbe/NativeCompanionCraftQuitChecks.cs'=@('native-CompanionCraftQuitCpu',$roster)
+    'tests/NativeWorldTextProbe/NativeCompanionCraftWireChecks.cs'=@('native-CompanionCraftQuitCpu',$roster)
+    'tests/NativeWorldTextProbe/NativeCompanionFishingLineChecks.cs'=@($localFish,$roster)
+    'tests/NativeWorldTextProbe/NativeToolsUiChecks.cs'=@('native-BlueprintCpu',$roster)
+    'tests/NativeWorldTextProbe/NativeTargetMotionInputChecks.cs'=@('native-BlueprintCpu','native-InformationCpu','native-BrowserCpu',$localFish)
+    'tests/NativeWorldTextProbe/NativeChestScanChecks.cs'=@('native-BrowserCpu')
+    'tests/NativeWorldTextProbe/NativeQuickItemChecks.cs'=@('native-BlueprintCpu','native-RecoveryCpu','native-CoinDepositCpu',$localFish,$roster)
+    'src/JueMingR.TerrariaHost/Recovery/ServiceCreation.cs'=@('native-RecoveryCpu')
+    'src/JueMingR.TerrariaHost/Recovery/ServiceFileMove.cs'=@('native-RecoveryCpu')
+    'src/JueMingR.TerrariaHost/Items/ItemRetryWrites.Replacements.cs'=@('native-InventoryStackingCpu')
+    'src/JueMingR.TerrariaHost/Items/ItemRetryWrites.Physical.cs'=@('native-InventoryStackingCpu')
+}
+foreach($case in $ownerCases.Keys){$stabilityProviders['tests/NativeWorldTextProbe/'+$case+'.cs']=@($ownerCases[$case])}
+foreach($helper in @('NativeToolExecutionChecks','NativeToolsChecks')){
+    $path='tests/NativeWorldTextProbe/'+$helper+'.cs'
+    $stabilityProviders[$path]=@('native-ToolsCpu','native-FishingCpu','native-BlueprintCpu','native-BlueprintQualificationCpu','native-CompanionNavigationCpu','native-CompanionCountedMiningCpu','native-CompanionManualModelCpu','native-CompanionLocalFishingCpu','native-InventoryStackingCpu','native-AfkModeCompletionCpu','native-AfkModeBorrowCpu','native-AfkModeBackgroundCpu','native-FishingBackgroundRecoveryCpu','native-CompanionObservationCombatCpu','native-CombatFacingCpu','native-CombatWhipSwitchCpu')
+    $before=[pscustomobject]@{inputs=@($path+':A')};$after=[pscustomobject]@{inputs=@($path+':B')}
+    Assert-Route ((Get-WorkloadCheckFingerprint $before 'native-AfkOuterBackground') -cne (Get-WorkloadCheckFingerprint $after 'native-AfkOuterBackground')) ('specialist retains shared input '+$helper)
+}
+foreach($provider in @('F5/F5Shell','F5/CompanionWindow','F5/CompanionWindowContent','Companions/HostCompanions.FishStorage','Companions/HostCompanions.FishingGear')){
+    $stabilityProviders['src/JueMingR.TerrariaHost/'+$provider+'.cs']=@($roster,$localFish)
+}
+foreach($provider in @('Platform/Items/ItemObservation','Features/Items/ItemAutomationFeature','Features/Items/ItemAcquisitionOpportunity','TerrariaHost/Items/ItemHostObservation','TerrariaHost/Items/ItemNearbyStorage')){
+    $stabilityProviders['src/JueMingR.'+$provider+'.cs']=@($roster,'native-InventoryStackingCpu')
+}
+foreach($provider in @('F5/CompanionZoneOverlay','F5/CompanionZoneToolbar','F5/CompanionZoneEditor','Companions/CompanionZones','Companions/CompanionZoneDraft','Companions/CompanionZoneMap','Companions/CompanionZoneMap.Storage')){
+    $stabilityProviders['src/JueMingR.TerrariaHost/'+$provider+'.cs']=@('native-BlueprintCpu','native-CompanionNavigationCpu')
+}
+# Check the existing dispatch table one provider at a time. Reconstructing
+# broad plans here would rehash unrelated native graphics assets per row.
+$providerScopes=Get-WorkloadNativeScopes
+foreach($path in $stabilityProviders.Keys){
+    $route=Get-WorkloadRoute @($path)
+    $before=[pscustomobject]@{inputs=@($path+':A')};$after=[pscustomobject]@{inputs=@($path+':B')}
+    foreach($consumer in $stabilityProviders[$path]){
+        $scope=$consumer.Substring(7)
+        $selected=$route.groups -ccontains ('check:'+$consumer) -or @($providerScopes[$scope] | Where-Object {$route.groups -ccontains $_}).Count -gt 0
+        Assert-Route ($route.unknown.Count -eq 0 -and $providerScopes.Contains($scope) -and $selected) ('selected provider '+$path+' -> '+$consumer)
+        Assert-Route ((Get-WorkloadCheckFingerprint $before $consumer) -cne (Get-WorkloadCheckFingerprint $after $consumer)) ('changed provider '+$path+' -> '+$consumer)
+    }
+}
+$zonePlan=@(Get-WorkloadPlan $repositoryRoot 'checks' 'architecture.exe' @() @('companion-zone-input'))
+Assert-Route ($zonePlan.Count -eq 1 -and $zonePlan[0].name -ceq 'native-BlueprintCpu') 'zone editor adds only the actual placement consumer'
 foreach($helper in @('NativeBrowserLocatorVisualChecks','NativeBrowserLifecycleChecks')){
     $visualRoute=Get-WorkloadRoute @(('tests/NativeWorldTextProbe/'+$helper+'.cs'))
     Assert-Route ($visualRoute.unknown.Count -eq 0 -and $visualRoute.groups -contains 'browser-host') 'browser graphical helpers keep the browser group without fabricating a GPU run'
@@ -471,6 +535,8 @@ try {
     foreach ($path in @('src/JueMingR.TerrariaHost/Fishing/FishingEquipment.cs','src/JueMingR.Features/Fishing/FishFilter.cs','tests/JueMingR.ArchitectureTests/Fishing/FishingChecks.cs','tests/NativeWorldTextProbe/NativeFishingChecks.cs','tests/NativeWorldTextProbe/NativeFishingUiChecks.cs','tests/NativeWorldTextProbe/NativeFishingNetworkChecks.cs','tests/NativeWorldTextProbe/NativePlayerRenameChecks.cs','tests/NativeWorldTextProbe/NativeBackgroundAutomationChecks.cs','tests/NativeWorldTextProbe/NativeF5AutomationChecks.cs')) {
         $cases[$path] = 'fishing-host'; $exactGroups[$path] = @('core','fishing-host')
     }
+    $exactGroups['tests/NativeWorldTextProbe/NativePlayerRenameChecks.cs'] += 'check:native-RecoveryCpu'
+    $exactGroups['tests/NativeWorldTextProbe/NativeToolExecutionChecks.cs'] += @('check:native-BlueprintQualificationCpu','check:native-CompanionNavigationCpu','check:native-CompanionCountedMiningCpu','check:native-CompanionManualModelCpu')
     foreach ($path in @($exactGroups.Keys)) {
         if ($exactGroups[$path] -contains 'tools-host' -or $path -in @('src/JueMingR.Features/Text/TextEditBuffer.cs','src/JueMingR.TerrariaHost/Notes/NotesClipboard.cs')) {
             $exactGroups[$path] = @($exactGroups[$path] + 'fishing-host' | Sort-Object -Unique)
@@ -608,6 +674,9 @@ try {
     foreach ($expected in @('native-PageCompositionCpu','fixture-focus-input','fixture-hotkeys-popup','HotkeyCoreChecks')) { Assert-Route ($names -contains $expected) ('page actual consumer ' + $expected) }
     foreach ($excluded in @('native-FishingCpu','native-ToolsCpu','native-ProcessingCpu','FishingChecks')) { Assert-Route ($names -notcontains $excluded) ('page excludes unrelated execution ' + $excluded) }
     $all = @(Get-WorkloadPlan $repositoryRoot (Join-Path $fixtureRoot 'checks') 'architecture.exe' $catalog (Get-WorkloadRoute @('@full')).groups)
+    foreach($consumer in @($stabilityProviders.Values | ForEach-Object {$_} | Sort-Object -Unique)){
+        Assert-Route ($all.name -ccontains $consumer) ('Full retains actual provider consumer '+$consumer)
+    }
     $llmRoute = Get-WorkloadRoute @('src/JueMingR.Infrastructure/Llm/provider_presets.json','src/JueMingR.Platform/Llm/LlmConfiguration.cs')
     $llmPlan = @(Get-WorkloadPlan $repositoryRoot (Join-Path $fixtureRoot 'checks') 'architecture.exe' $catalog $llmRoute.groups)
     Assert-Route ($llmRoute.unknown.Count -eq 0 -and $llmRoute.groups -contains 'llm-host') 'provider data and model contracts select the actual model owner'

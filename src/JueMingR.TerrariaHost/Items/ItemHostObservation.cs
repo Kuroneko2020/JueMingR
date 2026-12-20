@@ -51,7 +51,8 @@ namespace JueMingR.TerrariaHost.Items
     {
         internal readonly ItemRetryGuard Interrupted = new ItemRetryGuard();
         // Fish handed to the owner can later return via a different draft.
-        // This veto applies only to subsequent companion storage, never sale.
+        // Veto only automatic fishing storage on either side of the handoff.
+        // Ordinary pickup stacking, sale and discard retain their own rules.
         internal readonly ItemRetryGuard ReturnedFish = new ItemRetryGuard();
         private readonly List<ItemRetryGuard> retries = new List<ItemRetryGuard>();
         internal void Track(ItemRetryGuard guard) { retries.Add(guard); }
@@ -209,7 +210,8 @@ namespace JueMingR.TerrariaHost.Items
                 Item item = player.inventory[i];
                 if (!ReferenceEquals(item, references[i])) { references[i] = item; instances[i] = ++nextInstance; referencesChanged = true; }
                 current[i] = item == null ? new ItemSlotObservation(i, default(ItemIdentity), 0, 0, instances[i], true) :
-                    new ItemSlotObservation(i, new ItemIdentity(item.type, item.prefix), item.stack, item.maxStack, instances[i], IsProtected(player, item, i));
+                    new ItemSlotObservation(i, new ItemIdentity(item.type, item.prefix), item.stack, item.maxStack, instances[i],
+                        IsProtected(player, item, i), ReturnedFish.Contains(item));
                 if (!changed && !Equal(previous[i], current[i])) changed = true;
             }
             // Ordinary equal-value replacements still get new member identities,
@@ -235,7 +237,8 @@ namespace JueMingR.TerrariaHost.Items
             Player player = Player;
             Item item = player.inventory[slot];
             if (!ReferenceEquals(item, references[slot])) { references[slot] = item; instances[slot] = ++nextInstance; }
-            return new ItemSlotObservation(slot, new ItemIdentity(item.type, item.prefix), item.stack, item.maxStack, instances[slot], IsProtected(player, item, slot));
+            return new ItemSlotObservation(slot, new ItemIdentity(item.type, item.prefix), item.stack, item.maxStack, instances[slot],
+                IsProtected(player, item, slot), ReturnedFish.Contains(item));
         }
         internal void AcceptRejectedSaleRestoration()
         {
@@ -277,7 +280,8 @@ namespace JueMingR.TerrariaHost.Items
                 (AdditionalProtection != null && AdditionalProtection(item));
         }
         private static bool Equal(ItemSlotObservation a, ItemSlotObservation b)
-        { return a.Identity.Equals(b.Identity) && a.Stack == b.Stack && a.MaximumStack == b.MaximumStack && a.Protected == b.Protected; }
+        { return a.Identity.Equals(b.Identity) && a.Stack == b.Stack && a.MaximumStack == b.MaximumStack &&
+            a.Protected == b.Protected && a.FishingStorageBlocked == b.FishingStorageBlocked; }
     }
 
     internal sealed class ItemSessionProbe : IGameSessionIdentityProbe

@@ -72,6 +72,27 @@ function Get-WorkloadRoute {
         # this grouped helper. Add that consumer without replacing its existing
         # UI/tool routes or the conservative explicit-graphics fallback.
         if($path -ceq 'tests/NativeWorldTextProbe/NativeToolsUiChecks.cs'){[void]$groups.Add('companion-host')}
+        # These consumers use the shared Reset/Sample and Tile/Frame helpers,
+        # but their own normal routes do not include tools-host.
+        if($path -cin @('tests/NativeWorldTextProbe/NativeToolExecutionChecks.cs','tests/NativeWorldTextProbe/NativeToolsChecks.cs')){
+            foreach($scope in @('BlueprintQualificationCpu','CompanionNavigationCpu','CompanionCountedMiningCpu','CompanionManualModelCpu')){[void]$groups.Add('check:native-'+$scope)}
+        }
+        # Recovery exercises cloud moves through the rename fixture's memory cloud.
+        if($path -ceq 'tests/NativeWorldTextProbe/NativePlayerRenameChecks.cs'){[void]$groups.Add('check:native-RecoveryCpu')}
+        # Cross-domain fixture calls supplement their existing groups. Shop
+        # setup reaches the real coin faults and angler. Total/Bank are also
+        # used by sale, reforge, supply and background automation checks.
+        if($path -ceq 'tests/NativeWorldTextProbe/NativeProcessingFlowChecks.cs'){
+            foreach($scope in @('CoinConsumersCpu','CoinDepositCpu','FishingAnglerContinuousCpu','FishingCpu')){[void]$groups.Add('check:native-'+$scope)}
+        }
+        if($path -ceq 'tests/NativeWorldTextProbe/NativeCoinChecks.cs'){
+            foreach($scope in @('InventoryStackingCpu','ProcessingCpu','RuntimeFailureActiveCpu','CompanionSuppliesCpu','BackgroundCpu','F5AutomationCpu')){[void]$groups.Add('check:native-'+$scope)}
+        }
+        # Blueprint placement also drives the live zone editor. Keep the
+        # companion routes without scheduling every blueprint family.
+        if($path -cmatch '^src/JueMingR\.TerrariaHost/(F5/CompanionZone(Editor|Overlay|Toolbar)|Companions/CompanionZone(s|Draft|Map(\.Storage)?))\.cs$'){
+            [void]$groups.Add('companion-zone-input')
+        }
         # The same trajectory and swing geometry gate real AI item use.
         # Preserve the original player groups and include the AI consumer.
         if($path -cin @('src/JueMingR.TerrariaHost/Fishing/FishingChum.cs','src/JueMingR.TerrariaHost/Tools/NetGeometry.cs')){
@@ -84,7 +105,9 @@ function Get-WorkloadRoute {
             if($path -ceq 'tests/NativeWorldTextProbe/NativeCombatWorkerAssetChecks.cs'){[void]$groups.Add('legacy-worker')}
             if(($leaves -join '|') -ceq 'workload-PackageVerification'){[void]$groups.Add('package-tools')}
             else{foreach($name in $leaves){[void]$groups.Add('check:'+$name)}}
-            continue
+            # Quick hosts the native composition itself. Its named specialist
+            # consumers augment the shared route instead of shadowing it.
+            if($path -cne 'tests/NativeWorldTextProbe/NativeQuickItemChecks.cs'){continue}
         }
         switch -Regex ($path) {
             '^src/JueMingR\.(Features|Infrastructure|Platform)/Llm/' { [void]$groups.Add('llm-host'); continue }
@@ -145,7 +168,7 @@ function Get-WorkloadRoute {
             '^src/[^/]+/(QuickItems|KeepFavorited)/|^tests/JueMingR.ArchitectureTests/(QuickItems|KeepFavorited)/|^tests/NativeWorldTextProbe/Native(Quick(?!ItemChecks\.cs$)|Favorite)' { if($path.StartsWith('src/')){[void]$groups.Add('tools-host')}; [void]$groups.Add('quick-items-host'); continue }
             # Native target GPU checks remain explicit specialists, while their
             # compiled fixture inputs conservatively retain the browser group.
-            '^tests/NativeWorldTextProbe/(NativeBrowserChecks|NativeBrowserVisualChecks|NativeBrowserLocatorVisualChecks|NativeBrowserLifecycleChecks|NativeTargetOriginalChecks)\.cs$' { [void]$groups.Add('browser-host'); continue }
+            '^tests/NativeWorldTextProbe/(NativeBrowserChecks|NativeBrowserVisualChecks|NativeBrowserLocatorVisualChecks|NativeBrowserLifecycleChecks|NativeTargetOriginalChecks|NativeChestScanChecks)\.cs$' { [void]$groups.Add('browser-host'); continue }
             '^src/[^/]+/(ItemCatalog|ItemBrowser|ChestLocator|Announcements)/|^tests/(ItemBrowser|ChestLocator|Announcements)/' { [void]$groups.Add('browser-host'); continue }
             # About copies via NotesClipboard; onboarding consults prepared
             # Notes overlap geometry. Neither consumes the Notes text editor.

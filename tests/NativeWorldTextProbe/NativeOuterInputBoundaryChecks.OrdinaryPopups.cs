@@ -72,7 +72,8 @@ namespace NativeWorldTextProbe
                     if (p.Y >= top && p.Y < bottom)
                     {
                         p.Y = (Math.Max(top, first) + Math.Min(bottom, last)) / 2;
-                        Require(ReferenceEquals(Call(state, "HitButton", p.X - x, p.Y - y), item), "live button " + geometry);
+                        if (id != "ViewZoomTrack")
+                            Require(ReferenceEquals(Call(state, "HitButton", p.X - x, p.Y - y), item), "live button " + geometry);
                         return p;
                     }
                     Require(Call(state, "HitButton", p.X - x, p.Y - y) == null, "old center clipped " + geometry);
@@ -123,6 +124,9 @@ namespace NativeWorldTextProbe
                 Step(neutral, false, Keys.W);
                 Click(Navigation(2), Keys.W);
                 Require((int)Get(state, "Page") == 2, "original Mouse1 opens the map tab while a real movement key is held");
+                SliderMouseRelease(Step, Entry, neutral);
+                if (!Visible(state)) Step(neutral, false, Keys.F5, Keys.W);
+                Step(neutral, false, Keys.W); Step(neutral, false, Keys.W);
 
                 // Count calls at the native consumer. Never switch equipment or
                 // transmit a loadout in this synthetic input fixture.
@@ -151,6 +155,42 @@ namespace NativeWorldTextProbe
                 Require(loadoutRequests == 2, "trusted K release and re-press request one more loadout");
                 bindings["NextLoadout"] = originalLoadout;
                 Step(neutral, false, Keys.W);
+                bindings["Inventory"] = new List<string> { nameof(Keys.U) };
+                // The heavy Player.Update body is absent from this fixture.
+                // Dispatch its 1.4.6.2 controlInv/releaseInventory gate against
+                // real CopyInto controls and call the actual Player.ToggleInv.
+                var player = Main.LocalPlayer;
+                int toggles = 0;
+                void InventoryStep(params Keys[] keys)
+                {
+                    Step(neutral,false,keys);
+                    if (player.controlInv && player.releaseInventory) { player.ToggleInv(); toggles++; }
+                    player.releaseInventory = !player.controlInv;
+                }
+                Require(!Main.playerInventory, "neutral inventory before independent U");
+                Open("DeathConfigure", popup);
+                InventoryStep(Keys.W, Keys.U);
+                Require(Visible(popup) && !Main.LocalPlayer.controlInv, "fresh U awaits the next native mapping");
+                InventoryStep(Keys.W, Keys.U, Keys.Escape);
+                Require(Main.playerInventory && !player.releaseInventory && toggles == 1,"the earlier U opens the native inventory once");
+                Require(!Visible(popup) && Visible(state) && Main.LocalPlayer.controlInv &&
+                    !PlayerInput.Triggers.Old.Inventory && PlayerInput.Triggers.JustPressed.Inventory &&
+                    !PlayerInput.Triggers.JustReleased.Inventory && Main.keyState.IsKeyUp(Keys.Escape),
+                    "the independent cached U survives a new Escape close");
+                InventoryStep(Keys.W,Keys.U);
+                Require(toggles==1 && Main.playerInventory && Main.LocalPlayer.controlInv && PlayerInput.Triggers.Old.Inventory && !PlayerInput.Triggers.JustPressed.Inventory,
+                    "releasing only Esc keeps U held without a second native press");
+                InventoryStep(Keys.W); InventoryStep(Keys.W);
+                Require(!Main.LocalPlayer.controlInv && player.releaseInventory && PlayerInput.Triggers.JustReleased.Inventory, "true U release reaches the native mapping");
+                InventoryStep(Keys.W,Keys.U); InventoryStep(Keys.W,Keys.U);
+                Require(!Visible(state) && !player.controlInv && toggles==1 && Main.playerInventory, "fresh U now belongs to F5");
+                InventoryStep(Keys.W); InventoryStep(Keys.W);
+                InventoryStep(Keys.W,Keys.U); InventoryStep(Keys.W,Keys.U); InventoryStep(Keys.W,Keys.U);
+                Require(!Main.playerInventory && toggles==2 && !player.releaseInventory, "a later independent U reaches the native toggle once");
+                InventoryStep(Keys.W); InventoryStep(Keys.W);
+                Step(neutral,false,Keys.W,Keys.F5); Step(neutral,false,Keys.W);
+                if ((int)Get(state, "Page") != 2) Click(Navigation(2),Keys.W);
+                bindings["Inventory"] = originalInventory;
                 Open("DeathConfigure", popup);
                 bindings["Inventory"] = new List<string> { nameof(Keys.Escape), "Mouse4" };
                 px = (int)neutral.X; py = (int)neutral.Y;
@@ -228,7 +268,6 @@ namespace NativeWorldTextProbe
                 Require(Count() == 128 && clicks == beforeClicks, "old release after programmatic close does not replay into either surface");
                 var vanilla = new[] { Keys.W, Keys.D, Keys.Space, Keys.Escape };
                 Step(outside, true, vanilla); Step(outside, true, vanilla);
-                var player = Main.LocalPlayer;
                 Require(player.controlUp && player.controlRight && player.controlJump && player.controlInv && player.controlUseItem,
                     "native CopyInto receives continuous W and fresh movement, jump, inventory and mouse after popup close");
                 Step(outside, false, Keys.W);
@@ -450,6 +489,61 @@ namespace NativeWorldTextProbe
             Require(Main.LocalPlayer.controlUp, "native movement resumes after focus returns and a trusted neutral sample");
             step(neutral, false, Array.Empty<Keys>());
             Console.WriteLine("PASS actual automatic teleport popup through original input: ordinary W, retained mouse source, shared Jump, native numeric lease and Enter, and focus retirement.");
+        }
+
+        private static void SliderMouseRelease(Action<Vector2, bool, Keys[]> step, Func<string, Vector2> entry, Vector2 outside)
+        {
+            var bindings = PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard].KeyStatus;
+            var jump = bindings["Jump"];
+            float zoom = Main.GameZoomTarget;
+            var drag = Get(shell, "ViewZoom");
+            var held = new[] { Keys.W };
+            var none = Array.Empty<Keys>();
+            var player = Main.LocalPlayer;
+            try
+            {
+                bindings["Jump"] = new List<string> { "Mouse1", "Mouse4" };
+                var track = entry("ViewZoomTrack");
+                step(track, true, held);
+                Require((bool)Get(drag, "Captured") && !player.controlJump && !player.controlUseItem,
+                    "the real zoom slider takes Mouse1 before Jump and item use");
+                step(outside, true, held);
+                Require((bool)Get(drag, "Captured") && !player.controlJump && !player.controlUseItem && player.controlUp,
+                    "dragging outside retains the source without claiming movement");
+                step(outside, false, held);
+                Require(!(bool)Get(drag, "Captured") && !(bool)Get(drag, "tail") && (bool)Get(drag, "ConsumeLeft") &&
+                    !player.controlJump && !player.controlUseItem && ((int)Get(input, "uiMouseTail") & 1) == 0,
+                    "trusted release is consumed once and retires both physical tails");
+                // No idle sample here. The old ConsumeLeft is still observable
+                // at MouseInput, before the new ProcessInput can reset it.
+                step(outside, true, held);
+                Require(PlayerInput.Triggers.JustPressed.Jump && player.controlJump && player.controlUseItem && player.controlUp,
+                    "immediate outside Mouse1 reaches original CopyInto after a real slider release");
+                step(outside, true, held);
+                Require(player.controlJump && !PlayerInput.Triggers.JustPressed.Jump, "holding the new mouse action produces no second edge");
+                step(outside, false, held);
+                step(track, true, held);
+                Require((bool)Get(drag, "Captured"), "another slider gesture starts normally");
+                step(outside, false, held);
+                MouseFrame(false, true, Keys.W);
+                Require(PlayerInput.Triggers.JustPressed.Jump && player.controlJump && !player.controlUseItem,
+                    "independent outside Mouse4 is also available on the next physical sample");
+                step(outside, false, held);
+                step(track, true, held);
+                Require((bool)Get(drag, "Captured"), "focus control starts an actual drag");
+                foreground = false;
+                step(outside, false, none);
+                Require((bool)Get(drag, "tail") && !player.controlJump, "synthetic focus loss cannot retire the slider tail");
+                foreground = true;
+                step(outside, true, none);
+                Require(!player.controlJump && !player.controlUseItem, "held Mouse1 stays blocked across focus recovery");
+                step(outside, false, none);
+                step(outside, true, none);
+                Require(player.controlJump && player.controlUseItem, "a fresh outside press works after the first trusted neutral");
+                step(outside, false, none);
+                Console.WriteLine("PASS slider drag, trusted release and immediate outside Mouse1 / Mouse4 through native Jump and CopyInto, focus tail");
+            }
+            finally { foreground = true; bindings["Jump"] = jump; Main.GameZoomTarget = zoom; }
         }
 
         private static void CompanionPopupCpuAssets(ref bool __result)

@@ -225,6 +225,15 @@ namespace JueMingR.TerrariaHost.Items
                             ItemSlotObservation beforeSource = world.ObserveSlot(slot), beforeTarget = world.ObserveSlot(targetSlot);
                             int moved = Math.Min(target.maxStack - target.stack, item.stack);
                             target.stack += moved; item.stack -= moved;
+                            // This is an actual local transfer after settlement,
+                            // not evidence of a destination chosen by the server.
+                            // Publish it before retiring the donor or remapping
+                            // any earlier fishing / pickup opportunities.
+                            if (world.HasRetry)
+                            {
+                                world.Transfer(item, target);
+                                if (item.stack == 0) world.Held(item);
+                            }
                             fragment.Quantity = item.stack;
                             if (item.stack == 0) item.TurnToAir();
                             batch.Remaining[i] = target.stack;

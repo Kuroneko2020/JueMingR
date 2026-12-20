@@ -12,6 +12,7 @@ namespace JueMingR.Infrastructure.Storage
         private readonly bool protectRecovery;
         private readonly bool classifyWriteIo;
         private readonly bool classifyReadIo;
+        private bool reportPrimaryBusy;
         private readonly bool requireClearTemporary;
         private const string MissingIdentity = "missing";
         private readonly string path;
@@ -71,6 +72,16 @@ namespace JueMingR.Infrastructure.Storage
                 throw new ArgumentException("A fully qualified document path is required.", nameof(fullDocumentPath));
         }
 
+        // Archive readers that can reopen and revalidate a baseline may
+        // handle an occupied primary like an occupied lease. This opt-in
+        // changes no write, backup, migration or temporary-file policy.
+        public static AtomicFileDocument ForArchiveRead(string path, int maximumBytes,
+            string retainedSourceSuffix = null, string[] additionalRetainedSourceSuffixes = null)
+        {
+            return new AtomicFileDocument(path, maximumBytes, true, retainedSourceSuffix, additionalRetainedSourceSuffixes)
+            { reportPrimaryBusy = true };
+        }
+
         public PreferenceReadResult Read()
         {
             if (disposed) return ReadFailure(PreferenceReadStatus.IoFailure, "storage-disposed");
@@ -126,6 +137,8 @@ namespace JueMingR.Infrastructure.Storage
             }
             catch (IOException error)
             {
+                if (reportPrimaryBusy && IsSharingViolation(error))
+                    return RememberFailure(PreferenceReadStatus.Busy, PreferenceWriteStatus.Busy, "document-read-busy");
                 return RememberIoFailure(classifyReadIo && IsSharingViolation(error)
                     ? "document-read-busy" : "document-read-io-failure");
             }

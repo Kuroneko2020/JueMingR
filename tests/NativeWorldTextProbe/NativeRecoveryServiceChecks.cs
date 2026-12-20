@@ -45,6 +45,6 @@ namespace NativeWorldTextProbe
             Console.WriteLine("PASS G07 nurse: no-funds/no-dialog, actual four-bank payment and native healing/debuff removal.");
         }
         internal static long Total(Player p){long sum=NativeCoinChecks.Total(p.inventory,54);for(int a=0;a<4;a++)sum+=NativeCoinChecks.Total(NativeCoinChecks.Bank(p,a).item,40);return sum;}
-        private static long WorldCoins(){long sum=0;for(int i=0;i<Main.maxItems;i++)if(Main.item[i].active){var item=Main.item[i];long value;if(JueMingR.Features.CoinDeposit.CoinRules.TryValue(item.type,item.stack,out value))sum+=value;}return sum;}
+        internal static long WorldCoins(){long sum=0;for(int i=0;i<Main.maxItems;i++)if(Main.item[i].active){var item=Main.item[i];long value;if(JueMingR.Features.CoinDeposit.CoinRules.TryValue(item.type,item.stack,out value))sum+=value;}return sum;}
     }
 }

@@ -104,8 +104,10 @@ namespace JueMingR.TerrariaHost
                         // Existing display owners have finer recovery boundaries
                         // (explicit settings change or native resource replacement).
                         // Their local retry must not be shadowed by our outer gate.
-                        if (!CanResumeDisplay(owner)) return;
-                        paused.Remove(owner);
+                        // PrepareHud checks its own recovery signals even while
+                        // suspended. Draw still waits for a successful prepare.
+                        if (CanResumeDisplay(owner)) paused.Remove(owner);
+                        else if (owner != "information" || phase != "prepare") return;
                     }
                 }
                 try { call(this); }
@@ -138,6 +140,7 @@ namespace JueMingR.TerrariaHost
                     case "world-targets": return WorldTargets?.World.Failure == null;
                     case "world-objects": return WorldObjects?.World.Failure == null;
                     case "information": return Information?.DisplaySuspended == false;
+                    case "zones": return Shell?.CanResumeZones == true;
                     case "chest-locator": return Browser?.Locator.DisplaySuspended == false;
                     default: return false;
                 }
@@ -297,6 +300,7 @@ namespace JueMingR.TerrariaHost
                 Optional("world-objects", "draw", c => c.WorldObjects?.World.Draw(), (c, e) => c.WorldObjects?.World.Suspend(e), WorldObjects);
                 Optional("guidance", "draw", c => c.Guidance?.World.Draw(), (c, e) => c.Guidance?.World.DisplayFailed(), Guidance);
                 Optional("combat-markers", "draw", c => c.CombatObservation?.World.Draw(), (c, e) => c.CombatObservation?.World.DisplayFailed(), CombatObservation);
+                Shell?.InvalidateZonePass();
                 if (entityLayerStatus != Rendering.WorldLayerStatus.Ready) return;
                 Optional("mining", "draw", c => c.Tools?.Mining.Draw(), (c, e) => c.Tools?.Mining.DisplayFailed(), Tools);
                 Optional("chest-locator", "draw", c => c.Browser?.Locator.Draw(), (c, e) => c.Browser?.Locator.SuspendDisplay());

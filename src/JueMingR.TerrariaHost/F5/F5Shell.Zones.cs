@@ -13,14 +13,34 @@ namespace JueMingR.TerrariaHost.F5
         private readonly CompanionZoneOverlay zoneOverlay = new CompanionZoneOverlay();
         private CompanionZoneMap shownMap;
         private CompanionZoneEditor shownEditor;
-        private long shownMapping;
+        private Vector2 shownCamera, shownMouseScale;
+        private int shownWidth, shownHeight;
+        private ZoneKind shownBrush, shownVisible;
+        private CompanionZoneEditor.Tool shownTool;
+        private bool shownHolding, shownUndo, toolbarShown;
+        private Microsoft.Xna.Framework.Graphics.GraphicsDevice shownDevice, failedZoneDevice;
+        private CompanionZoneEditor failedZoneEditor;
+        private bool retryZoneDraw;
+        internal bool CanResumeZones => retryZoneDraw || zoneEditor != null && !ReferenceEquals(zoneEditor, failedZoneEditor) ||
+            Main.spriteBatch != null && !ReferenceEquals(Main.spriteBatch.GraphicsDevice, failedZoneDevice);
+        internal void InvalidateZonePass()
+        {
+            shownMap = null; shownEditor = null; toolbarShown = false; shownDevice = null;
+        }
         private Matrix shownZoom;
         private float shownGravity;
         internal void SuspendZoneDrawing()
         {
-            shownMap = null; shownEditor = null;
+            // A transient atlas upload may recover on the next actual
+            // draw. Repeated failures await a new editor/device/session.
+            retryZoneDraw = !zoneDrawFailed;
+            zoneDrawFailed = true;
+            failedZoneDevice = Main.spriteBatch?.GraphicsDevice;
+            failedZoneEditor = zoneEditor;
+            InvalidateZonePass();
             zoneEditor?.Suspend();
         }
+        private bool zoneDrawFailed;
         internal bool EditingZones => zoneEditor != null;
         internal bool ZonePointerOwned => EditingZones && ZoneInputAvailable;
 
@@ -43,14 +63,16 @@ namespace JueMingR.TerrariaHost.F5
 
         private void ExitZoneEditor()
         {
-            SuspendZoneDrawing();
-            zoneEditor = null;
+            InvalidateZonePass();
+            zoneEditor = failedZoneEditor = null;
             zoneToolbar.Dispose();
         }
 
         internal void RetireZones()
         {
             ExitZoneEditor();
+            failedZoneDevice = null;
+            retryZoneDraw = zoneDrawFailed = false;
             zoneOverlay.Dispose();
         }
 
@@ -63,7 +85,7 @@ namespace JueMingR.TerrariaHost.F5
             if (!tool.Draft.Valid || blueprint?.HasSession != true) { ExitZoneEditor(); return; }
             // Native modals retain their own pointer and Escape. Dropping the
             // drag here prevents an unobserved release committing on return.
-            if (!ZoneInputAvailable) { tool.Suspend(); return; }
+            if (!ZoneInputAvailable) { InvalidateZonePass(); tool.Suspend(); return; }
             // Consume even on the exit mapping. HostInputState owns the real
             // mouse tails before native mapping; BlueprintHooks additionally
             // covers held-item actions that bypass mapped click transitions.
@@ -74,14 +96,29 @@ namespace JueMingR.TerrariaHost.F5
             if (escape) inputState.ConsumeCancellation((int)Keys.Escape);
             PlayerInput.Triggers.Current.Inventory = PlayerInput.Triggers.JustPressed.Inventory = false;
             if (CompanionZones.Saving) { tool.Suspend(); return; }
-            // Process precedes Draw. Only the preceding presented draft can
-            // authorize editing. A gap cancels its drag, not the draft or Esc.
-            if (!zoneToolbar.Current || shownMapping + 1 != inputState.Mapping ||
+            // Several physical samples can share a single presented frame.
+            // The map is immutable. Brush, pick and undo can change in place.
+            // A new draw revokes the old pair before any resource early return.
+            if (!toolbarShown || !zoneToolbar.Current || !zoneOverlay.ResourcesCurrent ||
                 !ReferenceEquals(tool,shownEditor) || !ReferenceEquals(tool.Draft.Map,shownMap) ||
+                shownBrush != tool.Brush || shownTool != tool.Mode || shownHolding != tool.Draft.Holding ||
+                shownVisible != tool.Draft.VisibleOnCommit || shownUndo != tool.Draft.CanUndo ||
+                shownCamera != Main.screenPosition || shownMouseScale != PlayerInput.RawMouseScale ||
+                shownWidth != Main.screenWidth || shownHeight != Main.screenHeight ||
+                Main.spriteBatch == null || !ReferenceEquals(shownDevice, Main.spriteBatch.GraphicsDevice) ||
                 shownZoom != Main.GameViewMatrix.ZoomMatrix || shownGravity != Main.LocalPlayer.gravDir)
             {
+                InvalidateZonePass();
+                // Let the editor cancel its actual current phase. Suspending
+                // first would turn Escape during a drag into a full discard.
+                if (escape)
+                {
+                    if (tool.Sample(CompanionZoneEditor.Gap, 0, 0, false, false, true)) ExitZoneEditor();
+                    return;
+                }
                 tool.Suspend();
-                if (escape && tool.Sample(CompanionZoneEditor.Gap, 0, 0, false, false, true)) ExitZoneEditor();
+                if (!inputState.RawMouseLeft && !inputState.RawMouseRight)
+                    tool.Sample(CompanionZoneEditor.Gap, 0, 0, false, false, false);
                 return;
             }
             Vector2 raw = new Vector2(PlayerInput.MouseInfo.X, PlayerInput.MouseInfo.Y) * PlayerInput.RawMouseScale;
@@ -103,16 +140,24 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (zoneEditor == null || !zoneEditor.Draft.Valid || !ZoneInputAvailable) return;
             zoneToolbar.Draw(zoneEditor, State.Layout.DynamicTextSize);
+            toolbarShown = zoneToolbar.Current;
         }
 
         internal void DrawZones(Platform.WorldTargets.WorldTargetView view)
         {
-            shownMap = null; shownEditor = null;
+            InvalidateZonePass();
             if (failed) return;
             var current = zoneEditor != null && zoneEditor.Draft.Valid && ZoneInputAvailable ? zoneEditor : null;
             zoneOverlay.Draw(current?.Draft.Map ?? CompanionZones.Current, view, current);
+            retryZoneDraw = zoneDrawFailed = false;
+            failedZoneEditor = null; failedZoneDevice = null;
             if (current == null || !current.Draft.Map.Ready || view.Width <= 0 || view.Height <= 0) return;
-            shownEditor = current; shownMap = current.Draft.Map; shownMapping = inputState.Mapping;
+            shownEditor = current; shownMap = current.Draft.Map;
+            shownCamera = Main.screenPosition; shownMouseScale = PlayerInput.RawMouseScale;
+            shownWidth = Main.screenWidth; shownHeight = Main.screenHeight;
+            shownBrush = current.Brush; shownTool = current.Mode; shownHolding = current.Draft.Holding;
+            shownVisible = current.Draft.VisibleOnCommit; shownUndo = current.Draft.CanUndo;
+            shownDevice = Main.spriteBatch?.GraphicsDevice;
             shownZoom = Main.GameViewMatrix.ZoomMatrix; shownGravity = Main.LocalPlayer.gravDir;
         }
     }
