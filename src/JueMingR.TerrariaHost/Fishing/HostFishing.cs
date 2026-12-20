@@ -51,7 +51,11 @@ namespace JueMingR.TerrariaHost.Fishing
             tools.FishingEnabled=()=>NeedsSession || Session.Active;tools.FishingChoice=Session.Choose;tools.FishingStarted=Session.ObserveUse;tools.FishingProjectile=ObserveCreated;tools.FishingManualSelection=Session.ManualSelection;
             var prior=tools.Items.World.AdditionalProtection;Equipment=new FishingEquipment(this,favorites,prior);
             tools.Items.World.AdditionalProtection=item=>(prior?.Invoke(item)??false) || Session.Protect(item) || Equipment.Protect(item);
-            try{FishingHooks.Install(this);FishingEquipmentHooks.Install(Equipment);Available=tools.Available;}
+            try
+            {
+                FishingHooks.Install(this); FishingEquipmentHooks.Install(Equipment);
+                StartupHooks.AfterCommit(() => Available=tools.Available);
+            }
             catch(Exception error){SetupError=error;FishingHooks.Uninstall();FishingEquipmentHooks.Uninstall();Report("钓鱼辅助暂不可用，原版操作不受影响。");}
             Angler=new AnglerContinuous(this);
             AppDomain.CurrentDomain.ProcessExit+=Exit;

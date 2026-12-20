@@ -254,8 +254,9 @@ namespace JueMingR.TerrariaHost.Companions
             this.modelChatAvailable = modelChatAvailable;
             zoneGameDirectory = System.IO.Path.GetFullPath(gameDirectory);
             profiles=new CompanionProfiles(new FileCompanionArchive(gameDirectory));
-            try{CompanionHooks.Install(this);CompanionProfiles.InstallSerializationHooks(CompanionHooks.Harmony);}
-            catch(Exception e){SetupError=e;CompanionHooks.Uninstall();failed=true;Feedback="AI 队友暂不可用。";}
+            StartupHooks.Install(
+                () => { CompanionHooks.Install(this); CompanionProfiles.InstallSerializationHooks(CompanionHooks.Harmony); },
+                e => { SetupError=e; failed=true; Feedback="AI 队友暂不可用。"; CompanionHooks.Uninstall(); });
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }
         internal Player GetBody(Guid id)

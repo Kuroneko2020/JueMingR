@@ -89,7 +89,7 @@ namespace JueMingR.TerrariaHost.Tools
         {
             var m=type.GetMethod(name,BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic,null,args,null);
             if(m==null || m.GetMethodBody()==null)throw new MissingMethodException("tools-abi:"+name);
-            harmony.Patch(m,Hook(prefix),Hook(postfix),null,Hook(finalizer));
+            StartupHooks.Patch(harmony,m,Hook(prefix),Hook(postfix),null,Hook(finalizer));
         }
         private static HarmonyMethod Hook(string name){return name==null?null:new HarmonyMethod(typeof(ToolHooks).GetMethod(name,BindingFlags.Static|BindingFlags.NonPublic));}
         private static IEnumerable<CodeInstruction> ProjectileBirthOutlet(IEnumerable<CodeInstruction> instructions)
