@@ -33,7 +33,7 @@ namespace JueMingR.TerrariaHost.Combat
         internal CombatGeometryHooks(HostCombatObservation host)
         {
             this.host=host;
-            try
+            StartupHooks.Install(() =>
             {
                 if(current!=null)throw new InvalidOperationException("Collision observer already installed");current=this;
                 volcanoPending=AccessTools.FieldRefAccess<Player,bool>("_spawnVolcanoExplosion");
@@ -73,14 +73,12 @@ namespace JueMingR.TerrariaHost.Combat
                 try{Patch(typeof(Projectile),"AI_075",nameof(PrismNativeBefore),nameof(PrismNativeAfter),nameof(PrismNativeFinal));}
                 catch(Exception diagnosticError){Prediction.AimLightTrace.PrismSetupFailed(diagnosticError);}
 #endif
-                Ready=true;
-            }
-            catch(Exception e){Error=e;Dispose();}
+            }, e => { Error=e; Dispose(); }, () => Ready=true);
         }
         private void Patch(Type type,string name,string prefix,string postfix,string finalizer)
         {
             var method=AccessTools.DeclaredMethod(type,name);if(method==null)throw new MissingMethodException(type.Name,name);
-            methods.Add(method);harmony.Patch(method,prefix==null?null:new HarmonyMethod(GetType(),prefix),postfix==null?null:new HarmonyMethod(GetType(),postfix),null,finalizer==null?null:new HarmonyMethod(GetType(),finalizer));
+            methods.Add(method);StartupHooks.Patch(harmony,method,prefix==null?null:new HarmonyMethod(GetType(),prefix),postfix==null?null:new HarmonyMethod(GetType(),postfix),null,finalizer==null?null:new HarmonyMethod(GetType(),finalizer));
         }
         private void PatchBirthCaller(MethodInfo method,HarmonyMethod transpiler)
         {
@@ -94,7 +92,7 @@ namespace JueMingR.TerrariaHost.Combat
                 if(method.Name=="Kill"){prefix=nameof(BeforeKill);finalizer=nameof(EndKill);birthGeometry|=1;}
                 else if(method.Name=="AI"){prefix=nameof(BeforeAi);finalizer=nameof(EndTransient);birthGeometry|=2;}
             }
-            harmony.Patch(method,prefix:prefix==null?null:new HarmonyMethod(GetType(),prefix),transpiler:transpiler,finalizer:finalizer==null?null:new HarmonyMethod(GetType(),finalizer));
+            StartupHooks.Patch(harmony,method,prefix:prefix==null?null:new HarmonyMethod(GetType(),prefix),transpiler:transpiler,finalizer:finalizer==null?null:new HarmonyMethod(GetType(),finalizer));
         }
         // Independent multi-route presentation releases reader 0. Its
         // corrections must still reach the display owner when aim is off.

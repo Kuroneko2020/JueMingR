@@ -195,6 +195,7 @@ function Get-WorkloadLeafChecks {
         'tests/JueMingR.ArchitectureTests/PreferenceDeadlineChecks.cs'=@('PreferenceDeadlineChecks')
         'tests/JueMingR.ArchitectureTests/WorldObjectText/OpenedDeadlineChecks.cs'=@('OpenedDeadlineChecks')
         'tests/NativeWorldTextProbe/NativeRuntimeFailureChecks.cs'=@('native-RuntimeFailureCpu','native-RuntimeFailureActiveCpu')
+        'tests/NativeWorldTextProbe/NativeStartupHookChecks.cs'=@('native-RuntimeFailureCpu')
         'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs'=@('native-RuntimeFailureCpu','native-JourneyCloseCpu','native-PageCompositionCpu','native-FishingCpu','native-ProcessingCpu','native-InventoryStackingCpu','native-CoinConsumersCpu','native-CoinDepositCpu','native-RecoveryCpu')
         'tests/NativeWorldTextProbe/NativeJourneyCloseAdmissionChecks.cs'=@('native-JourneyCloseCpu','native-RuntimeFailureCpu','native-RuntimeFailureActiveCpu','native-RuntimeFailureToolsCpu','native-RuntimeFailureQuickCpu','native-RuntimeFailureLoansCpu','native-RuntimeFailureWorldCpu')
         'tests/NativeWorldTextProbe/NativeRuntimeFailureReturnChecks.cs'=@('native-RuntimeFailureToolsCpu','native-RuntimeFailureQuickCpu','native-RuntimeFailureLoansCpu','native-RuntimeFailureWorldCpu')

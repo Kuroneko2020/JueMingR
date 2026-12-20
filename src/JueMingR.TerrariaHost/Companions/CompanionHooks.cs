@@ -128,7 +128,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static void Patch(Type t,string method,string prefix=null,string postfix=null,string finalizer=null,string transpiler=null,Type[] args=null)
         {
             var m=args==null?AccessTools.Method(t,method):AccessTools.Method(t,method,args);if(m==null)throw new MissingMethodException(t.FullName,method);
-            Harmony.Patch(m,Hook(prefix),Hook(postfix),Hook(transpiler),Hook(finalizer));
+            StartupHooks.Patch(Harmony,m,Hook(prefix),Hook(postfix),Hook(transpiler),Hook(finalizer));
         }
         private static HarmonyMethod Hook(string name){return name==null?null:new HarmonyMethod(typeof(CompanionHooks),name);}
         internal static void Uninstall(){UninstallFishing();CompanionSupplyHooks.Uninstall();Harmony.UnpatchAll(Harmony.Id);installed=false;host=null;}

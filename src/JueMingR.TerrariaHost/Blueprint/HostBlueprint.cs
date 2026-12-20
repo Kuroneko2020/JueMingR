@@ -40,8 +40,10 @@ namespace JueMingR.TerrariaHost.Blueprint
                 (storage, value) => { if (value.SourceVersion == 1 || value.SourceVersion == 2) ((AtomicFileDocument)storage).RetainLoadedSource(".schema" + value.SourceVersion + "-original"); });
             World = new BlueprintWorldLayer(this, geometry); Toolbar = new BlueprintToolbar(this);
             Pointer = new BlueprintPointerProof(this);
-            try { BlueprintHooks.Install(this); Pointer.Install(); projectionChanges.Install(); ready = true; }
-            catch (Exception error) { SetupError = error; BlueprintHooks.Uninstall(); Pointer.Dispose(); projectionChanges.Dispose(); }
+            StartupHooks.Install(
+                () => { BlueprintHooks.Install(this); Pointer.Install(); projectionChanges.Install(); },
+                error => { SetupError = error; BlueprintHooks.Uninstall(); Pointer.Dispose(); projectionChanges.Dispose(); },
+                () => ready = true);
             Input.BlueprintMapping = ObserveMapping;
             AppDomain.CurrentDomain.ProcessExit += ExitProcess;
         }

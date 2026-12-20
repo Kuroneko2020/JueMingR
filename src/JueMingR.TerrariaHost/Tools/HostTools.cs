@@ -85,6 +85,10 @@ namespace JueMingR.TerrariaHost.Tools
             }
         }
         internal bool Available {get;private set;}
+        // Only for dependent constructors during this synchronous composition.
+        // They must bind in declaration order and confirm Available at commit.
+        internal bool CanInstallDependentHooks => Items.Available &&
+            (Available || (StartupHooks.IsCollecting && SetupError == null));
         internal Exception SetupError {get;private set;}
         internal string Error {get;private set;}
         internal Player Player {get{return Runtime.IsSessionActive?Items.World.Player:null;}}
@@ -106,8 +110,9 @@ namespace JueMingR.TerrariaHost.Tools
             items.World.AdditionalProtection=item=>(priorProtection?.Invoke(item)??false) || Use.ProtectOriginal(item) || Fishing.ProtectRod(item) || Herbs.ProtectSeed(item);
             items.AllowsOwnedTools=Use.Owns;
             items.OwnsBuildHeldMaterial=Use.OwnsBuildMaterial;
-            try{ToolHooks.Install(this);Available=items.Available;}
-            catch(Exception e){SetupError=e;ToolHooks.Uninstall();Report("自动采集暂不可用，原版操作不受影响。");}
+            StartupHooks.Install(() => ToolHooks.Install(this),
+                e => { SetupError=e; ToolHooks.Uninstall(); Report("自动采集暂不可用，原版操作不受影响。"); },
+                () => Available=items.Available);
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }
         internal int Mode(int i){return Available && Settings[i].Ready?Settings[i].Value.Mode:0;}

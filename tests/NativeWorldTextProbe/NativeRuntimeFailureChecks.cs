@@ -22,10 +22,11 @@ namespace NativeWorldTextProbe
         private const BindingFlags Flags = JourneyFixture.Flags;
         private static void Require(bool condition, string message) { JourneyFixture.Require(condition, message); }
         private static FileStream heldEvidence;
-        private static bool fifthEntered, fifthIoFailed;
+        private static bool fifthEntered, fifthIoFailed, toolsAvailable, fishingAvailable, combatAvailable, whipReady;
         internal static void RunInitial(object context)
         {
             Type worker = context.GetType().DeclaringType;
+            NativeStartupHookChecks.Run(worker.Assembly);
             Type writer = worker.Assembly.GetType("JueMingR.TerrariaHost.EvidenceWriter", true);
             string path = (string)Get(context, "EvidencePath"), package = (string)Get(context, "PackageId");
             string utc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
@@ -36,6 +37,7 @@ namespace NativeWorldTextProbe
             foreach (string field in new[] { "postfixContext", "hookCommitted", "postfixGate", "handoffGate", "biomeFeatureFailed", "f5LayersReady" })
                 values[field] = worker.GetField(field, Flags).GetValue(null);
             var fault = new Harmony("JueMingR.Tests.SharedRuntimeFifthEvent"); fifthEntered = fifthIoFailed = false;
+            toolsAvailable = fishingAvailable = combatAvailable = whipReady = false;
             try
             {
                 fault.Patch(writer.GetMethod("AppendEvent", Flags), prefix: new HarmonyMethod(typeof(NativeRuntimeFailureChecks), nameof(BeforeAppend)), finalizer: new HarmonyMethod(typeof(NativeRuntimeFailureChecks), nameof(AfterAppend)));
@@ -55,6 +57,9 @@ namespace NativeWorldTextProbe
                     "a later complete native layer list restores readiness before shell handoff");
                 Require(fifthEntered && fifthIoFailed && Get(context, "Journey") != null && Get(context, "Shell") != null,
                     "fifth event fails in the real FileStream open after complete composition, not before Journey exists");
+                Require(toolsAvailable && fishingAvailable && combatAvailable,
+                    "Tools and both dependent availability snapshots are true before the fifth-event failure");
+                Require(whipReady, "automatic whip switch is ready with its five ordered callbacks before handoff");
                 object runtime = Get(Get(context, "Runtime"), "SharedRuntime");
                 Require((long)Get(runtime, "Generation") == 0, "initial failure scene has no existing Journey or session baseline");
                 JourneyFixture.Prepare(context);
@@ -265,10 +270,17 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void BeforeAppend(string __0, int __2)
+        private static void BeforeAppend(string __0, int __2, MethodBase __originalMethod)
         {
             if (__2 != 5) return;
             fifthEntered = true;
+            var worker = __originalMethod.DeclaringType.Assembly.GetType("JueMingR.TerrariaHost.Phase0SHarmonyWorker", true);
+            object context = worker.GetField("postfixContext", Flags).GetValue(null);
+            toolsAvailable = (bool)Get(Get(context, "Tools"), "Available");
+            fishingAvailable = (bool)Get(Get(context, "Fishing"), "Available");
+            combatAvailable = (bool)Get(Get(context, "Combat"), "Available");
+            whipReady = (bool)Get(Get(Get(context, "Combat"), "WhipSwitch"), "Ready") &&
+                NativeStartupHookChecks.HasWhipCallbacks();
             heldEvidence = new FileStream(__0, FileMode.Open, FileAccess.Read, FileShare.None);
         }
         private static Exception AfterAppend(Exception __exception)

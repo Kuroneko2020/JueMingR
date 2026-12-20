@@ -50,7 +50,7 @@ namespace JueMingR.TerrariaHost.Combat
             Reports=new CombatReports(this);
             tools.Combat=this;
             tools.Items.AllowsOwnedCombat=Use.Owns;
-            Available=tools.Available && tools.Items.Available;
+            StartupHooks.AfterCommit(() => Available=tools.Available && tools.Items.Available);
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }
         private bool FeatureReady(int feature){return (feature!=7 || Goblin.Ready) && (feature!=1 || Receipts.Ready) && (feature!=6 || Reports.Ready) && (feature!=CombatOptions.WhipAutoSwitchFeature || WhipSwitch.Ready);}

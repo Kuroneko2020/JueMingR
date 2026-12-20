@@ -24,14 +24,13 @@ namespace JueMingR.TerrariaHost.Combat
             {
                 if(hooks[field]!=null)continue;
                 hooks[field]=new Harmony("JueMingR.CombatExperiments."+field);
-                try
+                int slot = field;
+                StartupHooks.Install(() =>
                 {
                     if(field==0)Patch(field,typeof(Projectile),"AI",null,nameof(AfterNativeAi));
                     else if(field==1)InstallTiming();
                     else InstallWall();
-                    ready[field]=true;
-                }
-                catch(Exception error){errors[field]=error;ready[field]=false;RemoveHooks(field);}
+                }, error => { errors[slot]=error; ready[slot]=false; RemoveHooks(slot); }, () => ready[slot]=true);
             }
         }
         private void Patch(int field,Type type,string name,string prefix=null,string postfix=null,string finalizer=null,string transpiler=null,Type[] signature=null)
@@ -39,7 +38,7 @@ namespace JueMingR.TerrariaHost.Combat
             var target=signature==null?AccessTools.DeclaredMethod(type,name):AccessTools.DeclaredMethod(type,name,signature);
             if(target==null || target.GetMethodBody()==null)throw new MissingMethodException(type.FullName,name);
             installed[field].Add(target);
-            hooks[field].Patch(target,prefix:prefix==null?null:new HarmonyMethod(GetType(),prefix),postfix:postfix==null?null:new HarmonyMethod(GetType(),postfix),
+            StartupHooks.Patch(hooks[field],target,prefix:prefix==null?null:new HarmonyMethod(GetType(),prefix),postfix:postfix==null?null:new HarmonyMethod(GetType(),postfix),
                 transpiler:transpiler==null?null:new HarmonyMethod(GetType(),transpiler),finalizer:finalizer==null?null:new HarmonyMethod(GetType(),finalizer));
         }
         private void RemoveHooks(int field)

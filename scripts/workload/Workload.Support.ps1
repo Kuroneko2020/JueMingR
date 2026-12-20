@@ -193,7 +193,7 @@ function Get-WorkloadRoute {
             '^src/[^/]+/View/|^src/JueMingR.TerrariaHost/F5/ViewControls\.cs$|^tests/NativeWorldTextProbe/NativeView|^tests/Phase0U/ViewControlChecks\.cs$|^tests/JueMingR.ArchitectureTests/ViewPreferenceChecks\.cs$' { [void]$groups.Add('view-host'); continue }
             '^src/[^/]+/Journey/|^src/JueMingR.TerrariaHost/F5/JourneyControls\.cs$|^src/JueMingR.TerrariaHost/Hotkeys/JourneyHotkeys\.cs$|^tests/NativeWorldTextProbe/NativeJourney' { [void]$groups.Add('journey-host'); continue }
             '^src/[^/]+/(Guidance|Npcs)/' { [void]$groups.Add('shared-host'); [void]$groups.Add('storage-host'); continue }
-            '^src/JueMingR.TerrariaHost/(F5|Input)/|^src/JueMingR.TerrariaHost/Phase0|^src/JueMingR.Platform/Runtime/' { [void]$groups.Add('shared-host'); continue }
+            '^src/JueMingR.TerrariaHost/(F5|Input)/|^src/JueMingR.TerrariaHost/(Phase0|StartupHooks\.cs$)|^src/JueMingR.Platform/Runtime/' { [void]$groups.Add('shared-host'); continue }
             # Terrain/Native capture and raw tile consumers share the section
             # knowledge owner; unknown client tiles are not an empty world.
             '^src/JueMingR.TerrariaHost/World/WorldTileKnowledge\.cs$' { [void]$groups.Add('tools-host'); [void]$groups.Add('world-host'); [void]$groups.Add('recovery-host'); [void]$groups.Add('processing-host'); [void]$groups.Add('combat-host'); [void]$groups.Add('legacy-worker'); continue }

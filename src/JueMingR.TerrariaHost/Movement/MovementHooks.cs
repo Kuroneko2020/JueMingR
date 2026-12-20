@@ -62,7 +62,7 @@ namespace JueMingR.TerrariaHost.Movement
         {
             if (target == null || target.GetMethodBody() == null) throw new MissingMethodException("movement-native-boundary");
             targets.Add(target);
-            harmony.Patch(target, prefix: prefix == null ? null : new HarmonyMethod(typeof(MovementHooks), prefix), postfix: postfix == null ? null : new HarmonyMethod(typeof(MovementHooks), postfix), transpiler: transpiler == null ? null : new HarmonyMethod(typeof(MovementHooks), transpiler), finalizer: finalizer == null ? null : new HarmonyMethod(typeof(MovementHooks), finalizer));
+            StartupHooks.Patch(harmony, target, prefix: prefix == null ? null : new HarmonyMethod(typeof(MovementHooks), prefix), postfix: postfix == null ? null : new HarmonyMethod(typeof(MovementHooks), postfix), transpiler: transpiler == null ? null : new HarmonyMethod(typeof(MovementHooks), transpiler), finalizer: finalizer == null ? null : new HarmonyMethod(typeof(MovementHooks), finalizer));
         }
         internal static void Uninstall(MovementSession value)
         { if (!ReferenceEquals(owner, value)) return; owner = null; var harmony = new Harmony(Id); foreach (var target in targets) harmony.Unpatch(target, HarmonyPatchType.All, Id); targets.Clear(); }

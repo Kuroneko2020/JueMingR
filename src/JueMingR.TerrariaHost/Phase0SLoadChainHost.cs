@@ -945,6 +945,11 @@ namespace JueMingR.TerrariaHost
                     throw new InvalidOperationException("The Phase 0-T runtime was already initialized.");
                 }
 
+                using (var hooks = new StartupHooks()) ComposeFeatures(enabled, hooks);
+            }
+
+            private void ComposeFeatures(bool enabled, StartupHooks hooks)
+            {
                 preferences = new HostPreferences(gameDirectory);
 #if JMR_BLUEPRINT_DIAGNOSTIC
                 JueMingR.TerrariaHost.Blueprint.BlueprintBuildTrace.Initialize(gameDirectory,PackageId,Terraria.Main.versionNumber);
@@ -990,8 +995,6 @@ namespace JueMingR.TerrariaHost
                 if(PackageId.StartsWith("continuous-processing-",StringComparison.Ordinal))
                 {
                     Tools=new Tools.HostTools(gameDirectory,runtime.SharedRuntime,items,Input,nativeNpcs);runtime.SharedRuntime.AddFeature(Tools);
-                    if (Tools.SetupError == null && JueMingR.TerrariaHost.Tools.ToolHooks.FoxsparksSetupError is Exception foxsparksError)
-                        RecordBiomeFailure("COMBAT_FOXSPARKS_ABI", foxsparksError);
                     Fishing=new Fishing.HostFishing(gameDirectory,Tools,KeepFavorited);runtime.SharedRuntime.AddFeature(Fishing);
                     Combat=new Combat.HostCombat(gameDirectory,Tools);runtime.SharedRuntime.AddFeature(Combat);
                     Combat.Handoff.Attach(Processing,QuickItems);
@@ -1061,6 +1064,11 @@ namespace JueMingR.TerrariaHost
                     View = new View.HostView(gameDirectory, runtime.SharedRuntime, Input);
                     runtime.SharedRuntime.AddFeature(View);
                 }
+                // All owners and small callees are now known. Finish before
+                // binding UI/report consumers or publishing the runtime handoff.
+                hooks.Commit();
+                if (Tools != null && Tools.SetupError == null && JueMingR.TerrariaHost.Tools.ToolHooks.FoxsparksSetupError is Exception foxsparksError)
+                    RecordBiomeFailure("COMBAT_FOXSPARKS_ABI", foxsparksError);
                 var hotkeys = hotkeyPackage ? new Hotkeys.HostHotkeys(gameDirectory, runtime, preferences, items, Labels, WorldTargets, WorldObjects,
                     informationPackage ? Information : null, () => Shell != null && Shell.CanAdjustInformation, () => Shell?.RequestInformationAdjustment(), Guidance, DeathRecords, MapFeatures, Footprints, Browser == null ? (Func<bool>)null : Browser.CanAnnounce, Browser == null ? (Action<HotkeyChord>)null : Browser.Announce, Browser == null ? (Func<bool>)null : Browser.CanQuery, Browser == null ? (Action<HotkeyChord>)null : Browser.Query, Browser?.Announcements, QuickItems, CoinDeposit, Recovery, Processing, ShortFeedback, Tools, Fishing, Combat, CombatObservation, Journey, hiddenAccess, () => Shell?.ToggleJourneyFromHotkey(), Movement, Blueprint, View, CombatExperiments, Afk, Companions == null ? (Func<bool>)null : () => Shell != null && Shell.CanToggleCompanionsFromHotkey, Companions == null ? (Action<HotkeyChord>)null : chord => Shell?.ToggleCompanionsFromHotkey(chord)) : null;
                 hotkeyFeedback = hotkeys?.Feedback;
