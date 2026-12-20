@@ -42,6 +42,10 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal long BuildCount { get; private set; }
         internal long SegmentBuildCount { get; private set; }
         internal int CommandCount { get { return commands == null ? 0 : commands.Count; } }
+        internal bool Submitted { get; private set; }
+        internal bool SubmittedPoint { get; private set; }
+        private int observeX, observeY;
+        internal void ObservePoint(int x, int y) { observeX = x; observeY = y; }
         internal sealed class WindowStage
         {
             internal Dictionary<long, Segment> Segments;
@@ -245,6 +249,7 @@ namespace JueMingR.TerrariaHost.Blueprint
 
         internal void Draw(int originX, int originY, int width = 0, bool mirrored = false)
         {
+            Submitted = SubmittedPoint = false;
             SetPose(width,mirrored);
             try { DrawCore(originX, originY); }
             catch (Exception error) when (LocalFailure(error))
@@ -298,6 +303,8 @@ namespace JueMingR.TerrariaHost.Blueprint
                 // Caller already established the reliable world zoom matrix.
                 // We only use its existing reverse-gravity screen conversion.
                 Main.spriteBatch.Draw(texture, position, source, command.Color, 0, Vector2.Zero, scale, effects, 0);
+                Submitted = true;
+                if (command.CellX == observeX && command.CellY == observeY) SubmittedPoint = true;
                 conflictMarkers |= command.ConflictMarker && (matched.ConflictBits & command.SemanticBits) != 0;
             }
             // Keep all pixel edges in one texture pass. Interleaving a white

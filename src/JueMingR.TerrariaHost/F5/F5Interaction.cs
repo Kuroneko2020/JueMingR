@@ -16,7 +16,7 @@ namespace JueMingR.TerrariaHost.F5
 
     internal sealed class F5Interaction
     {
-        private bool previousF5, previousLeft, leftTail, rightTail, active;
+        private bool previousF5, previousLeft, previousRight, leftTail, rightTail, active;
         private int capture; // 1: title, 2: scrollbar; never a second hover-ownership flag.
         private float grabX, grabY, windowWidth, windowHeight;
         private float dragWidth, dragHeight, dragScale;
@@ -99,6 +99,7 @@ namespace JueMingR.TerrariaHost.F5
                 ConsumeLeft = leftTail; ConsumeRight = rightTail;
                 if (input.Focused) { if (!input.Left) leftTail = false; if (!input.Right) rightTail = false; }
                 previousLeft = input.Focused ? input.Left : true;
+                previousRight = input.Focused ? input.Right : true;
                 previousF5 = input.Focused ? input.F5 : true;
                 return;
             }
@@ -133,8 +134,8 @@ namespace JueMingR.TerrariaHost.F5
                 {
                     if (OwnsPointer)
                     {
-                        if (input.Left) leftTail = true;
-                        if (input.Right) rightTail = true;
+                        if (pressed) leftTail = true;
+                        if (input.Right && !previousRight) rightTail = true;
                         ConsumeWheel = true;
                     }
                     if (BeforeLeave == null || BeforeLeave(-1)) Close();
@@ -164,8 +165,9 @@ namespace JueMingR.TerrariaHost.F5
             }
             if (OwnsPointer)
             {
-                if (input.Left) leftTail = true;
-                if (input.Right) rightTail = true;
+                // A world press crossing the window never starts a UI tail.
+                if (pressed) leftTail = true;
+                if (input.Right && !previousRight) rightTail = true;
                 ConsumeWheel = true;
                 if (layoutReady)
                 {
@@ -233,6 +235,7 @@ namespace JueMingR.TerrariaHost.F5
             if (!input.Left) { FinishTitleDrag(); leftTail = false; capture = 0; armed = null; }
             if (!input.Right) rightTail = false;
             previousLeft = input.Left;
+            previousRight = input.Right;
         }
 
         private static bool IsHiddenTitle(F5Element element)

@@ -141,10 +141,21 @@ foreach($helper in @('','Behavior','Continuous','Lifecycle','Persistence','Predi
         'Ui' { 'native-CompanionCpu|native-CompanionSessionCpu|native-CompanionVisual|native-CompanionCreationInputVisual|native-CompanionPasswordCpu' }
         'Transport' { 'native-CompanionCpu|native-CompanionNetworkCpu' }
         'Behavior' { 'native-CompanionCpu|native-CompanionNavigationCpu' }
+        'Persistence' { 'native-CompanionCpu|native-CompanionSharedRosterCpu' }
         '' { 'native-CompanionCpu|native-CompanionObservationCombatCpu' }
         default { 'native-CompanionCpu' }
     }
     Assert-Route ((@(Get-WorkloadPathChecks $companionLeaf)-join '|') -ceq $expectedCompanionLeaf) ('companion private leaf retains its real callers '+$companionLeaf)
+}
+foreach($name in @('DeathHost','DeathSource')){
+    Assert-Route ((@(Get-WorkloadPathChecks ('tests/NativeWorldTextProbe/Native'+$name+'Checks.cs')) -join '|') -ceq 'native-DeathCpu') 'death checks exercise the isolated full Host'
+}
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs') -join '|') -ceq 'native-RuntimeFailureCpu|native-JourneyCloseCpu|native-PageCompositionCpu|native-FishingCpu|native-ProcessingCpu|native-InventoryStackingCpu') 'fault report reader reaches the recorder and business consumers'
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeInformationFailureChecks.cs') -join '|') -ceq 'native-InformationCpu') 'information failures are run by the CPU fixture'
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeAnnouncementInputChecks.cs') -join '|') -ceq 'native-BrowserCpu') 'announcement input runs inside browser composition'
+foreach($helper in @('NativeBrowserLocatorVisualChecks','NativeBrowserLifecycleChecks')){
+    $visualRoute=Get-WorkloadRoute @(('tests/NativeWorldTextProbe/'+$helper+'.cs'))
+    Assert-Route ($visualRoute.unknown.Count -eq 0 -and $visualRoute.groups -contains 'browser-host') 'browser graphical helpers keep the browser group without fabricating a GPU run'
 }
 Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeCompanionCoreLifecycleChecks.cs') -join '|') -ceq 'native-CompanionFontVisual|native-CompanionConfigVisual|native-CompanionCreationInputVisual|native-CompanionShowcaseVisual|native-CompanionVisual|native-CompanionNetworkCpu|native-CompanionWormholeCpu|native-CompanionPasswordCpu|native-CompanionSuppliesCpu|native-CompanionObservationCombatCpu|native-CompanionSessionCpu|native-CompanionNavigationCpu|native-CompanionCpu|native-CompanionCreationCpu|native-CompanionItemsCpu|native-CompanionExitVisual|native-CompanionSharedRosterCpu|native-CompanionCraftDeathCpu|native-CompanionCraftQuitCpu|native-CompanionCountedMiningCpu|native-CompanionManualModelCpu|native-CompanionSwitchCpu') 'native companion preparation retains each actual caller'
 Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeCompanionExitChecks.cs') -join '|') -ceq 'native-CompanionExitVisual|native-CompanionCraftQuitCpu') 'original save-and-exit body is used by restart/drawing and pending craft settlement'

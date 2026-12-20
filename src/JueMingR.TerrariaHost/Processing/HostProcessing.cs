@@ -48,9 +48,12 @@ namespace JueMingR.TerrariaHost.Processing
                 if(i==1 || i==2)
                 {
                     var file=new AtomicFileDocument(path,65536,true,".schema1-original");
-                    Settings[i]=new ProcessingSettings(file,i,file.RetainLoadedSource);
+                    Settings[i] = new ProcessingSettings(file, i, file.RetainLoadedSource,
+                        () => new AtomicFileDocument(path, 65536, true, ".schema1-original", requireClearTemporary: true),
+                        storage => ((AtomicFileDocument)storage).RetainLoadedSource());
                 }
-                else Settings[i]=new ProcessingSettings(new AtomicFileDocument(path,65536),i);
+                else Settings[i] = new ProcessingSettings(new AtomicFileDocument(path, 65536), i,
+                    reopen: () => new AtomicFileDocument(path, 65536, false, true, true));
             }
             Bags=new ContinuousBags(this);
             Extraction=new AutomaticExtraction(this);

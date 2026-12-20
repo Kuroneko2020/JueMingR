@@ -45,6 +45,11 @@ namespace JueMingR.Infrastructure.Storage
         { classifyReadIo = classifyDocumentIo; this.requireClearTemporary = requireClearTemporary; }
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix)
             : this(fullDocumentPath, maximumBytes, protectRecovery, retainedSourceSuffix, null) { }
+        // A reopened migration-aware setting must check the temporary file
+        // before decoding, while retaining the original source archive policy.
+        public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix, bool requireClearTemporary)
+            : this(fullDocumentPath, maximumBytes, protectRecovery, retainedSourceSuffix)
+        { this.requireClearTemporary = requireClearTemporary; }
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix, string[] additionalRetainedSourceSuffixes)
         {
             if (String.IsNullOrWhiteSpace(fullDocumentPath) || !Path.IsPathRooted(fullDocumentPath))

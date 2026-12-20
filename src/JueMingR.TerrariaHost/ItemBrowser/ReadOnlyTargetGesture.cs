@@ -63,6 +63,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal Action PickCancelled { get; set; }
         internal Action<TargetValue> Announced { get; set; }
         internal Action<string> Feedback { get; set; }
+        internal F5.F5FailureReport Report { get; set; }
         internal bool Ready { get; private set; }
         internal bool Picking { get { return picking || pending == 1; } }
         internal bool Busy { get { return picking || pending != 0; } }
@@ -239,7 +240,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             // Main.MouseWorld is read only after authenticating this native
             // mapping. UI is already frozen from a complete visible receipt.
             try { frozen = sourceRejected || seenSlot ? null : NativeTargetObservation.World(Main.MouseWorld, catalog, kind == 2); }
-            catch { frozen = null; }
+            catch (Exception error) { AbortRead("world", error); return; }
             actorOriginProven = !sourceRejected && frozen?.ActorIdentity == true && snapshot.OriginUiClear;
             actorUi.Freeze();
         }
@@ -374,7 +375,11 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 owner.snapshot.Record(__1, __2, __3, __4, back.Width * Main.inventoryScale, back.Height * Main.inventoryScale);
                 if (owner.inPass) owner.snapshot.Confirm(__1, __2, __3);
             }
-            catch { owner.sourceRejected = owner.pending != 0; }
+            catch (Exception error)
+            {
+                owner.sourceRejected = owner.pending != 0;
+                owner.Report?.Report("browser", "slot-observation", error, "slot-unavailable");
+            }
         }
         private static bool Left() { return current == null || (current.input.ReadOnlyMouseMask & 1) == 0; }
         private static bool Right() { return current == null || (current.input.ReadOnlyMouseMask & 2) == 0; }
@@ -535,12 +540,13 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                     Trace(14, valid ? 2 : 1);
 #endif
                 }
-                catch
+                catch (Exception error)
                 {
-                    valid = false;
 #if JMR_TARGET_GESTURE_DIAGNOSTIC
                     Trace(14, 3);
 #endif
+                    AbortRead("placement", error);
+                    return;
                 }
             }
 #if JMR_TARGET_GESTURE_DIAGNOSTIC
@@ -549,6 +555,15 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             pending = 0; preparingPlacement = completed = actorOriginProven = false; frozen = hovered = null; requestChord = null; uiLease = null; snapshot.Retire();
             if (!valid || target == null) { Feedback?.Invoke("目标已变化或被界面遮挡，请重新操作"); if (kind == 1) PickCancelled?.Invoke(); return; }
             if (kind == 1) Picked?.Invoke(target); else Announced?.Invoke(target);
+        }
+        // The gesture owns no world mutation. Retire it before feedback so
+        // even a throwing consumer cannot announce a stale target next frame.
+        private void AbortRead(string phase, Exception error)
+        {
+            Exception cleanup = null;
+            try { Cancel(); Feedback?.Invoke("读取目标失败，请重新操作。"); }
+            catch (Exception failed) { cleanup = failed; }
+            Report?.Report("browser", phase, error, cleanup == null ? "gesture-cancelled" : "cleanup-failed", cleanup: cleanup);
         }
         internal void Cancel(string message = null)
         {

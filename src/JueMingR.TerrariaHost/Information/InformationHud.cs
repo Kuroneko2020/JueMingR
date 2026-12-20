@@ -33,6 +33,11 @@ namespace JueMingR.TerrariaHost.Information
         internal bool MatchesInput(DynamicSpriteFont currentFont, float width, float height)
         { return Visible && ReferenceEquals(font, currentFont) && viewportWidth == width && viewportHeight == height; }
         internal void Clear() { Visible = false; Bounds = default(F5Rect); GeometryVersion++; }
+        internal void ResetFailures(int mask)
+        {
+            for (int i = 0; i < blocks.Length; i++)
+                if ((mask & 1 << i) != 0 && blocks[i].Failed) blocks[i] = new Block();
+        }
         internal void Prepare(DynamicSpriteFont currentFont, float width, float height, bool adjusting, WindowPosition draft = null)
         {
             if (!adjusting && !host.Enabled(InformationKind.Biome) && !host.Preferences.Value.AnySummaryEnabled)
@@ -121,8 +126,7 @@ namespace JueMingR.TerrariaHost.Information
                 catch (Exception error)
                 {
                     // A failed block stops retrying on this font, without
-                    // disabling its peers or game actions. Biomes are the exception:
-                    // that instance also stops observing and ordinary toggles cannot recover it.
+                    // disabling its peers or the healthy observation source.
                     block.Fail(font);
                     if (placeholder) { host.DisplayFailed(error); return; }
                     host.DisplayFailed((InformationKind)i, error);

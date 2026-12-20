@@ -53,10 +53,16 @@ namespace JueMingR.TerrariaHost.Recovery
         {
             Runtime=runtime;Items=items;Input=input;
             string root=Path.Combine(directory,"JueMingRData","config","features");
-            var potionsFile=new AtomicFileDocument(Path.Combine(root,"recovery-potions.json"),65536,true,".schema1-original");
-            Potions=new RecoverySettings(potionsFile,0,new RetainingPotionCodec(potionsFile));
-            Buffs=new RecoverySettings(new AtomicFileDocument(Path.Combine(root,"recovery-buffs.json"),65536),1);
-            Services=new RecoverySettings(new AtomicFileDocument(Path.Combine(root,"nearby-services.json"),65536),2);
+            string potions = Path.Combine(root, "recovery-potions.json");
+            var potionsFile = new AtomicFileDocument(potions, 65536, true, ".schema1-original");
+            Potions = new RecoverySettings(potionsFile, 0, new RetainingPotionCodec(potionsFile),
+                () => new AtomicFileDocument(potions, 65536, true, ".schema1-original", requireClearTemporary: true),
+                storage => new RetainingPotionCodec((AtomicFileDocument)storage));
+            string buffs = Path.Combine(root, "recovery-buffs.json"), services = Path.Combine(root, "nearby-services.json");
+            Buffs = new RecoverySettings(new AtomicFileDocument(buffs, 65536), 1,
+                reopen: () => new AtomicFileDocument(buffs, 65536, false, true, true));
+            Services = new RecoverySettings(new AtomicFileDocument(services, 65536), 2,
+                reopen: () => new AtomicFileDocument(services, 65536, false, true, true));
             Items.World.Track(InterruptedUses);
             PotionsUse=new PotionRecovery(this);BuffUse=new BuffRecovery(this);Learning=new BuffLearning(this);Furniture=new FurnitureRecovery(this,tiles);Catalog=new RecoveryCatalog(this);
             Dialog=new ServiceDialog(this);Nurse=new NurseRecovery(this,npcs);Tax=new TaxRecovery(this,npcs);

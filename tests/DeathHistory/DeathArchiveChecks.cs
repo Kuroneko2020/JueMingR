@@ -144,7 +144,8 @@ namespace JueMingR.ArchitectureTests
             internal int RootWrites;
             internal int PageReads;
             internal volatile bool FailReads;
-            public PreferenceReadResult ReadRoot() { return new PreferenceReadResult(root == null ? PreferenceReadStatus.Missing : PreferenceReadStatus.Loaded, root, revision.ToString(), null); }
+            internal volatile bool Busy;
+            public PreferenceReadResult ReadRoot() { return Busy ? new PreferenceReadResult(PreferenceReadStatus.Busy, null, null, "busy") : new PreferenceReadResult(root == null ? PreferenceReadStatus.Missing : PreferenceReadStatus.Loaded, root, revision.ToString(), null); }
             public PreferenceWriteResult WriteRoot(string expected, byte[] bytes)
             { RootWrites++; if (expected != revision.ToString()) return new PreferenceWriteResult(PreferenceWriteStatus.Conflict, null, "changed", false, true); root = (byte[])bytes.Clone(); revision++; return new PreferenceWriteResult(PreferenceWriteStatus.Saved, revision.ToString(), null); }
             public byte[] ReadPage(string id) { PageReads++; if (FailReads || !Pages.ContainsKey(id)) throw new IOException("missing page"); return (byte[])Pages[id].Clone(); }

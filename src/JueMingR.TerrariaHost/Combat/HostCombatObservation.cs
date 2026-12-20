@@ -68,7 +68,9 @@ namespace JueMingR.TerrariaHost.Combat
             this.runtime=runtime;this.input=input;this.npcs=npcs;
             AimTrace.Start(directory,launch,package);
             Prediction=new NpcPredictionSource(launch,exactComparison);
-            Settings=new ObservationSettings(new AtomicFileDocument(System.IO.Path.Combine(directory,"JueMingRData","config","features","combat-observation.json"),65536));
+            string path = System.IO.Path.Combine(directory,"JueMingRData","config","features","combat-observation.json");
+            Settings = new ObservationSettings(new AtomicFileDocument(path, 65536, false, true, false),
+                () => new AtomicFileDocument(path, 65536, false, true, true));
             Selection=new CombatSelection(npcs);World=new CombatObservationWorldLayer(this);Hooks=new CombatGeometryHooks(this);
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }

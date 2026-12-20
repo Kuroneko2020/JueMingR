@@ -110,11 +110,25 @@ namespace JueMingR.ArchitectureTests
                 var archive = new FootprintArchive(seed, pair, 100, 100); archive.Load();
                 for (int n = 0; n < 66; n++) { var batch = new FootprintSample[256]; for (int i = 0; i < batch.Length; i++) batch[i] = Sample(n * 256 + i + 1); archive.Append(batch, batch.Length); }
             }
-            var files = new FaultFiles(new FileFootprintArchive(path, pair)); var worker = new FootprintStore(() => files, pair, 100, 100);
-            Until(() => worker.Snapshot.Loaded, "query load"); files.FailRead = true; worker.RequestQuery(0);
+            var files = new FaultFiles(new FileFootprintArchive(path, pair)); int opens = 0;
+            var worker = new FootprintStore(() => ++opens == 1 ? files : (IFootprintArchiveFiles)new FileFootprintArchive(path, pair), pair, 100, 100);
+            Until(() => worker.Snapshot.Loaded, "query load");
+            var state = worker.Snapshot;
+            var recorder = new FootprintRecorder(state.Count, state.End, state.Segment, worker.Offer, () => 0);
+            FootprintCoreChecks.Require(recorder.Observe(4, 5, FootprintPosition.Valid, true) && recorder.Dirty, "front end holds sequence 16897");
+            files.FailRead = true; worker.RequestQuery(0);
             Until(() => worker.Snapshot.Error != null, "query read failure surfaced");
             FootprintCoreChecks.Require(worker.Snapshot.Protected && !worker.Snapshot.RetryableSave && !worker.RetrySave() && !worker.Offer(new[] { Sample(16897) }, 1), "historical read failure cannot be dismissed as a save retry");
+            FootprintCoreChecks.Require(!worker.FlushRetired(recorder) && recorder.Dirty && !worker.HasUnsavedFacts, "failed handoff retains the original recorder");
+            Until(() => worker.FlushRetired(recorder), "retirement rechecks history then drains the recorder without reopening the UI");
+            FootprintCoreChecks.Require(opens == 2 && !recorder.Dirty && worker.Snapshot.Count == 16897 && !worker.HasUnsavedFacts, "validated history accepts original tail once");
             worker.Dispose(); Until(() => worker.Finished, "query failure cleanup");
+            using (var check = new FileFootprintArchive(path, pair))
+            {
+                var archive = new FootprintArchive(check, pair, 100, 100); archive.Load();
+                FootprintCoreChecks.Require(archive.Count == 16897 && archive.Generation == state.Generation &&
+                    archive.SnapshotTail()[0].Sequence == 16897 && archive.Segment == state.Segment + 1, "independent reader sees the exact new segment once");
+            }
             worker.CancelOverview(); // Late UI retirement must not signal a disposed wake handle.
             var corrupt = new FaultFiles(new FileFootprintArchive(path, pair)); var damaged = new FootprintStore(() => corrupt, pair, 100, 100);
             Until(() => damaged.Snapshot.Loaded, "format failure load"); corrupt.FailFormatRead = true;

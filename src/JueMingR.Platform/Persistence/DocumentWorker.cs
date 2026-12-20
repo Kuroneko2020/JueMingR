@@ -14,6 +14,14 @@ namespace JueMingR.Platform.Persistence
         public string Error { get; }
         public bool CommitUnconfirmed { get; }
         public bool IsProtected { get; }
+        // Only storage can identify an unavailable first read. Decode errors,
+        // oversized input and every write receipt stay on their own paths.
+        public bool InitialReadUnavailable { get; private set; }
+        internal static DocumentResult<T> ReadFailure(PreferenceReadResult read)
+        {
+            return new DocumentResult<T>(0, false, default(T), read.Error ?? read.Status.ToString())
+            { InitialReadUnavailable = read.Status == PreferenceReadStatus.Busy || read.Status == PreferenceReadStatus.IoFailure };
+        }
         // Opaque identity supplied by storage for the exact accepted bytes.
         public string StorageIdentity { get; }
     }
@@ -99,7 +107,7 @@ namespace JueMingR.Platform.Persistence
                         T value = read.Status == PreferenceReadStatus.Missing ? empty : decode(read.Contents);
                         identity = read.Identity; current = value; writable = true; loaded = new DocumentResult<T>(0, true, value, null, storageIdentity: identity);
                     }
-                    else loaded = new DocumentResult<T>(0, false, default(T), read.Error ?? read.Status.ToString());
+                    else loaded = DocumentResult<T>.ReadFailure(read);
                 }
                 catch (PreferenceFormatException e) { loaded = new DocumentResult<T>(0, false, default(T), e.Status.ToString()); }
                 catch (Exception) { loaded = new DocumentResult<T>(0, false, default(T), "document-load-failed"); }

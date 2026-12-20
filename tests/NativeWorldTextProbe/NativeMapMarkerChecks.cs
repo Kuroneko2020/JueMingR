@@ -124,7 +124,12 @@ namespace NativeWorldTextProbe
                 Call(input, "BeginUpdate"); Call(shell, "BeforeInput");
                 PlayerInput.MouseX = x; PlayerInput.MouseY = y; PlayerInput.MouseInfo = new MouseState(x, y, 0, left ? ButtonState.Pressed : ButtonState.Released, ButtonState.Released, right ? ButtonState.Pressed : ButtonState.Released, ButtonState.Released, ButtonState.Released);
                 PlayerInput.Triggers.Reset(); PlayerInput.Triggers.Current.MouseLeft = left; PlayerInput.Triggers.Current.MouseRight = right;
-                if (request != null) PlayerInput.Triggers.Current.KeyStatus[request] = true;
+                if (request != null)
+                {
+                    PlayerInput.Triggers.Current.KeyStatus[request] = true;
+                    PlayerInput.Triggers.Current.LatestInputMode[request] = InputMode.Keyboard;
+                }
+                if (Main.keyState.IsKeyDown(Keys.W)) PlayerInput.Triggers.Current.Up = true;
                 PlayerInput.Triggers.Update(); Main.mouseLeft = left; Main.mouseRight = right; Main.mouseX = x; Main.mouseY = y; FocusHelper.IsSelectedApplication = focused;
                 Call(input, "AfterMapping"); Main.keyState = heldW
                     ? key == Keys.None ? new KeyboardState(Keys.W) : new KeyboardState(Keys.W, key)
@@ -144,8 +149,10 @@ namespace NativeWorldTextProbe
                 pick(); frame(451, 301, false, false, Keys.F6, null);
                 Require(!(bool)Get(host, "MarkersEnabled") && !(bool)Get(layer, "Picking"), "actual full-map common hotkey disables marker picker"); neutral();
                 var hotkeys = (JueMingR.Platform.Hotkeys.HotkeyInput)Get(input, "Hotkeys");
-                pick(); heldW = true; frame(451, 301, false, false, Keys.Escape, "Inventory"); PlayerInput.Triggers.Current.CopyInto(Main.LocalPlayer);
-                Require(!(bool)Get(layer, "Picking") && !Main.LocalPlayer.controlInv && Main.mapFullscreen && !hotkeys.IsSuppressed((int)Keys.W),
+                pick(); heldW = true; frame(451, 301, false, false, Keys.None, null);
+                frame(451, 301, false, false, Keys.Escape, "Inventory"); PlayerInput.Triggers.Current.CopyInto(Main.LocalPlayer);
+                Require(!(bool)Get(layer, "Picking") && !Main.LocalPlayer.controlInv && Main.mapFullscreen &&
+                    Main.LocalPlayer.controlUp && !hotkeys.IsSuppressed((int)Keys.W),
                     "picker Esc cancels only picker, consumes Inventory and leaves held W unclaimed");
                 heldW = false; neutral();
                 pick(); heldW = true; frame(451, 301, false, true, Keys.None, null); frame(451, 301, false, false, Keys.None, null);

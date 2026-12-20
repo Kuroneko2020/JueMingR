@@ -107,8 +107,8 @@ namespace NativeWorldTextProbe
                 prepare(longValue, true, 320, 37);
                 Require(!(bool)Get(layout, "HoldingPending") && (float)Get(layout, "Height") == stableHeight, "the same committed rows recover from Pending without replacing their scroll geometry");
                 var partial = new BlueprintMaterialSnapshot(2, BlueprintMaterialStatus.Unresolved, new[] { new BlueprintMaterialRow(2, 7) }, false, "这一目标暂不能确定材料");
-                Require(((string)type.GetMethod("Summary", F).Invoke(null, new object[] { partial, true })).Contains("—") &&
-                    ((string)type.GetMethod("Summary", F).Invoke(null, new object[] { BlueprintMaterialSnapshot.Empty, true })).Contains("0"),
+                Require((string)type.GetMethod("Summary", F).Invoke(null, new object[] { partial, true }) == "剩余材料已确认 1 种 · 数量 7" &&
+                    (string)type.GetMethod("Summary", F).Invoke(null, new object[] { BlueprintMaterialSnapshot.Empty, true }) == "剩余材料 0 种 · 还需 0",
                     "unresolved known rows and exact zero retain distinct public summaries");
                 var incomplete = new BlueprintMaterialSnapshot(20, BlueprintMaterialStatus.Unresolved, new[] { new BlueprintMaterialRow(2, 50, 80, true) }, true);
                 prepare(incomplete, true, 522, 0); var incompleteGlyphs = Objects(Get(Objects(Get(layout, "cells"))[0], "Glyphs"));

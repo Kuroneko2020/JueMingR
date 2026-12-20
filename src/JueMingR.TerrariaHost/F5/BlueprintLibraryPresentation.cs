@@ -82,7 +82,7 @@ namespace JueMingR.TerrariaHost.F5
         private Guid importNameRequest;
         private string importSourceName, importNameReason;
         private long pendingExchangeSession, pendingExchangeGeneration;
-        private bool seenExchangeBusy, pendingExchangeAfterName;
+        private bool seenExchangeBusy;
         internal bool Visible { get { return Submenu && shell.Visible && shell.Page == 6; } }
         internal bool WorldInteractionBlocked { get { return Visible; } }
         internal bool OwnsTextToken { get { return TextInput.OwnsTextToken; } }
@@ -106,7 +106,9 @@ namespace JueMingR.TerrariaHost.F5
             // Saved receipts reveal the list through their independent path.
             EndEdit(); captureMaterials.Clear(); materialRenderer.Dispose(); seenMaterialLayout = -1;
             mode = View.Library; deleteConfirm = null; validation = null; objects = null;
-            failedPreviews.Clear(); failedSummaries.Clear(); RequestList(0, host.Flow.SelectedAssetId); Reveal();
+            failedPreviews.Clear(); failedSummaries.Clear(); RequestList(0, host.Flow.SelectedAssetId);
+            explicitOpenGeneration = listGeneration;
+            Reveal();
         }
         internal void ShowCapture()
         {
@@ -117,6 +119,7 @@ namespace JueMingR.TerrariaHost.F5
             objectsHandle = Guid.Empty; objectFailed = false; failedPreviews.Clear(); failedSummaries.Clear(); Reveal(); shell.ScrollTo(0);
         }
         private void Reveal() { focusSuspended = false; shell.RestoreVisible(); shell.Navigate(6); dirty = true; armed = null; }
+        private long explicitOpenGeneration;
         private void RequestList(int page, Guid? asset = null)
         { CancelRead(); pageMaterials.Clear(); requestedPage = Math.Max(0, page); selectAfterList = asset; listGeneration = ++readGeneration; wantList = true; listFailed = false; dirty = true; }
         internal void ShowSaved(Guid asset)
@@ -126,7 +129,7 @@ namespace JueMingR.TerrariaHost.F5
             mode = View.Library; selected = asset; deleteConfirm = null;
             RequestList(requestedPage, asset); shell.ScrollTo(0);
         }
-        internal void AcceptExchangeAsset(Guid asset, long presentationGeneration, bool afterName)
+        internal void AcceptExchangeAsset(Guid asset, long presentationGeneration)
         {
             // The owner now requests automatic library reveal after import.
             // Only this exact live intent may reveal, after the real external
@@ -134,7 +137,6 @@ namespace JueMingR.TerrariaHost.F5
             if (mode != View.Library || presentationGeneration != ExchangePresentationGeneration || shell.Page != 6) return;
             if (!Visible && !focusSuspended) return;
             pendingExchangeAsset = asset; pendingExchangeSession = host.UiSession; pendingExchangeGeneration = presentationGeneration;
-            pendingExchangeAfterName = afterName;
         }
         internal bool AcceptImportName(Guid request, long presentationGeneration, string sourceName, string reason)
         {
@@ -184,9 +186,8 @@ namespace JueMingR.TerrariaHost.F5
             { pendingExchangeAsset = Guid.Empty; return; }
             if (!active || !host.Input.CanStartActions) return;
             Guid asset = pendingExchangeAsset; pendingExchangeAsset = Guid.Empty;
-            // An accepted name editor has already consumed its actual action.
-            // Its delayed result must not suppress other keys being held now.
-            if (!pendingExchangeAfterName) { host.Input.Hotkeys.SuppressHeld(); host.Input.ConsumeHotkeyActions(); }
+            // File completion has no key of its own. Modal return and any
+            // naming command already retained their actual physical sources.
             Reveal(); host.Flow.SelectedAssetId = asset; ShowSaved(asset);
         }
         internal void BeforeInput(bool active)
@@ -640,7 +641,12 @@ namespace JueMingR.TerrariaHost.F5
             if (importNameRequest != Guid.Empty || host.Library.Snapshot.Busy || pendingMutation.HasValue || pendingPreviewKey != null || pendingImage != null) return;
             if (mode == View.Library)
             {
-                if (wantList) { if (host.Library.TryList(listGeneration, requestedPage, selectAfterList)) { wantList = false; activeReadGeneration = listGeneration; } return; }
+                if (wantList)
+                {
+                    if (host.Library.TryList(listGeneration, requestedPage, selectAfterList, listGeneration == explicitOpenGeneration))
+                    { wantList = false; activeReadGeneration = listGeneration; }
+                    return;
+                }
                 var page = host.Library.Snapshot.Page; if (page == null || page.Generation != listGeneration) return;
                 for (int i = 0; i < page.Entries.Count; i++)
                 {

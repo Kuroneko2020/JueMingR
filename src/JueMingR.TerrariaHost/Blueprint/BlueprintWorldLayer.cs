@@ -11,32 +11,62 @@ namespace JueMingR.TerrariaHost.Blueprint
         private readonly HostBlueprint host;
         private readonly World.WorldTileObservation geometry;
         internal BlueprintWorldLayer(HostBlueprint host, World.WorldTileObservation geometry) { this.host = host; this.geometry = geometry; }
+        internal void DrawZones()
+        {
+            if (host.HasSession && Rendering.WorldPresentation.CanDraw && Main.spriteBatch != null &&
+                geometry.TryView(0,out var view)) host.Shell?.DrawZones(view);
+        }
+        private long displayedMapping = -1;
+        internal long Pass { get; private set; }
+        private BlueprintProjectionPlacement displayedCandidate;
+        private long session, scene, revision;
+        private Matrix zoom;
+        private float gravity;
+        internal void Suspend()
+        {
+            displayedMapping = -1;
+            host.State.Interrupt();
+            host.InterruptDisplayGesture();
+        }
+        internal bool Presented(long mapping) => displayedMapping == mapping && host.HasSession && session == host.UiSession &&
+            (scene == host.SceneRevision || host.ProjectionMode == BlueprintProjectionMode.Following &&
+             ReferenceEquals(displayedCandidate, host.ProjectionCandidate)) && revision == host.TrimPreviewRevision &&
+            zoom == Main.GameViewMatrix.ZoomMatrix && gravity == Main.LocalPlayer.gravDir;
+        internal bool DisplayedTarget(BlueprintProjectionPlacement target) => target != null &&
+            target.WasDisplayed(Pass, target.OriginX, target.OriginY, false);
+        private void BeginPass() { displayedMapping = -1; displayedCandidate = null; Pass++; }
         internal void Draw()
         {
+            BeginPass();
             if (!host.HasSession || !Rendering.WorldPresentation.CanDraw || Main.spriteBatch == null) return;
             Platform.WorldTargets.WorldTargetView view;
             if (!geometry.TryView(0, out view)) return;
-            host.Shell?.DrawZones(view);
             if (host.Shell?.EditingZones == true) return;
+            var pixel = TextureAssets.MagicPixel?.Value;
+            if (pixel == null || pixel.IsDisposed) return;
             int right = view.X + view.Width, bottom = view.Y + view.Height;
-            if (host.ProjectionVisible)
+            bool preview = host.ProjectionCandidate != null && host.ProjectionCandidateVisible && host.Pointer.HasPoint;
+            if (host.ProjectionVisible || preview)
             {
                 host.UpdateProjectionWindow(view);
                 foreach (var fixedProjection in host.ProjectionScene)
-                    if (!ReferenceEquals(fixedProjection, host.ProjectionMovingSource) && !DrawProjection(fixedProjection)) return;
+                    if (!ReferenceEquals(fixedProjection, host.ProjectionMovingSource) &&
+                        !DrawProjection(fixedProjection, fixedProjection.OriginX, fixedProjection.OriginY)) return;
                 var projection = host.ProjectionCandidate;
-                if (host.ProjectionCandidateVisible && projection?.Positioned == true && !DrawProjection(projection)) return;
+                int ox = projection?.OriginX ?? 0, oy = projection?.OriginY ?? 0;
+                if (preview) host.ProjectionPose(host.Pointer.CellX, host.Pointer.CellY, out ox, out oy);
+                if (host.ProjectionCandidateVisible && (preview || projection?.Positioned == true) && !DrawProjection(projection, ox, oy)) return;
                 foreach (var fixedProjection in host.ProjectionScene)
                     if (!ReferenceEquals(fixedProjection,host.ProjectionMovingSource))
                         Outline(fixedProjection.OriginX,fixedProjection.OriginY,fixedProjection.Summary.Width,fixedProjection.Summary.Height,view,
                             ReferenceEquals(fixedProjection,host.ProjectionEditTarget) ? Color.FromNonPremultiplied(255,210,75,220) : Color.FromNonPremultiplied(90,215,240,180));
                 if (host.ProjectionEditing && host.ProjectionCandidateVisible && projection?.Summary != null)
                 {
-                    int x = projection.OriginX + (projection.Summary.Width - 1) / 2, y = projection.OriginY + (projection.Summary.Height - 1) / 2;
+                    int x = ox + (projection.Summary.Width - 1) / 2, y = oy + (projection.Summary.Height - 1) / 2;
                     Cross(x, y);
                     if (host.WaitingForPlacementRelease && host.ProjectionWaitHint != null && host.CanRetainEdit && !Main.hideUI)
                         DrawPlacementHint(x, y, host.ProjectionWaitHint);
-                    Outline(projection.OriginX, projection.OriginY, projection.Summary.Width, projection.Summary.Height, view, Color.FromNonPremultiplied(255,210,75,220));
+                    Outline(ox, oy, projection.Summary.Width, projection.Summary.Height, view, Color.FromNonPremultiplied(255,210,75,220));
                 }
                 var trim = host.ProjectionEditTarget;
                 if (host.TrimPointerVisible && trim != null)
@@ -55,7 +85,21 @@ namespace JueMingR.TerrariaHost.Blueprint
                         FillClipped(host.Pointer.CellX,host.Pointer.CellY,1,1,view,Color.FromNonPremultiplied(255,55,65,150));
                 }
             }
-            if (!host.State.Active) return;
+            if (host.State.Active) DrawCapture(view, right, bottom);
+            else if (!host.ProjectionVisible && !preview) return;
+            CompletePass();
+        }
+        private void CompletePass()
+        {
+            // Input consumes this completed world layer alongside its separate
+            // native UI certificate on the next mapping, never the next draw.
+            session = host.UiSession; scene = host.SceneRevision; revision = host.TrimPreviewRevision;
+            displayedCandidate = host.ProjectionCandidate;
+            zoom = Main.GameViewMatrix.ZoomMatrix; gravity = Main.LocalPlayer.gravDir;
+            displayedMapping = host.Input.Mapping;
+        }
+        private void DrawCapture(Platform.WorldTargets.WorldTargetView view, int right, int bottom)
+        {
             // Enumerate only visible rows/spans. A solid world-sized selection
             // takes one fill per visible row, never one object/draw per tile.
             foreach (var span in host.State.Selection.EnumerateVisible(view.X, view.Y, right, bottom))
@@ -77,10 +121,13 @@ namespace JueMingR.TerrariaHost.Blueprint
                 }
             }
         }
-        private bool DrawProjection(BlueprintProjectionPlacement projection)
+        private bool DrawProjection(BlueprintProjectionPlacement projection, int x, int y)
         {
-            projection.Renderer.Draw(projection.OriginX, projection.OriginY,projection.Summary.Width,projection.MirroredHorizontally);
-            string error; if (projection.Renderer.TryTakeError(out error)) { host.ProjectionDrawFailed(projection, error); return false; } return true;
+            projection.Renderer.ObservePoint(projection.View.SourceX(host.Pointer.CellX - x), host.Pointer.CellY - y);
+            projection.Renderer.Draw(x, y, projection.Summary.Width,projection.MirroredHorizontally);
+            string error; if (projection.Renderer.TryTakeError(out error)) { host.ProjectionDrawFailed(projection, error); return false; }
+            if (projection.Renderer.Submitted) projection.RecordDisplay(Pass,x,y,projection.Renderer.SubmittedPoint);
+            return true;
         }
         private static void DrawTrimGeometry(BlueprintTrimGeometry selected,int originX,int originY,Platform.WorldTargets.WorldTargetView view,Color fill,Color edgeInk)
         {

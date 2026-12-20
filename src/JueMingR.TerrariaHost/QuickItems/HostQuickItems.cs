@@ -63,7 +63,9 @@ namespace JueMingR.TerrariaHost.QuickItems
         internal HostQuickItems(string directory, SingleFeatureRuntime runtime, HostItems items, HostInputState input)
         {
             Runtime = runtime; Items = items; Input = input;
-            Settings = new QuickItemSettings(new AtomicFileDocument(Path.Combine(directory,"JueMingRData","config","features","quick-items.json"),65536,true));
+            string path = Path.Combine(directory,"JueMingRData","config","features","quick-items.json");
+            Settings = new QuickItemSettings(new AtomicFileDocument(path, 65536, true),
+                () => new AtomicFileDocument(path, 65536, true, true, true));
             Use = new QuickItemUse(this);
             try { QuickItemHooks.Install(this); Available = true; }
             catch (Exception error) { SetupError=error; QuickItemHooks.Uninstall(); Message = "快捷物品暂不可用，原版使用方式不受影响。"; }

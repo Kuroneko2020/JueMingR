@@ -200,7 +200,14 @@ namespace JueMingR.Features.Blueprint
                     sent = null;
                 }
                 CommitUnconfirmed |= result.CommitUnconfirmed;
-                if (!result.Success || result.IsProtected || result.CommitUnconfirmed) Protect(result.Error ?? "blueprint-scene-save-failed");
+                if (result.InitialReadUnavailable && !Protected && confirmedIdentity == null)
+                {
+                    // This session can edit a temporary scene only. Do not
+                    // replace it on recovery or offer it over an unread file.
+                    Protected = true;
+                    Error = result.Error;
+                }
+                else if (!result.Success || result.IsProtected || result.CommitUnconfirmed) Protect(result.Error ?? "blueprint-scene-save-failed");
                 current.Unknown |= result.CommitUnconfirmed;
             }
             if (Loaded && !Protected && sent == null && latest != null && !ReferenceEquals(latest, confirmed) && current.Worker.TrySubmit(++command, latest)) sent = latest;
@@ -225,6 +232,8 @@ namespace JueMingR.Features.Blueprint
             DocumentResult<BlueprintSceneDocument> result;
             if (retired.Worker.TryTake(out result))
             {
+                if (result.InitialReadUnavailable && !retired.Failed && retired.Identity == null)
+                { retired = null; return; }
                 if (!result.Success)
                 {
                     retired.Failed = true; retired.Unknown |= result.CommitUnconfirmed; retired.Error = result.Error;

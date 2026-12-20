@@ -71,7 +71,11 @@ namespace NativeWorldTextProbe
                 foreach(int scenario in new[]{0,1,2,3})
                 {
                     Call(state,"Close");Main.netMode=0;Call(context,"UpdateRuntime");var p=reset();
+                    object runtime=Get(Get(context,"Runtime"),"SharedRuntime");
+                    long generation=(long)Get(runtime,"Generation");
                     Netplay.Connection=new RemoteServer{PendingTermination=true};NetMessage.buffer[256]=new MessageBuffer();Main.clientPlayer=new Player();Main.sectionManager=new WorldSections(1,1);Main.sectionManager.SetAllSectionsLoaded();Main.netMode=1;Call(context,"UpdateRuntime");
+                    Require((long)Get(runtime,"Generation")>generation && ReferenceEquals(Get(Get(items,"World"),"Player"),p) && !ownership.StoreBlocked,
+                        "new connection gets its own live player and no expired storage claim");
                     Main.anglerQuest=0;Main.anglerQuestFinished=false;int type=Main.anglerQuestItemNetIDs[0];
                     p.inventory[12].SetDefaults(type);p.inventory[12].stack=3;p.inventory[14].SetDefaults(type);p.inventory[14].stack=2;p.inventory[13].SetDefaults(type);p.inventory[13].favorited=true;
                     var target=chest(type);
@@ -91,6 +95,12 @@ namespace NativeWorldTextProbe
                     // (case 3) never has a world reply to wait for.
                     ulong mask=scenario==3 ? 1UL<<14 : (1UL<<12)|(1UL<<14);
                     Require(packets.Count(b=>b[2]==85)==1 && p.inventoryChestStack[12]==(scenario!=3) && p.inventoryChestStack[14] && !p.inventoryChestStack[13] && ownership.ProtectedSlots==mask && ownership.StoreResult.State==ItemOperationState.Executing && target.item[0].stack==1,"real fish-only client request locks only the remaining nonfavorite members without claiming server movement");
+                    if(scenario==0)
+                    {
+                        NativeFishingStorageChecks.InterruptStorage(context,items,p);
+                        Require(packets.Count(b=>b[2]==85)==1 && ownership.ProtectedSlots==mask && ownership.StoreResult.State==ItemOperationState.Executing,
+                            "a read failure cannot discard or retransmit the in-flight request");
+                    }
                     var receive=new MessageBuffer{whoAmI=256};
                     void Reply(int slot,int id,int quantity)
                     {NativeChestLocatorChecks.Receive(receive,5,w=>{w.Write((byte)p.whoAmI);w.Write((short)slot);w.Write((short)quantity);w.Write((byte)0);w.Write((short)id);w.Write((byte)0);});Call(context,"UpdateRuntime");}

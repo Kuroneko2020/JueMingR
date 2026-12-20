@@ -11,6 +11,16 @@ namespace JueMingR.TerrariaHost.F5
         private CompanionZoneEditor zoneEditor;
         private readonly CompanionZoneToolbar zoneToolbar = new CompanionZoneToolbar();
         private readonly CompanionZoneOverlay zoneOverlay = new CompanionZoneOverlay();
+        private CompanionZoneMap shownMap;
+        private CompanionZoneEditor shownEditor;
+        private long shownMapping;
+        private Matrix shownZoom;
+        private float shownGravity;
+        internal void SuspendZoneDrawing()
+        {
+            shownMap = null; shownEditor = null;
+            zoneEditor?.Suspend();
+        }
         internal bool EditingZones => zoneEditor != null;
         internal bool ZonePointerOwned => EditingZones && ZoneInputAvailable;
 
@@ -33,6 +43,7 @@ namespace JueMingR.TerrariaHost.F5
 
         private void ExitZoneEditor()
         {
+            SuspendZoneDrawing();
             zoneEditor = null;
             zoneToolbar.Dispose();
         }
@@ -63,7 +74,11 @@ namespace JueMingR.TerrariaHost.F5
             if (escape) inputState.ConsumeCancellation((int)Keys.Escape);
             PlayerInput.Triggers.Current.Inventory = PlayerInput.Triggers.JustPressed.Inventory = false;
             if (CompanionZones.Saving) { tool.Suspend(); return; }
-            if (!zoneToolbar.Current)
+            // Process precedes Draw. Only the preceding presented draft can
+            // authorize editing. A gap cancels its drag, not the draft or Esc.
+            if (!zoneToolbar.Current || shownMapping + 1 != inputState.Mapping ||
+                !ReferenceEquals(tool,shownEditor) || !ReferenceEquals(tool.Draft.Map,shownMap) ||
+                shownZoom != Main.GameViewMatrix.ZoomMatrix || shownGravity != Main.LocalPlayer.gravDir)
             {
                 tool.Suspend();
                 if (escape && tool.Sample(CompanionZoneEditor.Gap, 0, 0, false, false, true)) ExitZoneEditor();
@@ -92,9 +107,13 @@ namespace JueMingR.TerrariaHost.F5
 
         internal void DrawZones(Platform.WorldTargets.WorldTargetView view)
         {
+            shownMap = null; shownEditor = null;
             if (failed) return;
             var current = zoneEditor != null && zoneEditor.Draft.Valid && ZoneInputAvailable ? zoneEditor : null;
             zoneOverlay.Draw(current?.Draft.Map ?? CompanionZones.Current, view, current);
+            if (current == null || !current.Draft.Map.Ready || view.Width <= 0 || view.Height <= 0) return;
+            shownEditor = current; shownMap = current.Draft.Map; shownMapping = inputState.Mapping;
+            shownZoom = Main.GameViewMatrix.ZoomMatrix; shownGravity = Main.LocalPlayer.gravDir;
         }
     }
 }

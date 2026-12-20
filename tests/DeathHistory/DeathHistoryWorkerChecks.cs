@@ -10,7 +10,7 @@ namespace JueMingR.ArchitectureTests
     {
         internal static void Check(IList<string> failures)
         {
-            try { LateIdentityCapacity(); RetiredOccurrenceOrder(); FailedPage(); } catch (Exception e) { failures.Add("death handoff/query regression: " + e.Message); }
+            try { LateIdentityCapacity(); RetiredOccurrenceOrder(); FailedPage(); BusyRoot(); } catch (Exception e) { failures.Add("death handoff/query regression: " + e.Message); }
             var entered = new ManualResetEvent(false); var release = new ManualResetEvent(false);
             int foreground = Thread.CurrentThread.ManagedThreadId; bool background = false;
             var history = new DeathHistory(pair => { background = Thread.CurrentThread.ManagedThreadId != foreground; entered.Set(); release.WaitOne(); return new DeathArchiveChecks.MemoryArchive(); });
@@ -68,8 +68,40 @@ namespace JueMingR.ArchitectureTests
                 history.BeginSession(1); history.UsePair(new string('a', 64)); history.Request(0, 0, null); Wait(() => history.Snapshot.Known && history.Snapshot.Rows.Count == 6);
                 files.FailReads = true; history.Request(6, 0, null); Wait(() => history.Snapshot.Request == history.RequestId);
                 DeathArchiveChecks.Require(history.Snapshot.Error != null && history.Snapshot.Rows.Count == 0 && history.Snapshot.Count == 12, "failed second page cannot relabel first-page rows");
+                files.FailReads = false;
+                history.Request(0, 0, null); Wait(() => history.Snapshot.Request == history.RequestId);
+                history.Request(6, 0, null); Wait(() => history.Snapshot.Request == history.RequestId);
+                DeathArchiveChecks.Require(history.Snapshot.Error == null && history.Snapshot.Rows.Count == 6 && history.Snapshot.Rows[0].EventId == facts[6].EventId, "same reader returns the actual second page");
+                DeathArchiveChecks.Require(history.Accept(DeathArchiveChecks.Fact(12,13)), "accept after page recovery");
+                history.BeginSession(2); history.UsePair(new string('a',64));
+                DeathArchiveChecks.Require(history.Accept(DeathArchiveChecks.Fact(13,14)), "accept after returning");
             }
             finally { files.FailReads = false; DeathArchiveChecks.Require(history.Stop(3000), "failed page worker drain"); }
+            var check = new DeathArchive(files, new string('a',64)); check.Load();
+            DeathArchiveChecks.Require(check.Count == 14, "both later events reach disk exactly once");
+            for (int i = 0; i < 14; i++) DeathArchiveChecks.Require(check.Find(DeathArchiveChecks.Fact(i,i+1).EventId) != null, "independent readback of event " + i);
+        }
+        private static void BusyRoot()
+        {
+            var files = new DeathArchiveChecks.MemoryArchive(); string pair = new string('b',64);
+            var archive = new DeathArchive(files, pair); archive.Load();
+            var original = DeathArchiveChecks.Fact(0,1); archive.Append(new[] { original });
+            files.Busy = true;
+            var history = new DeathHistory(_ => files);
+            try
+            {
+                history.BeginSession(1); history.UsePair(pair);
+                Wait(() => history.Snapshot.Error != null);
+                DeathArchiveChecks.Require(!history.Snapshot.Known && history.Accept(original) && history.Accept(DeathArchiveChecks.Fact(1,2)), "busy root retains events without inventing a total");
+                Wait(() => history.Snapshot.Pending == 2);
+                DeathArchiveChecks.Require(files.RootWrites == 1, "unknown base never overwritten");
+                files.Busy = false;
+                history.BeginSession(2); history.UsePair(pair);
+                Wait(() => history.Snapshot.Known && history.Snapshot.Pending == 0);
+            }
+            finally { DeathArchiveChecks.Require(history.Stop(3000), "busy archive worker drain"); }
+            var check = new DeathArchive(files, pair); check.Load();
+            DeathArchiveChecks.Require(check.Count == 2 && files.RootWrites == 2, "reacquired baseline deduplicates accepted facts");
         }
         private static void RetiredOccurrenceOrder()
         {

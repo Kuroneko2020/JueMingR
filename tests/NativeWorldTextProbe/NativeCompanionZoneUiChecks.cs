@@ -53,6 +53,7 @@ namespace NativeWorldTextProbe
                     // removed *before* vanilla maps the action.
                     void Sample(Vector2 point, bool down)
                     {
+                        graphics.Pixels(() => Call(shell, "DrawZones", new WorldTargetView(0, 0, 80, 50, 1)), Main.GameViewMatrix.ZoomMatrix);
                         Call(input, "BeginUpdate"); Call(shell, "BeforeInput");
                         NativeToolsUiChecks.Mouse(point, down);
                         var mouse = new List<string>();

@@ -25,6 +25,18 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal bool CompletedByWorldMatch;
         internal BlueprintProjectionView SourceFailureView;
         internal BlueprintProjectionView DrawFailureView;
+        private BlueprintProjectionView displayedView;
+        private long displayedPass;
+        private int displayedX, displayedY;
+        private bool displayedPoint;
+        internal void RecordDisplay(long pass, int x, int y, bool point)
+        {
+            displayedPass = pass; displayedView = View;
+            displayedX = x; displayedY = y; displayedPoint = point;
+        }
+        internal bool WasDisplayed(long pass, int x, int y, bool point) =>
+            displayedPass == pass && displayedX == x && displayedY == y && (!point || displayedPoint) &&
+            ReferenceEquals(displayedView, View) && !ReferenceEquals(DrawFailureView, View);
         internal long SourceFailureCapability;
         internal string SourceFailureReason;
         internal BlueprintProjectionMask Mask = BlueprintProjectionMask.Empty;
@@ -376,6 +388,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             item.Opened = item.WindowPending = item.HasRequestedWindow = false;
         }
         private void InterruptProjection() { InterruptProjectionGesture(false); }
+        internal long SceneRevision => projectionSceneRevision;
+        internal void InterruptDisplayGesture() { if (ProjectionEditing) InterruptProjection(); }
         private void InterruptProjectionGesture(bool retainTrimConfirmation)
         {
             InterruptProjectionEditorGesture(retainTrimConfirmation);
@@ -383,9 +397,17 @@ namespace JueMingR.TerrariaHost.Blueprint
             projectionLeft = projectionRight = true; projectionBaseline = false; hoveredProjection = null;
             projectionBlockedKey = Keys.None; ProjectionWaitHint = null;
         }
+        internal void CancelWithoutWorldPoint(bool left)
+        {
+            // A UI-certified fresh right edge can still cancel. Neither a
+            // simultaneous left nor a release receives an unseen coordinate.
+            if (State.Active) State.Interrupt();
+            if (ProjectionEditing && !projectionNeedsNeutral && !projectionRight) CancelProjection();
+            else MissedProjectionDraw(false, left, true);
+        }
         internal void MissedProjectionDraw(bool pressed, bool left, bool right)
         {
-            if (ProjectionMode != BlueprintProjectionMode.Following && ProjectionMode != BlueprintProjectionMode.Moving) return;
+            if (!ProjectionEditing) return;
             // Track both levels together. A later certified right hold also
             // carries the left level and must not replay a missed press.
             // No action, neutral transition or coordinate is authorized here.
@@ -413,7 +435,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal void ProjectionDrawFailed(string message) { if (CurrentProjection != null) ProjectionDrawFailed(CurrentProjection, message); }
         internal void ProjectionDrawFailed(BlueprintProjectionPlacement item, string message)
         {
-            if (ReferenceEquals(item, candidateProjection)) CancelProjection();
+            if (ReferenceEquals(item, candidateProjection) && ProjectionMode != BlueprintProjectionMode.Committing) CancelProjection();
             else if (!ReferenceEquals(item.DrawFailureView, item.View))
             {
                 ReportProjectionFailure(item, BlueprintProjectionFailureScope.DerivedView, BlueprintProjectionFailureStage.Window, "blueprint-projection-draw-failed", message);
@@ -424,14 +446,40 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         internal void AcceptWorldPointer(bool trusted, bool left, bool right, int x, int y, int width, int height)
         { AcceptProjectionPointer(trusted, left, right, x, y, width, height, .5f, .5f, Input.KeyboardSample); }
+        // Draw previews the pending point without changing the accepted pose.
+        // Recompute from the same frozen point after UI certification, even
+        // while walking or when camera travel intervenes.
+        internal void ProjectionPose(int x, int y, out int ox, out int oy)
+        {
+            ox = candidateProjection.OriginX; oy = candidateProjection.OriginY;
+            if (ProjectionMode == BlueprintProjectionMode.Following)
+            { ox = x - (candidateProjection.Summary.Width - 1) / 2; oy = y - (candidateProjection.Summary.Height - 1) / 2; }
+            else if (ProjectionMode == BlueprintProjectionMode.Moving && projectionBaseline)
+            { ox = projectionBaseX + x - projectionMouseX; oy = projectionBaseY + y - projectionMouseY; }
+        }
+        internal bool DisplayedPress(int x, int y, float subX, float subY)
+        {
+            if (!ProjectionEditing || projectionNeedsNeutral) return true;
+            if (candidateProjection != null && ProjectionCandidateVisible)
+            {
+                ProjectionPose(x, y, out int ox, out int oy);
+                return candidateProjection.WasDisplayed(World.Pass, ox, oy, false);
+            }
+            if (TrimPointerVisible) return World.DisplayedTarget(editorTarget);
+            // HitProjection starts the exact bounded point load on a miss.
+            // Its later completion cannot stand in for pixels at this press.
+            var target = HitProjection(x, y, subX, subY, true);
+            return target != null && target.WasDisplayed(World.Pass, target.OriginX, target.OriginY, true);
+        }
         internal void AcceptProjectionPointer(bool trusted, bool left, bool right, int x, int y, int width, int height, float subX, float subY, KeyboardState keyboard)
         {
             if (State.Active) State.Pointer(trusted, left, right, x, y, width, height);
             if (!ProjectionEditing) return; if (!trusted) { InterruptProjection(); return; }
-            if (candidateProjection != null && ProjectionMode == BlueprintProjectionMode.Following)
-            { candidateProjection.OriginX = x - (candidateProjection.Summary.Width - 1) / 2; candidateProjection.OriginY = y - (candidateProjection.Summary.Height - 1) / 2; candidateProjection.Positioned = true; }
-            else if (candidateProjection != null && ProjectionMode == BlueprintProjectionMode.Moving && projectionBaseline)
-            { candidateProjection.OriginX = projectionBaseX + x - projectionMouseX; candidateProjection.OriginY = projectionBaseY + y - projectionMouseY; }
+            if (candidateProjection != null && (ProjectionMode == BlueprintProjectionMode.Following || ProjectionMode == BlueprintProjectionMode.Moving))
+            {
+                ProjectionPose(x, y, out candidateProjection.OriginX, out candidateProjection.OriginY);
+                candidateProjection.Positioned = true;
+            }
             if (projectionNeedsNeutral)
             {
                 Keys held = projectionWaitForKeyboard ? HostKeyboardActions.FirstHeldOperationKey(keyboard) : Keys.None;

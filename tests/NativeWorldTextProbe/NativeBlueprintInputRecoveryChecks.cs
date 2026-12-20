@@ -73,6 +73,27 @@ namespace NativeWorldTextProbe
             }
             finally { clear(); }
         }
+        // CPU-only draw sink. Exercise production pose, pass publication and
+        // consumption. Real emitted pixels belong to ProjectionVisualChecks.
+        internal static void PresentWorld(object host, bool drawTarget = true)
+        {
+            var layer = Get(host, "World");
+            Call(layer, "BeginPass");
+            long pass = (long)Get(layer, "Pass");
+            if (drawTarget)
+            {
+                foreach (object item in (IEnumerable)Get(host,"ProjectionScene"))
+                    Call(item, "RecordDisplay", pass, Get(item,"OriginX"), Get(item,"OriginY"), true);
+                var pointer = Get(host,"Pointer"); var candidate = GetOptional(host,"ProjectionCandidate");
+                if (candidate != null && (bool)Get(pointer,"HasPoint"))
+                {
+                    object[] point = { Get(pointer,"CellX"), Get(pointer,"CellY"), 0, 0 };
+                    Call(host,"ProjectionPose",point);
+                    Call(candidate, "RecordDisplay",pass,point[2],point[3],true);
+                }
+            }
+            Call(layer, "CompletePass");
+        }
         private static void PlacementProof(object context, object host, object input, LibraryState library, LibraryEntry entry)
         {
             var pointer=Get(host,"Pointer");
@@ -81,8 +102,9 @@ namespace NativeWorldTextProbe
             var original=current.GetValue(null);
             var position=Main.screenPosition;var scale=PlayerInput.RawMouseScale;var zoom=Main.GameViewMatrix;
             bool text=Main.mouseText,mouse=Main.LocalPlayer.mouseInterface,right=false,resources=true;
-            // Drive real mappings and observer callbacks. Only the UI pass
-            // itself is controlled here. No injected edge or certificate bits.
+            // The CPU consumer receives separate simulated world and UI draws.
+            // Neither supplies physical edges or an admission decision.
+            bool world = true, target = true;
             Action<string,object[]> hook=(name,args)=>pointer.GetType().GetMethod(name,flags).Invoke(null,args);
             Action<bool,bool,int> frame=(left,w,passes)=>
             {
@@ -99,6 +121,7 @@ namespace NativeWorldTextProbe
                 Call(host,"ProcessInput");
                 for(int i=0;i<Math.Abs(passes);i++)
                 {
+                    if (world) PresentWorld(host,target);
                     hook("Begin",null);Main.mouseText=passes<0;hook("Boundary",null);if(resources)hook("Resources",new object[]{true});hook("End",new object[]{true});
                     Main.mouseText=false;
                     Require((bool)Get(pointer,"completed")==resources,"controlled native UI pass requires resource completion");
@@ -144,6 +167,15 @@ namespace NativeWorldTextProbe
                 resources=false;frame(true,false,1);resources=true;frame(false,false,1);
                 Require(((string)Get(host,"projectionFeedback")).Contains("未能确认") && (bool)Get(host,"projectionNeedsNeutral"),"partial UI pass explains lost press without placement");
                 frame(false,false,1);
+                foreach (bool hideWorld in new[] { true, false })
+                {
+                    world = !hideWorld; target = false;
+                    frame(true,false,1);
+                    world = target = true;
+                    frame(true,false,1); frame(false,false,1); frame(false,false,1);
+                    Require(Get(host,"ProjectionMode").ToString() == "Following",
+                        "UI alone or missing candidate cannot place or replay on resumed drawing");
+                }
                 var candidate=(BlueprintProjectionPlacement)Call(Get(host,"ProjectionCandidate"),"Snapshot");
                 var other=new BlueprintProjectionCommitRequest(candidate.Identity.SessionGeneration,1000000,1,candidate,Array.Empty<BlueprintProjectionPlacement>());
                 Require(library.RequestProjectionCommit(other),"occupy the real commit slot");
@@ -153,6 +185,18 @@ namespace NativeWorldTextProbe
                 frame(true,true,2);frame(true,true,1);
                 Require(Get(host,"ProjectionMode").ToString()=="Committing","first fresh press after a skipped release reaches the worker exactly once");
                 NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return Get(host,"ProjectionMode").ToString()=="Fixed";});
+                foreach (string action in new[] { "MoveProjection", "RemoveProjection" })
+                {
+                    Call(host,action); string selection = Get(host,"ProjectionMode").ToString();
+                    frame(false,false,1); frame(false,false,1);
+                    right = true; frame(false,false,0); frame(false,false,1);
+                    right = false; frame(false,false,1); frame(false,false,1);
+                    Require(Get(host,"ProjectionMode").ToString()==selection,"held missed right does not cancel "+selection);
+                    // The next Update consumes the cancellation and leaves
+                    // no editing request to certify in its following Draw.
+                    right = true; frame(false,false,1); right = false; frame(false,false,0);
+                    Require(Get(host,"ProjectionMode").ToString()=="Fixed", "fresh right cancels "+selection);
+                }
                 // Finish a real older copy in the gap between the new certified
                 // press and its consumption. No scene or completion flag injection.
                 var old=((IEnumerable)Get(host,"ProjectionScene")).Cast<object>().Single();

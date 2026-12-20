@@ -14,6 +14,9 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeOuterInputBoundaryChecks
     {
+        private static int popupWheel, loadoutRequests;
+        private static bool CountNextLoadout() { loadoutRequests++; return false; }
+
         private static void OrdinaryPopupInput(Type worker)
         {
             var state = Get(shell, "State");
@@ -24,6 +27,8 @@ namespace NativeWorldTextProbe
             var popup = Get(shell, "DeathPopup");
             var bindings = PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard].KeyStatus;
             var originalJump = bindings["Jump"];
+            var originalLoadout = bindings["NextLoadout"];
+            var footprints = Get(context, "Footprints");
             var originalMain = Main.instance;
             var originalFont = Terraria.GameContent.FontAssets.MouseText;
             int originalX = px, originalY = py;
@@ -51,10 +56,29 @@ namespace NativeWorldTextProbe
                 (float)Get(state, "X"), (float)Get(state, "Y"));
             Vector2 Entry(string id)
             {
-                var item = ((IEnumerable)Get(layout, "Elements")).Cast<object>().Single(e => Get(e, "Command").ToString() == id);
-                var viewport = Get(layout, "Viewport");
-                return PopupTestCenter(Get(item, "Rect"), (float)Get(state, "X") + (float)Get(viewport, "X"),
-                    (float)Get(state, "Y") + (float)Get(viewport, "Y") - (float)Get(state, "Scroll"));
+                for (;;)
+                {
+                    var item = ((IEnumerable)Get(layout, "Elements")).Cast<object>().Single(e => Get(e, "Command").ToString() == id);
+                    var rect = Get(item, "Rect");
+                    var viewport = Get(layout, "Viewport");
+                    float x = (float)Get(state, "X"), y = (float)Get(state, "Y"), scroll = (float)Get(state, "Scroll");
+                    float top = y + (float)Get(viewport, "Y"), bottom = top + (float)Get(viewport, "Height");
+                    float first = top + (float)Get(rect, "Y") - scroll, last = first + (float)Get(rect, "Height");
+                    var p = PopupTestCenter(rect, x + (float)Get(viewport, "X"), top - scroll);
+                    string geometry = $"{id} clip={top}..{bottom} button={first}..{last} center={p} scroll={scroll} max={Get(layout,"MaxScroll")} ready={Get(footprints,"ControlsEnabled")}";
+                    Console.WriteLine(geometry);
+                    if (p.Y >= top && p.Y < bottom)
+                    {
+                        p.Y = (Math.Max(top, first) + Math.Min(bottom, last)) / 2;
+                        Require(ReferenceEquals(Call(state, "HitButton", p.X - x, p.Y - y), item), "live button " + geometry);
+                        return p;
+                    }
+                    Require(Call(state, "HitButton", p.X - x, p.Y - y) == null, "old center clipped " + geometry);
+                    int direction = p.Y >= bottom ? 1 : -1;
+                    popupWheel -= 120 * direction;
+                    Step(PopupTestCenter(viewport, x, y), false, Keys.W);
+                    Require(direction * ((float)Get(state, "Scroll") - scroll) > 0, "native wheel made no progress " + geometry);
+                }
             }
             Vector2 ButtonPoint(object window, int command)
             {
@@ -89,7 +113,8 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(() =>
                 {
                     Call(context, "UpdateRuntime"); Call(context, "UpdateShell");
-                    return (bool)Get(state, "Ready") && (bool)Get(death, "ControlsEnabled");
+                    return (bool)Get(state, "Ready") && (bool)Get(death, "ControlsEnabled") &&
+                        (long)Get(footprints,"Session") >= 0 && (bool)Get(footprints,"ControlsEnabled");
                 });
                 Step(neutral, false, Keys.W); Step(neutral, false, Keys.W);
                 if (!Visible(state)) Step(neutral, false, Keys.F5, Keys.W);
@@ -97,6 +122,42 @@ namespace NativeWorldTextProbe
                 Click(Navigation(2), Keys.W);
                 Require((int)Get(state, "Page") == 2, "original Mouse1 opens the map tab while a real movement key is held");
 
+                // Count calls at the native consumer. Never switch equipment or
+                // transmit a loadout in this synthetic input fixture.
+                resources.Patch(typeof(Player).GetMethod("TrySwitchingToNextLoadout", F),
+                    prefix:new HarmonyMethod(typeof(NativeOuterInputBoundaryChecks), nameof(CountNextLoadout)));
+                loadoutRequests = 0;
+                bindings["NextLoadout"] = new List<string> { "K" };
+                Open("DeathConfigure", popup);
+                Step(neutral, false, Keys.W, Keys.K); Step(neutral, false, Keys.W, Keys.K);
+                Require(loadoutRequests == 1, "first mapped loadout");
+                var heldPoint = ButtonPoint(popup, 128);
+                Step(heldPoint, false, Keys.W, Keys.K);
+                Step(neutral, false, Keys.W, Keys.K, Keys.D);
+                for (int n = 0; n < 3; n++)
+                {
+                    Step(neutral, false, Keys.W, Keys.K, Keys.D, Keys.Escape);
+                    Require(!Visible(popup) && Suppressed(Keys.Escape) && Main.LocalPlayer.controlUp &&
+                        Main.LocalPlayer.controlRight && !Main.LocalPlayer.controlInv && PlayerInput.Triggers.Current.NextLoadout &&
+                        !PlayerInput.Triggers.JustReleased.NextLoadout && !PlayerInput.Triggers.JustPressed.NextLoadout &&
+                        !Main.LocalPlayer.releaseNextLoadout && loadoutRequests == 1,
+                        "hover and held Esc preserve movement and a single native loadout, calls=" + loadoutRequests);
+                }
+                Step(neutral, false, Keys.W, Keys.K); Step(neutral, false, Keys.W, Keys.K);
+                Require(loadoutRequests == 1, "releasing Esc alone cannot rearm K");
+                Step(neutral, false, Keys.W); Step(neutral, false, Keys.W, Keys.K); Step(neutral, false, Keys.W, Keys.K);
+                Require(loadoutRequests == 2, "trusted K release and re-press request one more loadout");
+                bindings["NextLoadout"] = originalLoadout;
+                Step(neutral, false, Keys.W);
+                bindings["Jump"] = new List<string> { nameof(Keys.Space), "Mouse1" };
+                var title = PopupTestCenter(Get(layout, "Title"), (float)Get(state,"X"), (float)Get(state,"Y"));
+                Step(title,true, Keys.W);
+                Require(!Main.LocalPlayer.controlJump && !Main.LocalPlayer.controlUseItem && Main.LocalPlayer.controlUp,
+                    "title press removes only Mouse1 before native mapping");
+                Step(title,true, Keys.W, Keys.Space); Step(title,true, Keys.W, Keys.Space);
+                Require(Main.LocalPlayer.controlJump, "independent Space still maps during a title drag");
+                Step(title,false, Keys.W);
+                bindings["Jump"] = originalJump;
                 Open("DeathConfigure", popup);
                 var change = ButtonPoint(popup, 128);
                 int baselineCount = Count(), beforeClicks = clicks;
@@ -198,6 +259,8 @@ namespace NativeWorldTextProbe
             }
             finally
             {
+                popupWheel = 0;
+                bindings["NextLoadout"] = originalLoadout;
                 bindings["Jump"] = originalJump;
                 foreground = nativeSelected = true;
                 resources.UnpatchAll(resources.Id);

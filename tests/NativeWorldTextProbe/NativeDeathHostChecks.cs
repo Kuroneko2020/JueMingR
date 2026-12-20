@@ -71,6 +71,17 @@ namespace NativeWorldTextProbe
             Until(() => { Call(context, "UpdateRuntime"); return (string)Get(host, "pair") != pair && history.Snapshot.Known && time.Known; });
             Require(history.Snapshot.Count == 0 && time.Total == 0 && history.Snapshot.Markers.Count == 0 && (string)Get(host, "CountText") == "0", "world change cannot expose earlier identity rows/time/markers/completeness error");
             NativeDeathMapLoopChecks.Run(context, host);
+            // Bound the exceptional warning ledger without simulating 33 real
+            // player worlds. Exercise the actual overflow and time consumer.
+            var missed = (System.Collections.Generic.HashSet<string>)Get(host, "missedPairs");
+            for (int i = 0; missed.Count < 32; i++) missed.Add(i.ToString("x64"));
+            Call(host, "MarkMissed");
+            Call(host, "ObservedTime", 120d);
+            Require(!(bool)Get(host,"SourceReady") && (bool)Get(host,"TimeReady") && time.Total == 120 && missed.Count == 32,
+                "a 33rd incomplete identity cannot shut down independent time accounting or grow the warning set");
+            var warnings = new System.Collections.Generic.List<string>();
+            Call(host, "TakeFeedback", (Action<string>)warnings.Add);
+            Require(warnings.Count(m => m.Contains("已暂停记录新的死亡")) == 1, "capacity feedback identifies the paused source");
             Console.WriteLine("PASS: full Host native pre-admission/dead/revive/foreign-player chain, scalar rows, session re-entry, world isolation, preferences and map CPU geometry.");
         }
         private static void Preferences(object context, object host, string root)

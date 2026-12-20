@@ -89,7 +89,9 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         internal HostCoinDeposit(string directory, SingleFeatureRuntime runtime, HostItems items, HostInputState input)
         {
             Runtime = runtime; Items = items; Input = input;
-            Settings = new CoinSettings(new AtomicFileDocument(Path.Combine(directory, "JueMingRData", "config", "features", "coin-deposit.json"), 4096, true));
+            string path = Path.Combine(directory, "JueMingRData", "config", "features", "coin-deposit.json");
+            Settings = new CoinSettings(new AtomicFileDocument(path, 4096, true),
+                () => new AtomicFileDocument(path, 4096, true, true, true));
             Transfer = new CoinTransfer(this);
             try { CoinWithdrawalHooks.Install(this); hooksReady = true; }
             catch (Exception error) { SetupError = error; CoinWithdrawalHooks.Uninstall(); Status = "暂不可用"; Detail = "当前存钱入口未就绪，原版手动存取不受影响。"; }
@@ -190,12 +192,12 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             nextWallet = tick + 6;
             if (!ReadWallet(p)) { Status = "等待可读状态"; return; }
             hasCoins = HasMovableCoins(p);
-            if (Intent.Faulted)
-            {
             if (hasCoins && Transfer.HasInterruptedSource(p))
             {
                 hasCoins=false; UnconfirmedStatus(); return;
             }
+            if (Intent.Faulted)
+            {
                 // Only after a complete wallet read. Native MoveCoins cannot
                 // omit one uncertain stack while transferring its neighbours.
                 if (!hasCoins) { hasCoins=false; UnconfirmedStatus(); return; }

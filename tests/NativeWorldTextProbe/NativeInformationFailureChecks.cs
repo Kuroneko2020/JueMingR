@@ -41,10 +41,23 @@ namespace NativeWorldTextProbe
                 Require(faults == 1 && !((bool)Get(Get(context, "Runtime"), "FeatureFailed")) && !(bool)Get(shell, "failed") && expected.Equals(Get(Get(host, "Preferences"), "Value")),
                     "failed block does not retry changing text on the same font or disable existing Runtime/F5/settings");
                 guard.Unpatch(measure, HarmonyPatchType.All, guard.Id);
+                Call(host,"SetEnabled", InformationKind.Luck, false); Call(context,"UpdateShell");
+                Call(host,"SetEnabled", InformationKind.Luck, true); Call(context,"UpdateRuntime"); Call(context,"UpdateShell");
+                Require(!(bool)Get(blocks.GetValue(2),"Failed") && (int)Get(blocks.GetValue(2),"VisibleLines") > 0,
+                    "explicit reopen rebuilds the failed lines on the same font");
+                host.GetType().GetMethod("DisplayFailed", Flags, null, new[] { typeof(InformationKind), typeof(Exception) }, null)
+                    .Invoke(host, new object[] { InformationKind.Biome, new InvalidOperationException("controlled biome text failure") });
+                Require(!(bool)Get(Get(context,"Runtime"),"FeatureFailed"), "biome display cannot terminate observation");
                 faults = 0; guard.Patch(prepare, new HarmonyMethod(typeof(NativeInformationFailureChecks).GetMethod(nameof(FailHudPrepare), Flags)));
                 for (int i = 0; i < 20; i++) Call(context, "UpdateShell");
                 Require(faults == 1 && !(bool)Get(hud, "Visible") && !(bool)Get(Get(context, "Runtime"), "FeatureFailed") && !(bool)Get(shell, "failed"),
                     "unexpected HUD preparation failure is bounded to information presentation without escaping UpdateShell");
+                guard.Unpatch(prepare, HarmonyPatchType.All, guard.Id);
+                Main.gameMenu = true; Call(context,"UpdateRuntime");
+                Main.gameMenu = false; Call(context,"UpdateRuntime"); Call(context,"UpdateShell");
+                Require((bool)Get(hud,"Visible") && (int)Get(blocks.GetValue(2),"VisibleLines") > 0 &&
+                    (int)Get(host,"reportedDisplayFailures")==0 && (int)Get(host,"displayFailures")==0,
+                    "same-font world re-entry retires display and notice suppression, restoring actual lines");
                 for (int i = 0; i < neighbors.Length; i++) Require((bool)Get(neighbors[i], "HasFailed") == before[i], "existing automation and world label failure states remain unchanged");
                 Require((bool)Get(Get(context, "WorldObjects"), "failed") == objectsFailed, "existing world-object presentation failure state remains unchanged");
                 Console.WriteLine("PASS: actual glyph failure isolates its block; module preparation failure never escapes to existing Runtime/F5, with bounded retry work.");

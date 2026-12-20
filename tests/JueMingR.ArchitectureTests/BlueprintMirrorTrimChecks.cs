@@ -81,7 +81,12 @@ namespace JueMingR.ArchitectureTests
             var history=new BlueprintSceneHistory(scope=>new AtomicFileDocument(path,int.MaxValue,true,".schema1-original"),(file,value)=>{if(value.SourceVersion==1)((AtomicFileDocument)file).RetainLoadedSource();});
             try
             {
-                history.BeginSession(1,1000,500);history.UseScope(Scope);Until(()=>{history.Poll();return history.Loaded;});
+                using (var held = new FileStream(path+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+                {
+                    history.BeginSession(1,1000,500);history.UseScope(Scope);Until(()=>{history.Poll();return history.Loaded;});
+                    Require(history.Protected && !history.Offer(Array.Empty<BlueprintSceneRecord>()),"busy first read cannot save an empty temporary scene");
+                }
+                history.BeginSession(2,1000,500);history.UseScope(Scope);Until(()=>{history.Poll();return history.Loaded;});
                 Require(!history.Protected && File.ReadAllBytes(path).SequenceEqual(original) && !File.Exists(path+".schema1-original"),"loading old document does not rewrite or fabricate an archive");
                 var record=history.Restored.Records[0];Require(history.Offer(new[]{new BlueprintSceneRecord(record.Template,record.OriginX,record.OriginY,record.Order,record.Mask,true)}),"real committed pose accepted");
                 Until(()=>{history.Poll();return history.Saved;});

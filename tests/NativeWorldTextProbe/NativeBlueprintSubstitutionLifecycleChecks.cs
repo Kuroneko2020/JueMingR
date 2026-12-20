@@ -109,6 +109,7 @@ namespace NativeWorldTextProbe
                 Require(preview.RemovedLayerCount == 3 && objectGeometry.Contains(8, 0) && objectGeometry.Contains(8, 1) &&
                     manualGeometry.Contains(8, 0) && manualGeometry.Contains(2, 0) && !manualGeometry.Contains(8, 1) && ReferenceEquals(Get(mirrored, "Mask"), baseline),
                     "cumulative union is exactly two chair Tiles plus the independently selected wall, retaining the chair-foot wall");
+                NativeBlueprintInputRecoveryChecks.PresentWorld(host);
                 NativeQuickItemChecks.Sample(input, Array.Empty<Keys>()); Call(host, "ConfirmTrimProjection"); Call(host, "ProcessInput");
                 Require((bool)Get(host, "trimFinalizing") && ReferenceEquals(Get(mirrored, "Mask"), baseline), "real confirm accepts Freeze without synchronously publishing a mask");
                 NativeQuickItemChecks.Until(() => { step(); Call(host, "ProcessInput"); return !(bool)Get(host, "ProjectionEditing"); });

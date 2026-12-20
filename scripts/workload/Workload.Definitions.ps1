@@ -70,6 +70,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionDukeTaskChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionEnvironmentChecks.cs'=@('native-CompanionEnvironmentCpu')
         'tests/NativeWorldTextProbe/NativeInformationLocalizationChecks.cs'=@('native-InformationCpu')
+        'tests/NativeWorldTextProbe/NativeInformationFailureChecks.cs'=@('native-InformationCpu')
         'tests/NativeWorldTextProbe/NativeInformationBiomeChecks.cs'=@('native-InformationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFishingUiChecks.cs'=@('native-CompanionFishingUiCpu')
         'tests/NativeWorldTextProbe/NativeCompanionOrdinaryColdChecks.cs'=@('native-CompanionOrdinaryColdCpu')
@@ -194,7 +195,7 @@ function Get-WorkloadLeafChecks {
         'tests/JueMingR.ArchitectureTests/PreferenceDeadlineChecks.cs'=@('PreferenceDeadlineChecks')
         'tests/JueMingR.ArchitectureTests/WorldObjectText/OpenedDeadlineChecks.cs'=@('OpenedDeadlineChecks')
         'tests/NativeWorldTextProbe/NativeRuntimeFailureChecks.cs'=@('native-RuntimeFailureCpu','native-RuntimeFailureActiveCpu')
-        'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs'=@('native-RuntimeFailureCpu')
+        'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs'=@('native-RuntimeFailureCpu','native-JourneyCloseCpu','native-PageCompositionCpu','native-FishingCpu','native-ProcessingCpu','native-InventoryStackingCpu')
         'tests/NativeWorldTextProbe/NativeJourneyCloseAdmissionChecks.cs'=@('native-JourneyCloseCpu','native-RuntimeFailureCpu','native-RuntimeFailureActiveCpu','native-RuntimeFailureToolsCpu','native-RuntimeFailureQuickCpu','native-RuntimeFailureLoansCpu','native-RuntimeFailureWorldCpu')
         'tests/NativeWorldTextProbe/NativeRuntimeFailureReturnChecks.cs'=@('native-RuntimeFailureToolsCpu','native-RuntimeFailureQuickCpu','native-RuntimeFailureLoansCpu','native-RuntimeFailureWorldCpu')
         'tests/NativeWorldTextProbe/NativeRuntimeFailureBuildChecks.cs'=@('native-RuntimeFailureBuildCpu','native-RuntimeFailureBuildManualCpu','native-RuntimeFailureBuildWorldCpu','native-RuntimeFailureBuildUsingSelectionCpu','native-RuntimeFailureBuildUsingScrollCpu','native-RuntimeFailureBuildSelectionCpu','native-RuntimeFailureBuildScrollCpu')
@@ -231,7 +232,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeBlueprintMirrorTrimVisualChecks.cs'=@('native-BlueprintInput')
         'tests/NativeWorldTextProbe/NativeBlueprintUiChecks.cs'=@('native-BlueprintCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintLibraryUiChecks.cs'=@('native-BlueprintCpu','native-BlueprintInput')
-        'tests/NativeWorldTextProbe/NativeBlueprintInputRecoveryChecks.cs'=@('native-BlueprintCpu','native-BlueprintInput')
+        'tests/NativeWorldTextProbe/NativeBlueprintInputRecoveryChecks.cs'=@('native-BlueprintCpu','native-BlueprintInput','native-BlueprintMirrorTrimCpu','native-BlueprintSubstitutionCpu','native-BlueprintSubstitutionLifecycleCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintInputContinuityChecks.cs'=@('native-BlueprintInput')
         'tests/NativeWorldTextProbe/NativeBlueprintLibraryVisualChecks.cs'=@('native-BlueprintCpu','native-BlueprintInput')
         'tests/NativeWorldTextProbe/NativeBlueprintCaptureContentChecks.cs'=@('native-BlueprintCpu')
@@ -292,6 +293,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeBlueprintMaterialNameChecks.cs'=@('native-BlueprintInput')
         'tests/NativeWorldTextProbe/NativeBlueprintMaterialsDragChecks.cs'=@('native-BlueprintInput')
         'tests/NativeWorldTextProbe/NativeBrowserCompositionChecks.cs'=@('native-BrowserCpu')
+        'tests/NativeWorldTextProbe/NativeAnnouncementInputChecks.cs'=@('native-BrowserCpu')
         'tests/NativeWorldTextProbe/NativeTargetPlacementBudgetChecks.cs'=@('native-BrowserCpu')
         'tests/NativeWorldTextProbe/NativeTargetDiagnosticRequestChecks.cs'=@('native-TargetGestureDiagnostic')
         'tests/NativeWorldTextProbe/NativeTargetDiagnosticChecks.cs'=@('native-TargetGestureDiagnostic')
@@ -344,6 +346,8 @@ function Get-WorkloadLeafChecks {
         'tests/Phase0S/Invoke-PackageVerificationChecks.ps1'=@('workload-PackageVerification')
         'tests/NativeWorldTextProbe/NativePageCompositionChecks.cs'=@('native-PageCompositionCpu')
         'tests/NativeWorldTextProbe/NativeDeathPreferenceFeedbackChecks.cs'=@('native-ShortFeedbackCpu')
+        'tests/NativeWorldTextProbe/NativeDeathSourceChecks.cs'=@('native-DeathCpu')
+        'tests/NativeWorldTextProbe/NativeDeathHostChecks.cs'=@('native-DeathCpu')
         'tests/NativeWorldTextProbe/NativeMiscPolishUiChecks.cs'=@('native-ProcessingCpu','native-ProcessingVisual','native-ToolsVisual')
         'tests/NativeWorldTextProbe/NativeHerbMovementChecks.cs'=@('native-ToolsExecutionCpu','native-ToolsExecution','native-ToolsExecutionRelease')
         'tests/NativeWorldTextProbe/NativeJourneyMultiplayerChecks.cs'=@('native-JourneyCpu','native-Journey')
@@ -789,14 +793,15 @@ function Get-WorkloadLeafChecks {
         'native-CompanionSwitchCpu','native-BlueprintAuthorityCpu','native-CombatFoxsparksCpu')
     $leaves['tests/NativeWorldTextProbe/NativeCompanionCoreLifecycleChecks.cs']+=@('native-CompanionSharedRosterCpu','native-CompanionCraftDeathCpu',
         'native-CompanionCraftQuitCpu','native-CompanionCountedMiningCpu','native-CompanionManualModelCpu','native-CompanionSwitchCpu')
+    # NativeHiddenEntryChecks is shared by page composition, journey,
+    # guidance and combat. Keep the conservative native route for it.
     foreach($path in @('tests/NativeWorldTextProbe/NativeQuickItemChecks.cs','tests/NativeWorldTextProbe/NativeCombatAimFixture.cs',
-        'tests/NativeWorldTextProbe/NativeCombatCadenceChecks.cs','tests/NativeWorldTextProbe/NativeToolExecutionChecks.cs',
-        'tests/NativeWorldTextProbe/NativeHiddenEntryChecks.cs')){
+        'tests/NativeWorldTextProbe/NativeCombatCadenceChecks.cs','tests/NativeWorldTextProbe/NativeToolExecutionChecks.cs')){
         $leaves[$path]=@($leaves[$path] | Where-Object {$_})+@('native-CombatWhipSwitchCpu')
     }
     # These prerequisites already have explicit leaf routing, so group
     # membership alone cannot invalidate the equipment fixture on changes.
-    foreach($path in @('tests/NativeWorldTextProbe/NativeQuickItemChecks.cs','tests/NativeWorldTextProbe/NativeHiddenEntryChecks.cs',
+    foreach($path in @('tests/NativeWorldTextProbe/NativeQuickItemChecks.cs',
         'tests/NativeWorldTextProbe/NativeCombatWorkerAssetChecks.cs')){
         $leaves[$path]+=@('native-SocialEquipmentCpu')
     }

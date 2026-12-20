@@ -135,9 +135,9 @@ namespace JueMingR.TerrariaHost.F5
                 bool aliasSaved = item.alias != null && files.TryWrite(item.alias, item.text);
                 bool saved = files.TryWrite(null, item.text);
                 Interlocked.CompareExchange(ref notice,
-                    saved ? "决明错误记录已保存到游戏目录下的 JueMingRData/diagnostics/faults。" :
-                    aliasSaved ? "决明错误记录已保存到游戏目录下的 JueMingRData/diagnostics/f5。" :
-                    "决明无法保存这次错误记录。", null);
+                    saved ? "决明本次运行的首条错误记录已保存到游戏目录下的 JueMingRData/diagnostics/faults。" :
+                    aliasSaved ? "决明本次运行的首条错误记录已保存到游戏目录下的 JueMingRData/diagnostics/f5。" :
+                    "决明本次运行的首条错误记录未能保存。", null);
                 // A recorded slot can rotate away in a long session. Permit
                 // later real occurrences after cooldown, sooner if I/O failed.
                 // No timer, polling or retry of the failed game action.

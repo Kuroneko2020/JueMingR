@@ -44,12 +44,20 @@ namespace JueMingR.TerrariaHost.Combat
         internal HostCombatExperiments(string directory,HostCombat combat,HostCombatObservation observation,HiddenFeatureAccess hidden)
         {
             this.combat=combat;this.observation=observation;this.hidden=hidden;
-            Settings=new CombatExperimentSettings(new AtomicFileDocument(System.IO.Path.Combine(directory,"JueMingRData","config","features","combat-experiments.json"),65536));
+            string path = System.IO.Path.Combine(directory,"JueMingRData","config","features","combat-experiments.json");
+            Settings = new CombatExperimentSettings(new AtomicFileDocument(path, 65536, false, true, false),
+                () => new AtomicFileDocument(path, 65536, false, true, true));
             equipmentPath=System.IO.Path.Combine(directory,"JueMingRData","config","features","social-equipment.json");
             combat.Experiments=this;observation.Experiments=this;
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }
         private bool Access {get{return !disposed && hidden!=null && hidden.IsUnlocked;}}
+        internal void ReopenPage()
+        {
+            if (!Access) return;
+            Settings.Reload();
+            if (!equipmentFailed) EquipmentSettings?.Reload();
+        }
         // Equipment has its own saved switch. Only attack modifiers belong
         // in EffectiveMask, which disables ordinary attack prediction.
         private bool EquipmentReady {get{return !equipmentFailed && SocialEquipment!=null && SocialEquipment.Ready;}}
@@ -115,7 +123,8 @@ namespace JueMingR.TerrariaHost.Combat
             try
             {
                 if (EquipmentSettings == null)
-                    EquipmentSettings = new SocialEquipmentSettings(new AtomicFileDocument(equipmentPath,65536));
+                    EquipmentSettings = new SocialEquipmentSettings(new AtomicFileDocument(equipmentPath, 65536, false, true, false),
+                        () => new AtomicFileDocument(equipmentPath, 65536, false, true, true));
                 EquipmentSettings.Poll();
             }
             catch (Exception error)

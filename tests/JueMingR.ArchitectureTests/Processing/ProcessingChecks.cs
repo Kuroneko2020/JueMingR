@@ -22,6 +22,7 @@ namespace JueMingR.ArchitectureTests
             string root=Path.Combine(Path.GetTempPath(),"JueMingR-processing-settings-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
             try
             {
+                ReopenExtraction(root);
                 for(int domain=0;domain<3;domain++)
                 {
                     string path=Path.Combine(root,domain+".json");string[] names=domain==2?Enumerable.Range(0,256).Select(i=>"完整词缀，含逗号 "+i).ToArray():new string[0];
@@ -97,6 +98,36 @@ namespace JueMingR.ArchitectureTests
                 {
                     Until(()=>{s.Poll();return s.Loaded;});
                     Require(!s.Ready && s.Protected && File.ReadAllText(path)==invalid,"invalid v2 cannot silently grant permission");
+                }
+            }
+        }
+        private static void ReopenExtraction(string root)
+        {
+            foreach (int version in new[] { 1, 2 })
+            {
+                string path = Path.Combine(root, "extract-" + version + ".json");
+                byte[] original = Encoding.UTF8.GetBytes("{\"format\":\"JueMingR.Extraction\",\"version\":" + version +
+                    ",\"enabled\":true" + (version == 1 ? "" : ",\"materials\":1") + "}");
+                File.WriteAllBytes(path, original);
+                var first = new AtomicFileDocument(path, 65536, true, ".schema1-original");
+                using (var held = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                using (var owner = new ProcessingSettings(first, 1, first.RetainLoadedSource,
+                    () => new AtomicFileDocument(path, 65536, true, ".schema1-original", requireClearTemporary: true),
+                    file => ((AtomicFileDocument)file).RetainLoadedSource()))
+                {
+                    Until(() => { owner.Poll(); return owner.Loaded; });
+                    Require(!owner.Ready && owner.CanReload, "extraction initially protected");
+                    held.Dispose();
+                    Require(owner.Reload(), "extraction page retries the same domain");
+                    Until(() => { owner.Poll(); return owner.Loaded; });
+                    int mask = version == 1 ? ProcessingOptions.DefaultMaterials : 1;
+                    Require(owner.Ready && owner.Value.Enabled && owner.Value.Materials == mask &&
+                        original.SequenceEqual(File.ReadAllBytes(path)), "extraction schema and material mask survive read-only recovery");
+                    Require(owner.Set(new ProcessingOptions(false, materials: mask)), "fresh extraction edit accepted");
+                    Until(() => { owner.Poll(); return !owner.Busy; });
+                    Require(owner.CompletionSucceeded && !owner.Value.Enabled && owner.Value.Materials == mask, "fresh extraction edit confirmed");
+                    Require(version == 1 ? original.SequenceEqual(File.ReadAllBytes(path + ".schema1-original")) :
+                        !File.Exists(path + ".schema1-original"), "reopened storage retains only the exact legacy source");
                 }
             }
         }

@@ -190,6 +190,12 @@ namespace NativeWorldTextProbe
                 ReferenceEquals(p.inventory[12],desired) && ReferenceEquals(p.inventory[54],priority) &&
                 Main.mouseItem.IsAir && desired.stack==2 && priority.stack==7,
                 "native inverse operation returns both exact stacks without reopening the failed shell");
+            NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
+            Require((bool)Get(input, "CanStartActions") && (bool)Get(host, "CanOpenMaterials"),
+                "the gameplay consumer and material provider are independently healthy");
+            Call(host, "OpenMaterials");
+            Require(!(bool)Get(Get(shell, "BlueprintMaterialsUi"), "Visible") && !(bool)Get(shell, "CanCreateMaterials"),
+                "the retired shell cannot create a background materials window");
         }
 
         private static void ConstructionMaterialPreparation(object context,object host,object tools,object input)

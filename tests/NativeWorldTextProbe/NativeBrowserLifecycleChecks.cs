@@ -83,9 +83,11 @@ namespace NativeWorldTextProbe
                 Require((bool)Get(state, "Visible"), "real F5 key opens browser before locate");
                 click(17);
                 for (int i = 0; i < 100 && (bool)Get(locator, "scanning"); i++) frame(0, 0, false, false);
-                Require(((IList)Get(locator, "Results")).Count == 1 && !(bool)Get(state, "Visible"), "real locate click finds chest and production callback closes F5");
+                Require(((IList)Get(locator, "Results")).Count == 1 && (bool)Get(state, "Visible"), "real locate click retains details until the world marker is presented");
                 Require(graphics.Pixels(() => Call(locator, "Draw"), Matrix.Identity).Any(c => c.A > 0 && c.G > c.R), "located chest has world highlight");
-                frame(0, 0, false, false); frame(0, 0, false, true); frame(0, 0, false, false);
+                frame(0, 0, false, false);
+                Require(!(bool)Get(state, "Visible"), "production callback closes F5 after successful marker presentation");
+                frame(0, 0, false, true); frame(0, 0, false, false);
                 Require((bool)Get(state, "Visible") && (int)Get(state, "Page") == 3, "real F5 key reopens the same query page after successful locate");
                 Require(((IEnumerable)Get(page, "Parts")).Cast<object>().Any(p => (int)Get(p, "Command") == 27), "real pre-clear page contains locator candidates");
                 click(18); frame(0, 0, false, false);

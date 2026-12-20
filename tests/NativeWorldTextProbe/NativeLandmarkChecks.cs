@@ -81,6 +81,7 @@ namespace NativeWorldTextProbe
                 try { new LandmarkCodec(Guid.NewGuid(), 256, 128).Decode(bytes); }
                 catch (PreferenceFormatException) { mismatch = true; }
                 Require(mismatch, "reject cross-world record");
+                BusyPillar(host, controls, document);
                 PartialRead(host, controls, document, codec);
                 Read(controls);
 
@@ -111,6 +112,58 @@ namespace NativeWorldTextProbe
             }
             Rounds();
             Console.WriteLine("PASS: landmark read gate, world isolation, bounded scan and persistence, lunar rounds.");
+        }
+
+        private static void BusyPillar(object host, object controls, string document)
+        {
+            var world = Main.ActiveWorldFileData;
+            var tiles = Main.tile; var npc = Main.npc[0];
+            object io = Get(controls, "io");
+            try
+            {
+                Call(host, "OnSessionEnded");
+                var id = Guid.NewGuid();
+                Main.ActiveWorldFileData = new Terraria.IO.WorldFileData { UniqueId = id };
+                Main.maxTilesY = 320; Main.tile = new Tile[256, 320];
+                Call(host, "OnSessionStarted");
+                string path = Path.Combine(Path.GetDirectoryName(document), id.ToString("N") + ".json");
+                var codec = new LandmarkCodec(id, 256, 320);
+                Read(controls); Call(io, "Stop", 5000); Call(controls, "Update");
+                using (var held = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                {
+                    Main.npc[0] = new NPC { active = true, type = 517, Center = new Vector2(480, 210 * 16) };
+                    for (int i = 0; i < 6; i++) Call(controls, "Update");
+                    Call(io, "Stop", 5000);
+                    Require(Get(Get(Get(controls, "request"), "LastSave"), "Status").ToString() == "Busy" &&
+                        codec.Decode(File.ReadAllBytes(path)).Pillars.Length == 0, "busy before write preserves the prior terrain record");
+                }
+                for (int i = 0; i < 40; i++) Call(controls, "Update");
+                Call(io, "Stop", 5000);
+                var result = codec.Decode(File.ReadAllBytes(path));
+                Require(result.Active == 1 && result.Pillars.Length == 1 && result.Pillars[0].Top == 196, "stationary tower retries without a second movement");
+
+                using (var release = new ManualResetEventSlim(false))
+                {
+                    try
+                    {
+                        for (int i = 0; i < 8; i++)
+                            Require((bool)Call(io, "Enqueue", (Action)(() => release.Wait(5000))), "bounded queue slot admitted");
+                        Main.npc[0].active = false;
+                        for (int i = 0; i < 6; i++) Call(controls, "Update");
+                        Require((bool)Get(controls, "queueWarning"), "queue rejection retains defeat");
+                    }
+                    finally { release.Set(); Call(io, "Stop", 5000); }
+                }
+                Call(controls, "Update"); Call(io, "Stop", 5000);
+                Require(codec.Decode(File.ReadAllBytes(path)).Active == 0, "stationary defeat retried after queue capacity returned");
+            }
+            finally
+            {
+                Call(host, "OnSessionEnded"); Call(io, "Stop", 5000);
+                Main.ActiveWorldFileData = world; Main.maxTilesY = 128; Main.tile = tiles; Main.npc[0] = npc;
+                Call(host, "OnSessionStarted");
+            }
+            Read(controls);
         }
 
         private static void PartialRead(object host, object controls, string document, LandmarkCodec codec)
