@@ -27,10 +27,13 @@ namespace NativeWorldTextProbe
             NativeRecoveryChecks.Save(s,new RecoveryOptions(nurse:true));Call(Get(context,"nativeNpcs"),"BeginTick");
             NativeRecoveryChecks.Frame(host,input,800);Require(p.statLife==400 && p.talkNPC==-1,"known unaffordable nurse never opens dialog");
             p.bank4.item[0]=NativeCoinChecks.Coin(73,1);long total=Total(p);
-            NativeRecoveryChecks.Frame(host,input,900);
-            Require(p.statLife==500 && Total(p)<total && p.talkNPC==-1,"native nurse pays from inaccessible void bank and closes only success: error="+GetOptional(host,"Error")+"; native="+GetOptional(Get(host,"Nurse"),"LastFailure"));
-            p.AddBuff(BuffID.Poisoned,600);total=Total(p);NativeRecoveryChecks.Frame(host,input,1000);
+            // Keep the same need and NPC. Only funds change on the next world step.
+            Call(Get(context,"nativeNpcs"),"BeginTick");
+            NativeRecoveryChecks.Frame(host,input,801);
+            Require(p.statLife==500 && Total(p)<total && p.talkNPC==-1,"first funded frame 801 must pay from inaccessible void bank and close only success: hp="+p.statLife+" funds="+Total(p)+"/"+total+" talk="+p.talkNPC+" quotes="+Get(Get(host,"Nurse"),"Quotes")+" error="+GetOptional(host,"Error")+"; native="+GetOptional(Get(host,"Nurse"),"LastFailure"));
+            p.AddBuff(BuffID.Poisoned,600);total=Total(p);NativeRecoveryChecks.Frame(host,input,802);
             Require(p.FindBuffIndex(BuffID.Poisoned)<0 && Total(p)<total,"full-life curable debuff triggers native paid nurse removal");
+            NativeRecoveryNurseChecks.Run(context,host,input,p,nurse);
             p.bank.item[0]=NativeCoinChecks.Coin(74,9999);p.bank2.item[0]=NativeCoinChecks.Coin(74,9999);
             p.statLife=400;total=Total(p);NativeRecoveryChecks.Frame(host,input,1060);
             Require(p.statLife==500 && Total(p)<total && p.talkNPC==-1 && !(bool)Get(Get(host,"Nurse"),"unsettledNeed"),"wealth beyond native affordability cap still confirms one exact payment and closes owned dialog");

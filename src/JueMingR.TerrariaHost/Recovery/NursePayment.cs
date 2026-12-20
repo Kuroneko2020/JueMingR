@@ -36,6 +36,27 @@ namespace JueMingR.TerrariaHost.Recovery
             }
             return true;
         }
+        // BuyItem can refuse a funded purchase for lack of change space.
+        // Compare the last attempted layout by value. Vanilla may replace
+        // Item objects while restoring a failed purchase. Locks and object
+        // identity matter again when taking the next real lease.
+        internal bool SameChangeOptions(Player p)
+        {
+            for(int a=0;a<5;a++)
+            {
+                var array=RecoverySource.AccountItems(p,a);
+                for(int i=0;i<types[a].Length;i++)
+                {
+                    var item=array[i];
+                    if((Slots[a]&(1UL<<i))==0)
+                    {
+                        if(item.IsAir || item.IsACoin)return false;
+                    }
+                    else if(item.type!=types[a][i] || item.stack!=stacks[a][i])return false;
+                }
+            }
+            return true;
+        }
         internal bool Unchanged(Player p)
         {
             // The recovery lease already owns Slots. Recheck native locks
