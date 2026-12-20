@@ -3,6 +3,10 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using JueMingR.Features.Blueprint;
 using JueMingR.Platform.WorldTargets;
 using Microsoft.Xna.Framework.Input;
@@ -813,32 +817,99 @@ namespace NativeWorldTextProbe
             if (!(bool)renderer.GetType().GetMethod("TryGetMatch", Flags).Invoke(renderer, args)) return default(BlueprintWorldMatchResult);
             return (BlueprintWorldMatchResult)args[2];
         }
+        // Sink just the native texture and SpriteBatch endpoint. Keep the
+        // production gravity conversion, rectangle rounding and outline test.
+        private static int submittedEdges;
+        private static void EdgeSink(SpriteBatch batch,Texture2D texture,Rectangle bounds,Color color)
+        { submittedEdges++; }
+        private static IEnumerable<CodeInstruction> OutlineSink(IEnumerable<CodeInstruction> instructions)
+        {
+            bool pixel=false;
+            foreach(var op in instructions)
+            {
+                if(op.operand is FieldInfo field && field.Name=="MagicPixel")
+                { pixel=true; op.opcode=OpCodes.Ldnull; op.operand=null; }
+                else if(pixel && op.operand is MethodInfo get && get.Name=="get_Value")
+                { pixel=false; op.opcode=OpCodes.Nop; op.operand=null; }
+                else if(op.operand is MethodInfo draw && draw.DeclaringType==typeof(SpriteBatch) && draw.Name=="Draw")
+                { op.opcode=OpCodes.Call; op.operand=typeof(NativeBlueprintWorldMatchChecks).GetMethod(nameof(EdgeSink),Flags); }
+                yield return op;
+            }
+        }
         private static void MatchedRemoval(object host,object input,object item)
         {
             // Controlled CPU submission sink. Both cells, the Match result and
             // the actual hit decision are real. RunOriginal verifies GPU output.
             var layer = Get(host,"World"); var renderer = Get(item,"Renderer");
             var command = ((IEnumerable)Get(renderer,"commands")).Cast<object>().First(c => (int)Get(c,"CellX")==0 && (ushort)Get(c,"SemanticBits")==1);
+            var geometry=Get(layer,"geometry");
+            var outlineMethod=layer.GetType().GetMethod("Outline",Flags);
             bool Admits(bool resource, bool outline)
             {
                 Call(layer,"BeginPass"); long pass=(long)Get(layer,"Pass");
                 Call(renderer,"ObservePoint",0,0);
                 if (resource) Require(!(bool)Call(renderer,"ResolveObserved",command,default(BlueprintWorldMatchResult)),"real Match suppresses the first cell");
                 Call(item,"RecordDisplay",pass,180,70,false);
-                if (outline) Call(item,"RecordOutline",pass);
+                if (outline)
+                {
+                    Call(geometry,"BeginTick");
+                    object[] view={0,default(WorldTargetView)};
+                    Require((bool)Call(geometry,"TryView",view),"native tile view available");
+                    submittedEdges=0;
+                    if ((bool)outlineMethod.Invoke(null,new object[]{180,70,4,1,view[1],Color.White}))
+                        Call(item,"RecordOutline",pass);
+                    Require(submittedEdges==3,"all three candidate edges are drawn even if an earlier edge is visible");
+                }
                 Call(layer,"CompletePass");
-                return (bool)Call(host,"DisplayedPress",180,70,.5f,.5f);
+                return (bool)Call(host,"DisplayedPress",180,70,(Main.screenPosition.X+6)/16-180,(Main.screenPosition.Y+4)/16-70);
             }
-            StartSelection(host,input,false); Pointer(host,false,180,70);
-            Require(!Admits(true,true),"a removal outline cannot grant a hidden move");
-            Call(host,"CancelProjection"); StartSelection(host,input,true); Pointer(host,false,180,70);
-            Require(!Admits(false,true) && !Admits(true,false),"unavailable target texture or absent outline cannot certify removal");
-            Require(Admits(true,true),"real matched cell and visible outline allow removal");
-            Call(layer,"BeginPass");
-            Require(!(bool)Call(host,"DisplayedPress",180,70,.5f,.5f),"a skipped outline cannot reuse the last pass");
-            Require(Admits(true,true),"new display can authorize a fresh click");
-            Pointer(host,true,180,70);
-            Require(!Scene(host).Contains(item) && Main.tile[180,70].active(),"only this projection is removed, preserving the matched tile");
+            var patch=new Harmony("JueMingR.Tests.BlueprintOutlinePixels");
+            var camera=Main.screenPosition; var matrix=Main.GameViewMatrix;
+            int width=Main.screenWidth,height=Main.screenHeight;float gravity=Main.LocalPlayer.gravDir;
+            try
+            {
+                patch.Patch(layer.GetType().GetMethod("FillPixels",Flags),
+                    transpiler:new HarmonyMethod(typeof(NativeBlueprintWorldMatchChecks),nameof(OutlineSink)));
+                // A small viewport inside the first tile keeps the other three
+                // edges out of sight. Its center remains on this exact target.
+                Main.screenWidth=12;Main.screenHeight=8;Main.LocalPlayer.gravDir=1;
+                Main.GameViewMatrix=new Terraria.Graphics.SpriteViewMatrix(null);
+                Main.GameViewMatrix.SetViewportOverride(new Viewport(0,0,12,8));
+                void Camera(float x,float y) => Main.screenPosition=new Vector2(180*16+x,70*16+y);
+                Camera(0,4);
+                StartSelection(host,input,false); Pointer(host,false,180,70);
+                Require(!Admits(true,true),"a removal outline cannot grant a hidden move");
+                Call(host,"CancelProjection"); StartSelection(host,input,true); Pointer(host,false,180,70);
+                Require(!Admits(false,true) && !Admits(true,false),"unavailable target texture or absent outline cannot certify removal");
+                Camera(8,4);
+                Require(!Admits(true,true),"the matched cell remains visible but the one-pixel edge is eight pixels offscreen");
+                Camera(1,4);
+                Require(!Admits(true,true),"a left edge ending exactly at screen zero cannot authorize removal");
+                Camera(.5f,4);
+                Require(Admits(true,true),"the integer destination truncates a fractional left edge to visible pixel zero");
+                Main.GameViewMatrix.Zoom=new Vector2(2,2);
+                Camera(-2,4);
+                Require(!Admits(true,true),"zoom crops an otherwise positive destination outside the screen");
+                Camera(-3,4);
+                Require(Admits(true,true),"first visible zoomed edge permits removal");
+                Main.GameViewMatrix.Zoom=Vector2.One; Main.LocalPlayer.gravDir=-1;
+                Camera(2,1);
+                Require(!Admits(true,true),"inverted gravity places the top edge beyond the last screen row");
+                Camera(2,0);
+                Require(Admits(true,true),"one visible inverted-gravity row permits removal");
+                Call(layer,"BeginPass");
+                Require(!(bool)Call(host,"DisplayedPress",180,70,.5f,.5f),"a skipped outline cannot reuse the last pass");
+                Main.LocalPlayer.gravDir=1; Camera(0,4);
+                Require(Admits(true,true),"one visible left column authorizes a fresh click");
+                Pointer(host,true,180,70);
+                Require(!Scene(host).Contains(item) && Main.tile[180,70].active(),"only this projection is removed, preserving the matched tile");
+            }
+            finally
+            {
+                Main.screenWidth=width;Main.screenHeight=height; Main.LocalPlayer.gravDir=gravity;
+                Main.screenPosition=camera;Main.GameViewMatrix=matrix;Call(geometry,"BeginTick");
+                patch.UnpatchAll(patch.Id);
+            }
         }
         private static void AssertCommand(object item, ushort bit, bool visible, bool red)
         {

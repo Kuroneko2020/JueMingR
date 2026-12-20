@@ -185,9 +185,27 @@ namespace JueMingR.TerrariaHost.Blueprint
             // offscreen bounds never become overflowing destination rectangles.
             int right = x + width, bottom = y + height, vr = view.X + view.Width, vb = view.Y + view.Height;
             int l = Math.Max(x, view.X), r = Math.Min(right, vr), t = Math.Max(y, view.Y), b = Math.Min(bottom, vb);
-            if (l < r) { if (y >= view.Y && y < vb) FillPixels(l * 16f, y * 16f, r * 16f, y * 16f + 1, color); if (bottom > view.Y && bottom <= vb) FillPixels(l * 16f, bottom * 16f - 1, r * 16f, bottom * 16f, color); }
-            if (t < b) { if (x >= view.X && x < vr) FillPixels(x * 16f, t * 16f, x * 16f + 1, b * 16f, color); if (right > view.X && right <= vr) FillPixels(right * 16f - 1, t * 16f, right * 16f, b * 16f, color); }
-            return l < r && t < b && (y >= view.Y || bottom <= vb || x >= view.X || right <= vr);
+            if (l >= r || t >= b) return false;
+            bool visible = false;
+            void Edge(float x1, float y1, float x2, float y2)
+            {
+                // A visible tile may have its one-pixel edge entirely outside
+                // the screen. Test the submitted integer rectangle after gravity
+                // and the game layer's positive, axis-aligned zoom. An earlier
+                // visible edge never suppresses submission of the remaining ones.
+                Rectangle rect = FillPixels(x1, y1, x2, y2, color);
+                if (visible || rect.Width <= 0 || rect.Height <= 0) return;
+                Matrix transform = Main.GameViewMatrix.ZoomMatrix;
+                var first = Vector2.Transform(new Vector2(rect.Left, rect.Top), transform);
+                var last = Vector2.Transform(new Vector2(rect.Right, rect.Bottom), transform);
+                visible = Math.Max(0, first.X) < Math.Min(Main.screenWidth, last.X) &&
+                    Math.Max(0, first.Y) < Math.Min(Main.screenHeight, last.Y);
+            }
+            if (y >= view.Y) Edge(l * 16f, y * 16f, r * 16f, y * 16f + 1);
+            if (bottom <= vb) Edge(l * 16f, bottom * 16f - 1, r * 16f, bottom * 16f);
+            if (x >= view.X) Edge(x * 16f, t * 16f, x * 16f + 1, b * 16f);
+            if (right <= vr) Edge(right * 16f - 1, t * 16f, right * 16f, b * 16f);
+            return visible;
         }
         private static void Fill(int left, int top, int right, int bottom, Color color)
         { FillPixels(left * 16f, top * 16f, right * 16f, bottom * 16f, color); }
@@ -196,12 +214,14 @@ namespace JueMingR.TerrariaHost.Blueprint
             int l=Math.Max(left,view.X),t=Math.Max(top,view.Y),r=Math.Min(left+width,view.X+view.Width),b=Math.Min(top+height,view.Y+view.Height);
             if(l<r && t<b)Fill(l,t,r,b,color);
         }
-        private static void FillPixels(float left, float top, float right, float bottom, Color color)
+        private static Rectangle FillPixels(float left, float top, float right, float bottom, Color color)
         {
             Vector2 a = Main.ReverseGravitySupport(new Vector2(left, top) - Main.screenPosition);
             Vector2 b = Main.ReverseGravitySupport(new Vector2(right, bottom) - Main.screenPosition);
-            Main.spriteBatch.Draw(TextureAssets.MagicPixel.Value, new Rectangle((int)Math.Min(a.X, b.X), (int)Math.Min(a.Y, b.Y),
-                (int)Math.Abs(b.X - a.X), (int)Math.Abs(b.Y - a.Y)), color);
+            var destination = new Rectangle((int)Math.Min(a.X, b.X), (int)Math.Min(a.Y, b.Y),
+                (int)Math.Abs(b.X - a.X), (int)Math.Abs(b.Y - a.Y));
+            Main.spriteBatch.Draw(TextureAssets.MagicPixel.Value, destination, color);
+            return destination;
         }
     }
 }
