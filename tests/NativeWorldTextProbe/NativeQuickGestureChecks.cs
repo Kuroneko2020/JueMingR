@@ -54,6 +54,7 @@ namespace NativeWorldTextProbe
                 Frame(input,shell,p,0);Frame(input,shell,p,0);
                 Frame(input,shell,p,1);Require(p.inventory[2].stack==1 && p.statLife>20,"plain independent click after chord release uses original potion");
                 Aliases(context,entry,bindings);
+                InventoryHover(context,entry,bindings);
                 Prepare(input,shell,p);object gesture=Get(input,"UseGesture");long checks=(long)Get(gesture,"SourceChecks");
                 for(int i=0;i<240;i++)Frame(input,shell,p,0);
                 Require((long)Get(gesture,"SourceChecks")==checks,"idle has zero source scans after all physical tails release");
@@ -73,6 +74,35 @@ namespace NativeWorldTextProbe
             Frame(input,shell,p,0);Frame(input,shell,p,0);NativeQuickUseMatrix.Reset(p);
             p.inventory[2].SetDefaults(ItemID.LesserHealingPotion);p.inventory[2].stack=2;
             p.statLifeMax2=100;p.statLife=20;p.potionDelay=0;p.inventory[17].SetDefaults(ItemID.MagicMirror);
+        }
+        private static void InventoryHover(object context,QuickItemEntry entry,HotkeyBindings bindings)
+        {
+            object input=Get(context,"Input"),shell=Get(context,"Shell"),use=Get(Get(context,"QuickItems"),"Use");
+            var p=Main.LocalPlayer;
+            bool open=Main.playerInventory,hover=p.mouseInterface;
+            try
+            {
+                Bind(bindings,entry.ActionId,"Mouse1");
+                Prepare(input,shell,p);
+                Main.playerInventory=p.mouseInterface=true;
+                Frame(input,shell,p,1);
+                Require(!(bool)Get(use,"Active") && Main.mouseLeft && PlayerInput.Triggers.Current.MouseLeft,
+                    "inventory hover preserves the native click even with a bound Mouse1");
+                Frame(input,shell,p,0);
+                Bind(bindings,entry.ActionId,"J");
+                Frame(input,shell,p,2,Keys.J);
+                Require(!(bool)Get(use,"Active") && PlayerInput.Triggers.Current.MouseRight,
+                    "real right press preempts keyboard quick item");
+                Frame(input,shell,p,0,Keys.J);
+                Require(!(bool)Get(use,"Active"),"refused keyboard press is never replayed");
+                Frame(input,shell,p,0);
+                int x=Main.mouseX,y=Main.mouseY;
+                p.delayUseItem=true;
+                Mirror(input,shell,p,use,0,new[]{Keys.J},"keyboard over an open inventory");
+                Require(Main.playerInventory && p.mouseInterface && Main.mouseX==x && Main.mouseY==y && !Main.mouseLeft,
+                    "native recall leaves open UI, mouse and hover intact");
+            }
+            finally { Main.playerInventory=open;p.mouseInterface=hover;Frame(input,shell,p,0); }
         }
         private static void Mirror(object input,object shell,Player p,object use,int mouse,Keys[] keys,string scenario)
         {

@@ -18,6 +18,7 @@ namespace JueMingR.TerrariaHost.Input
         private readonly bool[] gamepad = new bool[3];
         private KeyboardState mappedKeyboard;
         internal bool HasTail { get { return active; } }
+        internal bool Owns(int key) => active && owned[key];
         internal bool Enabled { get; set; }
         internal bool ToolsEnabled {get;set;}
 #if DEBUG

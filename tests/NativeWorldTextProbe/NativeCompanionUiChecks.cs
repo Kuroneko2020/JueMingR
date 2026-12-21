@@ -269,6 +269,7 @@ namespace NativeWorldTextProbe
             new HarmonyLib.Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(HarmonyLib.AccessTools.Method(typeof(Player),"Spawn"),HarmonyLib.HarmonyPatchType.Prefix,"JueMingR.Tests.QuickItemOutlets");
             NativeCompanionCoreLifecycleChecks.PrepareHuman();
             graphics.LoadCompanionAssets();
+            NativeCompanionConfigurationChecks.LoadBackpackIcons();
             graphics.LoadItemTextures(Main.LocalPlayer.inventory.Where(i=>i!=null&&!i.IsAir).Select(i=>i.type).Distinct());
             const string actionId = "companions.manage";
             var shell = Get(context, "Shell"); var state = Get(shell, "State"); var window = Get(shell, "CompanionUi"); var input = Get(context, "Input");

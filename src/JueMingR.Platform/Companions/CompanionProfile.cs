@@ -6,7 +6,7 @@ using JueMingR.Features.Fishing;
 
 namespace JueMingR.Platform.Companions
 {
-    public enum CompanionInventoryArea { Inventory, Armor, Dye, Misc, MiscDye, PiggyBank, Safe, DefenderForge, VoidVault }
+    public enum CompanionInventoryArea { Inventory, Armor, Dye, Misc, MiscDye, PiggyBank, Safe, DefenderForge, VoidVault, Trash }
     public enum CompanionHealthRecoveryMode { Fast = 1, Smart = 2 }
     public enum CompanionSetting
     {

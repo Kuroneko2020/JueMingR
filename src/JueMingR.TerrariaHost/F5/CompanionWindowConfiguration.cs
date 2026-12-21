@@ -12,8 +12,8 @@ namespace JueMingR.TerrariaHost.F5
     {
         private static readonly string[] SwitchActions = { "开启", "关闭", "键" };
         private static readonly string[] FishingStorageActions = { "所有", "任务鱼", "关闭", "键" };
-        private static readonly string[] ConfigurableActions = { "开启", "关闭", "配置", "键" };
-        private static readonly string[] LifeActions = { "智能", "快速", "关闭", "配置", "键" };
+        private static readonly string[] ConfigurableActions = { "配置", "开启", "关闭", "键" };
+        private static readonly string[] LifeActions = { "配置", "智能", "快速", "关闭", "键" };
         private static readonly string[] RecallActions = { "传送", "键" };
         private static readonly string[] RecallButtonOnly = { "传送" };
         private const string ManualRecallControl = "manual-wormhole";

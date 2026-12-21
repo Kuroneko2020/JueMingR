@@ -87,10 +87,18 @@ namespace JueMingR.TerrariaHost.Items
             private static List<PositionedChest> ReachableBanks(Player player, Item source, Predicate<Chest> admitted,
                 Predicate<Rectangle> entranceAllowed)
             {
+                return ReachableBanksForBatch(player, bank => HasMatchingCapacity(bank, source) && admitted(bank), entranceAllowed);
+            }
+
+            // An explicit multi-type click resolves all entrances once, even when many
+            // kinds have space. The caller still checks individual destination slots.
+            internal static List<PositionedChest> ReachableBanksForBatch(Player player, Predicate<Chest> eligible,
+                Predicate<Rectangle> entranceAllowed)
+            {
                 var possible = new[] { player.bank, player.bank2, player.bank3, player.bank4 };
                 int pending = 0;
                 for (int i = 0; i < possible.Length; i++)
-                    if (HasMatchingCapacity(possible[i], source) && admitted(possible[i])) pending |= 1 << i;
+                    if (eligible(possible[i])) pending |= 1 << i;
                 if ((pending & 8) != 0)
                 {
                     if (player.disableVoidBag >= 0) pending &= ~8;

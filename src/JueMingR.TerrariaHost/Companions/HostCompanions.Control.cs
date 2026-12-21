@@ -27,6 +27,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal void DrainCompanionInput(Actor actor)
         {
+            ReleaseManualHand(actor);
             var p = actor.Body;
             p.controlLeft = p.controlRight = p.controlJump = p.controlDown = p.controlUp = p.controlUseItem =
                 p.controlUseTile = p.controlHook = p.controlThrow = p.controlMount = p.controlDash =
@@ -88,7 +89,9 @@ namespace JueMingR.TerrariaHost.Companions
             a.Mobility.AwaitingEquipmentObservation=a.TileReachPending;
             if(planning || !a.Mobility.Observed.Ready)RefreshMobilitySources(a);
             bool handless = HandlessShape(p);
-            bool manualSupply = mobilityHand || RunCompanionItemOnce(a);
+            bool manualItem = mobilityHand || RunCompanionItemOnce(a);
+            bool directed = StageManualHand(a,manualItem);
+            bool manualSupply = manualItem || directed;
             var manualCommand = a.Supplies.Once;
             if (!manualSupply || handless && manualCommand != null && manualCommand.Kind != CompanionSupplyKind.Life)
                 TryCompanionLife(a);
@@ -119,7 +122,7 @@ namespace JueMingR.TerrariaHost.Companions
                  CurrentAttack(a,combat.ReadyChoice,out futureCost,out _,afterShapeExit: true) && futureCost <= p.statMana);
             bool continuingAttack = valid && p.channel && chosen.SamePair(liveHand) && ControlledShot(a, chosen.Weapon) != null;
             bool clearOpening=valid && (proven || continuingAttack || manaCost > p.statMana) || attackAfterExit, waitingForMana=false;
-            int heldSlot=handless || p.noItems || p.CCed || p.cursed ? -1 : CompanionHeldSlot(a, includeAutomatic: !manualSupply);
+            int heldSlot=directed || handless || p.noItems || p.CCed || p.cursed ? -1 : CompanionHeldSlot(a, includeAutomatic: !manualSupply);
             bool buff=!manualSupply && heldSlot<0 && CompanionBuffPending(a);
             var pursuit=combat.Pursuit;
             var movementTarget=TargetCurrent(a,pursuit.Target,pursuit.TargetGeneration)?pursuit.Target:null;
@@ -279,6 +282,9 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if(a.Fishing != null && !frame.TemporaryGoal && !preemptFishing && a.Fishing.Status != null)
                 a.Status = a.Fishing.Status;
+            // Navigation may still move the body. Apply the manual aim after
+            // the ordinary idle/attack paths have released their old aim.
+            if(directed) ApplyManualHand(a);
         }
 
         internal bool ManualReviveState(Guid id, out bool canRevive, out string reason)
@@ -511,6 +517,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal void AfterBody(Actor a)
         {
+            if(a.Body.dead) ReleaseManualHand(a);
             if(a.Profile.PermanentlyDead || a.PermanentDeathPending)return;
             if (a.DrainingActions)
             {

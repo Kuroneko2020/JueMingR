@@ -6,6 +6,9 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using Terraria;
 using Terraria.GameContent;
+using Terraria.UI;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 
 namespace JueMingR.TerrariaHost.Processing
 {
@@ -41,6 +44,11 @@ namespace JueMingR.TerrariaHost.Processing
         private static Exception FinalDraw(Exception __exception){host?.Reforge.DrawEnded(__exception);return __exception;}
         private static bool Observe(bool hovered,int x,int y,int radius,long cost){return host==null?hovered:host.Reforge.Observe(hovered,x,y,radius,cost);}
         private static bool Payment(Player p,long cost,int currency){return host==null?p.BuyItem(cost,currency):host.Reforge.NativePayment(p,cost,currency);}
+        private static void DrawSlot(SpriteBatch batch,ref Item native,int context,Vector2 position,Color light)
+        {
+            if (host?.Reforge.DrawCompanionSlot(batch,position,light) == true) return;
+            ItemSlot.Draw(batch,ref native,context,position,light);
+        }
         private static IEnumerable<CodeInstruction> Button(IEnumerable<CodeInstruction> instructions)
         {
             var code=instructions.ToList();var buy=typeof(Player).GetMethod("BuyItem",new[]{typeof(long),typeof(int)});var roll=typeof(Main).GetMethod("ReforgeItemInReforgeSlot",Flags);
@@ -62,6 +70,15 @@ namespace JueMingR.TerrariaHost.Processing
             }
             if(xCount!=2 || yCount!=2 || x==null || y==null)throw new InvalidOperationException("reforge-hit-abi");
             code[payment].opcode=OpCodes.Call;code[payment].operand=typeof(ReforgeHooks).GetMethod(nameof(Payment),Flags);
+            // Replace only the call drawing the ref reforge slot. The native
+            // Handle and every native return/cleanup still see the real item.
+            var draw = typeof(ItemSlot).GetMethod(nameof(ItemSlot.Draw),new[]{typeof(SpriteBatch),typeof(Item).MakeByRefType(),
+                typeof(int),typeof(Vector2),typeof(Color)});
+            var slot = typeof(Main).GetField(nameof(Main.reforgeItem),Flags);
+            int drawAt = Enumerable.Range(payment,code.Count-payment).First(i=>code[i].Calls(draw));
+            if (!code.Skip(drawAt-24).Take(24).Any(c=>c.opcode==OpCodes.Ldsflda && Equals(c.operand,slot)))
+                throw new InvalidOperationException("reforge-slot-abi");
+            code[drawAt].operand=typeof(ReforgeHooks).GetMethod(nameof(DrawSlot),Flags);
             // The native hit bool is already on the stack at this merge. Move
             // labels/blocks so both outcomes observe the same native geometry.
             x.labels.AddRange(code[at].labels);code[at].labels.Clear();x.blocks.AddRange(code[at].blocks);code[at].blocks.Clear();

@@ -390,6 +390,18 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
+        // Inside the actor's native input scope, derive the same top left
+        // as Player.ItemCheck_UseTeleportRod, including integer mouse
+        // rounding, inverted gravity and vanilla's final reach clamp.
+        internal static bool ManualRodDestination(Player body)
+        {
+            var position=new Vector2(Main.mouseX+Main.screenPosition.X-body.width/2,
+                body.gravDir==1f ? Main.mouseY+Main.screenPosition.Y-body.height :
+                Main.screenPosition.Y+Main.screenHeight-Main.mouseY);
+            body.LimitPointToPlayerReachableArea(ref position);
+            return RodDestination(body, position)==RodPosition.Clear;
+        }
+
         private static RodPosition RodDestination(Player body, Vector2 point)
         {
             if (CompanionZoneMotion.Occupied(body, point)) return RodPosition.FootprintBlocked;

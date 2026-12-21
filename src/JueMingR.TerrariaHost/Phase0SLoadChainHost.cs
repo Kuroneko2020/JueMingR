@@ -1008,6 +1008,9 @@ namespace JueMingR.TerrariaHost
                         SharedWorldMemory = worldMemory,
                         OpenDeletedChatStore = () => new Infrastructure.Llm.LlmFileStore(gameDirectory)
                     };
+                    Companions.HeldServiceSlot = (context,slot,right) =>
+                        (context != 5 || Processing.Available) && Companions.ManualServiceSlot(context,slot,right);
+                    if (Processing.Available) Processing.Reforge.Companions = Companions;
                     runtime.SharedRuntime.AddFeature(Companions);
                     var humanFishingBackground = Tools.FishingBackgroundDemand;
                     Tools.FishingBackgroundDemand = () => humanFishingBackground?.Invoke() == true || Companions.WantsFishingBackground;
@@ -1081,7 +1084,7 @@ namespace JueMingR.TerrariaHost
                 Shell.Companions=Companions;
                 if (Movement != null) { Shell.AttachMovement(Movement); Movement.CanMovementInput = () => Shell.CanMovementInput; Movement.CanTeleportPointer = () => Shell.CanMovementInput && !Shell.OwnsPointer && !Terraria.Main.LocalPlayer.mouseInterface; }
                 Browser?.Attach(Shell, hotkeys);
-                if(Tools!=null){Shell.AttachTools(Tools);Tools.CanInterface=()=>Shell.CanAutomaticProcessingInput;Tools.CanInventoryPreparationInterface=()=>Shell.CanInventoryPreparationInput;Tools.CanMouseInterface=()=>Shell.CanAutomaticMouseInterface;Tools.Feedback=ShortFeedback;}
+                if(Tools!=null){Shell.AttachTools(Tools);Tools.CanInterface=()=>Shell.CanAutomaticProcessingInput;Tools.CanCaptureInterface=()=>Shell.CanCaptureInput;Tools.CanInventoryPreparationInterface=()=>Shell.CanInventoryPreparationInput;Tools.CanMouseInterface=()=>Shell.CanAutomaticMouseInterface;Tools.Feedback=ShortFeedback;}
                 if(Combat!=null){Shell.AttachCombat(Combat);
 #if JMR_AIM_LIGHT
                     Combat.CanInterface=Shell.PrismCombatInterface;
@@ -1102,7 +1105,7 @@ namespace JueMingR.TerrariaHost
                     if (items != null) items.Operations.DiscardFeedback.Present = ShortFeedback.Discard;
                 }
                 if (CoinDeposit != null) { Shell.AttachCoinDeposit(CoinDeposit); CoinDeposit.CanGameplay = () => Shell.CanAutomaticTargetInput && !Terraria.Main.mapFullscreen; }
-                if (QuickItems != null) { Shell.AttachQuickItems(QuickItems); QuickItems.CanGameplay=()=>Shell.CanTargetInput && !Terraria.Main.mapFullscreen && !Terraria.Main.LocalPlayer.mouseInterface; }
+                if (QuickItems != null) { Shell.AttachQuickItems(QuickItems); QuickItems.CanGameplay=Shell.CanQuickInput; }
                 if (MapFeatures != null) { MapFeatures.Layer.UiOwnsInput = () => Shell.BlocksMapInput || Input.MapPointerOwned; MapFeatures.Layer.CloseForLocate = Shell.CloseForMapLocate; }
                 if (Footprints != null) Footprints.Layer.UiOwnsInput = () => Shell.BlocksMapInput || MapFeatures != null && MapFeatures.Layer.OwnsPointer;
                 if (Blueprint != null)

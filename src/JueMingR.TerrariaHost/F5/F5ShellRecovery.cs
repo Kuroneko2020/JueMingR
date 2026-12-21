@@ -253,6 +253,7 @@ namespace JueMingR.TerrariaHost.F5
             {
                 bool ordinary=CanPresentNow && !(TargetGestureBusy?.Invoke()??false) && !OtherPointerOwner;
                 dispatchGameplay=ordinary && Main.LocalPlayer!=null && !Main.LocalPlayer.mouseInterface;
+                dispatchQuick=false;
                 dispatchMap=maps!=null && Main.mapFullscreen && CanPresent(true);
                 dispatchCompanion=dispatchBlueprint=false;
                 dispatchTarget=ordinary && Browser!=null && CanTargetInput && !TargetPointerOwned;

@@ -16,7 +16,7 @@ namespace JueMingR.TerrariaHost.F5
         private ZoneKind tintEditor;
         private Color tint;
         private static readonly string[] WorldSwitch = { "开启", "关闭" };
-        private static readonly string[] Visibility = { "开启", "关闭", "配置" };
+        private static readonly string[] Visibility = { "配置", "开启", "关闭" };
         private static readonly string[] StartEdit = { "开始" };
         private static readonly string[] StartEditWithKey = { "开始", "键" };
         private static readonly string[] ChannelNames = { "红", "绿", "蓝", "不透明度" };

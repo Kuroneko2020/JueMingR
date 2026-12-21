@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.GameInput;
@@ -53,6 +54,40 @@ namespace JueMingR.TerrariaHost.Input
         }
         internal readonly HotkeyInput Hotkeys = new HotkeyInput();
         internal readonly HotkeyUseGesture UseGesture = new HotkeyUseGesture();
+        internal long ManualSelectionFrame=-1;
+        internal bool CompanionWindowVisible;
+        private List<Vector4> nativeSlots;
+        internal bool RecordingSlots { get; private set; }
+        // mouseInterface describes the previous Draw's pointer. The next
+        // press may already have moved into a native slot. Retain geometry
+        // only, never slot contents or an authorization to move an item.
+        internal void BeginSlots()
+        {
+            nativeSlots?.Clear();
+            RecordingSlots=Main.playerInventory && (CompanionWindowVisible || UseGesture.Enabled);
+            if(RecordingSlots && nativeSlots==null) nativeSlots=new List<Vector4>(144);
+        }
+        internal void EndSlots(bool success)
+        {
+            RecordingSlots=false;
+            if(!success)nativeSlots?.Clear();
+        }
+        internal void RecordSlot(Vector2 point,float width,float height)
+        {
+            if(RecordingSlots) nativeSlots.Add(new Vector4(point.X,point.Y,point.X+width,point.Y+height));
+        }
+        internal bool NativeSlotAtPointer()
+        {
+            if(!Main.playerInventory || nativeSlots==null || nativeSlots.Count==0)return false;
+            var point=Vector2.Transform(new Vector2(PlayerInput.MouseInfo.X,PlayerInput.MouseInfo.Y) *
+                PlayerInput.RawMouseScale,Matrix.Invert(Main.UIScaleMatrix));
+            for(int i=nativeSlots.Count-1;i>=0;i--)
+            {
+                var b=nativeSlots[i];
+                if(point.X>=b.X && point.Y>=b.Y && point.X<b.Z && point.Y<b.W)return true;
+            }
+            return false;
+        }
         internal void ClaimUseGesture(HotkeyChord chord)
         { if (CanStartActions) UseGesture.Claim(chord, Hotkeys, physical); }
         internal KeyboardState KeyboardSample { get; private set; }
@@ -78,6 +113,23 @@ namespace JueMingR.TerrariaHost.Input
         internal int PhysicalMapY { get; private set; }
         internal bool RawMouseLeft { get; private set; }
         internal bool RawMouseRight { get; private set; }
+        // ItemSlot may run in Draw, after the selection and use hooks. Its
+        // first physical press (including an already filtered UI press) must
+        // win here. A mapped use action is checked separately after removing
+        // only the shortcut's own contribution, including held modifiers.
+        internal bool ManualItemInput(bool shortcut, bool combatHandoff)
+        {
+            if (!IsFocused) return false;
+            if (MapPointerOwned || ReadOnlyMouseMask != 0 || uiMouseTail != 0 ||
+                MapWheel != 0 || PlayerInput.ScrollWheelDelta != 0 || NativeUiTransitionRequest) return true;
+            if (!combatHandoff && (physical[256] && !(shortcut && UseGesture.Owns(256)) ||
+                physical[257] && !(shortcut && UseGesture.Owns(257)))) return true;
+            var t = PlayerInput.Triggers.Current;
+            return t.Throw || t.Inventory || t.Loadout1 || t.Loadout2 || t.Loadout3 || t.PreviousLoadout || t.NextLoadout ||
+                t.QuickHeal || t.QuickMana || t.QuickBuff || t.QuickMount || t.HotbarMinus || t.HotbarPlus ||
+                t.Hotbar1 || t.Hotbar2 || t.Hotbar3 || t.Hotbar4 || t.Hotbar5 ||
+                t.Hotbar6 || t.Hotbar7 || t.Hotbar8 || t.Hotbar9 || t.Hotbar10;
+        }
         internal bool NativeUseItemRequest { get; private set; }
         internal bool NativeUseTileRequest { get; private set; }
         internal bool NativeUiTransitionRequest { get; private set; }

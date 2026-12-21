@@ -12,6 +12,9 @@ using JueMingR.Platform.Hotkeys;
 using JueMingR.Platform.Settings;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
+using Microsoft.Xna.Framework.Graphics;
+using ReLogic.Content;
+using Terraria.GameContent;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.GameInput;
@@ -79,7 +82,7 @@ namespace NativeWorldTextProbe
                     .Select(axis => ((float)Get(value, axis)).ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
                 Console.WriteLine($"TOOLBAR REPORT physical={Main.screenWidth}x{Main.screenHeight} transform={Main.UIScaleMatrix.M11:R}, panel={Rect(panel)} ownerOffset={Get(window, "ownerOffset")} aiOffset={Get(window, "bodyOffset")}");
                 var pixels = graphics.Pixels(() => Call(Get(context,"Shell"), "DrawLayer"), Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
-                foreach (var key in new[] { "拿走全部", "存放全部", "快速堆叠", "补货", "weapon-select", "item-sort", "item-once", "storage-Inventory" })
+                foreach (var key in new[] { "拿走全部", "存放全部", "快速堆叠", "补货", "weapon-select", "item-once", "storage-Inventory", "item-nearby", "item-sort" })
                 {
                     var item = toolbarProbe[key];
                     var control = Controls(window).Cast<object>().SingleOrDefault(c => ((string)Get(c, "Key")).StartsWith(key + "/", StringComparison.Ordinal));
@@ -88,11 +91,12 @@ namespace NativeWorldTextProbe
                         for (int x = (int)((float)Get(item.Rect, "X") * Main.UIScale) + 5; x < (float)Get(item.Rect, "Right") * Main.UIScale - 5; x++)
                         {
                             var color = pixels[y * Main.screenWidth + x];
-                            if (color.R > 105 && color.G > 105 && color.B > 105 && Math.Abs(color.R - color.B) < 45) ink++;
+                            if (key == "item-nearby" || key == "item-sort" ? Math.Max(color.R, Math.Max(color.G, color.B)) > 100 :
+                                color.R > 105 && color.G > 105 && color.B > 105 && Math.Abs(color.R - color.B) < 45) ink++;
                         }
                     Console.WriteLine($"TOOLBAR REPORT {key} candidate={Rect(item.Rect)} row={Rect(item.Row)} pane={Rect(item.Pane)} inRow={item.InRow} inPane={item.InPane} control={control != null} ink={ink}");
                     Require(item.InRow && item.InPane && control != null && ink > 5,
-                        "both real culling checks, the actual control and original drawn text survive for " + key + " at scale " + Main.UIScale);
+                        "both real culling checks, the actual control and original text or icon survive for " + key + " at scale " + Main.UIScale);
                 }
                 graphics.Image(Path.Combine(output, "reported-toolbar-1920-1.15.png"),
                     () => Call(Get(context,"Shell"), "DrawLayer"), Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
@@ -144,12 +148,22 @@ namespace NativeWorldTextProbe
         {return ((IEnumerable)Get(host,"Profiles")).Cast<CompanionProfile>().Single(p=>p.Id==id);}
         private static void Queue(string value)
         {Main.keyCount=value.Length;for(int i=0;i<value.Length;i++){Main.keyInt[i]=value[i];Main.keyString[i]=value[i].ToString();}}
+        internal static void LoadBackpackIcons()
+        {
+            for (int frameIndex = 0; frameIndex < 2; frameIndex++)
+            {
+                TextureAssets.ChestStack[frameIndex] = Main.Assets.Request<Texture2D>("Images/UI/ChestStack_" + frameIndex, AssetRequestMode.ImmediateLoad);
+                TextureAssets.InventorySort[frameIndex] = Main.Assets.Request<Texture2D>("Images/UI/Sort_" + frameIndex, AssetRequestMode.ImmediateLoad);
+            }
+            TextureAssets.Trash = Main.Assets.Request<Texture2D>("Images/Trash", AssetRequestMode.ImmediateLoad);
+        }
         internal static void Run(object context,ProbeGraphics graphics,string output)
         {
             NativeCombatAimChecks.Initialize();Main.spawnTileX=60;Main.spawnTileY=58;Main.leftWorld=Main.topWorld=0;Main.rightWorld=Main.maxTilesX*16;Main.bottomWorld=Main.maxTilesY*16;
             for(int x=2;x<118;x++){Main.tile[x,60].active(true);Main.tile[x,60].type=TileID.Stone;}
             new Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(AccessTools.Method(typeof(Player),"Spawn"),HarmonyPatchType.Prefix,"JueMingR.Tests.QuickItemOutlets");
             NativeCompanionCoreLifecycleChecks.PrepareHuman();graphics.LoadCompanionAssets();
+            LoadBackpackIcons();
             var host=Get(context,"Companions");var archive=Get(host,"profiles");var shell=Get(context,"Shell");var window=Get(shell,"CompanionUi");var input=Get(context,"Input");
             NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return (bool)Get(archive,"Ready");});
             const string profileName="一二三四五六七八九十一二三四五六七八九十";
@@ -217,6 +231,27 @@ namespace NativeWorldTextProbe
                         "both sets of actual inventory buttons share one tool baseline");
                 NativeCompanionSlotVisualChecks.Run(context, window, host, id, graphics, output, matrix, screen);
                 image("companion-inventory-tools");
+                var heldGun = body.inventory[10];
+                click("slot:False:Inventory:10/");
+                click("configuration/");
+                Require((int)Get(window,"page") == 1 && (bool)Get(host,"HasItemGesture") &&
+                    ((Item)Get(host,"CursorItem")).type == heldGun.type, "configuration retains this teammate's preview");
+                click("inventory/");
+                Require((int)Get(window,"page") == 0 && (bool)Get(host,"HasItemGesture") &&
+                    ReferenceEquals(body.inventory[10], heldGun), "switching back never transfers the preview through a covered click");
+                click("slot:False:Inventory:10/");
+                Require(!(bool)Get(host,"HasItemGesture") && ReferenceEquals(body.inventory[10], heldGun),
+                    "only the new explicit click returns the same item to its original slot");
+                click("toggle-owner/");
+                Require((float)Get(Get(window,"panel"),"Width") < (float)Get(panel,"Width") &&
+                    !Controls(window).Cast<object>().Any(c => (bool)Get(c,"IsSlot") && (bool)Get(c,"Owner")) &&
+                    Controls(window).Cast<object>().Any(c => ((string)Get(c,"Key")).StartsWith("item-nearby/")),
+                    "collapsed controls and actual occlusion shrink together, leaving the AI tools available");
+                image("companion-inventory-collapsed");
+                int collapsedLayouts = (int)Get(window, "LayoutBuilds");
+                for (int i = 0; i < 16; i++) prepare();
+                Require((int)Get(window, "LayoutBuilds") == collapsedLayouts, "a stable collapsed panel reuses its controls");
+                click("toggle-owner/");
                 click("storage-Inventory/");
                 Require(Get(window,"panel").Equals(panel) &&
                     !Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("slot:False:PiggyBank:",StringComparison.Ordinal)),
@@ -227,6 +262,8 @@ namespace NativeWorldTextProbe
                     "once mode goes back to the main inventory without a weapon draft");
                 click("once-cancel/");
                 click("configuration/");
+                Require((float)Get(Get(Control(window,"config-Life/配置/"),"Rect"),"X") <
+                    (float)Get(Get(Control(window,"config-Life/智能/"),"Rect"),"X"), "life setup precedes the mode buttons");
                 var bindingIds = Controls(window).Cast<object>().Select(c => (string)GetOptional(c, "HotkeyId")).Where(key => key != null).ToArray();
                 var generalActions = new[] { "attack", "life", "mana", "nurse", "buff", "furniture", "growth", "respawn", "capture" };
                 Require(Get(window,"panel").Equals(panel) && bindingIds.Length == generalActions.Length &&
@@ -991,7 +1028,7 @@ namespace NativeWorldTextProbe
                     var tile=new Tile { type=TileID.Safes, frameX=(short)(18*column), frameY=(short)(18*row) };
                     tile.active(true);Main.tile[x+column,y+row]=tile;
                 }
-            var owner=Main.LocalPlayer;var savedTrash=owner.trashItem;
+            var owner=Main.LocalPlayer;var savedTrash=owner.trashItem;var savedAiTrash=body.trashItem;
             var savedSlot=body.bank2.item[0];var savedPosition=body.position;
             bool noTrash=Terraria.UI.ItemSlot.Options.DisableQuickTrash, ctrl=Terraria.UI.ItemSlot.Options.DisableLeftShiftTrashCan;
             try
@@ -1005,13 +1042,13 @@ namespace NativeWorldTextProbe
                 frame(slot,false,Array.Empty<Keys>(),0);
                 frame(slot,true,new[]{Keys.LeftControl},0);
                 frame(slot,false,Array.Empty<Keys>(),0);
-                Require(body.bank2.item[0].IsAir&&owner.trashItem.type==ItemID.WoodenBow&&!(bool)Get(host,"HasItemGesture"),
-                    "the real modified safe click commits to the owner's trash and never begins ordinary pickup");
-                var trashAfter=owner.trashItem;
+                Require(body.bank2.item[0].IsAir&&body.trashItem.type==ItemID.WoodenBow&&ReferenceEquals(owner.trashItem,savedTrash)&&!(bool)Get(host,"HasItemGesture"),
+                    "the real modified safe click commits to the companion's trash and never begins ordinary pickup");
+                var trashAfter=body.trashItem;
                 body.bank2.item[0]=new Item();body.bank2.item[0].SetDefaults(ItemID.WoodenBow);
                 Main.tile[x+1,y+1].active(false);prepare();
                 frame(slot,true,new[]{Keys.LeftControl},0);frame(slot,false,Array.Empty<Keys>(),0);
-                Require(body.bank2.item[0].type==ItemID.WoodenBow&&ReferenceEquals(owner.trashItem,trashAfter)&&
+                Require(body.bank2.item[0].type==ItemID.WoodenBow&&ReferenceEquals(body.trashItem,trashAfter)&&ReferenceEquals(owner.trashItem,savedTrash)&&
                     !(bool)Get(host,"HasItemGesture")&&!Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("slot:False:Safe:",StringComparison.Ordinal)),
                     "loss of the actual entrance retires the projected bank slot without discarding or picking up");
             }
@@ -1019,7 +1056,7 @@ namespace NativeWorldTextProbe
             {
                 for(int column=0;column<2;column++)
                     for(int row=0;row<2;row++) Main.tile[x+column,y+row]=savedTiles[column,row];
-                body.position=savedPosition;body.bank2.item[0]=savedSlot;owner.trashItem=savedTrash;
+                body.position=savedPosition;body.bank2.item[0]=savedSlot;owner.trashItem=savedTrash;body.trashItem=savedAiTrash;
                 Terraria.UI.ItemSlot.Options.DisableQuickTrash=noTrash;
                 Terraria.UI.ItemSlot.Options.DisableLeftShiftTrashCan=ctrl;
             }

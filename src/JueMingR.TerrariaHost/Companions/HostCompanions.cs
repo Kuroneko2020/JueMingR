@@ -50,6 +50,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal sealed class Actor
         {
+            internal ManualWorldHand ManualHand;
+            internal int ObservedOwnerChest = -1;
             internal ulong ResolvedDepositSlots;
             internal bool? CraftResultEvidenceUpdate;
             internal CompanionConnection ExpiredCraftConnection;
@@ -414,7 +416,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (firstClose && fishEvidence != 0)
                 {
                     NotifyFishUnconfirmed(a);
-                    a.TerminalFailure = (a.TerminalFailure == null ? "" : a.TerminalFailure + " ") + "存鱼结果尚未确认，已保留涉及的背包格。";
+                    a.TerminalFailure = (a.TerminalFailure == null ? "" : a.TerminalFailure + " ") +
+                        (a.FishingLine.Storage?.ManualStack == true ? "堆叠结果尚未确认，已保留涉及的背包格。" : "存鱼结果尚未确认，已保留涉及的背包格。");
                 }
                 if(a.PermanentDeathPending){a.Profile=profiles.MarkPermanentDeath(a.Profile.Id,a.Generation);a.PermanentDeathPending=false;}
                 RetireProjectiles(a);profiles.EndPlay(a.Body);
@@ -539,6 +542,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         public void OnSessionEnded()
         {
+            MaintainServices(closing:true);
             CompanionZones.End();
             var next=Main.ActivePlayerFileData?.Player;
             if(!failed && !Main.gameMenu && world!=null && ReferenceEquals(world,Main.ActiveWorldFileData) &&
@@ -606,7 +610,11 @@ namespace JueMingR.TerrariaHost.Companions
             profiles.SetPublicationAllowed(false);
             ownerArchiveFile=null;ownerArchivePath=null;ownerArchiveCloud=false;archiveRetiring=false;
             ownerArchivePrimary=null;ownerArchiveSocket=null;
-            savingCreation=Guid.Empty;LastCreatedId=Guid.Empty;Result(true,"");
+            savingCreation=Guid.Empty;LastCreatedId=Guid.Empty;
+            if (heldChest != null) NotifyItemUnconfirmed(heldChest.Actor, "箱子交接");
+            heldChest = null;
+            openingChestSocket = null;
+            Result(true,"");
         }
         private bool SameArchivePrimary() => Main.netMode==1 && ownerArchivePrimary!=null && ownerArchiveSocket!=null &&
             ReferenceEquals(Netplay.Connection,ownerArchivePrimary) && ReferenceEquals(ownerArchivePrimary.Socket,ownerArchiveSocket);
@@ -694,9 +702,11 @@ namespace JueMingR.TerrariaHost.Companions
             UpdateArchiveIdentity();
             F5.CompanionCreationSession.Validate(this);
             ValidateItemGesture();
+            MaintainServices();
             profiles.Pump();
             if (chatSettingWrites.Count!=0) PumpChatSettingWrites();
             if(savingCreation!=Guid.Empty && profiles.IsSaved(savingCreation)){savingCreation=Guid.Empty;if(Feedback=="正在保存新人物。")Feedback="";}
+            PumpHeldChestReceipt();
             PumpTaskChestReceipts();
             TrimExtractionDrops();
             foreach(var closing in actors.Values.Where(a=>a.Closing && a.CloseCaptured).ToArray())

@@ -155,6 +155,7 @@ namespace JueMingR.TerrariaHost.Companions
                 using(var stream=new MemoryStream(packet,false))using(var r=new BinaryReader(stream))
                 {
                     byte id=r.ReadByte();
+                    if (ObserveHeldChestFrame(a, packet) || ConsumeCompanionResearch(a, packet)) continue;
                     if (ConsumeTaskChestActorFrame(a, packet) || ConsumeTaskCraftResponse(a, source, packet, n)) continue;
                     if(id==74)
                     {

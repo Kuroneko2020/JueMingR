@@ -87,7 +87,9 @@ namespace JueMingR.TerrariaHost.Tools
         private bool rescueYield;
         private bool fishingDeferred;
         private bool FishingOwner {get{return Intent!=null && (Intent.Kind==ToolKind.FishingPull || Intent.Kind==ToolKind.FishingCast || Intent.Kind==ToolKind.FishingCut || Intent.Kind==ToolKind.FishingChum || Intent.Kind==ToolKind.Recast || Intent.Kind==ToolKind.Capture && host.Fishing.Active);}}
-        private bool RetainsOwner {get{return FishingOwner?host.CanRetainFishingUse(player,HeldInventory):host.CanRetainUse(player,HeldInventory);}}
+        private bool CaptureUse => Intent.Kind==ToolKind.Capture || Intent.Kind==ToolKind.Recast;
+        private bool RetainsOwner => CaptureUse ? host.RetainCapture(player,FishingOwner) :
+            FishingOwner ? host.CanRetainFishingUse(player,Intent.HeldInventory) : host.CanRetainUse(player,Intent.HeldInventory);
         private bool DeferFishing {get{return FishingOwner && SourceIdentity() && !cancelled && CanRunFeature && RetainsOwner && (!host.Input.CanRunAutomaticActions || player.HasLockedInventory());}}
         internal bool PlanningSource(int slot,Item source)
         {return Active && session==host.Runtime.Generation && selection==host.SelectionIntent && ReferenceEquals(player,host.Player) &&
@@ -96,11 +98,10 @@ namespace JueMingR.TerrariaHost.Tools
         internal long NativeGeneration {get{return nativeGeneration;}}
         internal bool CompletedAnimation {get{return Active && started && player.itemAnimation<=0;}}
         internal bool Building {get{return Active && Intent?.Kind==ToolKind.Build;}}
-        private bool HeldInventory {get{return Intent.HeldInventory || Intent.Kind==ToolKind.Capture && host.Mode(0)==2;}}
         // Only G10 automatic fishing pauses with F5. New tool kinds and the
         // G09 borrowed-net return must not inherit this feature-specific gate.
         private bool CanRunFeature {get{return (Intent.Kind!=ToolKind.FishingPull && Intent.Kind!=ToolKind.FishingCast && Intent.Kind!=ToolKind.FishingCut && Intent.Kind!=ToolKind.FishingChum) || (host.CanFishingInterface?.Invoke()??true);}}
-        private bool Admitted(Player p){return CanRunFeature && host.Admit(p,HeldInventory);}
+        private bool Admitted(Player p) => CanRunFeature && (CaptureUse ? host.AdmitCapture(p) : host.Admit(p,Intent.HeldInventory));
         internal bool ActionValid {get{return Active && !cancelled && Identity() && Admitted(player) && (Intent.Valid?.Invoke()??false);}}
         internal ToolUse(HostTools host){this.host=host;}
 #if JMR_BLUEPRINT_DIAGNOSTIC
