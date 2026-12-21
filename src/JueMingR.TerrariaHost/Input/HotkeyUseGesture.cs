@@ -14,7 +14,7 @@ namespace JueMingR.TerrariaHost.Input
         private static readonly string[] actions = { "MouseLeft", "MouseRight", "SmartSelect" };
         private static readonly Dictionary<string, int> codes = BuildCodes();
         private readonly bool[] owned = new bool[HotkeyChord.KeyCount];
-        private bool active, previousUse;
+        private bool active, previousUse, shopKeyboard;
         private readonly bool[] gamepad = new bool[3];
         private KeyboardState mappedKeyboard;
         internal bool HasTail { get { return active; } }
@@ -52,6 +52,8 @@ namespace JueMingR.TerrariaHost.Input
             var current = PlayerInput.CurrentProfile;
             if (current == null || !current.InputModes.TryGetValue(InputMode.Keyboard, out var profile) || profile == null) return;
             owned[chord.MainKey] = active = true;
+            if (chord.MainKey < 256 && Main.playerInventory && Main.npcShop > 0 && Main.LocalPlayer?.talkNPC >= 0)
+                shopKeyboard = true;
             for (int i = 0; i < 6; i++)
             {
                 int key = HotkeyChord.ModifierCode(i);
@@ -72,15 +74,20 @@ namespace JueMingR.TerrariaHost.Input
             active = false;
             for (int key = 0; key < owned.Length; key++)
             { owned[key] &= physical[key]; active |= owned[key]; }
+            if (!active) shopKeyboard = false;
         }
         private void Consume(bool[] physical)
         {
-            // SteamDeck's UI trigger can set MouseLeft without source metadata.
-            // It belongs to native UI, never to a gameplay shortcut's tail.
             if (Main.gameMenu || Main.player == null || Main.myPlayer < 0 || Main.myPlayer >= Main.player.Length ||
-                Main.LocalPlayer == null || Main.LocalPlayer.talkNPC != -1 || Main.LocalPlayer.sign != -1 ||
-                Terraria.UI.IngameFancyUI.CanCover() ||
-                Terraria.UI.Gamepad.UILinkPointNavigator.Available && !PlayerInput.InBuildingMode) return;
+                Main.LocalPlayer == null || Main.LocalPlayer.sign != -1 || Terraria.UI.IngameFancyUI.CanCover()) return;
+            // KeyboardInput still maps gameplay aliases in shops. Keep the
+            // claimed chord through release even if walking away leaves the
+            // inventory open. Steam Deck can inject a UI click without mapping
+            // provenance, so never subtract from that ambiguous sample.
+            bool ui = Main.LocalPlayer.talkNPC != -1 ||
+                Terraria.UI.Gamepad.UILinkPointNavigator.Available && !PlayerInput.InBuildingMode;
+            if (ui && (!shopKeyboard || !Main.playerInventory || Main.LocalPlayer.talkNPC >= 0 && Main.npcShop == 0 ||
+                PlayerInput.SteamDeckIsUsed && PlayerInput.SettingsForUI.CurrentCursorMode == CursorMode.Mouse)) return;
             var pack = PlayerInput.Triggers;
             var current = PlayerInput.CurrentProfile;
             if (current == null || !current.InputModes.TryGetValue(InputMode.Keyboard, out var profile) || profile == null) return;
@@ -99,8 +106,9 @@ namespace JueMingR.TerrariaHost.Input
 #endif
                     int key;
                     if (!codes.TryGetValue(token, out key)) { foreign |= before; continue; }
-                    ours |= owned[key];
-                    foreign |= (key < 256 ? !PlayerInput.WritingText && token != Main.blockKey && mappedKeyboard.IsKeyDown((Keys)key) : physical[key]) && !owned[key];
+                    bool claimed = owned[key] && (!ui || key < 256);
+                    ours |= claimed;
+                    foreign |= (key < 256 ? !PlayerInput.WritingText && token != Main.blockKey && mappedKeyboard.IsKeyDown((Keys)key) : physical[key]) && !claimed;
                 }
                 if (!ours) continue;
                 // Only subtract from the actual mapped action. In particular,

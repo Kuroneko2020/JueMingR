@@ -26,6 +26,7 @@ namespace JueMingR.TerrariaHost.QuickItems
         internal readonly SingleFeatureRuntime Runtime;
         internal readonly int ThreadId = Thread.CurrentThread.ManagedThreadId;
         internal Func<bool,bool> CanGameplay;
+        internal Features.Blueprint.BlueprintCaptureState BlueprintCapture;
         internal bool RequestedKeyboard { get; private set; }
         internal Action YieldTools;
         internal Func<bool> HeldUsePermit;
@@ -172,7 +173,6 @@ namespace JueMingR.TerrariaHost.QuickItems
             // Even a busy/missing-provider shortcut must not fall through into
             // an ordinary attack. Foreign input remains mapped for admission.
             Input.ClaimUseGesture(gesture);
-            YieldTools?.Invoke();
             Use.RetireCompleted();
             if (requested!=null || Use.Active) { Feedback(FeedbackKind.NotExecuted,"上一件物品仍在使用，请结束后重新按键。"); return; }
             requestMessage=null;
@@ -183,12 +183,24 @@ namespace JueMingR.TerrariaHost.QuickItems
             string id=requested;
             if(id==null)return;
             if(!permitted || requestRevision!=Settings.Revision || !Settings.CanExecute(id)) {requested=null;CancelAfkBorrow();return;}
+            // Capture can start on another chord in this dispatch. Keep the
+            // claimed gesture, but reject before yielding or transforming.
+            // SetState has no held-item use and retains its own eligibility.
+            var entry = Settings.Current.Find(id);
+            if (BlueprintCapture?.Active == true && entry.Mode != QuickItemMode.SetState)
+            {
+                requested = null;
+                CancelAfkBorrow();
+                Feedback(FeedbackKind.NotExecuted,"正在采集蓝图，请退出采集后再使用物品。");
+                return;
+            }
+            if (!afkDeferred) YieldTools?.Invoke();
             // Only the explicit shortcut that asked the current AFK run to
             // release is retained. No general retry queue is created: source,
             // selection, UI and session cancellation revoke this one request.
             if(AfkYield?.Invoke()==true){afkDeferred=true;return;}
             requested=null;
-            try{Use.TryStart(Settings.Current.Find(id),RequestedKeyboard);}
+            try{Use.TryStart(entry,RequestedKeyboard);}
             finally{afkDeferred=false;AfkBorrowFinished?.Invoke();}
         }
         internal void CancelAfkBorrow(){if(afkDeferred){requested=null;afkDeferred=false;AfkBorrowFinished?.Invoke();}}

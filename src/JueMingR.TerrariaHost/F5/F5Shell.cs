@@ -489,7 +489,12 @@ namespace JueMingR.TerrariaHost.F5
             var end = Vector2.Transform(new Vector2(rect.Right, rect.Bottom), Main.UIScaleMatrix);
             return notes.Overlaps(new F5Rect(a.X, a.Y, end.X - a.X, end.Y - a.Y));
         }
-        internal void AttachQuickItems(QuickItems.HostQuickItems owner) { QuickItems = owner; items?.AttachQuick(owner); }
+        internal void AttachQuickItems(QuickItems.HostQuickItems owner)
+        {
+            QuickItems = owner;
+            owner.BlueprintCapture = blueprint?.State;
+            items?.AttachQuick(owner);
+        }
         internal void AttachCoinDeposit(CoinDeposit.HostCoinDeposit owner) { coinDeposit = owner; EnsureMiscUi().AttachCoins(owner); }
         internal void AttachAfk(AfkMode.HostAfkMode owner)
         {
@@ -690,8 +695,20 @@ namespace JueMingR.TerrariaHost.F5
             BlueprintMaterialsUi?.Visible != true && BlueprintReplacementPopup?.Visible != true &&
             FishingUi?.Visible != true && CaptureUi?.Visible != true;
         internal bool CanCaptureInput => CanProcessingActions(false) && CanHoverUse;
-        internal bool CanQuickInput(bool keyboard) => CanTargetInput && CanHoverUse &&
-            (keyboard || !OwnsPointer && !Main.LocalPlayer.mouseInterface && !inputState.NativeSlotAtPointer());
+        internal bool CanQuickInput(bool keyboard)
+        {
+            if (!CanTargetContext(true) || !CanHoverUse) return false;
+            var player = Main.LocalPlayer;
+            // ToggleInv can leave the old shop index until a later inventory
+            // draw. After the conversation ends it cannot own a new shortcut.
+            if (player.talkNPC < 0)
+                return keyboard || !OwnsPointer && !player.mouseInterface && !inputState.NativeSlotAtPointer();
+            // Only a verified shop may coexist with a keyboard shortcut.
+            // Even a combat handoff cannot lend a real purchase/sale click.
+            return keyboard && !inputState.RawMouseLeft && !inputState.RawMouseRight &&
+                player.chest == -1 && !Main.InReforgeMenu && !Main.InGuideCraftMenu &&
+                QuickItems != null && QuickItems.Items.World.TryShop(out _, out _);
+        }
         private bool dispatchQuick;
         // Only the exact already-owned ItemSlot preparation asks this gate.
         // Native inventory hover is not proof about mouseInterface's writer;
@@ -740,8 +757,10 @@ namespace JueMingR.TerrariaHost.F5
         internal bool CanStartJourneyItemOperation { get { return biome.SharedRuntime.IsSessionActive && (!failed || CanUseGameplay) && !NativeJourneyInputBusy; } }
         private bool CanFishingEquipmentInput {get{return CanAutomaticProcessingInput;}}
         internal bool CanAutomaticBuff {get{return CanAutomaticTargetInput;}}
-        private bool CanTargetActions(bool requireFocus)
-        { return CanUseGameplay && CanPresent(false,requireFocus) && !NativeJourneyInputBusy && !Main.blockInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText && !inputState.HotkeyCapture && Main.LocalPlayer != null && Main.LocalPlayer.talkNPC < 0 && Main.LocalPlayer.sign < 0 && Main.npcShop == 0 && string.IsNullOrEmpty(Main.npcChatText) && !Main.clothesWindow && !Main.hairWindow && !(information != null && information.Adjustment.Active) && !adjustmentPending; }
+        private bool CanTargetActions(bool requireFocus) =>
+            CanTargetContext(requireFocus) && Main.LocalPlayer.talkNPC < 0 && Main.npcShop == 0;
+        private bool CanTargetContext(bool requireFocus)
+        { return CanUseGameplay && CanPresent(false,requireFocus) && !NativeJourneyInputBusy && !Main.blockInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText && !inputState.HotkeyCapture && Main.LocalPlayer != null && Main.LocalPlayer.sign < 0 && string.IsNullOrEmpty(Main.npcChatText) && !Main.clothesWindow && !Main.hairWindow && !(information != null && information.Adjustment.Active) && !adjustmentPending; }
         internal bool BlocksMapInput { get { return (failed && !CanUseGameplay) || State.Visible || BlueprintMaterialsUi?.Visible == true || notes.OwnsPointer || HotkeyPopup != null && HotkeyPopup.Visible || StylePopup != null && StylePopup.Visible || MapPopup != null && MapPopup.Visible; } }
         internal void CloseForMapLocate() { CloseBlueprintReplacementConfiguration(); smartFallPopup?.Close(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); BlueprintMaterialsUi?.Close(); BlueprintPlacedUi?.Close(); BlueprintUi?.Suspend(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); CompanionUi?.Close(); MiningUi?.Suspend(); MapPopup?.Suspend(); State.Close(); notes.Suspend(); items?.Suspend(); RecoveryUi?.Suspend(); ReforgeUi?.Suspend(); Browser?.Suspend(); }
         internal void OpenHotkey(string id, F5Rect rect)

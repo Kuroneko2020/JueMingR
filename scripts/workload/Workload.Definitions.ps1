@@ -767,6 +767,7 @@ function Get-WorkloadLeafChecks {
     # The shared roster exercises the client/server wire helpers in the
     # inventory fixture. The sale and retry bodies still run only in inventory.
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.cs']=@('native-InventoryStackingCpu','native-CompanionSharedRosterCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Mining.cs']=@('native-InventoryStackingCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Retry.cs']=@('native-InventoryStackingCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Sale.cs']=@('native-InventoryStackingCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.ReturnedFish.cs']=@('native-CompanionSharedRosterCpu')

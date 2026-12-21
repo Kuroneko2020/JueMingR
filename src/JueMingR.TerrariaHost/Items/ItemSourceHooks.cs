@@ -230,6 +230,8 @@ namespace JueMingR.TerrariaHost.Items
             internal readonly HashSet<ItemIdentity> Touched = new HashSet<ItemIdentity>();
             internal bool Opened, Cancelled, CreativeDuplicate;
             internal ulong ReceivedSlots;
+            // Only the touched endpoints wait for this outer grant to finish.
+            internal List<ItemNearbyStorage.Fragment> Receipts;
             internal long FishingToken;
             internal int FishingType;
             internal HashSet<ItemIdentity> Produced;
