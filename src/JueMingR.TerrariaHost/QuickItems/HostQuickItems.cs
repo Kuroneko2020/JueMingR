@@ -25,7 +25,8 @@ namespace JueMingR.TerrariaHost.QuickItems
         internal readonly HostInputState Input;
         internal readonly SingleFeatureRuntime Runtime;
         internal readonly int ThreadId = Thread.CurrentThread.ManagedThreadId;
-        internal Func<bool> CanGameplay;
+        internal Func<bool,bool> CanGameplay;
+        internal bool RequestedKeyboard { get; private set; }
         internal Action YieldTools;
         internal Func<bool> HeldUsePermit;
         internal Func<bool> AfkYield;
@@ -175,7 +176,7 @@ namespace JueMingR.TerrariaHost.QuickItems
             Use.RetireCompleted();
             if (requested!=null || Use.Active) { Feedback(FeedbackKind.NotExecuted,"上一件物品仍在使用，请结束后重新按键。"); return; }
             requestMessage=null;
-            requested=id; requestRevision=Settings.Revision;
+            requested=id; requestRevision=Settings.Revision; RequestedKeyboard=gesture.MainKey<256;
         }
         internal void AfterDispatch(bool permitted)
         {
@@ -187,7 +188,7 @@ namespace JueMingR.TerrariaHost.QuickItems
             // selection, UI and session cancellation revoke this one request.
             if(AfkYield?.Invoke()==true){afkDeferred=true;return;}
             requested=null;
-            try{Use.TryStart(Settings.Current.Find(id));}
+            try{Use.TryStart(Settings.Current.Find(id),RequestedKeyboard);}
             finally{afkDeferred=false;AfkBorrowFinished?.Invoke();}
         }
         internal void CancelAfkBorrow(){if(afkDeferred){requested=null;afkDeferred=false;AfkBorrowFinished?.Invoke();}}

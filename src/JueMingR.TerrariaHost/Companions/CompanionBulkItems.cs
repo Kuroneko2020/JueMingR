@@ -37,6 +37,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal void Plan(CompanionBulkOperation operation, CompanionInventoryArea area, Player owner,
             Item[] backpack, Item[] container, bool[] backpackBlocked, bool[] containerBlocked)
         {
+            // Only bulk operations freeze the companion's favorites, on both sides of
+            // every merge. A protected stack still identifies a matching container.
+            for (int slot = 0; slot < container.Length; slot++)
+                containerBlocked[slot] |= container[slot].favorited;
             bool main = area == CompanionInventoryArea.Inventory;
             int[] general = main ? BasicInventory : Enumerable.Range(0, container.Length).ToArray();
             switch (operation)
@@ -44,8 +48,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case CompanionBulkOperation.LootAll:
                     for (int i = 0; i < container.Length; i++)
                     {
-                        if (containerBlocked[i] || container[i].IsAir ||
-                            area == CompanionInventoryArea.VoidVault && container[i].favorited) continue;
+                        if (containerBlocked[i] || container[i].IsAir) continue;
                         Loot(owner, ref container[i], backpack, backpackBlocked);
                     }
                     break;
@@ -255,7 +258,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var item = items[slot];
                 if (!blocked[slot] && !item.IsAir && item.ammo != AmmoID.None)
-                    RefillAmmo(items, blocked, slot, item.favorited ? 54 : slot + 1, 58);
+                    RefillAmmo(items, blocked, slot, slot + 1, 58);
             }
             foreach (int slot in AmmoInventory)
             {

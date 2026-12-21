@@ -35,6 +35,7 @@ namespace JueMingR.TerrariaHost.Tools
         internal readonly FishingBorrow Fishing;
         private readonly Func<Item,bool> priorProtection;
         internal Func<bool> CanInterface;
+        internal Func<bool> CanCaptureInterface;
         internal Func<bool> CanInventoryPreparationInterface;
         internal Func<bool> CanMouseInterface;
         internal Func<bool> CanFishingInterface;
@@ -185,7 +186,16 @@ namespace JueMingR.TerrariaHost.Tools
         internal bool CanRetainFishingUse(Player p,bool heldInventory)
         {return CanInterface?.Invoke()==true && CanRetainPlayer(p,heldInventory,false,true);}
         internal Func<bool> FishingBackgroundDemand;
-        private bool CanRetainPlayer(Player p,bool heldInventory,bool buildPreparationIntent=false,bool ownedFishing=false)
+        // Only capture and the return owed by its own rod loan share this
+        // permission. Ordinary fishing and held tools retain their old gates.
+        internal bool RetainCapture(Player p,bool loan)
+        {
+            return (CanCaptureInterface ?? CanInterface)?.Invoke()==true &&
+                !Input.ManualItemInput(false,Combat?.Handoff.AllowsTools==true) &&
+                !ManualLeft && !PlayerInput.Triggers.Current.Throw && CanRetainPlayer(p,false,false,loan,true);
+        }
+        internal bool AdmitCapture(Player p) => Input.CanRunAutomaticActions && RetainCapture(p,false);
+        private bool CanRetainPlayer(Player p,bool heldInventory,bool buildPreparationIntent=false,bool ownedFishing=false,bool capture=false)
         {
             // Draw-owned mouseInterface can be stale while the window is not
             // drawn. Actual menus, text, manual items and operation owners below
@@ -201,12 +211,12 @@ namespace JueMingR.TerrariaHost.Tools
                 !Main.ServerSideCharacter && (Main.ActivePlayerFileData==null || !Main.ActivePlayerFileData.ServerSideCharacter) && !WorldGen.isGeneratingOrLoadingWorld &&
                 !PlayerInput.UsingGamepadUI && p.chest==-1 && p.talkNPC<0 && p.sign<0 && Main.npcShop==0 &&
 #if JMR_BLUEPRINT_DIAGNOSTIC
-                BlueprintBuildTrace.Gate(CanMouseInterface?.Invoke()??(!Input.IsFocused || !p.mouseInterface),BuildTraceReason.MouseGate) &&
+                BlueprintBuildTrace.Gate(capture || (CanMouseInterface?.Invoke()??(!Input.IsFocused || !p.mouseInterface)),BuildTraceReason.MouseGate) &&
 #else
-                (CanMouseInterface?.Invoke()??(!Input.IsFocused || !p.mouseInterface)) &&
+                (capture || (CanMouseInterface?.Invoke()??(!Input.IsFocused || !p.mouseInterface))) &&
 #endif
                 Main.mouseItem!=null && (buildPreparationIntent || Main.mouseItem.IsAir) &&
-                (!Main.playerInventory || buildPreparationIntent || heldInventory && p.selectedItem>=0 && p.selectedItem<10) && !ManualRight && !PlayerInput.Triggers.Current.SmartSelect;
+                (!Main.playerInventory || capture || buildPreparationIntent || heldInventory && p.selectedItem>=0 && p.selectedItem<10) && !ManualRight && !PlayerInput.Triggers.Current.SmartSelect;
         }
         internal bool Candidate(Player p,int i,bool seed=false)
         {return i>=0 && i<50 && p.inventory[i]!=null && !p.inventory[i].IsAir && !InterruptedTools.Contains(p.inventory[i]) && !Items.Ownership.IsProtected(i) && !p.inventoryChestStack[i] && !Items.World.ManualMaterials.Contains(p.inventory[i]) && !(priorProtection?.Invoke(p.inventory[i])??false) && (seed || !Herbs.ProtectSeed(p.inventory[i]));}

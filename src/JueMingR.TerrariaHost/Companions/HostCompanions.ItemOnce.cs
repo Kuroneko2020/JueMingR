@@ -102,7 +102,9 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool TryQueueItemOnce(Actor actor, int slot, bool portable, out string reason)
         {
-            if (itemDraft != null || Main.mouseItem?.IsAir == false)
+            // Opening the next storage is part of carrying a stack across
+            // pages. Its real summoning item must still be free and usable.
+            if (!portable && itemDraft != null || Main.mouseItem?.IsAir == false)
             { reason = "请先放回手中的物品。"; return false; }
             if (ManualHandBusy(actor))
             { reason = "队友正在使用物品。"; return false; }
@@ -117,7 +119,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool ManualHandBusy(Actor actor)
         {
             var state = actor.Supplies;
-            return state.Once != null || state.HeldSource.Found || state.Quick.Found || state.RestoreSelection >= 0 ||
+            return actor.ManualHand!=null || state.Once != null || state.HeldSource.Found || state.Quick.Found || state.RestoreSelection >= 0 ||
                 state.ChatFinishingOnce != null;
         }
 
@@ -190,7 +192,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (NeedsManualWorldPoint(item))
             { reason = "这件物品需要指定世界中的地点。"; return false; }
             if (IsManualPlacement(item))
-            { reason = "队友暂时不能放置物品。"; return false; }
+            { reason = "请拿起物品，指向世界中的放置位置。"; return false; }
             if (item.type == ItemID.GolfWhistle)
             { reason = "队友没有自己的高尔夫球可召回。"; return false; }
             if (item.useStyle <= 0 || item.useAnimation <= 0)

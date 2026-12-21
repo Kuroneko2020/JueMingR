@@ -8,7 +8,7 @@ namespace JueMingR.TerrariaHost.Processing
 {
     // Draw supplies the original quote/geometry. Only Update advances automatic
     // payment and roll; the native manual button is gated before its debit.
-    internal sealed class AutomaticReforge
+    internal sealed partial class AutomaticReforge
     {
         private readonly HostProcessing host;
         private readonly ReforgePayment payment;
@@ -34,9 +34,9 @@ namespace JueMingR.TerrariaHost.Processing
             Player p=host.Player;
             return host.Value(2) && (retain?host.Retain(p):host.Admit(p)) && Main.playerInventory && Main.InReforgeMenu && !Main.InGuideCraftMenu && Main.npcShop==0 &&
                 p.chest==-1 && p.talkNPC>=0 && p.talkNPC<Main.npc.Length && Main.npc[p.talkNPC]!=null && Main.npc[p.talkNPC].active && Main.npc[p.talkNPC].type==107 &&
-                Main.reforgeItem!=null && !Main.reforgeItem.IsAir && Main.mouseItem!=null && Main.mouseItem.IsAir && !PlayerInput.IgnoreMouseInterface && (host.BankGuardsReady?.Invoke()??false);
+                CurrentItem?.IsAir==false && Main.mouseItem!=null && Main.mouseItem.IsAir && !PlayerInput.IgnoreMouseInterface && (host.BankGuardsReady?.Invoke()??false);
         }
-        private bool Same(){return ReferenceEquals(item,Main.reforgeItem) && item.type==type && item.stack==stack && host.Settings[2].Revision==revision &&
+        private bool Same(){return ReferenceEquals(item,CurrentItem) && item.type==type && item.stack==stack && host.Settings[2].Revision==revision &&
             ReferenceEquals(culture,Language.ActiveCulture) && host.Player!=null && host.Player.talkNPC>=0 && ReferenceEquals(npc,Main.npc[host.Player.talkNPC]);}
         // The payment hook remains installed after a local or common failure.
         // Only the focused native release ends the old press. Never roll, pay
@@ -50,7 +50,7 @@ namespace JueMingR.TerrariaHost.Processing
         {
             bool now=PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed;
             // Focus-loss pseudo releases cannot create another manual allowance.
-            if(!now && host.Input.CanStartActions){down=false;return;}
+            if(!now && host.Input.CanStartActions){down=false;Companions?.SaveForgeResult();return;}
             if(!down && host.Input.CanStartActions)
             {
                 down=true;pressMapping=host.Input.Mapping;pressReady=now && Valid();
@@ -59,7 +59,7 @@ namespace JueMingR.TerrariaHost.Processing
                     host.Input.ProcessingLeftRelease=release;
                     // Freeze the press identity before Draw supplies its first
                     // quote. A late observation must not adopt a changed target.
-                    item=Main.reforgeItem;type=item.type;stack=item.stack;pressPrefix=item.prefix;pressValue=item.value;
+                    item=CurrentItem;type=item.type;stack=item.stack;pressPrefix=item.prefix;pressValue=item.value;
                     pressX=host.Input.PhysicalMapX;pressY=host.Input.PhysicalMapY;pressScale=Main.UIScale;
                     pressWidth=(int)PlayerInput.OriginalScreenSize.X;pressHeight=(int)PlayerInput.OriginalScreenSize.Y;
                     npc=Main.npc[host.Player.talkNPC];culture=Language.ActiveCulture;revision=host.Settings[2].Revision;
@@ -76,13 +76,19 @@ namespace JueMingR.TerrariaHost.Processing
             // loop continues until our target matches, without clearing that field.
             if(spentFrame==host.Input.Frame)return;
             long cost=quote;quoteReady=false;
+            if (item == Companions?.ForgeItem)
+            {
+                spentFrame = host.Input.Frame;
+                RollCompanion(true);
+                return;
+            }
             if(Pay(host.Player,cost,-1))
             {try{ReforgeHooks.Roll();}catch(Exception error){if(executing)Fail(error);}}
         }
         internal bool Observe(bool hovered,int x,int y,int halfSize,long nativeCost)
         {
             if(!Valid(true)){quoteReady=false;return hovered;}
-            var p=host.Player;quotedItem=Main.reforgeItem;quotedType=quotedItem.type;quotedPrefix=quotedItem.prefix;quotedValue=quotedItem.value;quotedStack=quotedItem.stack;
+            var p=host.Player;quotedItem=CurrentItem;quotedType=quotedItem.type;quotedPrefix=quotedItem.prefix;quotedValue=quotedItem.value;quotedStack=quotedItem.stack;
             quote=nativeCost;quoteMapping=host.Input.Mapping;quoteDiscount=p.discountAvailable;quoteAdjustment=p.currentShoppingSettings.PriceAdjustment;
             // Main.screenWidth/Height change domains during native UI Draw.
             // Compare the physical viewport in both Draw and Update instead.
@@ -111,10 +117,11 @@ namespace JueMingR.TerrariaHost.Processing
             pressWidth==(int)PlayerInput.OriginalScreenSize.X && pressHeight==(int)PlayerInput.OriginalScreenSize.Y;}
         private bool FreshQuote()
         {
-            var p=host.Player;var current=Main.reforgeItem;
+            var p=host.Player;var current=CurrentItem;
             if(!quoteReady || host.Input.Mapping-quoteMapping>1 || host.Input.Mapping<quoteMapping || !ReferenceEquals(quotedItem,current) ||
                 current.type!=quotedType || current.prefix!=quotedPrefix || current.value!=quotedValue || current.stack!=quotedStack ||
-                quoteDiscount!=p.discountAvailable || quoteAdjustment!=p.currentShoppingSettings.PriceAdjustment || scale!=Main.UIScale || width!=(int)PlayerInput.OriginalScreenSize.X || height!=(int)PlayerInput.OriginalScreenSize.Y)return false;
+                (current==Main.reforgeItem ? quoteDiscount!=p.discountAvailable || quoteAdjustment!=p.currentShoppingSettings.PriceAdjustment : quote!=Companions?.ForgePrice) ||
+                scale!=Main.UIScale || width!=(int)PlayerInput.OriginalScreenSize.X || height!=(int)PlayerInput.OriginalScreenSize.Y)return false;
             int x=(int)(host.Input.PhysicalMapX*(1f/scale)),y=(int)(host.Input.PhysicalMapY*(1f/scale));
             return x>cx-radius && x<cx+radius && y>cy-radius && y<cy+radius;
         }
@@ -160,7 +167,7 @@ namespace JueMingR.TerrariaHost.Processing
             if(Targets.Matches(item))Stop();Finish();
         }
         internal void DrawEnded(Exception error){if(error!=null)quoteReady=false;}
-        private void Stop(){owned=false;tail=true;}
+        private void Stop(){owned=false;tail=true;Companions?.SaveForgeResult();}
         private void Fail(Exception error,bool debitObserved=false)
         {
             Failure=error;Stop();quoteReady=false;

@@ -67,6 +67,9 @@ namespace JueMingR.TerrariaHost.Companions
             try { p.TrySwitchingLoadout(target); }
             finally { Main.myPlayer = previous; }
             if (p.CurrentLoadoutIndex != target) return false;
+            // The request can wait for fishing gear to return. Only the
+            // observed native swap may relocate a held armor/dye source.
+            if (itemDraft?.Companion == p) itemDraft.Validate();
             a.Dirty = true;
             a.TileReachPending = true;
             a.FishingLine.NextRodScan = 0;
@@ -326,6 +329,15 @@ namespace JueMingR.TerrariaHost.Companions
                 Item[] source = ReferenceEquals(loan.Source, p.armor) ? wear : loan.Source;
                 int account = ReferenceEquals(source, p.inventory) ? 0 : ReferenceEquals(source, p.bank4.item) ? 4 : -1;
                 int destination=loan.SourceSlot;
+                // A manual swap takes ownership of the specific borrowed
+                // item. Restoring the same loan here would either move the
+                // source out from under the cursor or wait for it forever.
+                if (!switchBack && !retiring && itemDraft?.Companion == p &&
+                    (itemDraft.DependsOn(wear, loan.WearSlot) || itemDraft.DependsOn(source, destination)))
+                {
+                    gear.Loans.RemoveAt(i);
+                    continue;
+                }
                 if(loan.Pickup!=null && (!loan.Pickup.IsAir ||
                     account==0 && (p.inventoryChestStack[destination] || TaskChestSourceHeld(a,destination))))
                 {

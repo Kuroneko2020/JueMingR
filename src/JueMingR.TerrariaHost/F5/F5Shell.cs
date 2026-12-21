@@ -158,14 +158,9 @@ namespace JueMingR.TerrariaHost.F5
             if (pressed == 0) return 0;
             // The Goblin checklist is non-modal. Remove only its physical
             // clicks before mapping; hover must preserve Inventory and movement.
-            if (!State.Visible)
-            {
-                if (!Main.InReforgeMenu || goblin == null || failed || Main.blockInput || PlayerInput.IgnoreMouseInterface ||
-                    CompanionUi?.Visible == true || EditingZones || !CanPresentNow) return 0;
-                var sample = PlayerInput.MouseInfo;
-                var pixel = new Vector2(sample.X * PlayerInput.RawMouseScale.X, sample.Y * PlayerInput.RawMouseScale.Y);
-                return goblin.Claims(Vector2.Transform(pixel, Matrix.Invert(Main.UIScaleMatrix))) ? pressed : 0;
-            }
+            if (Main.InReforgeMenu && goblin!=null && !failed && !Main.blockInput && !PlayerInput.IgnoreMouseInterface &&
+                CanPresentNow && CanUseGoblinAt(uiPoint) && goblin.Claims(uiPoint))return pressed;
+            if (!State.Visible) return 0;
             var viewport = PlayerInput.OriginalScreenSize;
             if (State.Ready && State.Layout.Matches(viewport.X, viewport.Y, Main.UIScaleMatrix.M11, State.Page) &&
                 State.OwnsCurrentPointer(viewport.X, viewport.Y, Main.UIScaleMatrix.M11, uiPoint.X, uiPoint.Y)) return pressed;
@@ -450,6 +445,19 @@ namespace JueMingR.TerrariaHost.F5
             CaptureUi.Prepare(transform,screen,resources);
         }
         private Processing.GoblinPanel goblin; internal Processing.ReforgePanel ReforgeUi {get;private set;}
+        // Only a real companion item in the reforge slot exposes the
+        // existing list behind a companion panel. Its own hit test, the
+        // main page and captured presses still outrank that list.
+        internal bool GoblinVisible => !EditingZones && (!State.Visible && CompanionUi?.Visible!=true ||
+            CompanionUi?.Visible==true && companions?.ReforgeSlotOccupied==true);
+        internal bool CanUseGoblinAt(Vector2 point)
+        {
+            if(!GoblinVisible || CompanionUi?.BlocksOpenBagUse==true || CompanionUi?.Contains(point.X,point.Y)==true ||
+                companionHotkeyPopup || HotkeyPopup?.Visible==true || inputState.HotkeyPointerOwned)return false;
+            var size=PlayerInput.OriginalScreenSize;
+            return !State.Visible || State.Ready &&
+                !State.OwnsCurrentPointer(size.X,size.Y,Main.UIScaleMatrix.M11,point.X,point.Y);
+        }
         internal void AttachProcessing(Processing.HostProcessing owner)
         {processing=owner;goblin=new Processing.GoblinPanel(owner);items?.AttachProcessing(owner);
             EnsureCategoryWindow();CaptureUi.Processing=owner;
@@ -667,6 +675,24 @@ namespace JueMingR.TerrariaHost.F5
         // permission excludes public UI owners without banning those contexts.
         internal bool CanProcessingInput {get{return CanProcessingActions(true) && !OwnsPointer;}}
         internal bool CanAutomaticProcessingInput {get{return CanProcessingActions(false) && CanAutomaticMouseInterface;}}
+        // Contains/OwnsPointer and vanilla mouseInterface include passive
+        // hover. Only these two consumers can proceed over ordinary UI.
+        // Keep text, selectors, active gestures and modal owners authoritative.
+        internal bool CanHoverUse => !EditingZones && !inputState.HotkeyPointerOwned &&
+            !notes.OtherTextOwner && !(TargetGestureBusy?.Invoke() ?? false) &&
+            companions?.HasItemGesture != true && CompanionUi?.BlocksOpenBagUse != true &&
+            // ConsumeWheel is true on hover, even with no delta. Test the
+            // captured wheel delta in ManualItemInput even after UI handling.
+            !State.ConsumeLeft && !State.ConsumeRight &&
+            HotkeyPopup?.Visible != true && StylePopup?.Visible != true && DeathPopup?.Visible != true &&
+            MapPopup?.Visible != true && FootprintPopup?.Visible != true && smartFallPopup?.Visible != true &&
+            RecoveryUi?.Selecting != true && RecoveryUi?.PotionPopup.Visible != true && items?.Selecting != true &&
+            BlueprintMaterialsUi?.Visible != true && BlueprintReplacementPopup?.Visible != true &&
+            FishingUi?.Visible != true && CaptureUi?.Visible != true;
+        internal bool CanCaptureInput => CanProcessingActions(false) && CanHoverUse;
+        internal bool CanQuickInput(bool keyboard) => CanTargetInput && CanHoverUse &&
+            (keyboard || !OwnsPointer && !Main.LocalPlayer.mouseInterface && !inputState.NativeSlotAtPointer());
+        private bool dispatchQuick;
         // Only the exact already-owned ItemSlot preparation asks this gate.
         // Native inventory hover is not proof about mouseInterface's writer;
         // retain every real shell/text/overlay owner and grant no gameplay use.
@@ -1112,7 +1138,8 @@ namespace JueMingR.TerrariaHost.F5
                 if(Available(Part.Fishing))
                     try { FishingUi?.ProcessPopup(inputActive,keySample,pointer,State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page),inputState.SampleFocused,PlayerInput.ScrollWheelDeltaForUI); }
                     catch(Exception error) { ClosePart(Part.Fishing,"input",error);return; }
-                bool higherPointer = CompanionUi?.Visible == true || CompanionUi?.Captured == true || BlueprintReplacementPopup?.BlockPointer == true || materialsWasVisible || BlueprintMaterialsUi?.BlockPointer == true || FishingUi!=null && FishingUi.BlockPointer || CaptureUi!=null && (CaptureUi.OwnsPointer || CaptureUi.ConsumeLeft || CaptureUi.ConsumeRight) || RecoveryUi != null && RecoveryUi.PotionPopup.OwnsPointer || HotkeyPopup != null && HotkeyPopup.BlockPointer || StylePopup != null && StylePopup.BlockPointer || DeathPopup != null && DeathPopup.BlockPointer || MapPopup != null && MapPopup.BlockPointer || FootprintPopup != null && FootprintPopup.BlockPointer;
+                bool otherPopup = BlueprintReplacementPopup?.BlockPointer == true || materialsWasVisible || BlueprintMaterialsUi?.BlockPointer == true || FishingUi!=null && FishingUi.BlockPointer || CaptureUi!=null && (CaptureUi.OwnsPointer || CaptureUi.ConsumeLeft || CaptureUi.ConsumeRight) || RecoveryUi != null && RecoveryUi.PotionPopup.OwnsPointer || HotkeyPopup != null && HotkeyPopup.BlockPointer || StylePopup != null && StylePopup.BlockPointer || DeathPopup != null && DeathPopup.BlockPointer || MapPopup != null && MapPopup.BlockPointer || FootprintPopup != null && FootprintPopup.BlockPointer;
+                bool higherPointer = CompanionUi?.Visible == true || CompanionUi?.Captured == true || otherPopup;
                 bool popupPointer=higherPointer || inputState.HotkeyPointerOwned;
                 bool cancelGesture=inputState.Hotkeys.IsNew((int)Keys.Escape);
                 // Upper owners run first: Record -> Escape has already consumed
@@ -1165,7 +1192,8 @@ namespace JueMingR.TerrariaHost.F5
                 // Then claim only the owned native mouse sources for future
                 // mappings; ConsumeSample covers both current button tails.
                 if(Available(Part.Goblin))
-                    try { goblin?.Process(inputActive && !State.Visible && !f5 && !popupPointer && !adjusting && CompanionUi?.Visible!=true && !Main.blockInput,pointer,PlayerInput.ScrollWheelDeltaForUI); if (smartFallPopup?.ConsumeLeft == true) inputState.ClaimUiMousePress(256); }
+                    try { goblin?.Process(inputActive && !f5 && !otherPopup && !adjusting && !Main.blockInput &&
+                        !companionPopupWasVisible && CanUseGoblinAt(pointer),pointer,PlayerInput.ScrollWheelDeltaForUI); if (smartFallPopup?.ConsumeLeft == true) inputState.ClaimUiMousePress(256); }
                     catch(Exception error) { ClosePart(Part.Goblin,"input",error);return; }
                 if (smartFallPopup?.ConsumeRight == true) inputState.ClaimUiMousePress(257);
                 State.Update(new F5Input
@@ -1257,6 +1285,11 @@ namespace JueMingR.TerrariaHost.F5
                 bool uiWheelOwner = PlayerInput.ScrollWheelDeltaForUI != 0 &&
                     (goblin?.ConsumeWheel==true || State.ConsumeWheel || notes.ConsumeWheel || Browser?.ConsumeWheel == true || items?.ConsumeWheel == true);
                 ConsumeSample();
+                // Current control hit testing precedes native CopyInto. A
+                // companion press may still be needed by ItemSlot in Draw.
+                inputState.CompanionWindowVisible=CompanionUi?.Visible == true;
+                companions?.RouteHeldInput(inputState, inputActive && inputState.CompanionWindowVisible &&
+                    !companionPopupWasVisible && !OwnsPointer && CompanionUi.BlocksOpenBagUse == false);
                 SubmitPosition();
                 // Settings owns intent; the Feature still owns actual state and
                 // its failure latch. Loading or a failure cannot become a click.
@@ -1320,10 +1353,12 @@ namespace JueMingR.TerrariaHost.F5
                     }
                     renderer.ViewControls?.Execute(State.Command); renderer.DeathControls?.Execute(State.Command); renderer.MapControls?.Execute(State.Command); renderer.FootprintControls?.Execute(State.Command); renderer.AnnouncementControls?.Execute(State.Command);
                     if (State.Command != F5Command.EnableBiome && State.Command != F5Command.DisableBiome) renderer.InformationControls?.Execute(State.Command); }
-                bool ordinaryHotkey = !(TargetGestureBusy?.Invoke() ?? false) && inputActive && !(information != null && information.Adjustment.Active) && !adjustmentPending && !Main.blockInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest &&
-                    Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText && !OwnsPointer &&
+                bool hotkeyContext = !(TargetGestureBusy?.Invoke() ?? false) && inputActive && !(information != null && information.Adjustment.Active) && !adjustmentPending && !Main.blockInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest &&
+                    Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText &&
                     !materialsWasVisible && BlueprintMaterialsUi?.Visible != true && BlueprintReplacementPopup?.Visible != true && !(HotkeyPopup != null && HotkeyPopup.Visible) && !(StylePopup != null && StylePopup.Visible) && !(DeathPopup != null && DeathPopup.Visible) && !(MapPopup != null && MapPopup.Visible) && !(FootprintPopup != null && FootprintPopup.Visible) && !(RecoveryUi != null && RecoveryUi.Selecting) && !(items != null && items.Selecting);
+                bool ordinaryHotkey = hotkeyContext && !OwnsPointer;
                 bool gameplay = ordinaryHotkey && !(Main.LocalPlayer != null && Main.LocalPlayer.mouseInterface);
+                dispatchQuick = hotkeyContext && !uiWheelOwner;
                 // Native CreativeUI owns mouseInterface while hovered. Its own
                 // switch must still close the active R session in both supported
                 // modes. Only this close bypasses native hover; every ordinary
@@ -1347,7 +1382,7 @@ namespace JueMingR.TerrariaHost.F5
                 hotkeys?.CompanionSettings?.Refresh(companions, hotkeys.Bindings, CompanionUi?.HotkeyProfile ?? Guid.Empty);
                 hotkeys?.Bindings.Dispatch(inputState.Hotkeys, Main.netMode == 0 ? HotkeyContext.SinglePlayer : HotkeyContext.Multiplayer,
                     gameplay, admit: admitHotkey, onFailure: hotkeyFailure);
-                QuickItems?.AfterDispatch(gameplay && !EditingZones);
+                QuickItems?.AfterDispatch((gameplay || dispatchQuick && QuickItems.RequestedKeyboard) && !EditingZones);
                 if (EditingZones)
                 {
                     // A mouse chord can open the editor in this very sample.
@@ -1385,6 +1420,9 @@ namespace JueMingR.TerrariaHost.F5
         private bool AdmitHotkey(HotkeyAction action, HotkeyChord chord)
         {
             if (EditingZones) return false;
+            if (QuickItems != null && action.Id.StartsWith("items.quick-use.", StringComparison.Ordinal))
+                return (chord.MainKey < 256 ? dispatchGameplay || dispatchQuick :
+                    dispatchGameplay && !inputState.NativeSlotAtPointer()) && CanHoverUse;
             // Hover may coexist with this keyboard-only UI intent. A mouse
             // primary already owned by a real control can never also toggle it.
             if(action.Id==CompanionWindow.ActionId)return dispatchCompanion && CompanionHotkeyPointerFree(chord);
@@ -1613,7 +1651,7 @@ namespace JueMingR.TerrariaHost.F5
                 else if (!failed)
                 {
                     if(Available(Part.Goblin))
-                        try { if(!State.Visible && !EditingZones && CompanionUi?.Visible!=true)goblin?.Draw();else goblin?.Close(); }
+                        try { if(GoblinVisible)goblin?.Draw();else goblin?.Close(); }
                         catch(Exception error) { ClosePart(Part.Goblin,"draw",error);return true; }
                     if(Available(Part.Notes))
                         try { notes.DrawPins(); }

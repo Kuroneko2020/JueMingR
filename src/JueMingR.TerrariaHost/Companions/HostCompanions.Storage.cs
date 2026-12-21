@@ -33,7 +33,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void SetItemStorage(Guid id, CompanionInventoryArea area)
         {
             if (itemStorageProfile == id && itemStorageArea == area) return;
-            CancelItemGesture();
+            if (itemDraft != null && itemDraft.Profile != id) CancelItemGesture();
             itemStorageProfile = id;
             itemStorageArea = area;
             bankAccess = null;

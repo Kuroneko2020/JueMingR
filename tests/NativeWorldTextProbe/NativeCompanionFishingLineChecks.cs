@@ -219,6 +219,7 @@ namespace NativeWorldTextProbe
                 Require(first.GetFishingConditions().BaitItemType == ItemID.Worm && human.GetFishingConditions().BaitItemType == ItemID.TruffleWorm,
                     "actual native bait lookup excludes only the actor's Truffle Worm and retains earlier native bait slots");
                 MeasureStableLines(context, input, first, second, active: true);
+                CheckFishingPower(host, a.Id, human, first, firstBobber);
                 if (ordinary)
                 {
                     Main.instance.ChumBucketProjectileHelper.OnPreUpdateAllProjectiles();
@@ -901,6 +902,33 @@ namespace NativeWorldTextProbe
             finally { Call(host, "SetFishingPage", Guid.Empty, Guid.Empty); }
         }
 
+        private static void CheckFishingPower(object host, Guid id, Player human, Player ai, Projectile bobber)
+        {
+            bool oldHuman = human.accFishFinder, oldAi = ai.accFishFinder;
+            try
+            {
+                human.accFishFinder = true;
+                ai.accFishFinder = false;
+                object[] pond = { (int)(bobber.Center.X/16), (int)(bobber.Center.Y/16), false, false, 0, 0 };
+                AccessTools.Method(typeof(Projectile), "GetFishingPondState").Invoke(null, pond);
+                int water = (int)pond[4], chum = (int)pond[5];
+                int expected = ai.GetFishingConditions().FinalFishingLevel + (chum > 2 ? 20 : chum > 1 ? 17 : chum > 0 ? 11 : 0);
+                float size = Main.maxTilesX/4200f;
+                float atmo = (float)((bobber.position.Y/16f - (60 + 10 * (size * size))) / (Main.worldSurface/6));
+                int needed = (int)(300 * Math.Max(.25f, Math.Min(1f, atmo)));
+                if (water < needed) expected = (int)(expected * ((float)water / needed));
+                int actual = (int)Call(host, "FishingPower", id);
+                Require(actual == expected, "real wet AI line reports pre-luck power with native water and chum: " + actual + " vs " + expected);
+                var catalog = Get(Get(Call(host, "Owned", ai), "FishingLine"), "Catalog");
+                long tiles = (long)Get(catalog, "TileReads"), shapes = (long)Get(catalog, "ShapeReads");
+                for (int i = 0; i < 16; i++)
+                    Require((int)Call(host, "FishingPower", id) == expected, "stable power in repeated layout reads");
+                Require(tiles == (long)Get(catalog,"TileReads") && shapes == (long)Get(catalog,"ShapeReads"),
+                    "repeat reads do not rescan the pond or construct a catch list");
+            }
+            finally { human.accFishFinder = oldHuman; ai.accFishFinder = oldAi; }
+        }
+
         private static void MeasureStableLines(object context, object input, Player first, Player second, bool active)
         {
             const int frames = 48;
@@ -934,6 +962,49 @@ namespace NativeWorldTextProbe
         {
             var measure = typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", BindingFlags.Static | BindingFlags.Public);
             return measure == null ? null : (Func<long>)Delegate.CreateDelegate(typeof(Func<long>), measure);
+        }
+
+        private static void ManualStorageWire(object host, object actor, object connection, Player player,
+            List<byte[]> wire, CombatSocket primary)
+        {
+            // Isolate two non-fish types while preserving the real queued
+            // catch and all gear identities for the automatic scenario below.
+            var saved = player.inventory.ToArray();
+            var favorites = saved.Select(item => item.favorited).ToArray();
+            var profile = (CompanionProfile)Get(actor,"Profile");
+            var ids = Get(actor,"NetworkSlotIds");
+            try
+            {
+                for (int i = 10; i < 50; i++) if (!saved[i].IsAir) saved[i].favorited = true;
+                player.inventory[20] = new Item(ItemID.Wood) { stack = 7 };
+                player.inventory[21] = new Item(ItemID.StoneBlock) { stack = 9 };
+                Set(actor,"NetworkSlotIds",new[]{ PlayerItemSlotID.Inventory0 + 20, PlayerItemSlotID.Inventory0 + 21 });
+                Require((bool)Call(host, "NearbyStack", profile.Id), "manual stack accepts ordinary stock: " + Get(host,"Feedback"));
+                var staged = (CompanionProfile)Get(actor,"Profile");
+                Require(staged.FishingDepositUnconfirmedSlots == ((1UL << 20) | (1UL << 21)) &&
+                    wire.Count == 0, "the mixed manual request waits for the exact saved source mask");
+                NativeCompanionCraftWireChecks.WaitForArchive(Get(host,"profiles"), staged);
+                Call(host,"AdvanceFishStorage",actor);
+                Require(!(bool)Call(host, "NearbyStack", profile.Id) && primary.Packets.Count == 0 &&
+                    wire.Select(p => p[2]).SequenceEqual(new byte[]{13,5,5,85}) &&
+                    wire[0][3] == player.whoAmI && BitConverter.ToInt16(wire[1],9) == ItemID.Wood &&
+                    BitConverter.ToInt16(wire[2],9) == ItemID.StoneBlock, "one manual actor 13, both types and one 85, no resubmission");
+                Call(connection, "ReceiveRelay", Reply(player.whoAmI,20,ItemID.Wood,2));
+                Call(connection, "ReceiveRelay", Reply(player.whoAmI,21));
+                Call(host, "PumpConnection", actor);
+                Require(player.inventory[20].stack == 2 && player.inventory[21].IsAir &&
+                    !player.inventoryChestStack[20] && !player.inventoryChestStack[21] &&
+                    ((CompanionProfile)Get(actor,"Profile")).FishingDepositUnconfirmedSlots == 0,
+                    "native manual stack replies resolve both slots independently");
+                Console.WriteLine("PASS manual nearby actor relay: mixed 13/5/5/85, blocked duplicate, exact 2/0 native remainders.");
+            }
+            finally
+            {
+                for (int i = 10; i < 50; i++) saved[i].favorited = favorites[i];
+                player.inventory[20] = saved[20]; player.inventory[21] = saved[21];
+                Set(actor,"NetworkSlotIds",ids);
+                wire.Clear();
+            }
         }
 
         private static void VerifyStorageWire(object context, object input, object host, Player first, Player second, Projectile bobber)
@@ -990,6 +1061,7 @@ namespace NativeWorldTextProbe
                     Main.sectionManager = new WorldSections(1, 1);
                     Main.sectionManager.SetAllSectionsLoaded();
                     Main.netMode = 1;
+                    ManualStorageWire(host, actor, connection, first, wire, primary);
                     Call(host, "AdvanceFishStorage", actor);
                     var firstPrepared = ActorRevision();
                     Require(wire.Count == 0 && firstPrepared.FishingDepositUnconfirmedSlots == mask &&
