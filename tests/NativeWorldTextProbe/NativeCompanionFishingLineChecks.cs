@@ -176,7 +176,8 @@ namespace NativeWorldTextProbe
                 MeasureStableLines(context, input, first, second, active: false);
                 if (echoes)
                 {
-                    VerifyFishingEchoes(context, host, input, first, second, a);
+                    NativeCompanionFishingNpcChecks.Inland(first, second,
+                        () => VerifyFishingEchoes(context, host, input, first, second, a));
                     return;
                 }
                 if (ordinary)
@@ -536,7 +537,7 @@ namespace NativeWorldTextProbe
                 Set(other, "Connection", observer);
                 Netplay.Connection = new RemoteServer { Socket = primary, State = 10 };
                 NetMessage.buffer[256] = new MessageBuffer { whoAmI = 256 };
-                Main.sectionManager = new WorldSections(1, 1);
+                Main.sectionManager = new WorldSections(5, 2);
                 Main.sectionManager.SetAllSectionsLoaded();
                 Main.netMode = 1;
                 void StepEcho()
@@ -626,6 +627,8 @@ namespace NativeWorldTextProbe
                 Require(echoesMap.Count == 0 && (bool)Call(host, "FishingEchoRoom", actor),
                     "world receiver session boundary forgets previous local keys and restores admission");
                 Console.WriteLine("PASS AI fishing echo: original 27/29, actual native reel and inventory, old/new full keys and ordinary remote admission.");
+                NativeCompanionFishingNpcChecks.Run(host, first, second, next, StepEcho,
+                    packet => SideFrame(actor, sender, packet));
             }
             finally
             {

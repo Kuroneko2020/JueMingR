@@ -77,6 +77,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionFishingLineChecks.cs'=@('native-CompanionLocalFishingCpu','native-CompanionFishingEchoCpu','native-CompanionFishingLineCpu','native-CompanionWormholeCpu','native-CompanionCountedMiningCpu','native-CompanionManualModelCpu','native-CompanionSharedRosterCpu','native-CompanionCraftQuitCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFishingOpeningChecks.cs'=@('native-CompanionLocalFishingCpu','native-CompanionFishingLineCpu','native-CompanionWormholeCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFishingWorldChecks.cs'=@('native-CompanionFishingWorldCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionFishingNpcChecks.cs'=@('native-CompanionFishingEchoCpu')
         'tests/NativeWorldTextProbe/NativeCompanionItemGestureChecks.cs'=@('native-CompanionItemsCpu','native-CompanionConfigVisual')
         'tests/NativeWorldTextProbe/NativeCompanionLootReservationChecks.cs'=@('native-CompanionItemsCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFlailAimChecks.cs'=@('native-CompanionObservationCombatCpu')

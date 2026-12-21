@@ -377,8 +377,18 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private bool LiveServiceNpc(int type) => (TaskNpcTable?.Any(npc => npc?.type == type && TaskNpcObserved(npc)) ?? false) ||
-            Main.netMode == 1 && Main.npc.Any(npc => npc?.active == true && npc.type == type);
+        private bool LiveServiceNpc(int type)
+        {
+            // This task can also run outside the actor's native item scope.
+            // Use the same world slots as the native summon checks.
+            int limit = Main.maxNPCs;
+            for (int i = 0; i < limit; i++)
+            {
+                var npc = WorldNpcAt(i, ref limit);
+                if (npc.active && npc.type == type) return true;
+            }
+            return false;
+        }
 
         private CompanionTaskOutcome ObserveTaskEvent(TaskExecution execution)
         {
