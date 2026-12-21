@@ -94,6 +94,7 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(NetMessage),"SendPacketToServer",nameof(Send));
             Patch(typeof(MessageBuffer),"GetData",nameof(Packet),nameof(PacketAfter));
             Patch(typeof(NPC),"GetPendingDamage",nameof(ObservationPending));
+            InstallWorldNpcQueries();
             Patch(typeof(NPC),"ResetNPCSlotData",nameof(ObservationSlotReset),args:new[]{typeof(int)});
             Patch(typeof(NPC),"NewNPCInstanceInSlot",nameof(NpcBirthBefore),finalizer:nameof(NpcBirthFinal));
             Patch(typeof(Projectile),"ResetNPCSlotData",nameof(PrimaryProjectileSlotReset),transpiler:nameof(NpcStaticImmunityWrites),args:new[]{typeof(int)});
