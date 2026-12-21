@@ -39,6 +39,7 @@ namespace NativeWorldTextProbe
                     prefix: new HarmonyMethod(typeof(NativeInventoryStackingChecks), nameof(SkipAchievement)));
             var connection = Netplay.Connection; var buffer = NetMessage.buffer[256]; var sections = Main.sectionManager;
             var logger = Player.GetItemLogger;
+            var chests = Main.chest;
             object tools = Get(context, "Tools"), input = Get(context, "Input"), items = Get(tools, "Items"), world = Get(items, "World"), storage = Get(items, "Storage");
             var feature = (ItemAutomationFeature)Get(items, "Feature");
             ItemAutomationSettings settings = null;
@@ -53,6 +54,11 @@ namespace NativeWorldTextProbe
                 InterruptedSale(context, tools, input, items, world, ownership);
                 RetryTransfers(context,tools,input,items,world);
                 CheckInterruptedRoutes(context,tools,input,items,world,ownership);
+                Main.chest = new Chest[8000];
+                Mining(context, tools, input, items, world, storage, feature, ownership);
+                // Receipt cases have a nearby unopened container. Zero
+                // capacity remains the server's decision, not the client's.
+                Main.chest[7999] = Chest.CreateOutOfArray(7999, 44, 40, 40);
                 var gapFailures = new List<Exception>();
                 foreach (string gap in new[] { "growth", "first", "late" })
                 {
@@ -62,7 +68,7 @@ namespace NativeWorldTextProbe
                 }
                 if (gapFailures.Count != 0) throw new AggregateException("native reply-gap reception", gapFailures);
                 var stacking = ItemAutomationSettings.Default.WithEnabled(ItemActionKind.Stack, true);
-                foreach (string scenario in new[] { "zero", "partial", "all", "many", "limit", "favorite", "replace", "manual", "foreign", "lease", "selected", "selected-disable", "selected-toggle", "selected-rule", "selected-partial-disable", "selected-feedback", "save-lock", "disabled", "unknown", "late", "ammo", "server-zero", "server-partial", "server-bank", "server-all", "death", "bag", "full", "void" })
+                foreach (string scenario in new[] { "zero", "bank-no-world", "partial", "all", "many", "limit", "favorite", "replace", "manual", "foreign", "lease", "selected", "selected-disable", "selected-toggle", "selected-rule", "selected-partial-disable", "selected-feedback", "save-lock", "disabled", "unknown", "late", "ammo", "server-zero", "server-partial", "server-bank", "server-all", "death", "bag", "full", "void" })
                 {
                     Main.netMode = 0; Call(context, "UpdateRuntime");
                     var p = NativeToolExecutionChecks.Reset(context, tools, input, ItemID.CopperPickaxe, 0, 0);
@@ -77,7 +83,7 @@ namespace NativeWorldTextProbe
                     int source = scenario == "server-bank" ? 10 : scenario == "ammo" ? 54 : selected ? 3 : 12;
                     p.inventory[source].SetDefaults(type); p.inventory[source].stack = scenario == "server-bank" ? 7 : scenario == "limit" ? p.inventory[source].maxStack - 1 : 100;
                     int original = p.inventory[source].stack;
-                    int banked = scenario == "partial" ? 5 : 0;
+                    int banked = scenario == "partial" || scenario == "bank-no-world" ? 5 : 0;
                     if (banked != 0)
                     {
                         p.inventory[14].SetDefaults(type); p.inventory[14].stack = 20; original += 20;
@@ -95,7 +101,18 @@ namespace NativeWorldTextProbe
                     var inventory = (ItemInventoryObservation)observation[0];
                     var sources = inventory.Slots.Where(s => s.Slot == source || banked != 0 && (s.Slot == 14 || s.Slot == 15)).ToArray();
                     packets.Clear();
+                    if (scenario == "bank-no-world") Main.chest[7999] = null;
                     var result = (ItemOperationResult)Call(storage, "Execute", new StoreItemsRequest(inventory.Session, sources, true, banked == 0 ? 0UL : 1UL << 15));
+                    if (scenario == "bank-no-world")
+                    {
+                        Require(result.State == ItemOperationState.PartiallyCompleted && result.ConfirmedQuantity == banked &&
+                            p.inventory[15].IsAir && p.bank.item[0].stack == 1 + banked && p.inventory[source].stack + p.inventory[14].stack == original &&
+                            !ownership.StoreBlocked && !p.inventoryChestStack.Any(b => b) && !(bool)Get(world, "AutomaticOperation") && packets.Count == 0,
+                            "known no world chest preserves bank movement, releases every slot and skips network work");
+                        Main.chest[7999] = Chest.CreateOutOfArray(7999, 44, 40, 40);
+                        Console.WriteLine("PASS I1/I2 native client stacking " + scenario);
+                        continue;
+                    }
                     if (banked != 0)
                         Require(p.inventory[15].IsAir && p.bank.item[0].stack == 1 + banked && !p.inventoryChestStack[15] &&
                             !ownership.IsProtected(15) && ownership.IsProtected(14) && ownership.IsProtected(source),
@@ -353,8 +370,7 @@ namespace NativeWorldTextProbe
                 }
                 Fishing(context, items, storage, world, feature);
                 AfkAcrossStorage(context, items, storage, world, feature);
-                // The new Add observer has no reception/list work without one
-                // pending batch, including after settings are switched off.
+                // With no pending Store or deferred pair, Add retains nothing.
                 Configure(items, ItemAutomationSettings.Default);
                 Main.netMode = 0; Call(context, "UpdateRuntime");
                 object hooks = items.GetType().Assembly.GetType("JueMingR.TerrariaHost.Items.ItemSourceHooks");
@@ -364,6 +380,7 @@ namespace NativeWorldTextProbe
             finally
             {
                 Player.GetItemLogger = logger; if (settings != null) Configure(items, settings); Main.netMode = 0; Netplay.Connection = connection; NetMessage.buffer[256] = buffer; Main.sectionManager = sections;
+                Main.chest = chests;
                 foreach (MethodBase method in audit.GetPatchedMethods().ToArray()) audit.Unpatch(method, HarmonyPatchType.All, audit.Id);
                 Call(context, "UpdateRuntime"); packets.Clear();
             }

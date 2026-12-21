@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Threading;
 using JueMingR.Platform.Items;
+using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.GameContent;
@@ -80,6 +81,20 @@ namespace JueMingR.TerrariaHost.Items
 
             internal void Execute(Player player, object native) => quickStack.Invoke(null, new[] { (object)player, native, false });
         }
+        // Section data installs world chest and dresser origins before it
+        // marks terrain loaded. Contents can arrive later. Never infer a miss
+        // from an empty inventory, an unopened chest or a partial section.
+        private static bool ClientKnowsNoWorldChest(Vector2 position)
+        {
+            // NearbyChests measures from player.position to (origin+1)*16.
+            // Cover every possible origin, including either world edge.
+            int x = (int)(position.X / 16), y = (int)(position.Y / 16);
+            const int reach = 600 / 16 + 2;
+            return x >= 0 && y >= 0 && x < Main.maxTilesX && y < Main.maxTilesY &&
+                WorldTileKnowledge.RegionKnown(Math.Max(0, x - reach), Math.Max(0, y - reach),
+                    Math.Min(Main.maxTilesX, x + reach + 1), Math.Min(Main.maxTilesY, y + reach + 1)) &&
+                NearbyChests.GetChestsInRangeOf(position).Count == 0;
+        }
         internal ItemOperationResult Execute(StoreItemsRequest request)
         {
             Player player = world.Player;
@@ -137,6 +152,22 @@ namespace JueMingR.TerrariaHost.Items
                     ownership.FinishStore(request.Session, result);
                     return result;
                 }
+                // Banks are independent. Only check the world for real
+                // leftovers. The local path already takes a target snapshot.
+                List<Chest> targets = null;
+                if (Main.netMode != 1)
+                {
+                    targets = new List<Chest>();
+                    foreach (PositionedChest target in NearbyChests.GetChestsInRangeOf(player.position)) targets.Add(target.chest);
+                }
+                if (targets != null ? targets.Count == 0 : ClientKnowsNoWorldChest(player.position))
+                {
+                    result = new ItemOperationResult(bankMoved == 0 ? ItemOperationState.NotApplicable :
+                        ItemOperationState.PartiallyCompleted, bankMoved);
+                    ownership.FinishStore(request.Session, result);
+                    if (bankMoved == 0) RememberNoCapacity(identity, player.position);
+                    return result;
+                }
                 StoreItemsRequest worldRequest = request;
                 if (bankMoved != 0)
                 {
@@ -159,7 +190,7 @@ namespace JueMingR.TerrariaHost.Items
                     worldRequest = new StoreItemsRequest(request.Session, remainingSources, request.RequireStackable);
                 }
                 object native = nativeStack.Prepare(player, items, slots);
-                List<Chest> targets = null; long beforeTarget = 0;
+                long beforeTarget = 0;
                 if (Main.netMode == 1)
                 {
                     lock (receiptGate)
@@ -174,8 +205,6 @@ namespace JueMingR.TerrariaHost.Items
                 {
                     // The native operation reuses the scanner scratch list.
                     // This snapshot checks the world's share of the transfer.
-                    targets = new List<Chest>();
-                    foreach (PositionedChest target in NearbyChests.GetChestsInRangeOf(player.position)) targets.Add(target.chest);
                     beforeTarget = Quantity(targets, identity);
                 }
                 // Only this already selected group reaches the original overload.
@@ -303,7 +332,7 @@ namespace JueMingR.TerrariaHost.Items
                 current.Received[receipt.Index] = true;
                 current.Outstanding &= ~(1UL << slot);
                 current.Remaining[receipt.Index] = valid ? receipt.Quantity : 0;
-                current.RepliedItems[receipt.Index] = actual;
+                current.RepliedItems[receipt.Index] = new Fragment(actual);
                 current.Changed = true;
             }
         }
@@ -341,7 +370,7 @@ namespace JueMingR.TerrariaHost.Items
                         remaining = checked(remaining + current.Remaining[i]);
                         ulong bit = 1UL << current.Request.Sources[i].Slot;
                         if ((current.Unconfirmed & bit) == 0) continue;
-                        world.Interrupted.Hold(current.RepliedItems[i]);
+                        world.Interrupted.Hold(current.RepliedItems[i]?.Item);
                         current.Unconfirmed &= ~bit;
                     }
                     if (current.Invalid || remaining > current.OriginalQuantity)
@@ -366,7 +395,7 @@ namespace JueMingR.TerrariaHost.Items
                         pending = null;
                         if (current.Fragments != null && ConsolidationIsCurrent(current))
                         {
-                            current.ConsolidationStarted = Tick;
+                            current.ConsolidationStarted = Main.GameUpdateCount;
                             deferredConsolidations.Add(current);
                             UpdateConsolidations();
                         }
@@ -447,16 +476,18 @@ namespace JueMingR.TerrariaHost.Items
             internal readonly Vector2 Position;
             internal readonly bool[] Received;
             internal readonly int[] Remaining;
-            internal readonly Item[] RepliedItems;
+            // Remaining is the immutable net5 quantity for Store accounting.
+            // Local pickups may change the same object after that slot unlocks.
+            internal readonly Fragment[] RepliedItems;
             internal LockedSource[] Locked;
             internal Fragment[] Fragments;
-            internal ulong ConsolidationStarted, NextConsolidation;
+            internal uint ConsolidationStarted;
             internal bool Changed, Invalid, TimedOut;
             internal Pending(StoreItemsRequest request, Player player, int originalQuantity, int bankQuantity, ulong started, long consolidationRevision)
             { Request = request; Player = player; OriginalQuantity = originalQuantity; BankQuantity = bankQuantity; Started = started; Position = player.position;
                 ConsolidationRevision = consolidationRevision;
                 foreach (var source in request.Sources) Outstanding |= 1UL << source.Slot;
-                Received = new bool[request.Sources.Count]; Remaining = new int[request.Sources.Count]; RepliedItems = new Item[request.Sources.Count]; }
+                Received = new bool[request.Sources.Count]; Remaining = new int[request.Sources.Count]; RepliedItems = new Fragment[request.Sources.Count]; }
         }
     }
 }

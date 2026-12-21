@@ -105,6 +105,9 @@ namespace Terraria
             Main.LocalPlayer = new Player { active = true }; Main.ActiveWorldFileData = new IO.WorldFileData(); Netplay.Connection.Socket = new Net.Sockets.FixtureSocket();
             Main.instance.shop[1] = new Chest(); Main.PendingInventory = false; Main.NativeVoidPending = false; Main.ServerSideCharacter = false;
             Main.shopSellbackHelper.Count = 0; Main.projectile = new Projectile[1000]; NearbyChests.Targets.Clear();
+            // Client receipt cases require a possible destination. Only the
+            // remote side knows whether this container can actually take items.
+            if (mode == 1) NearbyChests.Targets.Add(new PositionedChest { chest = new Chest() });
             PlayerInput.MouseInfo = new MouseState(); Main.mouseLeft = Main.mouseRight = false; Main.cursorOverride = 0;
             canStartActions = true; FocusHelper.IsSelectedApplication = true; runtime.Update(tick++);
         }
@@ -432,6 +435,7 @@ namespace Terraria
             }
             NewSession(0); Configure(true, false, false); Player p = Main.LocalPlayer;
             p.inventory[10] = Make(8, 20); int calls = QuickStacking.Calls;
+            NearbyChests.Targets.Add(new PositionedChest { chest = new Chest() });
             Step(12); Check(QuickStacking.Calls == calls, "no source never queries a container");
             p.Pickup(new WorldItem { inner = Make(8, 1) }); Step();
             Check(QuickStacking.Calls == calls + 1, "one actual no-capacity result");

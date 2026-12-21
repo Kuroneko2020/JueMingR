@@ -46,6 +46,7 @@ namespace NativeWorldTextProbe
             var connection=Netplay.Connection;
             var buffer=NetMessage.buffer[256];
             var sections=Main.sectionManager;
+            var chests=Main.chest;
             int mode=Main.netMode;
             var position=player.position;
             try
@@ -56,6 +57,8 @@ namespace NativeWorldTextProbe
                 NetMessage.buffer[256]=new MessageBuffer();
                 Main.sectionManager=new WorldSections(1,1);
                 Main.sectionManager.SetAllSectionsLoaded();
+                Main.chest=new Chest[8000];
+                Main.chest[0]=Chest.CreateOutOfArray(0,44,40,40);
                 player.position=new Vector2(40*16,40*16);
                 Main.netMode=1;
                 packets.Clear();
@@ -68,6 +71,7 @@ namespace NativeWorldTextProbe
                 Main.netMode=mode;
                 player.position=position;
                 Main.sectionManager=sections;
+                Main.chest=chests;
                 NetMessage.buffer[256]=buffer;
                 Netplay.Connection=connection;
             }
