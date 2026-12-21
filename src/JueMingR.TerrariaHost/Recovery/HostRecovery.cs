@@ -93,17 +93,21 @@ namespace JueMingR.TerrariaHost.Recovery
             }
         }
         internal void Poll(){Potions.Poll();Buffs.Poll();Services.Poll();Learning.Poll();Nurse.ObserveRecovery();Tax.ObserveSettlement();}
-        internal bool Admit(Player p)
+        // Vanilla QuickHeal/QuickBuff reject item-use disabilities. Talking
+        // to a nurse and pressing Heal do not, even for removable debuffs.
+        private static bool CanUseItems(Player p) => !p.CCed && !p.cursed && !p.noItems;
+        internal bool Admit(Player p) => AdmitInteraction(p) && CanUseItems(p);
+        internal bool AdmitInteraction(Player p)
         {return Input.CanRunAutomaticActions && CanGameplay!=null && CanGameplay() && SafePlayer(p);}
         // Automatic execution shares the shell's actual ownership checks.
         // Never unpause or manufacture input. Interrupted uses skip the
         // original stack without reserving its slot against manual actions.
         internal bool AdmitBuff(Player p)
-        {return Input.CanRunAutomaticActions && (CanBuffInterface?.Invoke()??false) && SafePlayer(p);}
+        {return Input.CanRunAutomaticActions && (CanBuffInterface?.Invoke()??false) && SafePlayer(p) && CanUseItems(p);}
         private bool SafePlayer(Player p)
         {
             return Available && p!=null && ReferenceEquals(p,Player) && !Main.gamePaused &&
-                !p.dead && !p.CCed && !p.cursed && !p.noItems && !p.isOperatingAnotherEntity &&
+                !p.dead && !p.isOperatingAnotherEntity &&
                 // Busy includes pending crafts and the fake cursor. Native
                 // stack replies own their source, not an unrelated potion.
                 !Items.World.Busy &&
@@ -137,13 +141,15 @@ namespace JueMingR.TerrariaHost.Recovery
         public void Update(ulong tick)
         {
             Tick=tick;if(!Enabled)return;
-            Player p=Player;if(!Admit(p)){if(Value(4)!=0 && AdmitBuff(p))BuffUse.Update(p,tick);return;}
+            Player p=Player;if(!AdmitInteraction(p)){if(Value(4)!=0 && AdmitBuff(p))BuffUse.Update(p,tick);return;}
+            bool itemsAllowed=CanUseItems(p);
+            if(!itemsAllowed && Value(2)==0)return;
             Items.World.RefreshManualRelease();
-            if(Value(0)!=0)PotionsUse.Heal(p);
-            if(Value(1)!=0)PotionsUse.Mana(p);
+            if(itemsAllowed && Value(0)!=0)PotionsUse.Heal(p);
+            if(itemsAllowed && Value(1)!=0)PotionsUse.Mana(p);
             // NursePayment checks only the coin and change slots BuyItem can use.
-            if(Value(2)!=0)Nurse.Update(p,tick);
-            if(!Admit(p))return;
+            if(Value(2)!=0)Nurse.Update(p);
+            if(!itemsAllowed || !Admit(p))return;
             if(Value(3)!=0)Furniture.Update(p,tick);
             if(Value(4)!=0)BuffUse.Update(p,tick);
             if(Value(5)!=0)Tax.Update(p,tick);
