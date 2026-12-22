@@ -27,6 +27,9 @@ namespace JueMingR.TerrariaHost.F5
         ILandmarkControls Landmarks { get; }
         long Session { get; }
         bool ControlsEnabled { get; }
+        bool SearchAvailable { get; }
+        bool SearchEnabled { get; }
+        void SetSearch(bool value);
         bool SpelunkerAvailable { get; }
         bool SpelunkerEnabled { get; }
         void SetSpelunker(bool value);
@@ -53,6 +56,9 @@ namespace JueMingR.TerrariaHost.F5
         internal const string SpelunkerName = "洞穴探险原色高亮";
         private static readonly F5RowDescription spelunker = new F5RowDescription(SpelunkerId, "使洞穴探险效果不辣眼睛");
         internal const string ActionId = "map-markers.toggle";
+        internal const string SearchId = "map-search.toggle";
+        internal const string SearchName = "地图物块搜索";
+        private static readonly F5RowDescription search = new F5RowDescription(SearchId, "在大地图左上角点击使用。");
         internal const string LandmarkId = "map-landmarks.toggle";
         internal const string LandmarkName = "地标定位";
         private static readonly F5RowDescription landmarks = new F5RowDescription(LandmarkId,
@@ -75,6 +81,10 @@ namespace JueMingR.TerrariaHost.F5
                     text == "读取中" ? F5Command.LandmarkReading : F5Command.None, landmarks);
             key = elements[elements.Count - 1];
             elements[elements.Count - 1] = new F5Element(key.Kind, key.Rect, key.Text, key.TextSize, key.TextScale, F5Command.None, LandmarkId);
+            rows.Row(ref y, 0, 522, SearchName, new[] { "开启", "关闭", "键" },
+                text => text == "开启" ? F5Command.SearchEnable : text == "关闭" ? F5Command.SearchDisable : F5Command.None, search);
+            key = elements[elements.Count - 1];
+            elements[elements.Count - 1] = new F5Element(key.Kind, key.Rect, key.Text, key.TextSize, key.TextScale, F5Command.None, SearchId);
             int start = elements.Count;
             rows.Row(ref y, 0, 522, "揭示区域统计", new[] { "详情" }, _ => F5Command.ExplorationDetails, exploration);
             // The changing summary shares the feature row but never enters the
@@ -84,9 +94,11 @@ namespace JueMingR.TerrariaHost.F5
             elements.Add(new F5Element(F5ElementKind.Text, new F5Rect(left, panel.Rect.Y, action.Rect.X - left - 12, panel.Rect.Height), "", default(F5Size), .70f, F5Command.ExplorationValue));
         }
         internal static bool Owns(F5Command command) { return command >= F5Command.SpelunkerEnable && command <= F5Command.ExplorationValue; }
+        private static bool IsSearch(F5Command command) => command == F5Command.SearchEnable || command == F5Command.SearchDisable;
         private static bool IsLandmark(F5Command command) => command == F5Command.LandmarkEnable || command == F5Command.LandmarkDisable;
         internal bool Available(F5Command command)
         {
+            if (IsSearch(command)) return host.SearchAvailable;
             if (command == F5Command.LandmarkReading) return false;
             if (IsLandmark(command)) return host.Landmarks?.Available == true && !Reading;
             return IsSpelunker(command) ? host.SpelunkerAvailable : host.ControlsEnabled && command != F5Command.ExplorationValue;
@@ -94,6 +106,9 @@ namespace JueMingR.TerrariaHost.F5
         private static bool IsSpelunker(F5Command command) => command == F5Command.SpelunkerEnable || command == F5Command.SpelunkerDisable;
         internal Color? Selected(F5Command command)
         {
+            if (IsSearch(command))
+                return !Available(command) || host.SearchEnabled != (command == F5Command.SearchEnable)
+                    ? null : (Color?)(host.SearchEnabled ? Color.LightGreen : Color.IndianRed);
             if (IsLandmark(command))
                 return !Available(command) || host.Landmarks.Enabled != (command == F5Command.LandmarkEnable)
                     ? null : (Color?)(host.Landmarks.Enabled ? Color.LightGreen : Color.IndianRed);
@@ -102,7 +117,8 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal void Execute(F5Command command)
         {
-            if (IsLandmark(command)) { if (Available(command)) host.Landmarks.SetEnabled(command == F5Command.LandmarkEnable); }
+            if (IsSearch(command)) host.SetSearch(command == F5Command.SearchEnable);
+            else if (IsLandmark(command)) { if (Available(command)) host.Landmarks.SetEnabled(command == F5Command.LandmarkEnable); }
             else if (IsSpelunker(command)) host.SetSpelunker(command == F5Command.SpelunkerEnable);
             else if ((command == F5Command.MarkerEnable || command == F5Command.MarkerDisable) && Available(command)) host.SetMarkers(command == F5Command.MarkerEnable);
         }

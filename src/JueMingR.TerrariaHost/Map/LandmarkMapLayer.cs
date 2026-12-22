@@ -28,7 +28,7 @@ namespace JueMingR.TerrariaHost.Map
         private long session;
         private bool drewBar;
         internal Func<bool> InputPaused;
-        private Texture2D dashes;
+        private readonly MapDashStrip dashes = new MapDashStrip();
         private static readonly Color[] Colors = { new Color(236, 141, 255), new Color(255, 219, 90), new Color(90, 215, 255), new Color(255, 136, 85) };
 
         internal LandmarkMapLayer(ILandmarkControls host, HostInputState input)
@@ -91,8 +91,7 @@ namespace JueMingR.TerrariaHost.Map
         {
             visible = null;
             layout.Cancel();
-            dashes?.Dispose();
-            dashes = null;
+            dashes.Dispose();
         }
 
         private void DrawBar(MapView frame)
@@ -140,10 +139,10 @@ namespace JueMingR.TerrariaHost.Map
                 var bounds = LandmarkMapLayerLayout.Bounds(a.X, a.Y, b.X, b.Y, box.Estimated);
                 if (bounds.Right <= 0 || bounds.Bottom <= 0 || bounds.X >= frame.Width || bounds.Y >= frame.Height) continue;
                 Color color = Colors[(int)box.Kind];
-                Edge(frame.Width, frame.Height, bounds.Y, bounds.X, bounds.Right, false, color);
-                Edge(frame.Width, frame.Height, bounds.Bottom - 2, bounds.X, bounds.Right, false, color);
-                Edge(frame.Height, frame.Width, bounds.X, bounds.Y, bounds.Bottom, true, color);
-                Edge(frame.Height, frame.Width, bounds.Right - 2, bounds.Y, bounds.Bottom, true, color);
+                dashes.Edge(frame.Width, frame.Height, bounds.Y, bounds.X, bounds.Right, false, color);
+                dashes.Edge(frame.Width, frame.Height, bounds.Bottom - 2, bounds.X, bounds.Right, false, color);
+                dashes.Edge(frame.Height, frame.Width, bounds.X, bounds.Y, bounds.Bottom, true, color);
+                dashes.Edge(frame.Height, frame.Width, bounds.Right - 2, bounds.Y, bounds.Bottom, true, color);
                 if (box.Estimated)
                 {
                     var labelFont = FontAssets.MouseText?.Value;
@@ -160,11 +159,26 @@ namespace JueMingR.TerrariaHost.Map
             }
         }
 
+        public void Dispose()
+        {
+            if (input.ClaimsMapPointer == ClaimsPointer) input.ClaimsMapPointer = previousClaim;
+            drawing.Begin -= Begin;
+            drawing.Routes -= DrawBoxes;
+            drawing.Icons -= DrawBar;
+            drawing.Completed -= Completed;
+            drawing.Dispose();
+            Invalidate();
+        }
+    }
+    internal sealed class MapDashStrip : IDisposable
+    {
+        private Texture2D dashes;
+        public void Dispose() { dashes?.Dispose(); dashes = null; }
         // Vanilla's map batch is Immediate. Reuse one 16 KiB white dash strip
         // per device instead of submitting an individual draw for every dash.
         // The edge is clipped before tiling, including at maximum map zoom.
         private const int StripWidth = 2040;
-        private void Edge(int length, int across, float line, float from, float to, bool vertical, Color color)
+        internal void Edge(int length, int across, float line, float from, float to, bool vertical, Color color)
         {
             if (line <= -2 || line >= across) return;
             int start = Math.Max(0, (int)Math.Round(from)), end = Math.Min(length, (int)Math.Round(to));
@@ -185,16 +199,6 @@ namespace JueMingR.TerrariaHost.Map
                 var point = vertical ? new Vector2(line + 2, i) : new Vector2(i, line);
                 batch.Draw(dashes, point, source, color, vertical ? MathHelper.PiOver2 : 0, Vector2.Zero, 1f, SpriteEffects.None, 0);
             }
-        }
-        public void Dispose()
-        {
-            if (input.ClaimsMapPointer == ClaimsPointer) input.ClaimsMapPointer = previousClaim;
-            drawing.Begin -= Begin;
-            drawing.Routes -= DrawBoxes;
-            drawing.Icons -= DrawBar;
-            drawing.Completed -= Completed;
-            drawing.Dispose();
-            Invalidate();
         }
     }
 }

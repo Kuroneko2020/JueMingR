@@ -30,6 +30,15 @@ namespace NativeWorldTextProbe
             Main.ActivePlayerFileData = new Terraria.IO.PlayerFileData(Path.Combine(root, "fixture.plr"), false) { Player = Main.LocalPlayer };
             Main.ActiveWorldFileData = new Terraria.IO.WorldFileData(Path.Combine(root, "fixture.wld"), false) { UniqueId = Guid.NewGuid() };
             typeof(Main).GetField("_uiScaleMatrix", Flags).SetValue(null, Matrix.Identity); FiniteCostChecks.SetCpuFont(8);
+            // The retired action stays on disk but cannot reserve its chord or
+            // demand per-frame hover geometry. Use this isolated profile only.
+            string legacyPath = Path.Combine(root, "JueMingRData", "config", "hotkeys.json");
+            if (!queryOnly && isolatedConsumer == null)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(legacyPath));
+                File.WriteAllBytes(legacyPath, HotkeyDocument.Encode(new HotkeyDocument(new[] {
+                    new System.Collections.Generic.KeyValuePair<string, string>("item-browser.query", "LeftControl+K") })));
+            }
             object context = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.Phase0SHarmonyWorker").GetNestedType("PostfixContext", Flags), Flags, null,
                 new object[] { "item-browser-" + new string('9', 40), Path.Combine(root, "evidence.txt"), root }, null);
             var isolation = new Harmony("JueMingR.Tests.AnnouncementOutlets");
@@ -49,7 +58,9 @@ namespace NativeWorldTextProbe
                 if(isolatedConsumer!=null){isolatedConsumer(context);return;}
                 var registry = (HotkeyRegistry)Get(keys, "Registry");
                 Require(HotkeyChord.TryParse("LeftShift+LeftAlt+Mouse1", out var defaultSend, out _), "documented default announcement gesture");
-                foreach (string id in new[] { "announcement.send", "announcement.toggle", "item-browser.query" })
+                Require(registry.Find("item-browser.query") == null && bindings.Get("item-browser.query") == null &&
+                    !(bool)Get(Get(browser, "Targets"), "NeedsSnapshot"), "retired query cannot claim a shortcut or demand idle sampling");
+                foreach (string id in new[] { "announcement.send", "announcement.toggle", "map-search.toggle" })
                     Require(registry.Actions.Any(a => a.Id == id && a.Context == HotkeyContext.Gameplay) &&
                         (id == "announcement.send" ? defaultSend.Equals(bindings.Get(id)) : bindings.Get(id) == null),
                         "shared action is available to both topologies with its own documented default: " + id);
@@ -59,6 +70,9 @@ namespace NativeWorldTextProbe
                 Require(registry.Find("announcement.toggle").Invoke(HotkeyContext.SinglePlayer) && (bool)Get(announcements, "Enabled"), "toggle binding can enable a disabled announcement feature");
                 Require(registry.Find("announcement.toggle").Invoke(HotkeyContext.Multiplayer) && !(bool)Get(announcements, "Enabled"), "toggle binding works in ordinary client context without sending");
                 CheckSharedBindings(bindings);
+                var stored = HotkeyDocument.Decode(File.ReadAllBytes(legacyPath)).Entries.ToDictionary(p => p.Key, p => p.Value);
+                Require(stored["item-browser.query"] == "LeftControl+K" && stored["announcement.send"] == "LeftControl+K" &&
+                    stored["announcement.toggle"] == "LeftControl+L", "inactive legacy entry survives same-chord reuse, save and reload");
                 CheckBindingPresentation(Get(context, "Shell"));
                 NativeAnnouncementInputChecks.Run(context);
                 NativeTargetCancellationChecks.Run(context);
@@ -147,7 +161,7 @@ namespace NativeWorldTextProbe
             Require(HotkeyChord.TryParse("LeftControl+L", out toggle, out reason), "fixture toggle chord parses");
             Require(bindings.TrySet("announcement.send", send, null, out command, out reason), "send uses shared binding transaction");
             Until(() => { bindings.Poll(); return !bindings.Busy; });
-            Require(bindings.Get("announcement.send").Equals(send) && bindings.Validate("announcement.toggle", send) != null && bindings.Validate("item-browser.query", send) != null, "send/toggle/query share one conflict table");
+            Require(bindings.Get("announcement.send").Equals(send) && bindings.Validate("announcement.toggle", send) != null, "send/toggle share one conflict table");
             Require(bindings.TrySet("announcement.toggle", toggle, null, out command, out reason), "independent toggle binding saves");
             Until(() => { bindings.Poll(); return !bindings.Busy; });
             Require(bindings.Get("announcement.toggle").Equals(toggle) && bindings.Get("announcement.send").Equals(send), "setting the toggle preserves the existing send binding");

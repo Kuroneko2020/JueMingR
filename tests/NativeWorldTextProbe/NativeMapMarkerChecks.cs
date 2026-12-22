@@ -190,6 +190,9 @@ namespace NativeWorldTextProbe
                 Require(Main.mapFullscreen && Main.mapFullscreenScale == 2.5f && Main.mapFullscreenPos == new Vector2(113.5f, 54.5f), "locate uses native default for invalid zoom and never snaps the marker");
                 Require(Main.LocalPlayer.position == new Vector2(1600, 800), "locate never moves the player");
                 Require((string)Get(host, "TaskSelectedMarker") == record.Id, "confirmed native Locate makes the current saved marker available to a companion task");
+                neutral();
+                NativeMapInteractionChecks.Run(context, host);
+                Require((string)Get(host, "TaskSelectedMarker") == record.Id, "search never replaces the companion marker");
                 var worldBefore = Main.ActiveWorldFileData;
                 try
                 {

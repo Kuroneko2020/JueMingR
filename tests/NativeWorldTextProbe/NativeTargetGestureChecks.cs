@@ -67,8 +67,8 @@ namespace NativeWorldTextProbe
                 Main.tile[1, 1] = new Tile();
                 Require((bool)Get(gesture, "Ready"), "fixed native read-only gesture hooks install");
                 Set(gesture, "CanPick", (Func<bool>)(() => true)); Set(gesture, "CanAnnounce", (Func<bool>)(() => true));
-                HotkeyChord queryChord; string queryError; HotkeyChord.TryParse("K", out queryChord, out queryError);
-                Set(gesture, "QueryBinding", (Func<HotkeyChord>)(() => queryChord));
+                HotkeyChord sendChord; string sendError; HotkeyChord.TryParse("K", out sendChord, out sendError);
+                Set(gesture, "AnnouncementBinding", (Func<HotkeyChord>)(() => sendChord));
                 object result = null; int delivered = 0, cancelled = 0;
                 Set(gesture, "Picked", Adapt(type.GetProperty("Picked", Flags).PropertyType, value => { delivered++; result = value; }));
                 Set(gesture, "PickCancelled", (Action)(() => cancelled++));

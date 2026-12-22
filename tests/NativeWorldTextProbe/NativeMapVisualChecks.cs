@@ -83,6 +83,8 @@ namespace NativeWorldTextProbe
                 Call(popup, "Suspend"); var state = Get(shell, "State"); Set(state, "Ready", true); Call(state, "Navigate", 2); Call(state, "RestoreVisible");
                 Call(renderer, "Prepare", state, 960f, 640f, 1f); Call(renderer, "PrepareMapValue");
                 graphics.Image(Path.Combine(output, "map-f5-page.png"), () => Call(renderer, "Draw", state, Matrix.Identity, false, false), Matrix.Identity);
+                Call(state, "ScrollTo", 9999f);
+                graphics.Image(Path.Combine(output, "map-f5-search.png"), () => Call(renderer, "Draw", state, Matrix.Identity, false, false), Matrix.Identity);
                 Call(popup, "Suspend"); Call(host, "SetMarkers", true); Main.mapFullscreen = true;
                 var layer = Get(host, "Layer"); var frameType = assembly.GetType("JueMingR.TerrariaHost.Map.MapView");
                 object frame = Activator.CreateInstance(frameType, Flags, null, new object[] { Vector2.Zero, Vector2.Zero, 1f, 1f, 255 }, null);
@@ -112,6 +114,7 @@ namespace NativeWorldTextProbe
                     }, Matrix.Identity);
                 }
                 finally { Main.MapIcons = oldIcons; }
+                NativeMapInteractionChecks.DrawAndClick(graphics, output, context, host, frame);
                 Console.WriteLine("PASS: actual native marker resources, fallback, compact/short management, editor and exploration controls rendered; inspect generated PNGs separately.");
             }
             finally { Main.gameMenu = true; Call(context, "UpdateRuntime"); StopContext(context); Main.gameMenu = false; }

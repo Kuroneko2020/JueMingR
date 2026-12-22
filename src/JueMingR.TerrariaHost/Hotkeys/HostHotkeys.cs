@@ -21,7 +21,7 @@ namespace JueMingR.TerrariaHost.Hotkeys
         internal readonly CompanionHotkeys CompanionSettings;
         internal void PollHiddenRegistration() { journey?.Refresh(); experiments?.RefreshHiddenRegistration(); }
         internal HostHotkeys(string gameDirectory, Phase0TBiomeRuntime biome, HostPreferences preferences, HostItems items, EntityLabels.HostEntityLabels labels = null, WorldTargets.HostWorldTargets targets = null, WorldObjectText.HostWorldObjectText worldObjects = null,
-            Information.HostInformation information = null, Func<bool> canAdjustInformation = null, Action adjustInformation = null, Guidance.HostGuidance guidance = null, F5.IDeathControls deaths = null, F5.IMapControls maps = null, F5.IFootprintControls footprints = null, Func<bool> canAnnounce = null, Action<HotkeyChord> announce = null, Func<bool> canQuery = null, Action<HotkeyChord> query = null, F5.IAnnouncementControls announcements = null, QuickItems.HostQuickItems quickItems = null, CoinDeposit.HostCoinDeposit coinDeposit = null, Recovery.HostRecovery recovery = null, Processing.HostProcessing processing = null, Feedback.LocalShortFeedback display = null, Tools.HostTools tools = null, Fishing.HostFishing fishing = null, Combat.HostCombat combat = null, Combat.HostCombatObservation combatObservation=null, F5.IJourneyControls journey = null, Features.HiddenFeatures.HiddenFeatureAccess hiddenAccess = null, Action journeyToggle = null, F5.IMovementControls movement = null, Blueprint.HostBlueprint blueprint = null, F5.IViewControls view = null, Combat.HostCombatExperiments experiments = null, AfkMode.HostAfkMode afk = null, Func<bool> canToggleCompanions = null, Action<HotkeyChord> toggleCompanions = null)
+            Information.HostInformation information = null, Func<bool> canAdjustInformation = null, Action adjustInformation = null, Guidance.HostGuidance guidance = null, F5.IDeathControls deaths = null, F5.IMapControls maps = null, F5.IFootprintControls footprints = null, Func<bool> canAnnounce = null, Action<HotkeyChord> announce = null, F5.IAnnouncementControls announcements = null, QuickItems.HostQuickItems quickItems = null, CoinDeposit.HostCoinDeposit coinDeposit = null, Recovery.HostRecovery recovery = null, Processing.HostProcessing processing = null, Feedback.LocalShortFeedback display = null, Tools.HostTools tools = null, Fishing.HostFishing fishing = null, Combat.HostCombat combat = null, Combat.HostCombatObservation combatObservation=null, F5.IJourneyControls journey = null, Features.HiddenFeatures.HiddenFeatureAccess hiddenAccess = null, Action journeyToggle = null, F5.IMovementControls movement = null, Blueprint.HostBlueprint blueprint = null, F5.IViewControls view = null, Combat.HostCombatExperiments experiments = null, AfkMode.HostAfkMode afk = null, Func<bool> canToggleCompanions = null, Action<HotkeyChord> toggleCompanions = null)
         {
             if (display != null) Feedback = new HotkeyStateFeedback(display);
             RegisterSwitch(HotkeyActionIds.Biome, "群系显示",
@@ -97,6 +97,15 @@ namespace JueMingR.TerrariaHost.Hotkeys
                     throw new InvalidOperationException(error);
             }
             if (maps != null) RegisterSwitch(F5.MapControls.ActionId, "地图标记", () => maps.ControlsEnabled, () => maps.SetMarkers(!maps.MarkersEnabled), () => maps.MarkersEnabled ? 1 : 0);
+            if (maps != null)
+            {
+                Func<bool> available = () => maps.SearchAvailable;
+                Action toggle = () => maps.SetSearch(!maps.SearchEnabled);
+                if (Feedback != null) toggle = Feedback.Immediate(F5.MapControls.SearchId, F5.MapControls.SearchName, toggle, () => maps.SearchEnabled ? 1 : 0, available);
+                var action = new HotkeyAction(F5.MapControls.SearchId, F5.MapControls.SearchName, HotkeyContext.Gameplay, available, toggle);
+                if (!Registry.CreateDynamicOwner("map-search.", 1).TryReplace(new[] { action }, out string error))
+                    throw new InvalidOperationException(error);
+            }
             if (maps?.Landmarks != null)
             {
                 var owner = maps.Landmarks;
@@ -117,7 +126,6 @@ namespace JueMingR.TerrariaHost.Hotkeys
             // Preserve existing send bindings. The switch is a distinct shared
             // action and must remain available while announcements are disabled.
             if (announcements != null) RegisterSwitch(F5.AnnouncementControls.ToggleActionId, "快捷宣告", () => announcements.CanConfigure, () => announcements.SetEnabled(!announcements.Enabled), () => announcements.Enabled ? 1 : 0, registryName: "快捷宣告开关");
-            if (canQuery != null && query != null) Registry.Register(new HotkeyAction("item-browser.query", "查询悬停物品", HotkeyContext.Gameplay, canQuery, query));
             if (movement != null)
             {
                 movementOwner = movement;

@@ -64,9 +64,10 @@ namespace NativeWorldTextProbe
                 Set(state, "Group", 0); draw(1280, 720, 1.5f, "browser-720p-150-alternatives.png"); Set(state, "Group", -1);
                 Set(state, "Detail", false); draw(1280, 720, 1.5f, "browser-720p-150-catalog.png");
                 draw(960, 400, 1, "browser-too-short.png");
-                Set(state, "Query", "no-such-item-987654321"); Call(Get(page, "query"), "Insert", "no-such-item-987654321");
+                Call(Get(page, "query"), "Insert", "no-such-item-987654321"); Call(page, "Filter", 0);
                 draw(960, 760, 1, "browser-no-match.png");
-                Set(state, "Query", ""); Call(Get(page, "query"), "SelectAll"); Call(Get(page, "query"), "DeleteSelection"); Set(state, "CatalogOffset", 6150);
+                Require((int)Get(state, "Selected") == 0, "zero matches remove prior detail");
+                Call(Get(page, "query"), "SelectAll"); Call(Get(page, "query"), "DeleteSelection"); Call(page, "Filter", 0); Set(state, "CatalogOffset", 6150);
                 draw(960, 760, 1, "browser-last-page.png");
                 var recipe = NativeBrowserUiChecks.LongRelation(Get(host, "Native")); Call(state, "Navigate", recipe.Output, false); Set(state, "Kind", 0);
                 var choices = ((IEnumerable)Call(Get(host, "Sources"), "Find", recipe.Output, false, 0, Get(host, "Native"), Get(host, "Shops"))).Cast<object>().ToArray();

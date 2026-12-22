@@ -1361,7 +1361,7 @@ namespace NativeWorldTextProbe
             var parsed = ChatManager.ParseMessage("[c/ff0000:literal]", Color.White);
             Require(parsed.Count == 1 && parsed[0].Text == "literal" && parsed[0].Color == Color.Red, "actual native color parser");
             Console.WriteLine("PASS: real ChatManager assembly, MVID, hash and parser; no fixture Terraria assembly.");
-            if (scope == "ExplorationCpu") { NativeExplorationChecks.Run(); NativeMapMarkerChecks.Run(output); return 0; }
+            if (scope == "ExplorationCpu") { NativeExplorationChecks.Run(); NativeMapMarkerChecks.Run(output); NativeMapSearchChecks.Run(); return 0; }
             if (scope == "FootprintsCpu") { NativeFootprintTimingChecks.Run(); NativeFootprintChecks.Run(output); return 0; }
             if (scope == "DeathCpu")
             {

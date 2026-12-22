@@ -166,6 +166,8 @@ namespace JueMingR.TerrariaHost
                 // same generation. Redrawing cannot resurrect a dead panel.
                 if (MapFeatures != null)
                 {
+                    MapFeatures.Search.Layer.InputPaused = () => InputPaused("map-search", MapFeatures);
+                    MapFeatures.Search.Layer.Report = Report;
                     MapFeatures.LandmarkLayer.InputPaused = () => InputPaused("landmarks", MapFeatures);
                     MapFeatures.Layer.InputPaused = () => InputPaused("map-markers", MapFeatures);
                 }
@@ -253,11 +255,19 @@ namespace JueMingR.TerrariaHost
                 Optional("biome-settings", "poll", c => c.runtime.SetFeatureEnabled(c.preferences.BiomeLoaded && c.preferences.BiomeEnabled));
             }
 
+            internal void BeforeSearchInput()
+            {
+                Optional("map-search", "input", c => c.MapFeatures?.Search.Layer.BeforeInput(),
+                    (c, e) => c.MapFeatures?.Search.Layer.Suspend(), MapFeatures);
+            }
+
             internal void DispatchInput()
             {
                 try { ProcessNativeCompanionCreationInput(); }
                 catch (Exception error) { Input.RetireSample(); Shell?.FailClosed("creation-input", error); }
                 Optional("browser-input", "input", c => c.Browser?.ProcessInput(), (c, e) => c.Browser?.SuspendTargets());
+                Optional("map-search", "input", c => c.MapFeatures?.Search.Layer.ProcessInput(),
+                    (c, e) => c.MapFeatures?.Search.Layer.Suspend(), MapFeatures);
                 Optional("landmarks", "input", c => c.MapFeatures?.LandmarkLayer.ProcessInput(), (c, e) => c.MapFeatures?.LandmarkLayer.Invalidate(), MapFeatures);
                 Optional("footprints", "input", c => c.Footprints?.Layer.ProcessInput(), (c, e) => c.Footprints?.Layer.Invalidate(), Footprints);
                 // The footprint layer normally consumes these after landmarks.
@@ -299,6 +309,8 @@ namespace JueMingR.TerrariaHost
                 Optional("world-targets", "draw", c => c.WorldTargets?.World.Draw(), (c, e) => c.WorldTargets?.World.Suspend(e), WorldTargets);
                 Optional("world-objects", "draw", c => c.WorldObjects?.World.Draw(), (c, e) => c.WorldObjects?.World.Suspend(e), WorldObjects);
                 Optional("guidance", "draw", c => c.Guidance?.World.Draw(), (c, e) => c.Guidance?.World.DisplayFailed(), Guidance);
+                if (entityLayerStatus == Rendering.WorldLayerStatus.Ready && MapFeatures?.Search.Selection.Tracking.Count > 0)
+                    Optional("map-search-world", "draw", c => c.MapFeatures.Search.World.Draw(c.MapFeatures.Search, c.Guidance?.World), feature: MapFeatures);
                 Optional("combat-markers", "draw", c => c.CombatObservation?.World.Draw(), (c, e) => c.CombatObservation?.World.DisplayFailed(), CombatObservation);
                 Shell?.InvalidateZonePass();
                 if (entityLayerStatus != Rendering.WorldLayerStatus.Ready) return;

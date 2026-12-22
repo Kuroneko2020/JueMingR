@@ -47,7 +47,12 @@ namespace Terraria
             ensure();
             var names = layout.Elements.Where(e => e.Description != null).Select(e => e.Text).ToArray();
             int index = Array.IndexOf(names, "地图标记");
-            Require(index >= 0 && names[index + 1] == "地标定位" && names[index + 2] == "揭示区域统计", "landmark row immediately follows markers");
+            Require(index >= 0 && names[index + 1] == "地标定位" && names[index + 2] == "地图物块搜索" && names[index + 3] == "揭示区域统计", "map search between landmarks and statistics");
+            Require(layout.Elements.Single(e => e.HotkeyTarget == "map-search.toggle").Kind == F5ElementKind.Hotkey &&
+                controls.Selected(F5Command.SearchDisable) == Color.IndianRed, "search default off with one public binding");
+            controls.Execute(F5Command.SearchEnable);
+            Require(controls.Selected(F5Command.SearchEnable) == Color.LightGreen, "independent search setting");
+            controls.Execute(F5Command.SearchDisable);
             Require(layout.Elements.Single(e => e.HotkeyTarget == "map-landmarks.toggle").Kind == F5ElementKind.Hotkey, "one public binding");
             Require(controls.Selected(F5Command.LandmarkDisable) == Color.IndianRed, "disabled selection");
             controls.Execute(F5Command.LandmarkEnable);

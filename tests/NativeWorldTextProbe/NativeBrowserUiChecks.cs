@@ -55,6 +55,8 @@ namespace NativeWorldTextProbe
                 CheckRecipePin(catalog, host, page);
                 CheckDynamicTextLifetime(host, shell, page);
                 CheckExplicitClear(assembly, host, page);
+                CheckBrowseActions(host, page);
+                CheckConfirmationInput(page);
                 var draft = Get(page, "query"); Call(draft, "SelectAll"); Call(draft, "Insert", "最后一个字"); Set(page, "editing", 1);
                 Require((bool)Call(page, "RequestFinish") && (string)Get(workspace, "Query") == "最后一个字", "finish commits latest query before releasing editor");
                 Set(page, "leftTail", true); Set(page, "rightTail", true);
@@ -123,6 +125,7 @@ namespace NativeWorldTextProbe
                 var editor = Get(page, "Editor");
                 Call(editor, "SelectAll");
                 Call(editor, "Insert", "天顶");
+                state.Query = "天顶"; // Current real-time filter already applied before the click.
                 Call(page, "BeforeInput", true);
                 Call(page, "Execute", button, false);
                 button = Pin();
@@ -143,6 +146,33 @@ namespace NativeWorldTextProbe
                 state.DetailScroll == scroll && state.Selected == 4956 && state.Kind == 0, "one static ten-slot Zenith pin, no pick or locate, same page");
             state.Kind = -1; Pin(); complete(null);
             Require(GetOptional(page, "recipeNotice") == null, "late recipe completion cannot follow filter change with the same item and offset");
+            // #243: test the final projected label, not just recipeNotice.
+            object Command(int id) => ((IEnumerable)Get(page, "Parts")).Cast<object>().Single(p => (int)Get(p, "Command") == id);
+            bool Visible(string message) => ((IEnumerable)Get(page, "Parts")).Cast<object>()
+                .Any(p => (string)GetOptional(Get(p, "Element"), "Text") == message);
+            var query = Get(page, "query");
+            Call(query, "SelectAll"); Call(query, "Insert", "#4956");
+            Call(page, "Filter", 0); Call(page, "RefreshResults");
+            Set(page, "mapAvailable", true);
+            Set(page, "SearchMap", (Func<int, bool>)(_ => false));
+            foreach (bool refusedMap in new[] { false, true })
+            {
+                Pin();
+                Call(page, "Execute", Command(refusedMap ? 30 : 26), false);
+                Set(page, "shownStatus", Call(page, "SearchStatus"));
+                button = Pin();
+                Require(Visible(refusedMap ? "暂时无法打开地图查找。" : "已确认搜索 · 找到 1 件物品"), "previous action owns the visible status");
+                Call(page, "Execute", button, false);
+                Pin();
+                Require(Visible("正在保存配方笔记。"), "new pending pin replaces the previous status");
+                Call(page, "Execute", Command(26), false);
+                Set(page, "shownStatus", Call(page, "SearchStatus")); Pin();
+                Require(Visible("已确认搜索 · 找到 1 件物品"), "confirmation may temporarily use the pending pin's status row");
+                string failure = refusedMap ? null : "保存失败（模拟回执）";
+                complete(failure); Pin();
+                Require(Visible(failure ?? "已悬挂配方笔记。"), "current pin receipt reclaims the visible status after confirmation");
+            }
+            Set(page, "mapAvailable", false); Set(page, "SearchMap", null);
             state.Kind = 0;
             Set(page, "ready", true);
             foreach (var error in new[] { "保存失败（模拟回执）", null })
@@ -177,8 +207,10 @@ namespace NativeWorldTextProbe
             var category = ((IEnumerable)Get(page, "Parts")).Cast<object>().Single(p => (int)Get(p, "Command") == 3);
             int previousCategory = state.Category;
             Call(page, "Execute", category, false); Pin();
+            var choice = ((IEnumerable)Get(page, "Parts")).Cast<object>().First(p => (int)Get(p, "Command") == 33 && (int)Get(p, "Argument") == 16);
+            Call(page, "Execute", choice, false); Pin();
             Require(GetOptional(page, "recipeNotice") == null, "a category change restores the catalog status");
-            state.Category = previousCategory;
+            state.Filter("天顶", previousCategory); state.Navigate(4956, false);
             state.Kind = -1; state.DetailScroll = scroll; Pin();
             button = Pin(); Call(page, "Execute", button, false);
             Set(catalog, "dirty", true);
@@ -209,16 +241,114 @@ namespace NativeWorldTextProbe
             Call(Get(page, "query"), "SelectAll"); Call(Get(page, "query"), "Insert", "wood");
             Call(Get(page, "locator"), "Insert", "#9"); Set(page, "locatorView", 2); Set(page, "locatorCandidates", new[] { 9 });
             int cleared = 0; Set(page, "ClearLocator", (Action)(() => cleared++));
-            var part = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.BrowserPart"), true); Set(part, "Command", 18);
+            var part = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.BrowserPart"), true); Set(part, "Command", 18); Set(part, "Enabled", true);
             Call(page, "Execute", part, false);
-            Require(cleared == 1 && (string)Get(Get(page, "locator"), "Text") == "" && (string)Get(Get(page, "query"), "Text") == "" &&
-                ((int[])Get(page, "locatorCandidates")).Length == 0 && (int)Get(page, "locatorView") == 0 && state.Query == "" && state.Category == 0 && !state.SortByName &&
-                state.CatalogOffset == 0 && state.Selected == 0 && !state.Detail, "explicit clear resets both drafts, candidates and filters to the initial icon directory");
-            state.Back(); Require(state.Query == "wood" && state.Category == 16 && state.SortByName && state.Selected == 9 && state.Uses && state.CatalogOffset == 23 && state.DetailScroll == 4,
-                "explicit clear preserves the previous browse context in history");
-            state.Forward(); Require(state.Query == "" && state.Selected == 0 && !state.Detail, "forward returns to cleared full directory");
+            Require(cleared == 1 && (string)Get(Get(page, "locator"), "Text") == "" && (string)Get(Get(page, "query"), "Text") == "wood" &&
+                ((int[])Get(page, "locatorCandidates")).Length == 0 && (int)Get(page, "locatorView") == 0 && state.Query == "wood" &&
+                state.Category == 16 && state.SortByName && state.CatalogOffset == 23 && state.Selected == 9 && state.Uses &&
+                state.DetailScroll == 4, "#243 clear affects only the locator, never the item or reading position");
             int historyCount = ((IList)Get(state, "history")).Count;
             Call(page, "Execute", part, false); Require(((IList)Get(state, "history")).Count == historyCount, "repeated clear does not grow history");
+        }
+        private static void CheckConfirmationInput(object page)
+        {
+            var text = Get(page, "TextInput");
+            var previousIme = Get(text, "ime");
+            var ime = new RecipeIme(previousIme.GetType().GetInterfaces().Single(t => t.Name == "INotesIme"));
+            Set(text, "ime", ime.GetTransparentProxy());
+            void Sample(bool enter)
+            {
+                Call(page, "BeforeInput", true);
+                if (enter) { Main.keyCount = 1; Main.keyInt[0] = 13; Main.keyString[0] = "\r"; }
+                Call(text, "AfterSample", true, null, enter ? new KeyboardState(Keys.Enter) : new KeyboardState(), true);
+            }
+            try
+            {
+                Set(page, "confirmed", false); Set(page, "editing", 1);
+                Sample(true); ime.Candidates = false; Sample(true);
+                Require(!(bool)Get(page, "confirmed") && (int)Get(page, "editing") == 1, "IME acceptance and held Enter never confirm the search");
+                Sample(false); Sample(true);
+                Require((bool)Get(page, "confirmed") && (int)Get(page, "editing") == 0, "a fresh single-line Enter confirms the search");
+                Set(page, "confirmed", false); Set(page, "editing", 2);
+                Sample(false); Sample(true);
+                Require(!(bool)Get(page, "confirmed") && (int)Get(page, "editing") == 0, "locator Enter never confirms the top search");
+            }
+            finally { Call(page, "CancelEdit"); Set(text, "ime", previousIme); }
+        }
+        private static void CheckBrowseActions(object host, object page)
+        {
+            var state = (BrowserWorkspace)Get(host, "Workspace");
+            var directory = (BrowserCatalog)Get(Get(host, "Native"), "Catalog");
+            var shops = Get(host, "Shops");
+            object[] Parts() => ((IEnumerable)Get(page, "Parts")).Cast<object>().ToArray();
+            object Button(int command, int? arg = null) => Parts().Single(p => (int)Get(p, "Command") == command &&
+                (!arg.HasValue || (int)Get(p, "Argument") == arg.Value));
+            void Refresh() { Call(page, "RefreshResults"); Set(page, "shownStatus", Call(page, "SearchStatus")); Call(page, "Build"); }
+            void Click(int command, int? arg = null) { Call(page, "Execute", Button(command, arg), false); Refresh(); }
+            void Type(string value)
+            {
+                var editor = Get(page, "query"); Call(editor, "SelectAll"); Call(editor, "Insert", value);
+                Set(page, "editing", 1); Call(page, "ApplyDraft"); Refresh();
+            }
+            state.Category = 0; state.SortByName = true;
+            Type("#35");
+            Require(state.Selected == 35 && !state.Uses && state.Detail, "one result opens acquisition");
+            Click(10);
+            long searches = (long)Get(page, "Searches");
+            Click(26);
+            Require((long)Get(page, "Searches") == searches && state.Selected == 35 && state.Uses &&
+                ((string)Get(page, "shownStatus")).Contains("已确认搜索"), "confirm neither searches again nor pulls a unique match back from uses");
+            int picked = directory.Search("", 0, true).Last();
+            Call(page, "Picked", picked); Refresh();
+            Require(state.Selected == picked && state.Query == "" && state.SortByName && state.CatalogOffset > 0 &&
+                state.CatalogOffset % (int)Get(page, "pageSize") == 0 && !(bool)Get(Button(13), "Enabled") &&
+                Parts().Any(p => (int)Get(p, "Type") == picked && (float)Get(Get(Get(p,"Element"),"Rect"),"X") < 200),
+                "name-sorted external pick selects the real last page");
+            Click(5);
+            Require(state.Selected == 35 && state.Query == "#35" && state.Uses &&
+                (string)Get(Get(page, "query"), "Text") == "#35", "single Back restores exact query draft and direction");
+            Click(11);
+            Require(!Parts().Any(p => (int)Get(p, "Command") == 34 && (int)Get(p, "Argument") == 3), "uses omits shop");
+            Click(35); Click(9); Click(11);
+            Require((long)Get(shops, "ShopReads") == 0 && !(bool)Get(shops, "Busy"), "opening a choice reads no shops");
+            Click(34, 3);
+            Require((bool)Get(shops, "Busy") && !(bool)Get(Button(16), "Enabled"), "shop filter starts one capture without a matching sale");
+            Set(page, "Hovered", Button(16)); Call(page, "PrepareHint", Vector2.Zero);
+            var lines = ((IEnumerable)Get(page, "HintLines")).Cast<object>().ToArray();
+            Require(lines.Length == 1 && (string)Get(lines[0], "Text") == "刷新当前游戏条件下商店资料", "refresh hover reaches the exact rendered label");
+            for (int n = 0; n < 25; n++) Call(shops, "Step", true);
+            Refresh(); Click(11); Click(34, 0); Click(11); Click(34, 3);
+            Require((long)Get(shops, "ShopReads") == 25 && !(bool)Get(shops, "Busy"), "re-entering shop reuses one completed capture");
+            Click(16);
+            for (int n = 0; n < 120; n++) Call(shops, "Step", true);
+            Require((long)Get(shops, "ShopReads") == 50 && !(bool)Get(shops, "Busy"), "one manual refresh contributes exactly 25 pages");
+            // A declaration for a different product or locator term must never
+            // replace the selected subject when the browser hands it to the map.
+            Type("#22"); Click(10);
+            int requested = 0;
+            Call(Get(page, "locator"), "Insert", "#35");
+            Set(page, "mapAvailable", true);
+            Set(page, "SearchMap", (Func<int, bool>)(id => { requested = id; return false; }));
+            Refresh();
+            int history = ((IList)Get(state, "history")).Count;
+            Click(30, 22);
+            Require(requested == 22 && state.Selected == 22 && state.Uses && state.Query == "#22" &&
+                (string)Get(Get(page, "locator"), "Text") == "#35" && ((IList)Get(state, "history")).Count == history &&
+                GetOptional(page, "mapFailure") != null, "refused map handoff is by subject ID and preserves both drafts and history");
+            var stale = Button(30);
+            Call(page, "Navigate", 35, false);
+            requested = 0; Call(page, "Execute", stale, false);
+            Require(requested == 0, "stale subject cannot launch map search");
+            Set(page, "mapAvailable", false); Set(page, "SearchMap", null);
+            Call(Get(page, "locator"), "SelectAll"); Call(Get(page, "locator"), "DeleteSelection");
+            Click(31);
+            Call(Get(page, "locator"), "Insert", "#22");
+            Type("#oops"); Click(26);
+            Require(state.Selected == 0 && (string)Get(page, "shownStatus") == "ID 格式不正确", "bad ID removes old detail");
+            Type("no-match-1234567"); Click(26);
+            Require(((string)Get(page, "shownStatus")).Contains("没有匹配"), "confirmation distinguishes zero matches");
+            Click(31);
+            Require(state.Query == "" && state.SortByName && (string)Get(Get(page, "locator"), "Text") == "#22", "clearing search keeps independent locator and sort");
         }
         private static void CheckDynamicTextLifetime(object host, object shell, object page)
         {
@@ -253,8 +383,11 @@ namespace NativeWorldTextProbe
                 {
                     state.DetailScroll = scroll; Call(page, "Build");
                     var parts = ((IEnumerable)Get(page, "Parts")).Cast<object>().ToArray();
-                    var body = parts.Where(p => (int)Get(p, "Command") == 0 && (float)Get(Get(Get(p, "Element"), "Rect"), "X") >= (height >= 400 ? 202 : 0) &&
-                        (float)Get(Get(Get(p, "Element"), "Rect"), "Y") >= 160 && (float)Get(Get(Get(p, "Element"), "Rect"), "Y") < height - 102).ToArray();
+                    var area = Get(page, "Body");
+                    var body = parts.Where(p => (int)Get(p, "Command") == 0 &&
+                        (float)Get(Get(Get(p, "Element"), "Rect"), "X") >= (float)Get(area, "X") &&
+                        (float)Get(Get(Get(p, "Element"), "Rect"), "Y") >= (float)Get(area, "Y") &&
+                        (float)Get(Get(Get(p, "Element"), "Rect"), "Y") < (float)Get(area, "Bottom")).ToArray();
                     Require(body.Length > 0, "relation has scrollable body rows");
                     Require(body.All(p => !((string)Get(Get(p, "Element"), "Text")).EndsWith("…")), "relation text must wrap instead of losing a name or quantity");
                     bool more = parts.Any(p => (int)Get(p, "Command") == 23 && (int)Get(p, "Argument") == 1 && (bool)Get(p, "Enabled"));
@@ -262,13 +395,13 @@ namespace NativeWorldTextProbe
                     if (!more) break;
                 }
                 string text = recovered.ToString();
-                Require(text.Contains(directory.Find(recipe.Output).Name + " ×" + recipe.Minimum), "full output name and quantity recover through detail scrolling");
+                Require(text.Contains(directory.Find(recipe.Output).Name + " · 每次产出 " + recipe.Minimum + " 个"), "full output name and quantity recover through detail scrolling");
                 foreach (var ingredient in recipe.Ingredients)
                 {
                     string name = ingredient.Types.Count > 1 ? "任选 " + ingredient.Label + "（" + ingredient.Types.Count + " 种）" : directory.Find(ingredient.Types[0]).Name;
                     Require(text.Contains(name + " ×" + ingredient.Count), "full material/group name and required quantity recover through detail scrolling");
                 }
-                Require(recipe.StationName.Length == 0 || text.Contains("工作台：" + recipe.StationName), "full station requirement recovers through detail scrolling");
+                Require(recipe.StationName.Length == 0 || text.Contains("制作站：" + recipe.StationName), "full station requirement recovers through detail scrolling");
             }
         }
         private static bool Overlap(object a, object b)

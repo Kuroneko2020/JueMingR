@@ -491,6 +491,7 @@ namespace JueMingR.TerrariaHost
         {
             PostfixContext context = postfixContext;
             if (Volatile.Read(ref hookCommitted) != 1 || context == null || context.RuntimeFailed || context.Shell == null) return;
+            context.BeforeSearchInput();
             try { context.Shell.BeforeInput(); }
             catch (Exception error) { context.Shell.FailClosed("before-input", error); }
         }
@@ -1073,7 +1074,7 @@ namespace JueMingR.TerrariaHost
                 if (Tools != null && Tools.SetupError == null && JueMingR.TerrariaHost.Tools.ToolHooks.FoxsparksSetupError is Exception foxsparksError)
                     RecordBiomeFailure("COMBAT_FOXSPARKS_ABI", foxsparksError);
                 var hotkeys = hotkeyPackage ? new Hotkeys.HostHotkeys(gameDirectory, runtime, preferences, items, Labels, WorldTargets, WorldObjects,
-                    informationPackage ? Information : null, () => Shell != null && Shell.CanAdjustInformation, () => Shell?.RequestInformationAdjustment(), Guidance, DeathRecords, MapFeatures, Footprints, Browser == null ? (Func<bool>)null : Browser.CanAnnounce, Browser == null ? (Action<HotkeyChord>)null : Browser.Announce, Browser == null ? (Func<bool>)null : Browser.CanQuery, Browser == null ? (Action<HotkeyChord>)null : Browser.Query, Browser?.Announcements, QuickItems, CoinDeposit, Recovery, Processing, ShortFeedback, Tools, Fishing, Combat, CombatObservation, Journey, hiddenAccess, () => Shell?.ToggleJourneyFromHotkey(), Movement, Blueprint, View, CombatExperiments, Afk, Companions == null ? (Func<bool>)null : () => Shell != null && Shell.CanToggleCompanionsFromHotkey, Companions == null ? (Action<HotkeyChord>)null : chord => Shell?.ToggleCompanionsFromHotkey(chord)) : null;
+                    informationPackage ? Information : null, () => Shell != null && Shell.CanAdjustInformation, () => Shell?.RequestInformationAdjustment(), Guidance, DeathRecords, MapFeatures, Footprints, Browser == null ? (Func<bool>)null : Browser.CanAnnounce, Browser == null ? (Action<HotkeyChord>)null : Browser.Announce, Browser?.Announcements, QuickItems, CoinDeposit, Recovery, Processing, ShortFeedback, Tools, Fishing, Combat, CombatObservation, Journey, hiddenAccess, () => Shell?.ToggleJourneyFromHotkey(), Movement, Blueprint, View, CombatExperiments, Afk, Companions == null ? (Func<bool>)null : () => Shell != null && Shell.CanToggleCompanionsFromHotkey, Companions == null ? (Action<HotkeyChord>)null : chord => Shell?.ToggleCompanionsFromHotkey(chord)) : null;
                 hotkeyFeedback = hotkeys?.Feedback;
                 Shell = new F5Shell(runtime, preferences, notes, items, Input, hotkeys, Labels, WorldTargets, WorldObjects, Information, Guidance, DeathRecords, MapFeatures, Footprints, Browser?.Announcements, hiddenAccess, showCompanionAiPages: false)
                 { LayersReady = f5LayersReady, FailureReport = Report };
@@ -1083,6 +1084,12 @@ namespace JueMingR.TerrariaHost
                 if (Afk != null) Shell.AttachAfk(Afk);
                 Shell.Companions=Companions;
                 if (Movement != null) { Shell.AttachMovement(Movement); Movement.CanMovementInput = () => Shell.CanMovementInput; Movement.CanTeleportPointer = () => Shell.CanMovementInput && !Shell.OwnsPointer && !Terraria.Main.LocalPlayer.mouseInterface; }
+                if (Browser != null && MapFeatures != null)
+                {
+                    Browser.CanSearchMap = MapFeatures.Search.CanFind;
+                    Browser.SearchMap = MapFeatures.Search.FromItem;
+                    MapFeatures.Search.CloseBrowser = Shell.CloseForMapLocate;
+                }
                 Browser?.Attach(Shell, hotkeys);
                 if(Tools!=null){Shell.AttachTools(Tools);Tools.CanInterface=()=>Shell.CanAutomaticProcessingInput;Tools.CanCaptureInterface=()=>Shell.CanCaptureInput;Tools.CanInventoryPreparationInterface=()=>Shell.CanInventoryPreparationInput;Tools.CanMouseInterface=()=>Shell.CanAutomaticMouseInterface;Tools.Feedback=ShortFeedback;}
                 if(Combat!=null){Shell.AttachCombat(Combat);
@@ -1118,6 +1125,7 @@ namespace JueMingR.TerrariaHost
                     Action<Blueprint.HostBlueprint> observe = _ => mapping?.Invoke();
                     Input.BlueprintMapping = () => FeatureCall(Blueprint, "mapping", observe);
                 }
+                MapFeatures?.Search.Layer.Attach(() => Shell.BlocksMapInput || MapFeatures.Layer.OwnsPointer);
                 BindReports();
                 if (PendingLayerFailure != null) Shell.FailClosed("install-layers", PendingLayerFailure);
             }

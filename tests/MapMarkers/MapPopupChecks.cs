@@ -129,6 +129,9 @@ namespace Terraria
         {
             public ILandmarkControls Landmarks { get; } = new LandmarkUiChecks.Controls();
             public long Session { get { return 1; } }
+            public bool SearchAvailable => true;
+            public bool SearchEnabled { get; private set; }
+            public void SetSearch(bool value) { SearchEnabled = value; }
             public bool SpelunkerAvailable => true;
             public bool SpelunkerEnabled { get; private set; }
             public void SetSpelunker(bool value) { SpelunkerEnabled = value; }
