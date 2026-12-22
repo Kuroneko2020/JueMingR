@@ -76,26 +76,25 @@ namespace JueMingR.TerrariaHost.Map
             var pixel = TextureAssets.MagicPixel?.Value;
             if (font == null || pixel == null || pixel.IsDisposed || view.Width < 370) return false;
 
-            // The map batch is already in physical pixels. Fit the full six rows
-            // before drawing so messages and tracking changes never resize the
-            // controls. Keep the top strip clear for the FPS counter.
-            const float firstRow = 60, compactHeight = firstRow + 5 * 32, minimumScale = .6f;
+            // Like the landmark bar, size this in physical map pixels. Only
+            // shrink to fit a small viewport. UI scale still applies to the
+            // native IME anchor, not to the panel or its hit rectangles.
+            const float top = 42, panelWidth = 348, firstRow = 48, compactHeight = firstRow + 5 * 32, minimumScale = .6f;
             float room = view.Height - 12;
-            float scale = Math.Min(Math.Max(1, view.UiMatrix.M11), (view.Width - 24) / 520f);
+            float scale = Math.Min(1, (view.Width - 24) / panelWidth);
             // Where the bar crosses the map center, leave the focused 24px
             // frame and its 22px number visible. Tighten the five secondary rows
             // before shrinking the input. Keep a usable minimum on tiny views.
-            if (12 + 520 * scale > view.Width / 2f - 16)
-                room = Math.Min(room, Math.Max(42 + compactHeight * minimumScale, view.Height / 2f - 36));
-            scale = Math.Min(scale, Math.Min(room / (42 + compactHeight), (room - 42) / compactHeight));
+            if (12 + panelWidth * scale > view.Width / 2f - 16)
+                room = Math.Min(room, Math.Max(top + compactHeight * minimumScale, view.Height / 2f - 36));
+            scale = Math.Min(scale, (room - top) / compactHeight);
             if (!(scale >= minimumScale)) return false;
-            float top = Math.Max(42, 42 * scale);
-            float step = Math.Min(48 * scale, (room - top - firstRow * scale) / 5);
+            float step = Math.Min(38 * scale, (room - top - firstRow * scale) / 5);
             if (!ReferenceEquals(Font, font) || layoutScale != scale)
             {
                 Font = font;
                 layoutScale = scale;
-                textScale = .95f * scale;
+                textScale = .92f * scale;
                 Array.Clear(buttons, 0, buttons.Length);
                 status = null;
                 measured = null;
@@ -106,34 +105,34 @@ namespace JueMingR.TerrariaHost.Map
             var skin = TextureAssets.InventoryBack?.Value;
             var tracks = selection.Tracking;
             bool bar = search.Bar, hasResults = bar && selection.Selected != null;
-            float width = 520 * scale, height = bar ? 44 * scale : step - 4 * scale, y = top + 8 * scale;
+            float width = panelWidth * scale, height = bar ? 36 * scale : step - 4 * scale, y = top + 6 * scale;
             string message = !bar ? null : editing ? error ?? draft.Error ?? search.Message : search.Message;
             int rows = tracks.Count + (bar ? 1 : 0) + (hasResults ? 1 : 0) + (message != null ? 1 : 0);
-            Bounds = new F5Rect(12, top, width, height + 16 * scale + (rows - 1) * step);
+            Bounds = new F5Rect(12, top, width, height + 12 * scale + (rows - 1) * step);
             UiSurface.Panel(batch, pixel, Bounds, skin, Color.White, fractionalSurface: true);
             int mx = input.PhysicalMapX, my = input.PhysicalMapY;
             if (Bounds.Contains(Main.mouseX, Main.mouseY)) view.HoverOwner = this;
             count = 0;
-            float left = Bounds.X + 8 * scale, right = Bounds.Right - 8 * scale;
+            float left = Bounds.X + 6 * scale, right = Bounds.Right - 6 * scale;
             if (bar)
             {
-                var rect = new F5Rect(left, y, 288 * scale, height);
+                var rect = new F5Rect(left, y, 178 * scale, height);
                 hits[count++] = new MapSearchHit(SearchAction.Field, rect);
                 DrawField(draft, editing, composition, rect, pixel, skin, scale, view);
-                Add(SearchAction.Clear, right - 212 * scale, 44);
-                Add(SearchAction.Find, right - 164 * scale, 80);
-                Add(SearchAction.Track, right - 80 * scale, 80, selection.Selected);
-                y += 48 * scale;
+                Add(SearchAction.Clear, right - 154 * scale, 34);
+                Add(SearchAction.Find, right - 116 * scale, 56);
+                Add(SearchAction.Track, right - 56 * scale, 56, selection.Selected);
+                y += 40 * scale;
                 height = step - 4 * scale;
                 if (hasResults)
                 {
                     var list = selection.Matches;
                     int index = 0;
                     while (list[index] != selection.Selected) index++;
-                    Add(SearchAction.Previous, left, 56, list[(index + list.Count - 1) % list.Count]);
-                    Add(SearchAction.Next, left + 152 * scale, 56, list[(index + 1) % list.Count]);
-                    page.Prepare(font, Pages[index, list.Count - 1], textScale, 92 * scale);
-                    page.Draw(batch, new Vector2(left + 104 * scale - page.Width / 2, y + (height - page.Height) / 2), Matrix.Identity, Color.White);
+                    Add(SearchAction.Previous, left, 44, list[(index + list.Count - 1) % list.Count]);
+                    Add(SearchAction.Next, left + 124 * scale, 44, list[(index + 1) % list.Count]);
+                    page.Prepare(font, Pages[index, list.Count - 1], textScale, 76 * scale);
+                    page.Draw(batch, new Vector2(left + 84 * scale - page.Width / 2, y + (height - page.Height) / 2), Matrix.Identity, Color.White);
                     y += step;
                 }
                 if (message != null)
@@ -154,15 +153,15 @@ namespace JueMingR.TerrariaHost.Map
             for (int i = 0; i < tracks.Count; i++)
             {
                 var track = tracks[i];
-                Add(SearchAction.Locate, left, 252, track.Target, track);
-                Add(SearchAction.Stop, right - 120 * scale, 120, null, track);
-                numbers[i].Prepare(font, Numbers[i], textScale, Math.Max(24, 32 * scale));
-                names[i].Prepare(font, track.Target.Name, .88f * scale, 216 * scale);
-                distances[i].Prepare(font, track.DistanceText, .88f * scale, 116 * scale);
-                numbers[i].Draw(batch, new Vector2(left + 16 * scale - numbers[i].Width / 2, y + (height - numbers[i].Height) / 2), Matrix.Identity, Color.LightGreen);
-                names[i].Draw(batch, new Vector2(left + 36 * scale, y + (height - names[i].Height) / 2), Matrix.Identity,
+                Add(SearchAction.Locate, left, 142, track.Target, track);
+                Add(SearchAction.Stop, right - 94 * scale, 94, null, track);
+                numbers[i].Prepare(font, Numbers[i], textScale, 24);
+                names[i].Prepare(font, track.Target.Name, .88f * scale, 118 * scale);
+                distances[i].Prepare(font, track.DistanceText, .88f * scale, 90 * scale);
+                numbers[i].Draw(batch, new Vector2(left + 12 * scale - numbers[i].Width / 2, y + (height - numbers[i].Height) / 2), Matrix.Identity, Color.LightGreen);
+                names[i].Draw(batch, new Vector2(left + 24 * scale, y + (height - names[i].Height) / 2), Matrix.Identity,
                     track.Target.Visible ? hits[count - 2].Rect.Contains(mx, my) ? Color.Yellow : Color.LightGreen : Color.Gray);
-                distances[i].Draw(batch, new Vector2(right - 128 * scale - distances[i].Width, y + (height - distances[i].Height) / 2), Matrix.Identity, Color.White);
+                distances[i].Draw(batch, new Vector2(right - 100 * scale - distances[i].Width, y + (height - distances[i].Height) / 2), Matrix.Identity, Color.White);
                 y += step;
             }
             Array.Clear(hits, count, hits.Length - count);
@@ -208,7 +207,7 @@ namespace JueMingR.TerrariaHost.Map
         private void DrawField(TextEditBuffer draft, bool editing, string composition, F5Rect rect,
             Texture2D pixel, Texture2D skin, float scale, MapView frame)
         {
-            float padding = 10 * scale;
+            float padding = 7 * scale;
             if (measured != draft || revision != draft.Revision || caret != draft.CaretRevision || composing != composition)
             {
                 field.Prepare(draft, composition, rect.Width - 2 * padding, MeasureField);

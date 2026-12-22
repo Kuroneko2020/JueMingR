@@ -180,6 +180,9 @@ namespace NativeWorldTextProbe
             Screen(1280, 840, 1.25f);
             Color[] Render() => graphics.Pixels(Draw, Matrix.Identity, 1280, 840);
             Render();
+            var line = Get(panel, "Bounds");
+            Require((float)Get(line, "Width") == 348 && (float)Get(line, "Height") == 48 && Hit("Field").Height == 36,
+                "125% UI retains compact physical map dimensions");
             Click("Field");
             Require((bool)Get(text, "Owned") && ime.IsEnabled, "field enables native IME on accepted click");
             var field = Hit("Field");
@@ -263,7 +266,14 @@ namespace NativeWorldTextProbe
             NativeMapVisualChecks.CheckOre(graphics, output, search);
             Main.mapFullscreen = true;
             graphics.Image(Path.Combine(output, "map-search-tracked.png"), Draw, Matrix.Identity);
+            Screen(1920, 1080, 1.2f);
+            graphics.Image(Path.Combine(output, "map-search-tracked-120.png"), Draw, Matrix.Identity, 1920, 1080);
+            var tracked = Get(panel, "Bounds");
+            Require((float)Get(tracked, "Width") == 348 && (float)Get(tracked, "Height") == 86 &&
+                Hit("Stop").Height == 34 && Hit("Stop").Top > Hit("Track").Bottom,
+                "one tracking row adds 38 physical pixels at 120% and retains a distinct stop button");
             Click("Stop");
+            Screen(960, 640, 1);
             Require(selection.Tracking.Count == 0, "reopen and stop without a hidden candidate");
             var rows = NativeMapSearchChecks.OreRows;
             for (int y = 0; y < rows.Length; y++)
@@ -298,7 +308,9 @@ namespace NativeWorldTextProbe
                 Hit("Stop").Top > Hit("Next").Bottom && Main.mapFullscreen, "whole refusal fits above three management rows");
             Screen(800, 600, 1);
             graphics.Image(Path.Combine(output, "map-search-compact.png"), Draw, Matrix.Identity, 800, 600);
-            Require((float)Get(Get(panel, "Bounds"), "Bottom") <= 264.01f, "compact six rows leave clearance at map center");
+            var compact = Get(panel, "Bounds");
+            Require((float)Get(compact, "Right") <= 384 || (float)Get(compact, "Bottom") <= 264.01f,
+                "compact six rows leave clearance at map center");
             Screen(1280, 840, 1.25f);
             Render();
             Click("Stop");
@@ -335,7 +347,7 @@ namespace NativeWorldTextProbe
             var field = hit("Field");
             var ink = Hint(normal, field);
             Require(ink.Width > 100 && ink.Height >= 14 && Math.Abs(ink.Center.X - field.Center.X) <= 4 &&
-                Math.Abs(ink.Center.Y - field.Center.Y) <= 5 && hit("Find").Height >= 40,
+                Math.Abs(ink.Center.Y - field.Center.Y) <= 5 && hit("Find").Height == 36,
                 $"normal font hint is legible and centered: {ink}, field={field}");
             var original = TextureAssets.InventoryBack;
             try
