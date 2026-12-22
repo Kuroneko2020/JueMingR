@@ -50,6 +50,7 @@ namespace JueMingR.TerrariaHost.Map
             drawing = FullscreenMapDrawing.Acquire();
             drawing.Begin += Begin;
             drawing.Icons += Draw;
+            drawing.Overlay += DrawCandidates;
             drawing.Completed += Completed;
         }
 
@@ -80,12 +81,56 @@ namespace JueMingR.TerrariaHost.Map
             if (!Present || !view.MatchesMap()) return;
             try
             {
-                drawn = Panel.Draw(view, search, input, draft, editing && text.CanPresentEditor(input, draft), text.Composition, text.Error, pressed);
+                bool active = editing && text.CanPresentEditor(input, draft);
+                drawn = Panel.Draw(view, search, input, draft, active, active ? text.PreviewComposition() : "", text.Error, pressed);
             }
             catch (Exception error) when (MapSearchSession.Recoverable(error))
             {
                 drawn = false;
                 ReportFailure("draw", error);
+            }
+        }
+        // Fullscreen DoDraw returns before vanilla's usual DrawIMEPanel.
+        // DrawMap raises the overlay between End and Begin, so the native
+        // panel can own its batch here, never inside the icon batch.
+        private void DrawCandidates(MapView view)
+        {
+            if (!drawn || !editing || !Panel.ImeAnchor.HasValue || !Present || !search.Bar ||
+                !text.CanPresentEditor(input, draft) || view.UiMatrix != Main.UIScaleMatrix || !view.MatchesMap()) return;
+            // DrawMap has already switched dimensions to UI units, yet
+            // restored the physical mouse. Never compare these dimensions
+            // to the icon frame or force a new scale on later overlays.
+            var device = Main.spriteBatch.GraphicsDevice;
+            var blend = device.BlendState;
+            var sampler = device.SamplerStates[0];
+            var depth = device.DepthStencilState;
+            var rasterizer = device.RasterizerState;
+            var scissor = device.ScissorRectangle;
+            int width = Main.screenWidth, height = Main.screenHeight;
+            int x = Main.mouseX, y = Main.mouseY, lastX = Main.lastMouseX, lastY = Main.lastMouseY;
+            try
+            {
+                Main.instance.SetIMEPanelAnchor(Panel.ImeAnchor.Value, 0);
+                Main.instance.DrawIMEPanel();
+            }
+            catch (Exception error) when (MapSearchSession.Recoverable(error))
+            {
+                // A bad font/texture can fail after the native Begin. The
+                // overlay starts with no caller batch to close or restart.
+                try { Main.spriteBatch.End(); }
+                catch (Exception cleanup) when (MapSearchSession.Recoverable(cleanup)) { }
+                ReportFailure("ime", error);
+            }
+            finally
+            {
+                Main.screenWidth = width; Main.screenHeight = height;
+                Main.mouseX = x; Main.mouseY = y;
+                Main.lastMouseX = lastX; Main.lastMouseY = lastY;
+                device.BlendState = blend;
+                device.SamplerStates[0] = sampler;
+                device.DepthStencilState = depth;
+                device.RasterizerState = rasterizer;
+                device.ScissorRectangle = scissor;
             }
         }
         private void Completed(MapView frame)
@@ -212,6 +257,7 @@ namespace JueMingR.TerrariaHost.Map
             if (input.ClaimsUiMouse == ClaimsFrame) input.ClaimsUiMouse = priorUi;
             drawing.Begin -= Begin;
             drawing.Icons -= Draw;
+            drawing.Overlay -= DrawCandidates;
             drawing.Completed -= Completed;
             Panel.Invalidate();
             drawing.Dispose();

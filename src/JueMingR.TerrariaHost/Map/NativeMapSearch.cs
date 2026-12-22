@@ -118,8 +118,14 @@ namespace JueMingR.TerrariaHost.Map
 
         public bool SameResource(int x, int y, int resource)
         {
-            int lookup = Candidate(x, y);
-            return lookup != 0 && entries[lookup].Tile == resource && entries[lookup].Direct;
+            // Only a hoverable seed starts a group. Within its four-way walk
+            // a known ore can continue through dim, explored map memory.
+            // Never consult a live tile to infer a missing map cell.
+            var cell = map[x, y];
+            if (cell.Light == 0 || cell.Type == 0 || cell.Type >= entries.Length) return false;
+            var entry = entries[cell.Type];
+            return entry.Tile == resource && entry.Direct && (cell.Light > 40 ||
+                entry.Known > 0 && resource < TileID.Sets.Ore.Length && TileID.Sets.Ore[resource]);
         }
 
         private bool IsMember(int x, int y, int lookup)

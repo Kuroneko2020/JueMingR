@@ -12,6 +12,7 @@ namespace JueMingR.ArchitectureTests
 
         internal static void Run()
         {
+            CheckOutline();
             var state = new MapSearchSelection();
             var a = At(40);
             var b = At(90);
@@ -66,6 +67,27 @@ namespace JueMingR.ArchitectureTests
             state.Track();
             state.Reset();
             Require(state.Tracking.Count == 0 && state.Selected == null, "离开会话清空");
+        }
+
+        private static void CheckOutline()
+        {
+            var cells = new MapSearchCell[8];
+            int i = 0;
+            for (int y = 2; y >= 0; y--)
+                for (int x = 0; x < 3; x++)
+                    if (x != 1 || y != 1) cells[i++] = new MapSearchCell(x, y);
+            var ring = new MapSearchTarget("矿脉", 211, cells);
+            for (i = 0; i < cells.Length; i++)
+            {
+                int x = cells[i].X, y = cells[i].Y;
+                var expected = MapSearchEdges.None;
+                if (x == 0 || x == 2 && y == 1) expected |= MapSearchEdges.Left;
+                if (x == 2 || x == 0 && y == 1) expected |= MapSearchEdges.Right;
+                if (y == 0 || y == 2 && x == 1) expected |= MapSearchEdges.Top;
+                if (y == 2 || y == 0 && x == 1) expected |= MapSearchEdges.Bottom;
+                Require(ring.ExposedEdges(i) == expected, "外轮廓与孔洞保留，内部共边消除");
+            }
+            Require(At(40).ExposedEdges(0) == MapSearchEdges.All, "单格四边完整");
         }
     }
 }

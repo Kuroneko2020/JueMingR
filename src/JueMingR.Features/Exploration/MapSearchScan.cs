@@ -120,7 +120,10 @@ namespace JueMingR.Features.Exploration
             if (target == null) return;
             foreach (var cell in target.Members) consumed.Add(cell.Key);
             for (int i = 0; i < count; i++) if (results[i].Same(target)) return;
-            Insert(target, target.Nearest(playerX, playerY, out _, out _));
+            // A resource's first independent hit is its nearest eligible
+            // seed. Dim ore may extend the shape towards the player, but
+            // cannot move an unvisited group ahead of the heap lower bound.
+            Insert(target, resource >= 0 ? cursor.Distance : target.Nearest(playerX, playerY, out _, out _));
         }
 
         // Static ties use coordinate order. Dynamic ties follow them and

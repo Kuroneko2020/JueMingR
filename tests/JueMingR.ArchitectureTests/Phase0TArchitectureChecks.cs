@@ -64,7 +64,7 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Features.Landmarks.LandmarkKind", "JueMingR.Features.Landmarks.LandmarkBox", "JueMingR.Features.Landmarks.PillarHistory",
                 "JueMingR.Features.Landmarks.LandmarkPreferenceCodec", "JueMingR.Features.Landmarks.LandmarkRecord", "JueMingR.Features.Landmarks.LandmarkCodec",
                 "JueMingR.Features.Landmarks.TerrainRecognition", "JueMingR.Features.Landmarks.TerrainEvidence",
-                "JueMingR.Features.Exploration.MapSearchCell", "JueMingR.Features.Exploration.MapSearchTarget",
+                "JueMingR.Features.Exploration.MapSearchCell", "JueMingR.Features.Exploration.MapSearchEdges", "JueMingR.Features.Exploration.MapSearchTarget",
                 "JueMingR.Features.Exploration.IMapSearchSource", "JueMingR.Features.Exploration.MapSearchScan",
                 "JueMingR.Features.Exploration.MapSearchSelection", "JueMingR.Features.Exploration.TrackedLocation",
                 "JueMingR.Features.Exploration.ExplorationCounter", "JueMingR.Features.Exploration.ExplorationSummary", "JueMingR.Features.Exploration.ExplorationHistory", "JueMingR.Features.Exploration.ExplorationPreferenceCodec",

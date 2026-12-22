@@ -33,12 +33,13 @@ namespace NativeWorldTextProbe
                 Main.npc = new NPC[Main.maxNPCs + 1];
                 MapHelper.Initialize();
                 Require(Can(947) && Can(2) && Can(3) && Can(29) && Can(1291) && Can(306) && !Can(1) && !Can(0), "ID capability");
+                CheckOre();
                 Put(20, 20, 211, 40); Put(21, 20, 211, 41); Put(22, 20, 211, 0);
                 Put(9, 21, 211); Put(118, 20, 211); Put(20, 109, 211); Put(129, 20, 211);
                 var wall = new MapTile { Type = MapHelper.wallLookup[1], Light = 255 };
                 Main.Map.SetTile(40, 40, ref wall);
-                Require(Find("Chlorophyll", 947).Length == 1 && Find("Chlorophyte")[0].Members.Length == 1 &&
-                    Find(Lang.GetItemNameValue(947))[0].X == 21.5f, "lookup, ID, item, light, world bounds");
+                Require(Find("Chlorophyll", 947).Length == 1 && Find("Chlorophyte")[0].Members.Length == 2 &&
+                    Find(Lang.GetItemNameValue(947))[0].X == 21, "lookup, ID, item, light, world bounds");
                 Put(22, 65, 0); Put(42, 65, 2); Put(62, 65, 1);
                 Require(Find("", 2).Length == 2 && Find(Lang.GetItemNameValue(3)).Length == 1, "ordinary and grass drops");
                 Put(72, 65, 26); Put(82, 65, 26, 255, 1);
@@ -77,6 +78,55 @@ namespace NativeWorldTextProbe
                 Main.maxTilesX = w; Main.maxTilesY = h; Main.netMode = mode;
                 Main.sectionManager = sections;
             }
+        }
+
+        // Reconstructed map memory. The digits were three separate hits
+        // on one vein. The six x cells are explored at hover cutoff.
+        internal static readonly string[] OreRows = { "...1..2.3.", "111111x.3.", "111111xx3.", "...11111x.",
+                              "....1111..", "....111111", "....x11...", ".....x...." };
+
+        private static void CheckOre()
+        {
+            var original = Main.Map;
+            var rows = OreRows;
+            Main.sectionManager = new WorldSections(1, 1);
+            foreach (int mode in new[] { 0, 1 })
+            {
+                Main.netMode = mode;
+                Main.Map = new WorldMap(128, 128);
+                foreach (byte light in new byte[] { 0, 1, 40, 41 })
+                {
+                    for (int y = 0; y < rows.Length; y++)
+                        for (int x = 0; x < rows[y].Length; x++)
+                            if (rows[y][x] != '.') Put(30 + x, 30 + y, 211, rows[y][x] == 'x' ? light : (byte)41);
+                    var byId = Find("", 947, 36, 27);
+                    var byName = Find(Lang.GetItemNameValue(947), 0, 40, 31);
+                    if (light == 0)
+                    {
+                        Require(byId.Length == 3 && byName.Length == 3, "unexplored gap splits the three hits");
+                        continue;
+                    }
+                    Require(byId.Length == 1 && byName.Length == 1 && byId[0].Same(byName[0]) &&
+                        byId[0].Members.Length == 40, "one 40-cell chlorophyte vein from either side");
+                    int i = 0;
+                    for (int x = 0; x < rows[0].Length; x++)
+                        for (int y = 0; y < rows.Length; y++)
+                            if (rows[y][x] != '.')
+                            {
+                                var member = byId[0].Members[i++];
+                                Require(member.X == 30 + x && member.Y == 30 + y, "exact ore footprint");
+                            }
+                }
+                Main.Map = new WorldMap(128, 128);
+                Put(20, 20, 211, 40); Put(21, 20, 211, 1);
+                Require(Find("", 947).Length == 0 && Find("Chlorophyte").Length == 0, "no independent dim seed");
+                Put(22, 20, 6, 41); Put(23, 20, 6, 1);
+                Require(Find("", 11)[0].Members.Length == 2 && Find("Ore")[0].Members.Length == 2, "same ore type only");
+                Put(30, 30, 1); Put(31, 30, 1, 40); Put(32, 30, 1);
+                Require(Find("", 3).Length == 2, "ordinary stone keeps hover cutoff");
+            }
+            Main.netMode = 0;
+            Main.Map = original;
         }
 
         private static void CheckSunflower(bool synchronized)
@@ -136,6 +186,7 @@ namespace NativeWorldTextProbe
                 Find("Ada", 947).Length == 1, "town head, personal/type names and ID isolation");
             var refresh = (Func<MapSearchTarget, bool>)Delegate.CreateDelegate(typeof(Func<MapSearchTarget, bool>), host.GetMethod("Refresh", Flags));
             Main.npc[0].Center = new Vector2(62 * 16, 50 * 16);
+            Put(62, 50, 211, 40);
             Require(refresh(both[0]) && !both[0].Visible, "dark movement hides direction");
             Put(62, 50, 1);
             Require(refresh(both[0]) && both[0].X == 62, "same visible instance follows");

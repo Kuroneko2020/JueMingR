@@ -52,20 +52,35 @@ namespace JueMingR.TerrariaHost.Map
             var batch = Main.spriteBatch;
             var source = new Rectangle(0, 0, 1, 1);
             var color = Color.LightGreen;
-            var size = new Vector2(16 * zoom.M11, 16 * zoom.M22);
-            foreach (var cell in target.Members)
+            var fill = color * .22f;
+            for (int i = 0; i < target.Members.Length; i++)
             {
-                var corner = GuidanceWorldLayer.Project(new Vector2(cell.X * 16 + 8, cell.Y * 16 + 8), zoom) - size * .5f;
-                if (corner.X >= width || corner.Y >= height || corner.X + size.X <= 0 || corner.Y + size.Y <= 0) continue;
+                // Snap the same world boundary to the same pixel on both
+                // sides. Rounding a constant tile width would leave seams
+                // or blend translucent neighbors twice at fractional zoom.
+                var cell = target.Members[i];
+                var a = GuidanceWorldLayer.Project(new Vector2(cell.X * 16, cell.Y * 16), zoom);
+                var b = GuidanceWorldLayer.Project(new Vector2((cell.X + 1) * 16, (cell.Y + 1) * 16), zoom);
+                bool flipped = a.Y > b.Y;
+                int left = (int)Math.Round(a.X), right = (int)Math.Round(b.X);
+                int top = (int)Math.Round(Math.Min(a.Y, b.Y)), bottom = (int)Math.Round(Math.Max(a.Y, b.Y));
+                if (left >= width || top >= height || right <= 0 || bottom <= 0) continue;
                 visible = true;
-                Vector2 start = Vector2.Transform(corner, inverse);
-                var horizontal = new Vector2(16, 2 * inverse.M22);
-                var vertical = new Vector2(2 * inverse.M11, 16);
-                batch.Draw(pixel, start, source, color * .22f, 0, Vector2.Zero, new Vector2(16), SpriteEffects.None, 0);
-                batch.Draw(pixel, start, source, color, 0, Vector2.Zero, horizontal, SpriteEffects.None, 0);
-                batch.Draw(pixel, start, source, color, 0, Vector2.Zero, vertical, SpriteEffects.None, 0);
-                batch.Draw(pixel, start + new Vector2(0, 16 - horizontal.Y), source, color, 0, Vector2.Zero, horizontal, SpriteEffects.None, 0);
-                batch.Draw(pixel, start + new Vector2(16 - vertical.X, 0), source, color, 0, Vector2.Zero, vertical, SpriteEffects.None, 0);
+                var start = Vector2.Transform(new Vector2(left, top), inverse);
+                var size = new Vector2((right - left) * inverse.M11, (bottom - top) * inverse.M22);
+                batch.Draw(pixel, start, source, fill, 0, Vector2.Zero, size, SpriteEffects.None, 0);
+                var edges = target.ExposedEdges(i);
+                if (edges == MapSearchEdges.None) continue;
+                var horizontal = new Vector2(size.X, 2 * inverse.M22);
+                var vertical = new Vector2(2 * inverse.M11, size.Y);
+                if ((edges & (flipped ? MapSearchEdges.Bottom : MapSearchEdges.Top)) != 0)
+                    batch.Draw(pixel, start, source, color, 0, Vector2.Zero, horizontal, SpriteEffects.None, 0);
+                if ((edges & (flipped ? MapSearchEdges.Top : MapSearchEdges.Bottom)) != 0)
+                    batch.Draw(pixel, start + new Vector2(0, size.Y - horizontal.Y), source, color, 0, Vector2.Zero, horizontal, SpriteEffects.None, 0);
+                if ((edges & MapSearchEdges.Left) != 0)
+                    batch.Draw(pixel, start, source, color, 0, Vector2.Zero, vertical, SpriteEffects.None, 0);
+                if ((edges & MapSearchEdges.Right) != 0)
+                    batch.Draw(pixel, start + new Vector2(size.X - vertical.X, 0), source, color, 0, Vector2.Zero, vertical, SpriteEffects.None, 0);
             }
             return visible;
         }

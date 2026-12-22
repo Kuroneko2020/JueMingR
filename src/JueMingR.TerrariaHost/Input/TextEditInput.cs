@@ -37,6 +37,17 @@ namespace JueMingR.TerrariaHost.Input
         internal TextEditInput(ITextEditSession workspace, INotesClipboard clipboard, INotesIme ime = null)
         { this.workspace = workspace; this.clipboard = clipboard; this.ime = ime ?? new NativeIme(); }
         internal string Composition { get; private set; } = "";
+        // The first phonetic event can arrive after the focus click and
+        // before another sample. Only the map's live editor needs this
+        // between-sample view. Remember IME priority if the OS consumes
+        // Enter/Escape before our next sample, without draining any text.
+        internal string PreviewComposition()
+        {
+            string current = ime.Composition ?? "";
+            if (current.Length != 0 || ime.Candidates) previousComposition = true;
+            return current;
+        }
+
         internal string Error { get; private set; }
         // A field may retire feedback at its own edit/content boundary. Other
         // editors retain their existing error lifetime and input/IME ownership.

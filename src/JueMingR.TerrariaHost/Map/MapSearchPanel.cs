@@ -36,16 +36,20 @@ namespace JueMingR.TerrariaHost.Map
         private readonly MapSearchFrames frames = new MapSearchFrames();
         private readonly GuidanceText[] names = { new GuidanceText(), new GuidanceText(), new GuidanceText() };
         private readonly GuidanceText[] distances = { new GuidanceText(), new GuidanceText(), new GuidanceText() };
-        private readonly GuidanceText status = new GuidanceText();
+        private readonly GuidanceText[] numbers = { new GuidanceText(), new GuidanceText(), new GuidanceText() };
+        private readonly GuidanceText page = new GuidanceText();
+        private readonly GuidanceText hint = new GuidanceText();
+        private F5Element status;
         private readonly SingleLineEditView field = new SingleLineEditView();
         private readonly UiTextMetrics metrics = new UiTextMetrics();
         private TextEditBuffer measured;
         private long revision, caret;
         private string composing;
-        private float fieldWidth;
+        private float layoutScale, textScale;
         private int count;
         internal F5Rect Bounds { get; private set; }
         internal DynamicSpriteFont Font { get; private set; }
+        internal Vector2? ImeAnchor { get; private set; }
 #if DEBUG
         internal int FieldLayouts, ButtonLayouts;
 #endif
@@ -67,13 +71,33 @@ namespace JueMingR.TerrariaHost.Map
         internal bool Draw(MapView view, MapSearchSession search, HostInputState input, TextEditBuffer draft,
             bool editing, string composition, string error, MapSearchHit pressed)
         {
+            ImeAnchor = null;
             var font = FontAssets.MouseText?.Value;
             var pixel = TextureAssets.MagicPixel?.Value;
             if (font == null || pixel == null || pixel.IsDisposed || view.Width < 370) return false;
-            if (!ReferenceEquals(Font, font))
+
+            // The map batch is already in physical pixels. Fit the full six rows
+            // before drawing so messages and tracking changes never resize the
+            // controls. Keep the top strip clear for the FPS counter.
+            const float firstRow = 60, compactHeight = firstRow + 5 * 32, minimumScale = .6f;
+            float room = view.Height - 12;
+            float scale = Math.Min(Math.Max(1, view.UiMatrix.M11), (view.Width - 24) / 520f);
+            // Where the bar crosses the map center, leave the focused 24px
+            // frame and its 22px number visible. Tighten the five secondary rows
+            // before shrinking the input. Keep a usable minimum on tiny views.
+            if (12 + 520 * scale > view.Width / 2f - 16)
+                room = Math.Min(room, Math.Max(42 + compactHeight * minimumScale, view.Height / 2f - 36));
+            scale = Math.Min(scale, Math.Min(room / (42 + compactHeight), (room - 42) / compactHeight));
+            if (!(scale >= minimumScale)) return false;
+            float top = Math.Max(42, 42 * scale);
+            float step = Math.Min(48 * scale, (room - top - firstRow * scale) / 5);
+            if (!ReferenceEquals(Font, font) || layoutScale != scale)
             {
                 Font = font;
+                layoutScale = scale;
+                textScale = .95f * scale;
                 Array.Clear(buttons, 0, buttons.Length);
+                status = null;
                 measured = null;
             }
             var selection = search.Selection;
@@ -81,55 +105,65 @@ namespace JueMingR.TerrariaHost.Map
             var batch = Main.spriteBatch;
             var skin = TextureAssets.InventoryBack?.Value;
             var tracks = selection.Tracking;
-            float width = Math.Min(view.Width - 24, 412);
-            float y = 50;
-            string message = editing ? error ?? draft.Error ?? search.Message : search.Message;
-            bool hasResults = selection.Selected != null;
-            int rows = tracks.Count + (search.Bar ? 1 : 0) + (hasResults ? 1 : 0) + (message != null ? 1 : 0);
-            Bounds = new F5Rect(12, y - 8, width, rows * 38 + 12);
+            bool bar = search.Bar, hasResults = bar && selection.Selected != null;
+            float width = 520 * scale, height = bar ? 44 * scale : step - 4 * scale, y = top + 8 * scale;
+            string message = !bar ? null : editing ? error ?? draft.Error ?? search.Message : search.Message;
+            int rows = tracks.Count + (bar ? 1 : 0) + (hasResults ? 1 : 0) + (message != null ? 1 : 0);
+            Bounds = new F5Rect(12, top, width, height + 16 * scale + (rows - 1) * step);
             UiSurface.Panel(batch, pixel, Bounds, skin, Color.White, fractionalSurface: true);
             int mx = input.PhysicalMapX, my = input.PhysicalMapY;
             if (Bounds.Contains(Main.mouseX, Main.mouseY)) view.HoverOwner = this;
             count = 0;
-            float right = Bounds.Right - 8;
-            if (search.Bar)
+            float left = Bounds.X + 8 * scale, right = Bounds.Right - 8 * scale;
+            if (bar)
             {
-                var rect = new F5Rect(20, y, width - 184, 34);
+                var rect = new F5Rect(left, y, 288 * scale, height);
                 hits[count++] = new MapSearchHit(SearchAction.Field, rect);
-                DrawField(draft, editing, composition, rect, pixel, view);
-                Add(SearchAction.Clear, right - 164, 32);
-                Add(SearchAction.Find, right - 128, 62);
-                Add(SearchAction.Track, right - 62, 62, selection.Selected);
-                y += 38;
+                DrawField(draft, editing, composition, rect, pixel, skin, scale, view);
+                Add(SearchAction.Clear, right - 212 * scale, 44);
+                Add(SearchAction.Find, right - 164 * scale, 80);
+                Add(SearchAction.Track, right - 80 * scale, 80, selection.Selected);
+                y += 48 * scale;
+                height = step - 4 * scale;
                 if (hasResults)
                 {
                     var list = selection.Matches;
                     int index = 0;
                     while (list[index] != selection.Selected) index++;
-                    Add(SearchAction.Previous, 20, 46, list[(index + list.Count - 1) % list.Count]);
-                    Add(SearchAction.Next, 144, 46, list[(index + 1) % list.Count]);
-                    F5ControlRenderer.DrawScaledOutline(batch, font, Pages[index, list.Count - 1], new Vector2(84, y + 6), Color.White, .75f);
-                    y += 38;
+                    Add(SearchAction.Previous, left, 56, list[(index + list.Count - 1) % list.Count]);
+                    Add(SearchAction.Next, left + 152 * scale, 56, list[(index + 1) % list.Count]);
+                    page.Prepare(font, Pages[index, list.Count - 1], textScale, 92 * scale);
+                    page.Draw(batch, new Vector2(left + 104 * scale - page.Width / 2, y + (height - page.Height) / 2), Matrix.Identity, Color.White);
+                    y += step;
                 }
                 if (message != null)
                 {
-                    status.Prepare(font, message, .70f, width - 20);
-                    status.Draw(batch, new Vector2(22, y + 17 - status.Height / 2), Matrix.Identity, Color.LightYellow);
-                    y += 38;
+                    // The capacity message includes the remedy. Fit the whole
+                    // line to the current font instead of ellipsizing its end.
+                    if (status == null || status.Text != message || status.Rect.Y != y)
+                    {
+                        var raw = metrics.Measure(font, message);
+                        float size = Math.Min(textScale, (right - left - 4) / Math.Max(1, raw.Width));
+                        var ink = new F5Size(raw.Width * size, raw.Height * size, raw.OffsetX * size, raw.OffsetY * size);
+                        status = new F5Element(F5ElementKind.Text, new F5Rect(left + 2, y, right - left, height), message, ink, size, F5Command.None);
+                    }
+                    F5ControlRenderer.Text(batch, font, status, Color.LightYellow, scaledOutline: true, y: (height - status.TextSize.Height) / 2);
+                    y += step;
                 }
             }
             for (int i = 0; i < tracks.Count; i++)
             {
                 var track = tracks[i];
-                Add(SearchAction.Locate, 20, width - 202, track.Target, track);
-                Add(SearchAction.Stop, right - 94, 94, null, track);
-                names[i].Prepare(font, track.Target.Name, .7f, width - 234);
-                distances[i].Prepare(font, track.DistanceText, .7f, 86);
-                F5ControlRenderer.DrawScaledOutline(batch, font, Numbers[i], new Vector2(25, y + 6), Color.LightGreen, .75f);
-                names[i].Draw(batch, new Vector2(46, y + 17 - names[i].Height / 2), Matrix.Identity,
+                Add(SearchAction.Locate, left, 252, track.Target, track);
+                Add(SearchAction.Stop, right - 120 * scale, 120, null, track);
+                numbers[i].Prepare(font, Numbers[i], textScale, Math.Max(24, 32 * scale));
+                names[i].Prepare(font, track.Target.Name, .88f * scale, 216 * scale);
+                distances[i].Prepare(font, track.DistanceText, .88f * scale, 116 * scale);
+                numbers[i].Draw(batch, new Vector2(left + 16 * scale - numbers[i].Width / 2, y + (height - numbers[i].Height) / 2), Matrix.Identity, Color.LightGreen);
+                names[i].Draw(batch, new Vector2(left + 36 * scale, y + (height - names[i].Height) / 2), Matrix.Identity,
                     track.Target.Visible ? hits[count - 2].Rect.Contains(mx, my) ? Color.Yellow : Color.LightGreen : Color.Gray);
-                distances[i].Draw(batch, new Vector2(right - 102 - distances[i].Width, y + 17 - distances[i].Height / 2), Matrix.Identity, Color.White);
-                y += 38;
+                distances[i].Draw(batch, new Vector2(right - 128 * scale - distances[i].Width, y + (height - distances[i].Height) / 2), Matrix.Identity, Color.White);
+                y += step;
             }
             Array.Clear(hits, count, hits.Length - count);
             for (int i = 0; i < count; i++)
@@ -147,9 +181,10 @@ namespace JueMingR.TerrariaHost.Map
                     default: continue;
                 }
                 var button = buttons[i];
-                if (button == null || button.Text != label || button.Rect.X != hit.Rect.X || button.Rect.Y != hit.Rect.Y)
+                if (button == null || button.Text != label || button.Rect.X != hit.Rect.X || button.Rect.Y != hit.Rect.Y ||
+                    button.Rect.Height != hit.Rect.Height)
                 {
-                    buttons[i] = button = new F5Element(F5ElementKind.Button, hit.Rect, label, Measure(label, .70f), .70f, F5Command.None);
+                    buttons[i] = button = new F5Element(F5ElementKind.Button, hit.Rect, label, Measure(label, textScale), textScale, F5Command.None);
 #if DEBUG
                     ButtonLayouts++;
 #endif
@@ -162,46 +197,61 @@ namespace JueMingR.TerrariaHost.Map
 
             void Add(SearchAction action, float x, float w, MapSearchTarget target = null, TrackedLocation row = null)
             {
-                hits[count++] = new MapSearchHit(action, new F5Rect(x, y, w, 34), target, row);
+                hits[count++] = new MapSearchHit(action, new F5Rect(x, y, w * scale, height), target, row);
             }
         }
 
-        private void DrawField(TextEditBuffer draft, bool editing, string composition, F5Rect rect, Texture2D pixel, MapView frame)
+        // The shared editor supplies the F5 default scale. The physical map
+        // uses its own scale for every measured prefix, including composition.
+        private F5Size MeasureField(string value, float _) => value.Length == 0 ? default : Measure(value, textScale);
+
+        private void DrawField(TextEditBuffer draft, bool editing, string composition, F5Rect rect,
+            Texture2D pixel, Texture2D skin, float scale, MapView frame)
         {
-            if (measured != draft || revision != draft.Revision || caret != draft.CaretRevision || composing != composition || fieldWidth != rect.Width)
+            float padding = 10 * scale;
+            if (measured != draft || revision != draft.Revision || caret != draft.CaretRevision || composing != composition)
             {
-                field.Prepare(draft, composition, rect.Width - 14, Measure);
+                field.Prepare(draft, composition, rect.Width - 2 * padding, MeasureField);
                 measured = draft;
                 revision = draft.Revision;
                 caret = draft.CaretRevision;
                 composing = composition;
-                fieldWidth = rect.Width;
 #if DEBUG
                 FieldLayouts++;
 #endif
             }
             var batch = Main.spriteBatch;
-            var source = new Rectangle(0, 0, 1, 1);
-            int start = (int)rect.X + 6, y = (int)rect.Y + 5;
-            batch.Draw(pixel, new Rectangle((int)rect.X, (int)rect.Y, (int)rect.Width, 34), source, new Color(21, 32, 68));
-            if (editing && field.SelectionRight > field.SelectionLeft)
-                batch.Draw(pixel, new Rectangle(start + (int)field.SelectionLeft, y, (int)(field.SelectionRight - field.SelectionLeft), 24), source, Color.SteelBlue);
+            UiSurface.Panel(batch, pixel, rect, skin, editing ? Color.White : new Color(208, 208, 208), fractionalSurface: true);
             if (!editing && field.Text.Length == 0)
-                F5ControlRenderer.DrawScaledOutline(batch, Font, "物块或 NPC 名称", new Vector2(start, y), Color.LightGray, .70f);
-            else
-                F5ControlRenderer.DrawScaledOutline(batch, Font, field.Text,
-                    new Vector2(start - field.Size.OffsetX, rect.Y + (34 - field.Size.Height) / 2 - field.Size.OffsetY), Color.White, .70f);
+            {
+                hint.Prepare(Font, "物块或 NPC 名称", textScale, rect.Width - 2 * padding);
+                hint.Draw(batch, new Vector2(rect.X + (rect.Width - hint.Width) / 2, rect.Y + (rect.Height - hint.Height) / 2), Matrix.Identity, Color.LightGray);
+                return;
+            }
+
+            float start = rect.X + padding;
+            var source = new Rectangle(0, 0, 1, 1);
+            int height = (int)Math.Round(30 * scale), y = (int)Math.Round(rect.Y + (rect.Height - height) / 2);
+            int Position(float offset) => (int)Math.Round(start + offset);
+            if (editing && field.SelectionRight > field.SelectionLeft)
+            {
+                int left = Position(field.SelectionLeft);
+                batch.Draw(pixel, new Rectangle(left, y, Position(field.SelectionRight) - left, height), source, Color.White * .32f);
+            }
+            F5ControlRenderer.DrawScaledOutline(batch, Font, field.Text,
+                new Vector2(start - field.Size.OffsetX, rect.Y + (rect.Height - field.Size.Height) / 2 - field.Size.OffsetY), Color.White, textScale);
             if (!editing) return;
-            int x = start + (int)field.Caret;
-            batch.Draw(pixel, new Rectangle(x, y, 1, 24), source, Color.White);
-            if (F5ControlRenderer.TryImeAnchor(new F5Rect(x, y, 1, 24), rect, Matrix.Identity, frame.UiMatrix, out var anchor))
-                Main.instance.SetIMEPanelAnchor(anchor, 0);
+            int x = Position(field.Caret), width = Math.Max(1, (int)Math.Round(2 * scale));
+            batch.Draw(pixel, new Rectangle(x, y, width, height), source, Color.White);
+            if (F5ControlRenderer.TryImeAnchor(new F5Rect(x, y, width, height), rect, Matrix.Identity, frame.UiMatrix, out var anchor))
+                ImeAnchor = anchor;
         }
 
         internal void Invalidate()
         {
             Array.Clear(hits, 0, hits.Length);
             frames.Clear();
+            ImeAnchor = null;
             count = 0;
             measured = null;
         }
