@@ -35,6 +35,10 @@ namespace JueMingR.TerrariaHost.Guidance
         internal GuidanceWorldLayer(HostGuidance host) { this.host = host; Terraria.Localization.LanguageManager.Instance.OnLanguageChanged += ResourcesChanged; }
         private void ResourcesChanged(Terraria.Localization.LanguageManager manager) { System.Threading.Interlocked.Exchange(ref resourcesChanged, 1); }
         internal void Stop() { Terraria.Localization.LanguageManager.Instance.OnLanguageChanged -= ResourcesChanged; }
+        // Later directional hints reserve only the merchant label actually visible in this pass.
+        internal Rectangle MerchantBounds => merchantVisible && host.CanDraw
+            ? new Rectangle((int)merchantLabel.X, (int)merchantLabel.Y, (int)Math.Ceiling(MerchantText.Width), (int)Math.Ceiling(MerchantText.Height))
+            : Rectangle.Empty;
         internal int Failures { get { return failed; } }
         internal bool DisplaySuspended => failed == 15 && System.Threading.Volatile.Read(ref resourcesChanged) == 0;
         internal void Recover(GuidanceKind kind)

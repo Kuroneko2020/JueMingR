@@ -18,7 +18,9 @@ namespace JueMingR.TerrariaHost.Map
     {
         private readonly SingleFeatureRuntime runtime;
         private readonly Items.ItemSessionProbe probe;
-        private readonly PreferenceDocument<bool> markerPreference, dynamicPreference, spelunker;
+        private readonly PreferenceDocument<bool> markerPreference, dynamicPreference, spelunker, searchPreference;
+        internal readonly MapSearchSession Search;
+        private long reportedSearchFailure = -1;
         private readonly SpelunkerLighting lighting = new SpelunkerLighting();
         private long reportedFailure = -1;
         private readonly Stopwatch clock = Stopwatch.StartNew();
@@ -75,6 +77,8 @@ namespace JueMingR.TerrariaHost.Map
             markerPreference = new PreferenceDocument<bool>(new AtomicFileDocument(Path.Combine(data, "config", "features", "map-markers.json"), 65536, true), new MarkerPreferenceCodec(), false);
             dynamicPreference = new PreferenceDocument<bool>(new AtomicFileDocument(Path.Combine(data, "config", "features", "exploration-dynamic.json"), 65536, true), new ExplorationPreferenceCodec(), false);
             spelunker = new PreferenceDocument<bool>(new AtomicFileDocument(Path.Combine(data, "config", "features", "spelunker.json"), 65536, true), new SpelunkerCodec(), false);
+            searchPreference = new PreferenceDocument<bool>(new AtomicFileDocument(Path.Combine(data, "config", "features", "map-search.json"), 65536, true), new MapSearchCodec(), false);
+            Search = new MapSearchSession(this, input);
             lighting.Install();
             observation.Install(); Layer = new MapMarkerLayer(this, input);
             landmarks = new HostLandmarks(this, data);
@@ -85,6 +89,12 @@ namespace JueMingR.TerrariaHost.Map
         public MarkerWorkspace Workspace { get; }
         public long Session { get { return runtime.IsSessionActive && !failed && !stopping ? runtime.Generation : -1; } }
         public bool ControlsEnabled { get { return Session >= 0 && markerPreference.Snapshot.IsLoaded && dynamicPreference.Snapshot.IsLoaded; } }
+        public bool SearchAvailable => OwnershipCurrent && searchPreference.Snapshot.IsLoaded;
+        public bool SearchEnabled => SearchAvailable && searchPreference.Snapshot.Value;
+        public void SetSearch(bool value)
+        {
+            if (SearchAvailable && searchPreference.Set(value) && !value) Search.ClearSearch();
+        }
         public bool SpelunkerAvailable => Session >= 0 && lighting.Ready && spelunker.Snapshot.IsLoaded;
         public bool SpelunkerEnabled => SpelunkerLighting.Enabled;
         public void SetSpelunker(bool value)
@@ -140,16 +150,24 @@ namespace JueMingR.TerrariaHost.Map
         }
         public void OnSessionEnded()
         {
+            Search.Reset();
             landmarks.End(); LandmarkLayer.Invalidate();
             SpelunkerLighting.Enabled = false; observation.Bind(null, null); Counter = null; map = null; token = null; pair = null;
             Markers.EndSession(); history.EndSession(); Workspace.Poll(); Layer.Invalidate(); MapGeneration++;
         }
         public void FailClosed() { failed = true; OnSessionEnded(); feedback = "地图功能暂不可用；已有文件保留。"; }
         internal void PollPreferences()
-        { if (clock.ElapsedMilliseconds > 2000) { landmarks.PollPreferences(); if (!markerPreference.Snapshot.IsLoaded) markerPreference.AbandonSlowLoad(); if (!dynamicPreference.Snapshot.IsLoaded) dynamicPreference.AbandonSlowLoad(); if (!spelunker.Snapshot.IsLoaded) spelunker.AbandonSlowLoad(); } }
+        { if (clock.ElapsedMilliseconds > 2000) { landmarks.PollPreferences(); if (!searchPreference.Snapshot.IsLoaded) searchPreference.AbandonSlowLoad(); if (!markerPreference.Snapshot.IsLoaded) markerPreference.AbandonSlowLoad(); if (!dynamicPreference.Snapshot.IsLoaded) dynamicPreference.AbandonSlowLoad(); if (!spelunker.Snapshot.IsLoaded) spelunker.AbandonSlowLoad(); } }
         public void Update(ulong tick)
         {
             if (Session < 0 || !ReferenceEquals(token, probe.SessionIdentity)) return;
+            Search.Update();
+            var search = searchPreference.Snapshot;
+            if (search.IsLoaded && search.IsProtected && reportedSearchFailure != search.Revision)
+            {
+                reportedSearchFailure = search.Revision;
+                Feedback(search.CommitUnconfirmed ? "无法确认地图搜索设置是否保存。" : "地图搜索设置文件已保护，更改仅在本次游戏生效。");
+            }
             landmarks.Update();
             // This display preference has no map-library or world-key prerequisite.
             var display = spelunker.Snapshot;
@@ -238,8 +256,11 @@ namespace JueMingR.TerrariaHost.Map
         private void OnExit(object sender, EventArgs args)
         {
             if (stopping) return; stopping = true; AppDomain.CurrentDomain.ProcessExit -= OnExit;
+            Search.World.Clear();
+            Search.Layer.Dispose();
             LandmarkLayer.Dispose(); lighting.Dispose(); Layer.Dispose(); observation.Dispose(); var elapsed = Stopwatch.StartNew();
             Markers.Stop(750); history.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
+            searchPreference.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
             spelunker.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
             markerPreference.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds)); dynamicPreference.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));
             landmarks.Stop(Math.Max(0, 750 - (int)elapsed.ElapsedMilliseconds));

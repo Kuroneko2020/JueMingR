@@ -6,6 +6,8 @@ namespace JueMingR.TerrariaHost.F5
     // Native catalog and world receivers remain outside shell composition.
     internal interface IBrowserPage
     {
+        bool Choosing { get; }
+        void CloseChoice();
         bool OwnsPointer { get; }
         bool OwnsTextToken { get; }
         bool ConsumeLeft { get; }

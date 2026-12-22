@@ -58,7 +58,7 @@ namespace NativeWorldTextProbe
                 var workspace = (BrowserWorkspace)Get(knowledge, "Workspace"); var catalog = (BrowserCatalog)Get(Get(knowledge, "Native"), "Catalog");
                 graphics.LoadItemTextures(catalog.Search("", 0, false).Take(64)); graphics.LoadItemTextures(new[] { 9 });
                 graphics.LoadItemTextures(catalog.Search("wood", 16, true).Take(64));
-                workspace.Query = "wood"; workspace.Category = 16; workspace.SortByName = true;
+                workspace.Query = "wood"; workspace.Category = 16; workspace.SortByName = true; workspace.Navigate(9, false);
                 Call(Get(page, "query"), "Insert", "wood");
                 Set(page, "locatorView", 2); Call(Get(page, "locator"), "Insert", "#9");
                 Action<int, int, bool, bool> frame = (x, y, down, f5) =>
@@ -94,13 +94,59 @@ namespace NativeWorldTextProbe
                 Require(((IList)Get(locator, "Results")).Count == 0 && !(bool)Get(locator, "scanning") && ((IList)Get(locator, "Details")).Count == 0, "real clear click retires results and details");
                 Require(!graphics.Pixels(() => Call(locator, "Draw"), Matrix.Identity).Any(c => c.A > 0), "cleared locator emits no world pixels");
                 Require(!(bool)Get(shell, "Failed") && (bool)Get(state, "Visible"), "clear leaves F5 usable");
-                Require(workspace.Query == "" && workspace.Category == 0 && !workspace.SortByName && workspace.Selected == 0 && !workspace.Detail && workspace.CatalogOffset == 0 &&
-                    (string)Get(Get(page, "query"), "Text") == "" && (string)Get(Get(page, "locator"), "Text") == "" && ((int[])Get(page, "locatorCandidates")).Length == 0 && (int)Get(page, "locatorView") == 0,
-                    "real clear restores both drafts and the complete initial directory state");
+                Require(workspace.Query == "wood" && workspace.Category == 16 && workspace.SortByName && workspace.Selected == 9 &&
+                    (string)Get(Get(page, "query"), "Text") == "wood" && (string)Get(Get(page, "locator"), "Text") == "" &&
+                    ((int[])Get(page, "locatorCandidates")).Length == 0 && (int)Get(page, "locatorView") == 0,
+                    "#243 clearing the locator leaves the selected material and query intact");
                 Require(((IEnumerable)Get(page, "Parts")).Cast<object>().Any(p => (int)Get(p, "Command") == 19) && !((IEnumerable)Get(page, "Parts")).Cast<object>().Any(p => (int)Get(p, "Command") == 27), "actual post-clear layout shows catalog icons without locator candidates");
                 graphics.Image(Path.Combine(output, "browser-after-clear.png"), () => Call(shell, "DrawLayer"), Matrix.Identity, 960, 640);
-                click(5); Require(workspace.Query == "wood" && workspace.Category == 16 && workspace.SortByName && (string)Get(Get(page, "locator"), "Text") == "", "actual Back restores browsing without resurrecting locator input");
-                click(6); Require(workspace.Query == "" && workspace.Category == 0 && !workspace.SortByName, "actual Forward restores the cleared catalog");
+                click(5); Require(workspace.Query == "wood" && workspace.Selected == 0 && (string)Get(Get(page, "locator"), "Text") == "", "actual Back restores browsing without resurrecting locator input");
+                click(6); Require(workspace.Query == "wood" && workspace.Selected == 9 && workspace.SortByName, "Forward restores prior selection, no locator history inserted");
+                Call(Get(page, "locator"), "Insert", "#35");
+                click(3); Require((bool)Get(page, "Choosing"), "category popup opens from an actual press and release");
+                click(18); Require(!(bool)Get(page, "Choosing") && workspace.Selected == 9 && (string)Get(Get(page, "locator"), "Text") == "#35", "outside press dismisses popup without clearing locator");
+                Call(Get(page, "locator"), "SelectAll"); Call(Get(page, "locator"), "DeleteSelection");
+                click(11); Require((bool)Get(page, "Choosing"), "kind choice opens");
+                graphics.Image(Path.Combine(output, "browser-kind-popup.png"), () => Call(shell, "DrawLayer"), Matrix.Identity, 960, 640);
+                click(35); Require(!(bool)Get(page, "Choosing"), "close button retires choice");
+                // Real browser press/release with unrelated search and locator
+                // text. The map owns acceptance; disabling vanilla's map first
+                // must preserve this page for a second, deliberate click.
+                var map = Get(context, "MapFeatures");
+                var search = Get(map, "Search");
+                int requests = 0, requested = 0;
+                var submit = (Func<int, bool>)Get(browser, "SearchMap");
+                Set(browser, "SearchMap", (Func<int, bool>)(id => { requests++; requested = id; return submit(id); }));
+                bool originalEnabled = Main.mapEnabled;
+                try
+                {
+                    Call(page, "Navigate", 11, true);
+                    Call(Get(page, "locator"), "Insert", "#22");
+                    Call(page, "Build");
+                    graphics.LoadItemTextures(((IEnumerable)Get(page, "Parts")).Cast<object>().Select(p => (int)Get(p, "Type")).Where(id => id > 0).Distinct());
+                    graphics.LoadItemTextures(new[] { 22 });
+                    Main.mapEnabled = false;
+                    frame(0, 0, false, false);
+                    int history = ((IList)Get(workspace, "history")).Count;
+                    click(30);
+                    Require(requests == 1 && requested == 11 && !Main.mapFullscreen && (bool)Get(state, "Visible") &&
+                        workspace.Query == "wood" && workspace.Uses && workspace.Selected == 11 &&
+                        GetOptional(page, "mapFailure") != null && (string)Get(Get(page, "locator"), "Text") == "#22",
+                        "map refusal preserves the subject, filtered page and independent locator draft");
+                    Main.mapEnabled = true;
+                    click(30);
+                    Require(requests == 2 && requested == 11 && Main.mapFullscreen && !(bool)Get(state, "Visible") &&
+                        (bool)Get(search, "Bar") && !(bool)Get(map, "SearchEnabled") && history == ((IList)Get(workspace, "history")).Count,
+                        "one accepted current-item handoff opens temporary map without writing the preference or history");
+                    Main.mapFullscreen = false;
+                    frame(0, 0, false, false); frame(0, 0, false, true); frame(0, 0, false, false);
+                    Require(!(bool)Get(search, "Bar") && (bool)Get(state, "Visible") && workspace.Selected == 11 &&
+                        workspace.Query == "wood" && workspace.Uses && (string)Get(Get(page, "locator"), "Text") == "#22",
+                        "F5 reopen restores subject and both drafts");
+                    click(5); Require(workspace.Selected == 9, "Back still returns to the pre-map browse history");
+                    click(6); Require(workspace.Selected == 11, "Forward still reaches the ore");
+                }
+                finally { Main.mapEnabled = originalEnabled; Main.mapFullscreen = false; Set(browser, "SearchMap", submit); }
                 Call(state, "Navigate", 2); frame(0, 0, false, false);
                 graphics.Image(Path.Combine(output, "announcement-bindings.png"), () => Call(shell, "DrawLayer"), Matrix.Identity, 960, 640);
                 var bindings = (HotkeyBindings)Get(Get(shell, "hotkeys"), "Bindings");

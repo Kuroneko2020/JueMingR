@@ -182,7 +182,7 @@ function Get-WorkloadRoute {
             # These direct graphics assertions require real XNA resources. Keep
             # their compile inputs in the map group without claiming that the
             # CPU Exploration leaf executes their active Shell/Draw bodies.
-            '^tests/NativeWorldTextProbe/NativeMap(Visual|SecondaryNavigation)Checks\.cs$' { [void]$groups.Add('map-host'); continue }
+            '^tests/NativeWorldTextProbe/NativeMap(Visual|SearchVisual|SecondaryNavigation)Checks\.cs$' { [void]$groups.Add('map-host'); continue }
             '^src/[^/]+/(MapMarkers|Exploration|Landmarks)/|^src/JueMingR.TerrariaHost/Map/|^tests/MapMarkers/' { [void]$groups.Add('map-host'); [void]$groups.Add('death-host'); continue }
             '^src/JueMingR.TerrariaHost/EntityLabels/(Style|Hex)|^tests/EntityLabels/EntityStyle|^tests/WorldTargets/WorldTargetStyle' { [void]$groups.Add('style-host'); continue }
             '^src/[^/]+/WorldObjectText/Opened|^tests/JueMingR.ArchitectureTests/WorldObjectText/Opened' { [void]$groups.Add('records'); continue }

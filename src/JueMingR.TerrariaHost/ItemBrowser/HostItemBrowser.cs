@@ -32,8 +32,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             AppDomain.CurrentDomain.ProcessExit += OnExit;
         }
         internal bool CanAnnounce() { return !disposed && !targetFailed && !announcementFailed && Targets.Ready && !Targets.Picking && Announcements.Enabled && shell != null && shell.CanTargetInput; }
-        internal bool CanQuery() { return !disposed && !targetFailed && Targets.Ready && !Targets.Busy && shell != null && shell.CanTargetInput; }
-        internal void Query(HotkeyChord gesture) { Targets.RequestQuery(gesture); }
+        internal Func<int, bool> CanSearchMap, SearchMap;
         internal void Announce(HotkeyChord gesture) { Targets.RequestAnnouncement(gesture); }
         internal void Attach(F5Shell owner, HostHotkeys hotkeys)
         {
@@ -43,19 +42,19 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             Targets.CanPick = () => !disposed && !targetFailed && shell.CanTargetInput;
             Targets.CanAnnounce = CanAnnounce;
             // Recognition while pending is independent of the dispatch Busy
-            // gate: either enabled chord still owns its new native mouse edge.
+            // gate: the announcement chord still owns its new native mouse edge.
             Targets.CanAbsorbAnnouncement = () => !disposed && !targetFailed && !announcementFailed && Targets.Ready && Announcements.Enabled && shell.CanTargetInput;
             Targets.PointerOwned = () => shell.TargetPointerOwned;
             Targets.PointOwned = shell.TargetPointOwned;
             Targets.FreezeUiOwner = shell.FreezeTargetUi;
             shell.NativeTargetControlOwnsPointer = Targets.NativeControlOwnsPointer;
-            page.ConfigurePickHotkey = rect => shell.OpenHotkey("item-browser.query", rect);
-            Targets.QueryBinding = () => hotkeys.Bindings.Get("item-browser.query");
+            page.CanSearchMap = type => CanSearchMap?.Invoke(type) == true;
+            page.SearchMap = type => SearchMap?.Invoke(type) == true;
             Targets.AnnouncementBinding = () => hotkeys.Bindings.Get(AnnouncementControls.SendActionId);
             Targets.Announced = value => { if (!announcementFailed) Announcements.Submit(value); };
             Targets.Feedback = Announcements.Feedback;
             Targets.PickCancelled = RestoreBrowser;
-            Targets.Picked = target => { RestoreBrowser(); if (target.ItemType > 0) page.Navigate(target.ItemType, false); else Announcements.Feedback(target.UiSlot ? "这里是空槽，未改变查询" : "无法确定对应物品，未改变查询"); };
+            Targets.Picked = target => { RestoreBrowser(); if (target.ItemType > 0) page.Picked(target.ItemType); else Announcements.Feedback(target.UiSlot ? "这里是空槽，未改变查询" : "无法确定对应物品，未改变查询"); };
             page.PickRequested = () => { if (targetFailed || !Targets.Ready) { Announcements.Feedback("只读点选暂不可用"); return; } shell.CloseAndSubmitPosition(); Targets.BeginPick(); if (!Targets.Picking) RestoreBrowser(); };
             page.LocateRequested = Locate; page.ClearLocator = Locator.Clear;
             page.LocateSelectedRequested = type => Locate("#" + type);

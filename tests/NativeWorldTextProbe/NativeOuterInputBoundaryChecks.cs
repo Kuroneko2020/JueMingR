@@ -368,7 +368,7 @@ internal static partial class NativeOuterInputBoundaryChecks
         var state=Get(shell,"State");Require((bool)Get(state,"Visible"),"real F5 consumer opens shell");Call(state,"Navigate",0);
         var renderer=Get(shell,"renderer");Call(renderer,"RefreshResources");
         var rectType=host.GetType("JueMingR.TerrariaHost.F5.F5Rect");var rect=Activator.CreateInstance(rectType,F,null,new object[]{100f,100f,40f,20f},null);
-        Call(shell,"OpenHotkey","item-browser.query",rect);Call(shell,"OpenHotkey","item-browser.query",rect);
+        Call(shell,"OpenHotkey","announcement.send",rect);Call(shell,"OpenHotkey","announcement.send",rect);
         var popup=Get(shell,"HotkeyPopup");Require((bool)Get(popup,"Visible"),"legitimate configurable popup opens");
         var prepare=popup.GetType().GetMethod("Prepare",F);var measure=Delegate.CreateDelegate(prepare.GetParameters()[3].ParameterType,renderer,renderer.GetType().GetMethod("PopupMeasure",F));
         prepare.Invoke(popup,new object[]{960f,640f,Get(renderer,"FontIdentity"),measure,Get(renderer,"SkinGeneration")});
@@ -382,8 +382,8 @@ internal static partial class NativeOuterInputBoundaryChecks
         Require(!(bool)Get(popup, "Visible") && !(bool)Get(input, "HotkeyCapture") && !hotkeys.IsSuppressed((int)Keys.W),
             "actual normal shortcut popup close does not start recording or claim held W");
         Frame(false, Keys.W); Frame(false);
-        Call(shell, "OpenHotkey", "item-browser.query", rect);
-        Call(shell, "OpenHotkey", "item-browser.query", rect);
+        Call(shell, "OpenHotkey", "announcement.send", rect);
+        Call(shell, "OpenHotkey", "announcement.send", rect);
         Require((bool)Get(popup, "Visible"), "shortcut popup reopens after its ordinary Close");
         prepare.Invoke(popup,new object[]{960f,640f,Get(renderer,"FontIdentity"),measure,Get(renderer,"SkinGeneration")});
         int record=Enumerable.Range(0,commands.Count).First(i=>commands[i].ToString()=="Record");
