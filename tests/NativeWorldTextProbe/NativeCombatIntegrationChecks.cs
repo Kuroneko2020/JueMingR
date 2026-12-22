@@ -37,6 +37,7 @@ namespace NativeWorldTextProbe
                 if(leaf=="prism-diagnostic"){NativeCombatPrismDiagnosticChecks.Run(context);return;}
                 if(leaf=="prism-chain"){NativeCombatPrismChainChecks.Run(context);return;}
                 if(leaf=="prism-lifecycle"){NativeCombatPrismChainChecks.RunLifecycle(context);return;}
+                if(leaf=="hotbar"){NativeCombatHotbarChecks.Run(context);return;}
                 if(leaf=="prism-lifecycle-remaining"){NativeCombatPrismChainChecks.RunRemainingLifecycle(context);return;}
                 if(leaf=="balanced"){NativeCombatBalancedAimChecks.Run(context);return;}
                 if(leaf=="magic-string-aim"){NativeCombatMagicStringAimChecks.Run(context);return;}
@@ -84,6 +85,7 @@ namespace NativeWorldTextProbe
                 NativeCombatPlacementChecks.Run(context);
                 NativeCombatNeighborChecks.Run(context);
                 NativeCombatUsageChecks.Run(context);
+                NativeCombatHotbarChecks.Run(context);
             }
             finally{harmony.UnpatchAll(harmony.Id);NativeCombatObservationChecks.Save(host,new ObservationOptions());NativeCombatCadenceChecks.Save(combat,new CombatOptions());}
         }
