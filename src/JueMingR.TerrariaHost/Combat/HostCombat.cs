@@ -79,22 +79,62 @@ namespace JueMingR.TerrariaHost.Combat
             if(!Tools.Input.CanRetainIntent || !Left && !Right)Use.Stop();
             WhipSwitch.Sample();
         }
-        internal bool Admitted(Player player,bool cursor=false)
+        // A borrowed direction cannot select or spend an item. Keep the full
+        // inventory veto for cadence, handoffs and every other item operation.
+        internal bool Admitted(Player player,bool cursor=false){return AdmittedCore(player,cursor,false);}
+        internal bool ManualAimAdmitted(Player player){return AdmittedCore(player,false,true);}
+        private bool AdmittedCore(Player player,bool cursor,bool aimOnly)
         {
 #if JMR_AIM_LIGHT
-            if(Prediction.AimLightTrace.PrismConsuming)return PrismAdmitted(player,cursor);
+            if(Prediction.AimLightTrace.PrismConsuming)return PrismAdmitted(player,cursor,aimOnly);
 #endif
             return Available && ReferenceEquals(player,Player) && Runtime.IsSessionActive && FreshGesture && (CanInterface?.Invoke()??false) &&
                 !Main.gamePaused && Main.CanUpdateGameplay && !player.dead && !player.ghost && !player.CCed && !player.cursed && !player.noItems &&
-                !player.HasLockedInventory() && !player.isControlledByFilm && !Tools.Items.World.Busy && !Tools.Items.World.HasManualOperation &&
+                InventoryAvailable(player,aimOnly) && !player.isControlledByFilm && !Tools.Items.World.Busy && ManualAvailable(player,aimOnly) &&
                 !Main.mapFullscreen && !Main.blockInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && !PlayerInput.WritingText &&
                 player.chest==-1 && player.talkNPC<0 && player.sign<0 && Main.npcShop==0 &&
                 (cursor || Main.mouseItem!=null && Main.mouseItem.IsAir);
         }
+        private bool InventoryAvailable(Player player,bool aimOnly)
+        {
+            if(!aimOnly)return !player.HasLockedInventory();
+            // World.Busy still covers vanilla pending inventory actions. In
+            // place of IsStackingItems' global lock walk, inspect the hand and
+            // only look for ammo conflicts on weapons that actually use ammo.
+            int slot=player.selectedItem;
+            if(player.inventoryChestStack[slot] || Tools.Items.Ownership.IsProtected(slot) && !Use.Active)return false;
+            var weapon=player.HeldItem;
+            if(weapon.useAmmo<=0)return true;
+            Item ammo=null;
+            for(int i=0;i<58;i++)
+            {
+                if(!player.inventoryChestStack[i])continue;
+                var item=player.inventory[i];
+                if(item.ammo!=weapon.useAmmo || item.stack<=0)continue;
+                // The native read-only picker honours cycling and the existing
+                // pending-slot guards. A second compatible stack may be idle.
+                if(ammo==null)ammo=AttackAmmoSnapshot.Source(player,weapon);
+                if(ammo==null || ReferenceEquals(ammo,item))return false;
+            }
+            return true;
+        }
+        private bool ManualAvailable(Player player,bool aimOnly)
+        {
+            var world=Tools.Items.World;
+            if(!world.HasManualOperation)return true;
+            // A closed inventory may retain the last pressed slot until a
+            // physical release. Only the item owner can retire that record.
+            if(!aimOnly || Main.playerInventory || world.ManualSlot==player.selectedItem)return false;
+            var weapon=player.HeldItem;
+            if(ReferenceEquals(world.ManualItem,weapon) || world.ManualMaterials.Contains(weapon))return false;
+            if(weapon.useAmmo<=0 || world.ManualMaterials.Count==0 && world.ManualItem?.ammo!=weapon.useAmmo)return true;
+            var ammo=AttackAmmoSnapshot.Source(player,weapon);
+            return ammo!=null && !ReferenceEquals(world.ManualItem,ammo) && !world.ManualMaterials.Contains(ammo);
+        }
         // Only aim's existing consumers may borrow the exact AFK source.
         // Physical cadence, shortcuts and new gestures retain Admitted.
         internal bool AutomaticAim {get{return Available && (Tools.Afk?.AllowsAim(Player)??false);}}
-        internal bool AimAdmitted(Player player){return Admitted(player) || ReferenceEquals(player,Player) && AutomaticAim;}
+        internal bool AimAdmitted(Player player){return ManualAimAdmitted(player) || ReferenceEquals(player,Player) && AutomaticAim;}
         internal void Register(HotkeyRegistry registry,Hotkeys.HotkeyStateFeedback feedback)
         {
             for(int i=0;i<Names.Length;i++)
