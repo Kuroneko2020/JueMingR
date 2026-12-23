@@ -234,7 +234,8 @@ namespace NativeWorldTextProbe
             Call(window, "PrepareLayout", Matrix.Identity, new Vector2(900, 640));
             var keys = ((IEnumerable)Get(window, "controls")).Cast<object>().Select(control => (string)Get(control, "Key")).ToArray();
             Require(keys.Any(key => key.StartsWith("inventory/", StringComparison.Ordinal)) &&
-                keys.Any(key => key.StartsWith("configuration/", StringComparison.Ordinal)) &&
+                new[] { "configuration-general/", "configuration-action/", "configuration-fishing/" }
+                    .All(tabKey => keys.Any(key => key.StartsWith(tabKey, StringComparison.Ordinal))) &&
                 !keys.Any(key => key.StartsWith("chat/", StringComparison.Ordinal) || key.StartsWith("model/", StringComparison.Ordinal)) &&
                 (int)Get(window, "page") == 0, "the actual navigator exposes ordinary pages only and rejects stale direct page selection");
             Call(window, "SelectPage", 1);

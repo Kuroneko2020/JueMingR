@@ -315,7 +315,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 Main.spriteBatch.Draw(texture, position, source, command.Color, 0, Vector2.Zero, scale, effects, 0);
                 Submitted = true;
                 if (observed) SubmittedPoint = true;
-                conflictMarkers |= command.ConflictMarker && (matched.ConflictBits & command.SemanticBits) != 0;
+                conflictMarkers |= command.ConflictMarker && (matched.ReplacementBits & command.SemanticBits) != 0;
             }
             // Keep all pixel edges in one texture pass. Interleaving a white
             // pixel after each painted Tile would force a texture switch for
@@ -323,7 +323,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (conflictMarkers) for (int i = 0; i < commands.Count; i++)
             {
                 var command = commands[i]; BlueprintWorldMatchResult value;
-                if (command.ConflictMarker && TryGetMatch(command.CellX, command.CellY, out value) && (value.ConflictBits & command.SemanticBits) != 0)
+                if (command.ConflictMarker && TryGetMatch(command.CellX, command.CellY, out value) && (value.ReplacementBits & command.SemanticBits) != 0)
                     DrawConflictMarker(originX + (mirroredHorizontally ? poseWidth - 1 - command.CellX : command.CellX), originY + command.CellY);
             }
         }
@@ -379,7 +379,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (TryGetMatch(command.CellX, command.CellY, out value))
             {
                 if ((value.MatchBits & command.SemanticBits) != 0) return false;
-                if ((value.ConflictBits & command.SemanticBits) != 0) command.Color = new Color(255, 48, 48, command.Color.A);
+                if ((value.ReplacementBits & command.SemanticBits) != 0) command.Color = new Color(255, 48, 48, command.Color.A);
             }
             return true;
         }

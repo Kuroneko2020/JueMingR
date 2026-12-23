@@ -43,6 +43,13 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return (bool)Get(host,"ControlsEnabled");});
                 using(NativeBlueprintWorldMatchChecks.EmptyWorld(host,200,160))
                 {
+                    // Bind the actual isolated scene store to the finite
+                    // world's dimensions before its first red/blue commit.
+                    if (family == null && !preparationOnly)
+                    {
+                        Call(host, "EndProjectionSession"); Call(host, "BeginProjectionSession");
+                        NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Get(host,"RedSceneReady");});
+                    }
                     Exception first=null;
                     Action<string,Action> check=(name,body)=>
                     {
@@ -56,6 +63,8 @@ namespace NativeWorldTextProbe
                         Console.WriteLine("PASS BlueprintChristmasTree: automatic held-item body placement and four native ornament uses.");
                         return;
                     }
+                    if (family == null && !preparationOnly)
+                        check("red area and real obstruction demolition",()=>ConstructionDemolition(context,host,tools,input));
                     check("finite original inventory input preparation",()=>ConstructionMaterialPreparation(context,host,tools,input));
                     // Explicit local fixture diagnosis only; formal Appearance
                     // retains its complete body and reaches this case there.
@@ -141,6 +150,8 @@ namespace NativeWorldTextProbe
                     if(family==null)check("moving mixed lanes and paint recovery",()=>ConstructionMovingMixed(context,host,tools,input));
                     }
                     if(preparationOnly && first==null)check("clean shell failure during real material return",()=>ShellFailureReturn(context,host,tools,input));
+                    if (family == null && !preparationOnly)
+                        check("nearby companion orders and construction",()=>CompanionConstruction(context,host,tools,input));
                     if(first==null)check("native inventory manual takeover",()=>ConstructionPreparationManualTakeover(context,host,tools,input));
                     if(first!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
                 }

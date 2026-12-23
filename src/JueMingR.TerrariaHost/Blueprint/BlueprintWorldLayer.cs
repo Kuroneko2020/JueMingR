@@ -76,25 +76,26 @@ namespace JueMingR.TerrariaHost.Blueprint
                         DrawPlacementHint(x, y, host.ProjectionWaitHint);
                     Outline(ox, oy, projection.Summary.Width, projection.Summary.Height, view, Color.FromNonPremultiplied(255,210,75,220));
                 }
-                var trim = host.ProjectionEditTarget;
-                if (host.TrimPointerVisible && trim != null)
+            }
+            bool red = host.CreatingRed || host.RemovingRed || host.RedRegions.Count != 0;
+            if (red) DrawRed(view);
+            if (host.TrimPointerVisible)
+            {
+                DrawTrimGeometry(host.TrimManualGeometry, 0, 0, view,
+                    Color.FromNonPremultiplied(255,200,42,78), Color.FromNonPremultiplied(255,220,68,230));
+                DrawTrimGeometry(host.TrimObjectGeometry, 0, 0, view,
+                    Color.FromNonPremultiplied(255,180,36,96), Color.FromNonPremultiplied(255,230,75,245));
+                var bounds = host.TrimDisplayBounds;
+                if (host.TrimDragging && bounds.Width > 0 && bounds.Height > 0)
                 {
-                    DrawTrimGeometry(host.TrimManualGeometry,trim.OriginX,trim.OriginY,view,
-                        Color.FromNonPremultiplied(255,55,65,65),Color.FromNonPremultiplied(255,65,75,220));
-                    DrawTrimGeometry(host.TrimObjectGeometry,trim.OriginX,trim.OriginY,view,
-                        Color.FromNonPremultiplied(255,55,65,90),Color.FromNonPremultiplied(255,75,85,230));
-                    var bounds = host.TrimDisplayBounds;
-                    if (host.TrimDragging && bounds.Width > 0 && bounds.Height > 0)
-                    {
-                        FillClipped(trim.OriginX+bounds.Left,trim.OriginY+bounds.Top,bounds.Width,bounds.Height,view,Color.FromNonPremultiplied(255,55,65,65));
-                        Outline(trim.OriginX+bounds.Left,trim.OriginY+bounds.Top,bounds.Width,bounds.Height,view,Color.FromNonPremultiplied(255,65,75,220));
-                    }
-                    if (!host.TrimDragging && host.CanRetainEdit && host.Pointer.HasPoint)
-                        FillClipped(host.Pointer.CellX,host.Pointer.CellY,1,1,view,Color.FromNonPremultiplied(255,55,65,150));
+                    FillClipped(bounds.Left, bounds.Top, bounds.Width, bounds.Height, view, Color.FromNonPremultiplied(255,190,32,65));
+                    Outline(bounds.Left, bounds.Top, bounds.Width, bounds.Height, view, Color.Gold);
                 }
+                if (!host.TrimDragging && host.CanRetainEdit && host.Pointer.HasPoint)
+                    FillClipped(host.Pointer.CellX, host.Pointer.CellY, 1, 1, view, Color.FromNonPremultiplied(255,207,35,155));
             }
             if (host.State.Active) DrawCapture(view, right, bottom);
-            else if (!host.ProjectionVisible && !preview) return;
+            else if (!red && !host.TrimPointerVisible && !host.ProjectionVisible && !preview) return;
             CompletePass();
         }
         private void CompletePass()
@@ -127,6 +128,35 @@ namespace JueMingR.TerrariaHost.Blueprint
                 if (x >= 0 && y >= 0 && x < Main.maxTilesX && y < Main.maxTilesY) {
                     Fill(x, y, x + 1, y + 1, Color.FromNonPremultiplied(80, 180, 255, 150));
                 }
+            }
+        }
+        private void DrawRed(Platform.WorldTargets.WorldTargetView view)
+        {
+            var box = new BlueprintRectangle(view.X, view.Y, view.X + view.Width, view.Y + view.Height);
+            var fill = Color.FromNonPremultiplied(255, 45, 58, host.CreatingRed ? 90 : 58);
+            var stripe = Color.FromNonPremultiplied(255, 88, 81, 170);
+            var pixel = TextureAssets.MagicPixel.Value;
+            // No world reads. The hatch gets sparser with zoom-out so a tunnel
+            // filling the screen doesn't turn into one sprite per tile.
+            int stride = Math.Max(3, (int)Math.Ceiling(3 / Math.Max(.1f, Main.GameViewMatrix.ZoomMatrix.M11)));
+            foreach (var span in host.VisibleRed(box))
+            {
+                Fill(span.Left, span.Y, span.RightExclusive, span.Y + 1, fill);
+                int x = span.Left + Math.Min(span.RightExclusive - span.Left - 1, ((span.Y - span.Left) % stride + stride) % stride);
+                for (; x < span.RightExclusive; x += stride)
+                {
+                    var center = Main.ReverseGravitySupport(new Vector2(x * 16 + 8, span.Y * 16 + 8) - Main.screenPosition);
+                    Main.spriteBatch.Draw(pixel, center, new Rectangle(0, 0, 1, 1), stripe, -.7853982f,
+                        new Vector2(.5f, .5f), new Vector2(18, 2), Microsoft.Xna.Framework.Graphics.SpriteEffects.None, 0);
+                }
+            }
+            var drag = host.RedDragBounds;
+            if (!drag.IsEmpty) Outline(drag.Left, drag.Top, drag.RightExclusive - drag.Left, drag.BottomExclusive - drag.Top, view, Color.OrangeRed);
+            if ((host.CreatingRed || host.RemovingRed) && host.CanRetainEdit && host.Pointer.HasPoint)
+            {
+                int x = host.Pointer.CellX, y = host.Pointer.CellY;
+                FillClipped(x, y, 1, 1, view, Color.FromNonPremultiplied(255, 42, 50, 170));
+                Outline(x, y, 1, 1, view, Color.OrangeRed);
             }
         }
         private static bool CoresReady(BlueprintProjectionPlacement item)

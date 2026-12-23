@@ -282,6 +282,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if(a.Fishing != null && !frame.TemporaryGoal && !preemptFishing && a.Fishing.Status != null)
                 a.Status = a.Fishing.Status;
+            if (OrderOf(a) is ConstructionOrder construction && !frame.TemporaryGoal)
+                a.Status = construction.Recalling ? "正在传送" : construction.Site.Blue == null ? "正在拆除" : "正在搭建";
             // Navigation may still move the body. Apply the manual aim after
             // the ordinary idle/attack paths have released their old aim.
             if(directed) ApplyManualHand(a);

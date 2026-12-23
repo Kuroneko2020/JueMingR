@@ -1,0 +1,350 @@
+using System;
+using JueMingR.Features.Blueprint;
+using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.Blueprint;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+
+namespace JueMingR.TerrariaHost.Companions
+{
+    internal sealed partial class HostCompanions
+    {
+        [Flags]
+        private enum ConstructionGap { None=0, Supplies=1, Tool=2, Reach=4, Shape=8, Zone=16, Unknown=32, Busy=64 }
+
+        private sealed class ConstructionOrder
+        {
+            internal HostBlueprint.CompanionSite Site;
+            internal bool Recalling, Changed;
+            internal ConstructionGap Gaps;
+            internal int Span, Column;
+            internal ushort Excluded, Layer;
+            internal uint? Waiting, Verifying;
+            internal long LastProgress = -1;
+#if DEBUG
+            internal long Inspected;
+#endif
+
+            internal void Next(BlueprintWork state)
+            {
+                Excluded = Layer = 0;
+                Waiting = null;
+                state.Awaiting = null;
+                state.ShapePulses = 0;
+                if (Site.Red == null) { state.Index++; return; }
+                var span = Site.Red.Spans[Span];
+                if (++Column >= span.RightExclusive - span.Left) { Span++; Column = 0; }
+            }
+        }
+
+        private void PumpConstruction(TaskExecution step, BlueprintWork state)
+        {
+            var actor = step.Actor;
+            var order = state.Order;
+            var site = order.Site;
+            void End(string message) => EndTask(actor,step.Job,"cancelled",message);
+            if (CompanionZones.Current.ForbidBuild || !CompanionZones.Current.Ready)
+            { End("当前世界已禁止AI拆建，施工停止。"); return; }
+            if (Main.netMode == 1 && actor.Connection?.Finished != false)
+            { End("连接已中断，施工停止。"); return; }
+            if (!ReferenceEquals(site.Source,TaskBlueprint()) || !site.Current && !site.Completed)
+            { End("施工范围已变化，已停止原来的工作。"); return; }
+            if (order.Recalling) return;
+            if (state.PendingHandReleased || state.Result != null)
+            {
+                bool changed = state.Result?.State == "succeeded";
+                if (changed) state.Moves++;
+                if (state.PendingHandReleased)
+                {
+                    // An optimistic effect only releases this hand. Wait on
+                    // the shared terrain ledger before replacing the body.
+                    state.HasUnconfirmedWork = true;
+                    order.Changed = true;
+                }
+                else if (!changed)
+                {
+                    if (state.Result.State == "unconfirmed" && state.Work.Hand.SentToWorld)
+                    { End("未能确认本次原版操作，已停止施工。"); return; }
+                    SkipConstructionLayer(state,ConstructionGap.Reach);
+                }
+                else order.Changed = true;
+                state.Result = null;
+                state.PendingHandReleased = false;
+                state.Work = null;
+                SetTaskTravel(actor,null);
+            }
+            if (site.Completed)
+            {
+                if (state.Work?.Hand?.Submitted == true && !FreeHand(actor.Body)) return;
+                EndTask(actor,step.Job,"succeeded",site.Blue == null ? "整片红图已拆除。" : "整份蓝图已搭建完成。");
+                return;
+            }
+            if (state.Work != null)
+            {
+                var work = state.Work;
+                if (work.Hand != null)
+                {
+                    // A staged but never usable hand cannot pin an activity
+                    // forever. Submitted native uses still own their tail.
+                    if (Main.GameUpdateCount - work.Started.Value > 600)
+                    {
+                        if (work.Hand.Submitted) End("未能确认本次用物，已停止施工。");
+                        else { CancelWorldUse(step); SkipConstructionWork(step,state,ConstructionGap.Reach); }
+                    }
+                    return;
+                }
+                var advance = AdvanceWorldUse(step,work,state.MaterialType,0);
+                BindBlueprintHand(step,state);
+                CheckConstructionStep(step,state,advance);
+                return;
+            }
+            if (!HasTaskSearchGrant(actor)) return;
+            // Read at most a single page and a bounded prefix per granted
+            // planning turn. A stopped job has no watcher of its own.
+            for (int budget = site.Red != null ? 96 : 16; budget > 0; budget--)
+            {
+                Point point;
+                if (site.Red != null)
+                {
+                    if (order.Span >= site.Red.Spans.Count) { FinishPass(step,state); return; }
+                    var span = site.Red.Spans[order.Span];
+                    point = new Point(span.Left+order.Column,span.Y);
+                }
+                else
+                {
+                    if (state.PageY < 0) { FinishPass(step,state); return; }
+                    if (state.Cells == null)
+                    {
+                        var read = ReadBlueprintPage(state);
+                        if (read != null)
+                        {
+                            if (!order.Waiting.HasValue) order.Waiting = Main.GameUpdateCount;
+                            if (read.State != "waiting" || Main.GameUpdateCount - order.Waiting.Value >= 600)
+                                End("无法读取蓝图区块，已停止施工。");
+                            return;
+                        }
+                        order.Waiting = null;
+                    }
+                    if (state.Index >= state.Cells.Length)
+                    {
+                        state.Cells = null;
+                        state.Index = 0;
+                        state.PageX += 64;
+                        if (state.PageX >= state.View.Width) { state.PageX = 0; state.PageY -= 64; }
+                        return;
+                    }
+                    var cell = state.Cells[state.Index];
+                    point = new Point(state.X+cell.X,state.Y+cell.Y);
+                }
+#if DEBUG
+                order.Inspected++;
+#endif
+                if (!CompanionNativeContact.Loaded(point.X,point.Y))
+                {
+                    state.Awaiting = point;
+                    RegisterSharedTerrainDependency(actor,point);
+                    if (!order.Waiting.HasValue) order.Waiting = Main.GameUpdateCount;
+                    if (Main.GameUpdateCount - order.Waiting.Value < 90) return;
+                    order.Gaps |= ConstructionGap.Unknown;
+                    order.Next(state);
+                    continue;
+                }
+                state.Awaiting = null;
+                if (CompanionZones.Current.Has(point.X,point.Y,ZoneKind.Build))
+                {
+                    order.Gaps |= ConstructionGap.Zone;
+                    order.Next(state);
+                    continue;
+                }
+                var result = PlanConstructionCell(step,state,point);
+                if (result != null)
+                {
+                    CheckConstructionStep(step,state,result);
+                    // Only one hand or movement decision per turn. Pure
+                    // missing-supply skips can share the remaining budget.
+                    if (state.Work != null || actor.TaskWorldHand != null) return;
+                }
+                else order.Next(state);
+            }
+        }
+
+        private void FinishPass(TaskExecution step, BlueprintWork state)
+        {
+            var order = state.Order;
+            long progress = order.Site.Progress().Done;
+            if (order.Changed || order.LastProgress >= 0 && progress > order.LastProgress)
+            {
+                order.Changed = false;
+                order.Verifying = null;
+            }
+            else
+            {
+                // Someone hitting the last chair, a falling block or a
+                // delayed proof does not mean this region is clear.
+                if (!order.Verifying.HasValue) order.Verifying = Main.GameUpdateCount;
+                bool busy = (order.Gaps & ConstructionGap.Busy) != 0;
+                bool verifying = state.HasUnconfirmedWork || order.Gaps == ConstructionGap.None;
+                if ((!busy && !verifying) || Main.GameUpdateCount - order.Verifying.Value >= (busy ? 420u : 180u))
+                {
+                    EndTask(step.Actor,step.Job,"partial",RemainingWork(order.Gaps,state.HasUnconfirmedWork));
+                    return;
+                }
+                step.Job.NextTick = Main.GameUpdateCount + 15;
+            }
+            order.LastProgress = progress;
+            order.Gaps = ConstructionGap.None;
+            order.Span = order.Column = 0;
+            state.PageX = 0;
+            state.PageY = state.View == null ? 0 : (state.View.Height - 1)/64*64;
+            state.HasUnconfirmedWork = false;
+        }
+
+        private static string RemainingWork(ConstructionGap gaps, bool pending)
+        {
+            string reason = "";
+            void Add(string text) => reason += (reason.Length == 0 ? "" : "、") + text;
+            if ((gaps & ConstructionGap.Supplies) != 0) Add("缺少材料或工具");
+            if ((gaps & ConstructionGap.Tool) != 0) Add("缺少合适的拆除工具或镐力不足");
+            if ((gaps & ConstructionGap.Reach) != 0) Add("够不到或无法操作");
+            if ((gaps & ConstructionGap.Shape) != 0) Add("受支撑或物件状态限制");
+            if ((gaps & ConstructionGap.Zone) != 0) Add("受到禁区限制");
+            if ((gaps & ConstructionGap.Busy) != 0) Add("还有其他人在施工");
+            if (pending || (gaps & ConstructionGap.Unknown) != 0 || reason.Length == 0) Add("部分地形或操作结果尚未确认");
+            return "本次施工结束，" + reason + "。";
+        }
+
+        private static void SkipConstructionLayer(BlueprintWork state, ConstructionGap gap)
+        {
+            var order = state.Order;
+            order.Gaps |= gap;
+            if (order.Layer == 0 || (order.Excluded & order.Layer) != 0) order.Next(state);
+            else order.Excluded |= order.Layer;
+        }
+
+        private void SkipConstructionWork(TaskExecution step, BlueprintWork state, ConstructionGap gap)
+        {
+            state.Work = null;
+            SetTaskTravel(step.Actor,null);
+            SkipConstructionLayer(state,gap);
+        }
+
+        private void CheckConstructionStep(TaskExecution step, BlueprintWork state, CompanionTaskOutcome result)
+        {
+            var work = state.Work;
+            if (work?.Hand != null) return;
+            if (work != null && (result.State == "running" || result.Reason == "waiting_for_world" ||
+                result.Reason == "temporary_control") && Main.GameUpdateCount - work.Started.Value < 300) return;
+            var gap = result.Reason == "occupied" ? ConstructionGap.Busy :
+                result.Reason == "zone" ? ConstructionGap.Zone :
+                result.Reason == "demolition-tool" ? ConstructionGap.Tool :
+                result.State == "waiting" ? ConstructionGap.Supplies :
+                result.State == "blocked" ? ConstructionGap.Shape : ConstructionGap.Reach;
+            SkipConstructionWork(step,state,gap);
+        }
+
+        private CompanionTaskOutcome PlanConstructionCell(TaskExecution step, BlueprintWork state, Point point)
+        {
+            var order = state.Order;
+            var site = order.Site;
+            int x = point.X, y = point.Y;
+            var source = state.Owner;
+            ushort pending = source.PendingTaskBuildLayers(x,y);
+            if (pending != 0) state.HasUnconfirmedWork = true;
+            order.Layer = 0;
+            if (site.Red != null)
+            {
+                if (HostBlueprint.DemolitionLayers(Main.tile[x,y]) == 0) return null;
+                if (source.TryRedDemolition(site.Red,x,y,order.Excluded,out var removal)) return PlanRemoval(step,state,removal);
+                if (pending == 0 && order.Excluded == 0) order.Gaps |= ConstructionGap.Shape;
+                return null;
+            }
+            var raw = state.Cells[state.Index];
+            if (source.RemoveConflictsEnabled && source.TryBlueDemolition(site.Blue,raw,state.Objects,order.Excluded,out var conflict))
+                return PlanRemoval(step,state,conflict);
+            var cell = site.Actionable(raw,state.Objects,(ushort)(order.Excluded | pending));
+            var tile = new TileFact(Main.tile[x,y]);
+            bool wall = (cell.Layers & CaptureLayer.Wall) != 0;
+            bool block = (cell.Layers & CaptureLayer.Tile) != 0;
+            if (wall && tile.Wall == 0)
+            {
+                order.Layer = HostBlueprint.TaskWallBody;
+                return PrepareBlueprintWork(step,state,point,tile,"place_wall",item => item.createWall == cell.WallType,
+                    substitute:item => source.TaskSubstitute(site.Blue,cell,state.Objects,HostBlueprint.TaskWallBody,item));
+            }
+            if (block && cell.ObjectId > 0 && !state.MatchedObjects.Contains(cell.ObjectId))
+            {
+                order.Layer = HostBlueprint.TaskTileBody;
+                if (!source.TaskSameBody(site.Blue,cell,state.Objects,HostBlueprint.TaskTileBody))
+                {
+                    var obj = PrepareBlueprintObject(step,state,cell);
+                    if (obj != null) return obj;
+                }
+                state.MatchedObjects.Add(cell.ObjectId);
+            }
+            if (block && !tile.Active && cell.ObjectId == 0 && !cell.UnreliableObject)
+            {
+                order.Layer = HostBlueprint.TaskTileBody;
+                return PrepareBlueprintWork(step,state,point,tile,"place_tile",item => item.createTile == cell.TileType,
+                    substitute:item => source.TaskSubstitute(site.Blue,cell,state.Objects,HostBlueprint.TaskTileBody,item));
+            }
+            bool sameTile = block && tile.Active && source.TaskSameBody(site.Blue,cell,state.Objects,HostBlueprint.TaskTileBody);
+            bool sameWall = wall && tile.Wall != 0 && source.TaskSameBody(site.Blue,cell,state.Objects,HostBlueprint.TaskWallBody);
+            if (block && !sameTile || wall && !sameWall) order.Gaps |= ConstructionGap.Shape;
+            if (sameTile && cell.ObjectId == 0 && (tile.Slope != cell.Slope || tile.Half != cell.HalfBrick))
+            {
+                order.Layer = HostBlueprint.TaskTileBody;
+                if (++state.ShapePulses > 8) return TaskOutcome("blocked","原版锤形未达到投影要求。");
+                return PrepareBlueprintWork(step,state,point,tile,"hammer",item => item.hammer > 0 && item.pick == 0 && !Main.tileHammer[tile.Type] && !(item.axe > 0 && Main.tileAxe[tile.Type]));
+            }
+            int wire = (cell.Layers & CaptureLayer.Wire) == 0 ? 0 : cell.Wires & ~tile.Wires;
+            if (wire != 0)
+            {
+                int bit = wire & -wire;
+                order.Layer = (ushort)(bit << 4);
+                int tool = bit == 1 ? ItemID.Wrench : bit == 2 ? ItemID.BlueWrench : bit == 4 ? ItemID.GreenWrench : ItemID.YellowWrench;
+                return PrepareBlueprintWork(step,state,point,tile,"place_wire",item => item.type == tool);
+            }
+            if ((cell.Layers & CaptureLayer.Actuator) != 0)
+            {
+                order.Layer = HostBlueprint.TaskActuator;
+                if (cell.Actuator && !tile.Actuator)
+                    return PrepareBlueprintWork(step,state,point,tile,"place_actuator",item => item.type == ItemID.Actuator);
+                if (tile.Actuator && cell.Inactive != tile.Inactive)
+                    return PrepareBlueprintWork(step,state,point,tile,"actuate",item => item.type == ItemID.ActuationRod);
+            }
+            if (sameTile || sameWall)
+            {
+                order.Layer = (ushort)((sameTile ? 1 : 0) | (sameWall ? 2 : 0));
+                var appearance = new BlueprintConstructionSelection(order.Layer,0,0).Apply(cell);
+                return BlueprintDecoration(step,state,point,appearance,tile);
+            }
+            return null;
+        }
+
+        private CompanionTaskOutcome PlanRemoval(TaskExecution step, BlueprintWork state, HostBlueprint.DemolitionTarget target)
+        {
+            state.Order.Layer = target.Layer;
+            var actor = step.Actor;
+            for (int i = 0; i < CompanionBehavior.MainInventorySlots; i++)
+            {
+                var item = actor.Body.inventory[i];
+                if (!state.Owner.DemolitionTool(target,actor.Body,item) ||
+                    !SupplyAdmitted(actor,actor.Body.inventory,0,i,ownsSelected:i==actor.Body.selectedItem)) continue;
+                var bounds = target.Bounds;
+                var work = state.Work = new WorldUse
+                {
+                    Point = new Point(target.X,target.Y), Before = new TileFact(Main.tile[target.X,target.Y]),
+                    Operation = target.Operation, Removal = target, Placement = new Rectangle(bounds.Left,bounds.Top,bounds.Width,bounds.Height),
+                    BlueprintPrediction = state.Owner.BindDemolitionPrediction(target,step.AttemptId,actor.Body)
+                };
+                PinConstructionSource(work,actor,i);
+                state.MaterialType = item.type;
+                var result = AdvanceWorldUse(step,work,state.MaterialType,0);
+                BindBlueprintHand(step,state);
+                return result;
+            }
+            return TaskOutcome("blocked","缺少合适的拆除工具。",reason:"demolition-tool");
+        }
+    }
+}

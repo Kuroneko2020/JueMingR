@@ -1,0 +1,236 @@
+using System;
+using System.Collections.Generic;
+using JueMingR.Features.Blueprint;
+using JueMingR.TerrariaHost.Companions;
+using JueMingR.TerrariaHost.Tools;
+using Terraria;
+using Terraria.ID;
+
+namespace JueMingR.TerrariaHost.Blueprint
+{
+    internal sealed partial class HostBlueprint
+    {
+        // A companion's native ItemCheck temporarily selects its own body.
+        // Only the bound owner's scope can stand in for Main.LocalPlayer here.
+        internal bool TaskSessionCurrent => HasSession || ready && !failed && runtime.IsSessionActive &&
+            generation == runtime.Generation && !Main.gameMenu && ReferenceEquals(world, Main.ActiveWorldFileData) &&
+            ReferenceEquals(connection, Netplay.Connection) && HostCompanions.IsConstructionOwner(player);
+
+        internal sealed class DemolitionTarget
+        {
+            internal int X, Y, OriginX, OriginY;
+            internal ushort Layer;
+            internal BlueprintProjectionBounds Bounds;
+            internal RedRegion Region;
+            internal BlueprintProjectionPlacement Placement;
+            internal BlueprintProjectionView View;
+            internal CaptureCell Cell;
+            internal CaptureObject? Object;
+            internal TaskBuildValue Before;
+            internal long Policy;
+            internal string Operation => Layer == TaskTileBody ? "mine" : Layer == TaskWallBody ? "remove_wall" : "cut_wire";
+        }
+
+        private BlueprintWorldMatchSource demolitionSource;
+        private object demolitionTiles, demolitionSections;
+        private BlueprintWorldMatchSource DemolitionSource
+        {
+            get
+            {
+                if (demolitionSource == null || !ReferenceEquals(demolitionTiles,Main.tile) || !ReferenceEquals(demolitionSections,Main.sectionManager))
+                {
+                    demolitionTiles = Main.tile; demolitionSections = Main.sectionManager;
+                    demolitionSource = new BlueprintWorldMatchSource(() => TaskSessionCurrent);
+                }
+                return demolitionSource;
+            }
+        }
+
+        private static bool TerrainKnown(int x, int y) => Main.tile != null && x >= 0 && y >= 0 &&
+            x < Main.maxTilesX && y < Main.maxTilesY && (Main.netMode != 1 || Main.sectionManager?.TileLoaded(x,y) == true) && Main.tile[x,y] != null;
+
+        internal static ushort DemolitionLayers(Tile t) => (ushort)((t.active() ? 1 : 0) | (t.wall != 0 ? 2 : 0) |
+            (t.actuator() ? 8 : 0) | (t.wire() ? 16 : 0) | (t.wire2() ? 32 : 0) | (t.wire3() ? 64 : 0) | (t.wire4() ? 128 : 0));
+
+        // Vanilla wire cutters choose a fixed first layer. Skipping an
+        // unconfirmed actuator cannot give us permission to cut a wire.
+        private static ushort CutterLayer(ushort layers) => (ushort)((layers & 8) != 0 ? 8 : (layers & 128) != 0 ? 128 :
+            (layers & 64) != 0 ? 64 : (layers & 32) != 0 ? 32 : layers & 16);
+
+        internal bool TryRedDemolition(RedRegion region, int x, int y, ushort excludedLayers, out DemolitionTarget target)
+        {
+            target = null;
+            if (!IsRedCurrent(region) || !region.Contains(x,y) || !TerrainKnown(x,y) || BlueProtects(x,y)) return false;
+            var layers = DemolitionLayers(Main.tile[x,y]);
+            ushort allowed = (ushort)((layers & 3 | CutterLayer(layers)) & ~excludedLayers);
+            if (!TryDemolitionLayer(x,y,allowed,true,out target)) return false;
+            target.Region = region;
+            return true;
+        }
+
+        private static CaptureObject? DemolitionObject(CaptureCell cell, IReadOnlyList<CaptureObject> objects)
+        {
+            if (cell.ObjectId > 0 && objects != null)
+                for (int i = 0; i < objects.Count; i++) if (objects[i].Id == cell.ObjectId) return objects[i];
+            return null;
+        }
+
+        internal bool TaskSubstitute(BlueprintProjectionPlacement p, CaptureCell cell, IReadOnlyList<CaptureObject> objects, ushort layer, Item item)
+        {
+            if (item == null || item.IsAir || !substitutionPolicy.Enabled || MaterialCatalog == null || !projectionScene.Contains(p)) return false;
+            var placement = layer == TaskWallBody ? MaterialCatalog.Wall(cell.WallType) : MaterialCatalog.Tile(cell, DemolitionObject(cell,objects));
+            if (placement == null) return false;
+            var choices = MaterialCatalog.Substitution?.Candidates(placement,substitutionPolicy);
+            if (choices != null) foreach (var choice in choices)
+                if (BasicPlacement(choice) && choice.UseItemType == item.type) return true;
+            return false;
+        }
+
+        internal bool TaskSameBody(BlueprintProjectionPlacement placement, CaptureCell cell, IReadOnlyList<CaptureObject> objects, ushort layer)
+        {
+            if (!TaskSessionCurrent || !projectionScene.Contains(placement) || !DemolitionSource.TryRead(placement.OriginX+cell.X,placement.OriginY+cell.Y,out var sample)) return false;
+            var obj = DemolitionObject(cell,objects);
+            return BodyDifference(placement,cell,obj,sample,layer) == BlueprintBodyState.Same;
+        }
+
+        // A final visual conflict is not necessarily an obstruction. Consult
+        // the same material/placement policy before drawing or selecting a tool.
+        private BlueprintBodyState BodyDifference(BlueprintProjectionPlacement owner, CaptureCell cell, CaptureObject? obj,
+            BlueprintWorldMatchSample sample, ushort layer)
+        {
+            if (layer == TaskWallBody)
+                return BlueprintMaterialSteps.SameBody(cell,sample,MaterialCatalog,true,substitutionPolicy);
+            if (!sample.Available || sample.ObjectUnknown || cell.UnreliableObject) return BlueprintBodyState.Unknown;
+            if ((sample.Cell.Layers & CaptureLayer.Tile) == 0) return BlueprintBodyState.Missing;
+            if (cell.ObjectId <= 0)
+                return BlueprintMaterialSteps.SameBody(cell,sample,MaterialCatalog,false,substitutionPolicy);
+            if (!obj.HasValue || !DemolitionSource.TryDescribeTarget(obj.Value,cell,owner.OriginX,owner.OriginY,out var expected))
+                return BlueprintBodyState.Unknown;
+            return SameSubstitutionBody(expected,sample.Object) ? BlueprintBodyState.Same : BlueprintBodyState.Conflict;
+        }
+
+        private ushort ReplacementLayers(BlueprintProjectionPlacement owner, CaptureCell cell, CaptureObject? obj,
+            BlueprintWorldMatchSample sample, ushort requested)
+        {
+            ushort bits = 0;
+            if ((requested & TaskWallBody) != 0 && BodyDifference(owner,cell,obj,sample,TaskWallBody) == BlueprintBodyState.Conflict)
+                bits |= TaskWallBody;
+            if ((requested & TaskTileBody) == 0 || BodyDifference(owner,cell,obj,sample,TaskTileBody) != BlueprintBodyState.Conflict) return bits;
+            var actual = sample.Cell;
+            // Conversion recipes, owned temporary Hoik bases and stateful
+            // furniture are intermediate work even if the next tool is missing.
+            if (BlueprintSubstrateRecipe.TryGet(cell.TileType,out var recipe) && actual.TileType == recipe.BaseTile) return bits;
+            if (HoikTarget(cell) && hoikBases.TryGetValue(WiringCoordinate(actual.X,actual.Y),out var basis) &&
+                ReferenceEquals(basis.Owner,owner) && basis.OriginX == owner.OriginX && basis.OriginY == owner.OriginY &&
+                ReferenceEquals(basis.Tile,Main.tile[actual.X,actual.Y]) && SameHoikForeground(basis.Expected,actual)) return bits;
+            if (actual.TileType == cell.TileType && (BlueprintStructureSemantics.Special(cell.TileType) ||
+                cell.Payload.EntityItemType > 0 || cell.TileType == BlueprintChristmasTreeMembers.TileType)) return bits;
+            return (ushort)(bits | TaskTileBody);
+        }
+
+        internal bool TryBlueDemolition(BlueprintProjectionPlacement placement, CaptureCell cell, IReadOnlyList<CaptureObject> objects,
+            ushort excludedLayers, out DemolitionTarget target) =>
+            TryBlueObstruction(placement,cell,DemolitionObject(cell,objects),excludedLayers,out target);
+
+        private bool TryBlueObstruction(BlueprintProjectionPlacement placement, CaptureCell cell, CaptureObject? obj,
+            ushort excludedLayers, out DemolitionTarget target)
+        {
+            target = null;
+            if (!TaskSessionCurrent || !RemoveConflictsEnabled || !projectionScene.Contains(placement) || !placement.Positioned ||
+                placement.Summary == null || !TaskProjectionVersionCompatible(placement) || MaterialCatalog == null) return false;
+            int x = placement.OriginX+cell.X, y = placement.OriginY+cell.Y;
+            var selection = SelectProjectionTarget(placement,cell,obj);
+            cell = selection.Apply(cell);
+            ushort requested = (ushort)(BlueprintConstructionTargets.Layers(cell) & 3 & ~selection.UnknownBits & ~excludedLayers);
+            if (requested == 0 || !DemolitionSource.TryRead(x,y,out var sample)) return false;
+            ushort layers = ReplacementLayers(placement,cell,obj,sample,requested);
+            if (!TryDemolitionLayer(x,y,layers,false,out target)) return false;
+            target.Placement = placement; target.View = placement.View; target.Cell = cell; target.Object = obj;
+            target.OriginX = placement.OriginX; target.OriginY = placement.OriginY; target.Policy = substitutionRevision;
+            return true;
+        }
+
+        private bool TryDemolitionLayer(int x, int y, ushort layers, bool red, out DemolitionTarget target)
+        {
+            target = null;
+            if (layers == 0 || !WorldGen.InWorld(x,y,3)) return false;
+            // An open native pre-image belongs to the current ItemCheck. It
+            // cannot block its own final consumer; retained debts still do.
+            if (ReadTaskBuildDebt(x,y,out var debt))
+            {
+                if (debt.Removal != null) return false;
+                layers &= (ushort)~TaskBuildMatchLayers(debt.Fields);
+            }
+            if (layers == 0) return false;
+            var bounds = new BlueprintProjectionBounds(x,y,1,1);
+            ushort layer = 0;
+            if ((layers & TaskTileBody) != 0 && CanRemoveForeground(x,y,red,out var occupied))
+            { bounds = occupied; layer = TaskTileBody; }
+            else if ((layers & TaskWallBody) != 0 && CanRemoveWall(x,y)) layer = TaskWallBody;
+            else layer = CutterLayer(layers);
+            if (layer == 0) return false;
+            target = new DemolitionTarget { X=x,Y=y,Layer=layer,Bounds=bounds,Before=TaskBuildValue.Read(x,y) };
+            return true;
+        }
+
+        private static bool NeighboursKnown(int x, int y)
+        {
+            for (int j=y-1;j<=y+1;j++) for (int i=x-1;i<=x+1;i++) if (!TerrainKnown(i,j)) return false;
+            return true;
+        }
+
+        private static bool CanRemoveWall(int x, int y) => NeighboursKnown(x,y) && Player.CanPlayerSmashWall(x,y);
+
+        private bool CanRemoveForeground(int x, int y, bool red, out BlueprintProjectionBounds bounds)
+        {
+            bounds = new BlueprintProjectionBounds(x,y,1,1);
+            if (!NeighboursKnown(x,y) || !DemolitionSource.TryRead(x,y,out var sample) || sample.ObjectUnknown) return false;
+            var actual = sample.Object;
+            if (actual != null)
+            {
+                bounds = new BlueprintProjectionBounds(actual.WorldX,actual.WorldY,actual.Width,actual.Height);
+                for (int j=bounds.Top;j<bounds.Bottom;j++) for (int i=bounds.Left;i<bounds.Right;i++)
+                {
+                    if ((red && BlueProtects(i,j)) || TaskBuildTargetPending(i,j,TaskTileFields) ||
+                        !DemolitionSource.TryRead(i,j,out var member) || member.ObjectUnknown || member.Object == null ||
+                        !actual.SameObservedObject(member.Object)) return false;
+                }
+            }
+            var tile = Main.tile[x,y];
+            if (!tile.active() || tile.type >= Main.tileContainer.Length) return false;
+            if (Main.tileContainer[tile.type] && (tile.type == 21 || tile.type == 467 || tile.type == 88) &&
+                (actual == null || Chest.FindChest(bounds.Left,bounds.Top) < 0 || !Chest.CanDestroyChest(bounds.Left,bounds.Top))) return false;
+            return WorldGen.CanKillTile(x,y) && WorldGen.CheckTileBreakability(x,y)==0 &&
+                !Terraria.GameContent.FixExploitManEaters.SpotProtected(x,y);
+        }
+
+        internal bool DemolitionCurrent(DemolitionTarget target)
+        {
+            if (target == null || !TaskSessionCurrent) return false;
+            DemolitionTarget now;
+            var placement = target.Placement;
+            ushort other = (ushort)~target.Layer;
+            if (placement != null)
+            {
+                if (placement.OriginX != target.OriginX || placement.OriginY != target.OriginY || target.Policy != substitutionRevision ||
+                    !ReferenceEquals(placement.View,target.View) || !TryBlueObstruction(placement,target.Cell,target.Object,other,out now)) return false;
+            }
+            else if (!TryRedDemolition(target.Region,target.X,target.Y,other,out now)) return false;
+            return now.Layer == target.Layer && now.Bounds.Equals(target.Bounds) && (target.Before.Difference(now.Before) & target.Layer) == 0;
+        }
+
+        internal bool DemolitionTool(DemolitionTarget target, Player p, Item item)
+        {
+            if (p == null || p.noBuilding || item == null || item.IsAir || item.consumable ||
+                target == null || !TerrainKnown(target.X,target.Y)) return false;
+            var tile = Main.tile[target.X,target.Y];
+            if (target.Layer == TaskWallBody)
+                return item.hammer > 0 && (!tile.active() || item.pick == 0 && !Main.tileHammer[tile.type] && (item.axe == 0 || !Main.tileAxe[tile.type]));
+            if (target.Layer != TaskTileBody) return item.type == ItemID.WireCutter;
+            if (!tile.active()) return false;
+            if (Main.tileHammer[tile.type]) return item.hammer > 0 && (tile.type != 26 || item.hammer >= 80 && Main.hardMode);
+            if (Main.tileAxe[tile.type]) return item.axe > 0;
+            return MiningEligibility.DemolitionPower(p,item,target.X,target.Y,tile);
+        }
+    }
+}

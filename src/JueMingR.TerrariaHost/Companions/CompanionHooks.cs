@@ -407,6 +407,15 @@ namespace JueMingR.TerrariaHost.Companions
                 __state=new Scope(a,taskAim,true,false,exactWorldUse:true);
                 return true;
             }
+            if (use && a.TaskWorldHand is HostCompanions.TaskWorldHand tail && tail.Previous >= 0 &&
+                tail.Submitted && __instance.selectedItem == tail.Slot && __instance.itemAnimation > 0)
+            {
+                // Keep an already-issued animation off the owner's cursor.
+                // The release must never stage a second placement.
+                __instance.controlUseItem = false;
+                __state = new Scope(a,new Vector2(tail.Point.X*16+8,tail.Point.Y*16+8),true,false,exactWorldUse:true);
+                return true;
+            }
             if(use)
             {
                 var hits=host.EnterObservedNpcHitState(Main.npc);var table=host.EnterNpcObservation();
@@ -440,6 +449,7 @@ namespace JueMingR.TerrariaHost.Companions
             if(current==null || !ReferenceEquals(current.Actor.Body,__instance))return true;
             var hand=current.Actor.Supplies;
             return !current.Actor.DrainingActions && current.TileInteractionReady && current.Manual?.Place!=false &&
+                HostCompanions.AllowConstructionPlace(__instance) &&
                 hand.HeldOnce==null && hand.RestoreSelection<0 &&
                 (current.Actor.Mobility.PreviousSelection<0 || host.AllowStepPlacement(current.Actor));
         }
@@ -698,6 +708,15 @@ namespace JueMingR.TerrariaHost.Companions
                 messageType == 64 || messageType == 79 ? 1 : -1;
             if (__instance.whoAmI == 256 && ReferenceEquals(__instance, NetMessage.buffer[256]))
             {
+                var data = __instance.readBuffer;
+                if (messageType == MessageID.SyncItem && __state == 6 &&
+                    (data[start+22] & 3) == (byte)NewItemOwnership.ReserveForLocalPlayer)
+                    host.TaskBlueprint()?.ObserveDemolitionDrop(BitConverter.ToInt16(data,start+1),true);
+                if (messageType == 22 && length >= 4)
+                    host.TaskBlueprint()?.ObserveDemolitionDrop(BitConverter.ToInt16(data,start+1),false);
+                if (messageType == 34 && length >= 10 && (data[start+1] == 1 || data[start+1] == 3 || data[start+1] == 5) ||
+                    messageType == MessageID.TileManipulation && length >= 9 && data[start+1] == 20 && BitConverter.ToInt16(data,start+6) == 0)
+                    host.ObserveContainerRemoval(data[start+1],BitConverter.ToInt16(data,start+2),BitConverter.ToInt16(data,start+4));
                 if (messageType == MessageID.TileManipulation || messageType == MessageID.PlaceObject)
                     host.ObserveStepEcho(__instance.readBuffer, start, length);
                 else if (messageType == MessageID.AreaTileChange && length >= 8)

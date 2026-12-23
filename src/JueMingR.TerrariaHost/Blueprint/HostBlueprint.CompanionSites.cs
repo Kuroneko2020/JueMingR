@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using JueMingR.Features.Blueprint;
+using Microsoft.Xna.Framework;
+using Terraria;
+
+namespace JueMingR.TerrariaHost.Blueprint
+{
+    internal sealed partial class HostBlueprint
+    {
+        // A projection view contains its mask and mirror policy. A red component
+        // is immutable until edited. Neither identity changes on a pick hit.
+        internal readonly struct CompanionSite
+        {
+            internal readonly HostBlueprint Source;
+            internal readonly BlueprintProjectionPlacement Blue;
+            internal readonly BlueprintProjectionView View;
+            internal readonly RedRegion Red;
+            internal readonly int X, Y;
+            private readonly long session;
+            private readonly string scope;
+            private readonly float distance;
+            internal CompanionSite(HostBlueprint source, BlueprintProjectionPlacement blue, RedRegion red, float distance)
+            {
+                Source = source; Blue = blue; Red = red; View = blue?.View;
+                X = blue?.OriginX ?? red.Bounds.Left; Y = blue?.OriginY ?? red.Bounds.Top;
+                session = source.generation; scope = source.projectionBoundScope;
+                this.distance = distance;
+            }
+
+            internal bool Same(CompanionSite other) =>
+                Source == other.Source && session == other.session && scope == other.scope &&
+                Blue == other.Blue && Red == other.Red && X == other.X && Y == other.Y && View == other.View;
+
+            internal bool Current => Source != null && Source.TaskSessionCurrent && session == Source.generation &&
+                scope == Source.projectionBoundScope && (Red != null ? Source.IsRedCurrent(Red) :
+                    Blue.OriginX == X && Blue.OriginY == Y && Blue.View == View && Source.projectionScene.Contains(Blue));
+
+            internal CaptureCell Actionable(CaptureCell cell, IReadOnlyList<CaptureObject> objects, ushort exclude)
+            {
+                var selection = Source.SelectProjectionTarget(Blue,cell,DemolitionObject(cell,objects));
+                ushort layers = (ushort)(selection.RequiredBits & ~selection.UnknownBits & ~exclude);
+                return new BlueprintConstructionSelection(layers,0,selection.CapabilityRevision).Apply(cell);
+            }
+
+            internal bool Completed => Blue != null ? Blue.CompletedByWorldMatch : Source.RedCompleted(Red);
+            internal string Caption => Blue != null ? "蓝图 · " + Blue.Name :
+                "红图 · " + (Red.Bounds.RightExclusive - X) + " × " + (Red.Bounds.BottomExclusive - Y);
+
+            internal bool Near(Rectangle body, int range = 48)
+            {
+                if (Blue != null) return Distance(body, X, Y, X + View.Width, Y + View.Height) <= range * range;
+                // Point queries over just the actor's neighbourhood exclude
+                // holes and diagonal corner misses even on a world-size region.
+                for (int y = (body.Top - range - 1) >> 4; y <= (body.Bottom + range) >> 4; y++)
+                    for (int x = (body.Left - range - 1) >> 4; x <= (body.Right + range) >> 4; x++)
+                        if (Distance(body, x, y, x + 1, y + 1) <= range * range && Red.Contains(x, y)) return true;
+                return false;
+            }
+
+            internal (long Done, long Total) Progress()
+            {
+                if (Red != null) return (Source.RedEmptyCells(Red), Red.Area);
+                var match = Blue.Match;
+                if (match == null || match.TargetView != View || match.OriginX != X || match.OriginY != Y ||
+                    !Source.ProjectionQualificationCurrent(Blue)) return (-1, 0);
+                return (match.Matches, Blue.Qualification.EffectiveRequiredLayerCount);
+            }
+
+            internal static int Compare(CompanionSite a, CompanionSite b)
+            {
+                int d = a.distance.CompareTo(b.distance);
+                if (d != 0) return d;
+                if (a.Red != null) return b.Red == null ? 1 : a.Red.Id.CompareTo(b.Red.Id);
+                return b.Red != null ? -1 : a.Blue.Identity.ProjectionGeneration.CompareTo(b.Blue.Identity.ProjectionGeneration);
+            }
+        }
+
+        internal static float Distance(Rectangle body, int left, int top, int right, int bottom)
+        {
+            float dx = Math.Max(0, Math.Max(left * 16 - body.Right, body.Left - right * 16));
+            float dy = Math.Max(0, Math.Max(top * 16 - body.Bottom, body.Top - bottom * 16));
+            return dx * dx + dy * dy;
+        }
+
+        // Owned only by a visible action page. No world/tile observation,
+        // catalog request or template read is initiated by preview.
+        internal sealed class NearbySites
+        {
+            internal readonly List<CompanionSite> Sites = new List<CompanionSite>();
+            private HostBlueprint source;
+            private long generation, revision;
+            private Rectangle body;
+            private bool redReady;
+            private IReadOnlyList<RedRegion> regions;
+#if DEBUG
+            internal int Queries { get; private set; }
+#endif
+            internal void Clear() { source = null; regions = null; Sites.Clear(); }
+
+            internal void Refresh(HostBlueprint next)
+            {
+                if (next == null || !next.ControlsEnabled || !next.ProjectionPersistenceReady || next.player == null)
+                { Clear(); return; }
+                bool ready = next.RedSceneReady;
+                Rectangle bounds = next.player.Hitbox;
+                if (next == source && generation == next.generation && revision == next.SceneRevision &&
+                    regions == next.RedRegions && ready == redReady && bounds == body) return;
+                source = next; generation = next.generation; revision = next.SceneRevision;
+                regions = next.RedRegions; redReady = ready; body = bounds;
+                Sites.Clear();
+#if DEBUG
+                Queries++;
+#endif
+                foreach (var blue in next.projectionScene)
+                {
+                    if (!blue.Positioned || blue.Summary == null || !blue.Opened || blue.CompletedByWorldMatch) continue;
+                    float d = Distance(body, blue.OriginX, blue.OriginY, blue.OriginX + blue.Summary.Width, blue.OriginY + blue.Summary.Height);
+                    if (d <= 48 * 48) Sites.Add(new CompanionSite(next, blue, null, d));
+                }
+                if (ready && regions.Count != 0)
+                {
+                    for (int y = (body.Top - 49) >> 4; y <= (body.Bottom + 48) >> 4; y++)
+                        for (int x = (body.Left - 49) >> 4; x <= (body.Right + 48) >> 4; x++)
+                        {
+                            float d = Distance(body, x, y, x + 1, y + 1);
+                            if (d > 48 * 48) continue;
+                            var red = next.redMap.At(x, y);
+                            if (red == null) continue;
+                            int index = Sites.Count - 1;
+                            while (index >= 0 && Sites[index].Red != null && Sites[index].Red != red) index--;
+                            if (index < 0 || Sites[index].Red == null) Sites.Add(new CompanionSite(next, null, red, d));
+                            else
+                            {
+                                var candidate = new CompanionSite(next, null, red, d);
+                                if (CompanionSite.Compare(candidate, Sites[index]) < 0) Sites[index] = candidate;
+                            }
+                        }
+                }
+                if (Sites.Count > 1) Sites.Sort(CompanionSite.Compare);
+            }
+        }
+    }
+}

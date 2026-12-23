@@ -86,9 +86,10 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             buildTools = tools;
             if (tools == null) return;
-            tools.BuildEnabled = () => AutoBuildEnabled && HasSession;
-            tools.BuildChoice = ChooseAutomaticBuild;
-            tools.BuildReady = () => preparedBuild != null && CanBuildAutomatically(tools.Player);
+            tools.BuildEnabled = () => (AutoBuildEnabled || AutoDemolishEnabled && RedRegions.Count != 0) && HasSession;
+            tools.BuildChoice = ChooseConstruction;
+            tools.BuildReady = () => preparedBuild != null && CanBuildAutomatically(tools.Player) ||
+                preparedRemoval != null && RemovalEnabled(preparedRemoval) && CanRemoveAutomatically(tools.Player);
             MaterialBuildDemand = () => AutoBuildEnabled && HasSession;
             InitializeBuildSupply();
             InitializeWiringBuild();

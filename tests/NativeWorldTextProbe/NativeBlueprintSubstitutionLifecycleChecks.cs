@@ -264,7 +264,7 @@ namespace NativeWorldTextProbe
                 "@" + Get(item, "OriginX") + "," + Get(item, "OriginY") + " mirrored=" + Get(item, "MirroredHorizontally") + " order=" + Get(item, "CommitOrder"))) + "]"; }
         private static void BeginTrim(object host, object input, object item, int x, int y, Action step)
         {
-            Window(host, item, step); NativeQuickItemChecks.Sample(input, Array.Empty<Keys>()); Call(host, "TrimProjection"); Pointer(host, false, x, y); Pointer(host, true, x, y);
+            Window(host, item, step); NativeQuickItemChecks.Sample(input, Array.Empty<Keys>()); Call(host, "TrimProjection"); Pointer(host, false, x, y);
             NativeQuickItemChecks.Until(() => { step(); return Get(host, "ProjectionMode").ToString() == "TrimReady"; }); Pointer(host, false, x, y);
         }
         private static void Seal(object host, int x, int y) { Pointer(host, true, x, y); Pointer(host, false, x, y); }

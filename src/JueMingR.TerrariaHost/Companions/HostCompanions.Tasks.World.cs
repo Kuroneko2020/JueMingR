@@ -38,8 +38,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool CritterContact;
             internal Func<bool> ObjectReady, ObjectPlaced;
             internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
+            internal HostBlueprint.DemolitionTarget Removal;
             internal uint NativeAt, RetryAt, NextPickupCheck;
-            internal bool Pressed, Submitted, SentToWorld, TileEcho, Cancelled;
+            internal bool Pressed, Submitted, SentToWorld, TileEcho, Cancelled, ContainerGone;
             internal Point? SwitchReservation;
         }
 
@@ -115,12 +116,17 @@ namespace JueMingR.TerrariaHost.Companions
             internal Rectangle? Placement;
             internal TileFact Before;
             internal string Operation;
+            internal Item[] Inventory;
+            internal Item Selected;
+            internal int Chosen, Quantity;
+            internal Func<Item,bool> Substitute;
             internal ArrivalSearch Arrival;
             internal TaskWorldHand Hand;
             internal int ExpectedPaint, ExpectedCoating, Facing;
             internal uint? Started;
             internal Func<bool> ObjectReady, ObjectPlaced;
             internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
+            internal HostBlueprint.DemolitionTarget Removal;
         }
 
         internal readonly struct TargetTile
@@ -273,9 +279,17 @@ namespace JueMingR.TerrariaHost.Companions
             if (!WorldTargetCurrent(work.Before,current,work.Operation))
                 return TaskOutcome("failed","目标已被改变，本步未使用物品。");
             if (actor.TaskWorldHand != null) return TaskOutcome("waiting","队友正在收尾上一件原版用物。");
+            if (work.Selected != null)
+            {
+                var state = (BlueprintWork)execution.State;
+                if (!ConstructionPermitted(work)) return TaskOutcome("blocked","当前行动设置不允许在这里操作。",reason:"zone");
+                if (ConstructionOccupied(actor,work,state.Owner)) return TaskOutcome("blocked","这里有人施工。",reason:"occupied");
+                if (!state.Order.Site.Current || !ConstructionSourceCurrent(actor,work,itemType,state.Owner))
+                    return TaskOutcome("failed","施工物品或目标已变化。");
+            }
             if (RequiredWorldWorkTrip(execution) is CompanionTaskOutcome trip) return trip;
             if (!WorldWorkTravelReady(execution) || !ActorTileReachReady(actor.Body) ||
-                !actor.Body.IsInTileInteractionRange(x,y,ActorTileReach(actor.Body)))
+                !actor.Body.IsInTileInteractionRange(x,y,ActorTileReach(actor.Body),ConstructionReach(actor.Body,work.Selected,work.Operation)))
             {
                 work.Arrival = work.Arrival ?? new ArrivalSearch { X = x, Y = y, HorizontalRadius = 7, VerticalRadius = 8 };
                 RotateTaskFooting(actor, work.Arrival, actor.TaskTravel?.Arrived == true && ActorTileReachReady(actor.Body));
@@ -295,7 +309,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool switchClick = work.Operation == "switch";
             if (switchClick && (!current.Active || current.Inactive || current.Type != TileID.Switches && current.Type != TileID.Lever))
                 return TaskOutcome("failed","该目标不是当前可点击的开关或拉杆。");
-            int slot = switchClick ? -1 : WorldToolSlot(actor,work.Operation,itemType,current,work.Point);
+            int slot = work.Selected != null ? work.Chosen : switchClick ? -1 : WorldToolSlot(actor,work.Operation,itemType,current,work.Point);
             if (slot < 0 && !switchClick) return TaskOutcome("failed","队友缺少目标适用且可用的物品。");
             var item = slot < 0 ? null : actor.Body.inventory[slot];
             int auxiliary = WorldAuxiliarySlot(actor,work.Operation,work.ExpectedPaint,work.ExpectedCoating);
@@ -309,7 +323,7 @@ namespace JueMingR.TerrariaHost.Companions
                 AuxiliarySlot = auxiliary, Auxiliary = auxiliary >= 0 ? actor.Body.inventory[auxiliary] : null,
                 AuxiliaryStack = auxiliary >= 0 ? actor.Body.inventory[auxiliary].stack : 0,
                 Facing = work.Facing, ObjectReady = work.ObjectReady, ObjectPlaced = work.ObjectPlaced,
-                BlueprintPrediction = work.BlueprintPrediction, NeedsDebit = item?.consumable==true || auxiliary>=0,
+                BlueprintPrediction = work.BlueprintPrediction, Removal = work.Removal, NeedsDebit = item?.consumable==true || auxiliary>=0,
                 ProductType = productType, ProductBefore = productType > 0 ? CountTaskInventory(actor,productType) : 0
             };
             actor.TaskWorldHand = work.Hand;
@@ -328,6 +342,7 @@ namespace JueMingR.TerrariaHost.Companions
         // Range is checked after the actual required transport too. A local
         // hold cannot stand in for this job's original two-pylon receipt.
         private bool WorldWorkTravelReady(TaskExecution execution) =>
+            execution.State is BlueprintWork work && work.Order != null ||
             !taskOperations[execution.Operation].SeeksTravel || TaskPylonRequirementMet(execution.Actor, execution.Job);
 
         private CompanionTaskOutcome RequiredWorldWorkTrip(TaskExecution execution)
@@ -369,7 +384,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case "coat_wall": return old.Wall == current.Wall && old.WallCoating == current.WallCoating;
                 case "coat_tile": return old.TileCoating == current.TileCoating;
                 case "place_wire":
-                case "cut_wire": return old.Wires == current.Wires;
+                case "cut_wire": return old.Wires == current.Wires && old.Actuator == current.Actuator;
                 case "liquid": return old.Liquid == current.Liquid && old.LiquidKind == current.LiquidKind;
                 case "place_actuator": return old.Actuator == current.Actuator;
                 case "actuate": return old.Actuator == current.Actuator && old.Inactive == current.Inactive;
@@ -654,7 +669,9 @@ namespace JueMingR.TerrariaHost.Companions
             ReferenceEquals(actor.TaskWork?.Current, hand.Execution) && WorldWorkTravelReady(hand.Execution) &&
             CompanionNativeContact.Loaded(hand.Point.X,hand.Point.Y) &&
             WorldActionPermitted(hand.Point, hand.Operation, hand.Placement) &&
-            actor.Body.IsInTileInteractionRange(hand.Point.X,hand.Point.Y,ActorTileReach(actor.Body)) &&
+            ConstructionHandCurrent(actor,hand) &&
+            actor.Body.IsInTileInteractionRange(hand.Point.X,hand.Point.Y,ActorTileReach(actor.Body),
+                ConstructionReach(actor.Body,(hand.Execution.State as BlueprintWork)?.Work?.Selected,hand.Operation)) &&
             (hand.AuxiliarySlot < 0 || ReferenceEquals(actor.Body.inventory[hand.AuxiliarySlot],hand.Auxiliary) &&
              hand.Auxiliary.stack == hand.AuxiliaryStack &&
              WorldAuxiliarySlot(actor,hand.Operation,hand.Auxiliary.paint,hand.Auxiliary.paintCoating) == hand.AuxiliarySlot) &&
@@ -728,6 +745,10 @@ namespace JueMingR.TerrariaHost.Companions
                         BitConverter.ToInt16(packet,8) == 1) return; // Native hit feedback, no completed tile edit.
                     offset = 4;
                     break;
+                case 34:
+                    if (hand.Removal == null || packet.Length < 12) return;
+                    offset = 4;
+                    break;
                 case 48: case 59: case 63: case 64: case 79: offset = 3; break;
                 default: return;
             }
@@ -741,6 +762,14 @@ namespace JueMingR.TerrariaHost.Companions
             int kind=packet[2],edit=kind==17?packet[3]:-1;
             switch(hand.Operation)
             {
+                case "mine":
+                    return hand.Removal != null && (kind == 34 && packet.Length >= 12 && packet[3] == ChestRemoval(hand.Before.Type) ||
+                        packet.Length >= 11 && (edit == 0 || edit == 4 || edit == 20) && BitConverter.ToInt16(packet,8) == 0);
+                case "remove_wall": return hand.Removal != null && edit == 2 && packet.Length >= 11 && BitConverter.ToInt16(packet,8) == 0;
+                case "cut_wire":
+                    if (hand.Removal == null || packet.Length < 11) return false;
+                    return edit == (hand.Removal.Layer == 8 ? 9 : hand.Removal.Layer == 16 ? 6 :
+                        hand.Removal.Layer == 32 ? 11 : hand.Removal.Layer == 64 ? 13 : 17);
                 case "place_tile": return kind==79 && packet.Length>=14 && BitConverter.ToInt16(packet,7)==hand.CreatedTile ||
                     edit==1 && packet.Length>=11 && BitConverter.ToInt16(packet,8)==hand.CreatedTile;
                 case "place_wall": return edit==3 && packet.Length>=11 && BitConverter.ToInt16(packet,8)==hand.CreatedWall;
@@ -790,7 +819,11 @@ namespace JueMingR.TerrariaHost.Companions
             CompanionTaskOutcome outcome = null;
             // The decoded image and shared Match settle a guest Blueprint
             // separately. Never combine a 17/79 echo with a later local read.
-            bool actualEffect = blueprint==null && localEffect && (Main.netMode!=1 || hand.TileEcho);
+            bool actualEffect = localEffect && (blueprint == null && (Main.netMode != 1 || hand.TileEcho) ||
+                blueprint != null && hand.ContainerGone);
+            if (hand.Execution?.State is BlueprintWork work && work.Order != null && hand.NeedsDebit)
+                actualEffect &= (hand.Source?.consumable != true || hand.Source.IsAir || hand.Source.stack < hand.Stack) &&
+                    (hand.Auxiliary == null || hand.Auxiliary.IsAir || hand.Auxiliary.stack < hand.AuxiliaryStack);
             hand.EffectConfirmed |= actualEffect;
             if (actualEffect && hand.ProductType > 0 && obtained == 0 && !hand.Cancelled &&
                 actor.TaskWork?.Paused != true && actor.TaskTravel?.Temporary != true)
@@ -951,7 +984,9 @@ namespace JueMingR.TerrariaHost.Companions
                 case "scrape_wall": return actual.Wall == hand.Before.Wall &&
                     (actual.WallPaint != hand.Before.WallPaint || actual.WallCoating != hand.Before.WallCoating);
                 case "place_wire": return (actual.Wires & ~hand.Before.Wires) != 0;
-                case "cut_wire": return (hand.Before.Wires & ~actual.Wires) != 0;
+                case "cut_wire":
+                    if (hand.Removal?.Layer == HostBlueprint.TaskActuator) return hand.Before.Actuator && !actual.Actuator;
+                    return ((hand.Before.Wires & ~actual.Wires) & (hand.Removal == null ? 15 : hand.Removal.Layer >> 4)) != 0;
                 case "place_actuator": return actual.Actuator;
                 case "actuate": return hand.Before.Inactive != actual.Inactive;
                 case "switch": return false; // The switch has its own native hand path, not the generic TileEcho receipt.

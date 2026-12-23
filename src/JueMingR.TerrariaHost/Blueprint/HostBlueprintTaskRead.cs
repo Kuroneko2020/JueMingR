@@ -149,6 +149,8 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal sealed class TaskBuildPrediction
         {
             internal HostBlueprint Owner;
+            internal DemolitionTarget Removal;
+            internal Player Body;
             internal BlueprintProjectionPlacement Placement;
             internal BlueprintProjectionIdentity Identity;
             internal BlueprintProjectionView View;
@@ -164,6 +166,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             internal ushort Fields;
             internal TaskBuildValue Expected;
+            internal RemovalEvidence Removal;
         }
 
         private readonly List<TaskBuildPrediction> activeTaskBuildCalls = new List<TaskBuildPrediction>();
@@ -199,9 +202,15 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal bool BeginTaskBuildNative(TaskBuildPrediction proof,Guid attempt)
         {
             var placement=proof.Placement;var bounds=proof.Bounds;
-            if (!HasSession || Main.netMode!=1 || proof.Before!=null || proof.Attempt!=attempt || proof.Identity.SessionGeneration!=generation ||
-                !ReferenceEquals(placement.View,proof.View) || placement.OriginX!=proof.OriginX || placement.OriginY!=proof.OriginY ||
-                !projectionScene.Contains(placement) || bounds.Left<0 || bounds.Top<0 || bounds.Right>Main.maxTilesX || bounds.Bottom>Main.maxTilesY) return false;
+            if (!TaskSessionCurrent || Main.netMode!=1 || proof.Before!=null || proof.Attempt!=attempt ||
+                bounds.Left<0 || bounds.Top<0 || bounds.Right>Main.maxTilesX || bounds.Bottom>Main.maxTilesY) return false;
+            if (proof.Removal != null)
+            {
+                if (!DemolitionCurrent(proof.Removal) || proof.Body == null || !proof.Body.active ||
+                    !ReferenceEquals(Main.player[proof.Body.whoAmI],proof.Body)) return false;
+            }
+            else if (proof.Identity.SessionGeneration!=generation || !ReferenceEquals(placement.View,proof.View) ||
+                placement.OriginX!=proof.OriginX || placement.OriginY!=proof.OriginY || !projectionScene.Contains(placement)) return false;
             RecheckTaskBuildWorld();
             if(taskBuildTiles==null) { taskBuildTiles=Main.tile;taskBuildWorld=Main.ActiveWorldFileData; }
             // Recheck only the placement's own occupied target/layer: a
@@ -229,7 +238,10 @@ namespace JueMingR.TerrariaHost.Blueprint
                 int region=TaskBuildRegion(x,y),key=TaskBuildCell(x,y);
                 if(!taskBuildDebts.TryGetValue(region,out var cells))taskBuildDebts.Add(region,cells=new Dictionary<int,TaskBuildDebt>());
                 cells.TryGetValue(key,out var debt);
-                debt.Expected.Merge(actual,fields,debt.Fields);debt.Fields|=fields;cells[key]=debt;
+                debt.Expected.Merge(actual,fields,debt.Fields);debt.Fields|=fields;
+                if (proof.Removal != null && proof.Removal.X == x && proof.Removal.Y == y && (fields & proof.Removal.Layer) != 0)
+                    debt.Removal = new RemovalEvidence(proof.Removal,proof.Body);
+                cells[key]=debt;
                 affected|=TaskBuildMatchLayers(fields);
             }
             InvalidateTaskBuildProof(bounds,affected);
@@ -316,6 +328,16 @@ namespace JueMingR.TerrariaHost.Blueprint
                         // Evaluate on THIS decoder return, not on a later
                         // Main.tile value. A rejection keeps the guard: a
                         // following 17/79 replay cannot borrow this image.
+                        if (debt.Removal != null)
+                        {
+                            // A complete image can also disprove the local
+                            // removal. Let later work use the decoded body;
+                            // a rejected placement/debit keeps its old guard.
+                            var removal = debt.Removal.Layer;
+                            if ((difference & removal) != 0)
+                                proven |= (ushort)(debt.Fields & RemovalFields(removal));
+                            if ((proven & removal) != 0) debt.Removal = null;
+                        }
                         if(proven==0)continue;
                         debt.Fields&=(ushort)~proven;restored|=TaskBuildMatchLayers(proven);
                         if(debt.Fields==0)cells.Remove(key);else cells[key]=debt;

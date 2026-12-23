@@ -148,8 +148,7 @@ namespace NativeWorldTextProbe
                     Call(shell, "OpenCompanions", Get(Get(Get(shell, "State"), "Layout"), "Viewport"));
                     rest(); rest();
                     Require((bool)Get(window, "Visible"), "the companion manager reopens after editing");
-                    if ((int)Get(window, "page") != 1) click("configuration/");
-                    if (Get(window, "pane").ToString() != "Action") click("configuration-action/");
+                    if ((int)Get(window, "page") != 4) click("configuration-action/");
                 }
                 Console.WriteLine("ZONE SHELL PASS Start, held gel, native input capture, committed triple pixels, erase, cancel and reopen");
             }
