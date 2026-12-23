@@ -151,6 +151,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             internal HostBlueprint Owner;
             internal DemolitionTarget Removal;
             internal Player Body;
+            internal Item WallSource;
             internal BlueprintProjectionPlacement Placement;
             internal BlueprintProjectionIdentity Identity;
             internal BlueprintProjectionView View;
@@ -277,7 +278,26 @@ namespace JueMingR.TerrariaHost.Blueprint
             var target=proof.Removal;
             if (target?.Layer==TaskTileBody && ReadTaskBuildDebt(target.X,target.Y,out var debt) &&
                 CanContinuePick(target.X,target.Y,debt)) return false;
+            if (proof.PlacementFields==TaskWallBody && target==null &&
+                WallFillPending(proof.Target.Left,proof.Target.Top,proof.WallSource)) return true;
             return proof.PlacementFields!=0 && TaskBuildBodyPending(proof.Target,proof.PlacementFields);
+        }
+
+        // PlaceThing_Walls_FillEmptySpace tests four cardinal holes after
+        // writing the centre. Both hands and the zone check must model that
+        // same centre wall. Unknown neighbours cannot prove a hole safe.
+        internal static bool MayFillWall(int cx,int cy,int x,int y,int type)
+        {
+            bool Different(int i,int j) => (i!=cx || j!=cy) && TerrainKnown(i,j) && Main.tile[i,j].wall!=type;
+            return !TerrainKnown(x,y) || Main.tile[x,y].wall==0 &&
+                !Different(x-1,y) && !Different(x+1,y) && !Different(x,y-1) && !Different(x,y+1);
+        }
+        internal bool WallFillPending(int cx,int cy,Item source)
+        {
+            if (source==null || source.stack<=1 || !HasTaskBuildPredictions) return false;
+            bool Pending(int x,int y) => TaskBuildTargetPending(x,y,TaskWallFields) &&
+                MayFillWall(cx,cy,x,y,source.createWall);
+            return Pending(cx-1,cy) || Pending(cx+1,cy) || Pending(cx,cy-1) || Pending(cx,cy+1);
         }
         internal bool TaskBuildBodyPending(BlueprintProjectionBounds bounds,ushort fields=TaskTileBody)
         {

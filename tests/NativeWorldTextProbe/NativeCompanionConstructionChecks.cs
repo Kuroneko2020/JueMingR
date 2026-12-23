@@ -193,6 +193,71 @@ namespace NativeWorldTextProbe
                 owner.position = originalPosition;
                 body.Bottom = other.Bottom = owner.Bottom;
                 body.velocity = other.velocity = Vector2.Zero;
+                // Exercise real PickTile through the actor update. On grass
+                // and moss a first strike can change type without clearing
+                // the cell. Reacquire that cell under the same instruction.
+                body.inventory[0].SetDefaults(ItemID.CopperPickaxe);
+                void OrderPick(int type)
+                {
+                    NativeToolsChecks.Tile(43,42,type);
+                    if (map.At(43,42)==null)
+                    {
+                        NativeQuickItemChecks.Sample(input,Array.Empty<Keys>()); Call(host,"ToggleRed");
+                        Call(host,"AcceptRedPointer",true,false,43,42,200,160);
+                        Call(host,"AcceptRedPointer",false,true,43,42,200,160);
+                        Call(host,"CommitRed");
+                    }
+                    body.Bottom = other.Bottom = owner.Bottom;
+                    body.velocity = other.velocity = Vector2.Zero;
+                    Open(); Click("construction-start"); Call(window,"Close");
+                    Require(GetOptional(actor,"TaskWork")!=null,"single-cell order admitted for "+type);
+                }
+                foreach (var cover in new[] { TileID.Grass, TileID.GreenMoss })
+                {
+                    int beforeHands = demolitionHands;
+                    OrderPick(cover);
+                    var target = map.At(43,42);
+                    var cursor = Get(Get(Get(actor,"TaskWork"),"Current"),"State");
+                    bool stripped = false;
+                    for (int n=0;n<950 && GetOptional(actor,"TaskWork")!=null;n++)
+                    {
+                        Tick();
+                        var current = Main.tile[43,42];
+                        if (!current.active() || current.type!=(cover==TileID.Grass ? TileID.Dirt : TileID.Stone)) continue;
+                        stripped = true;
+                        Require(!(bool)Call(host,"RedCompleted",target) && (int)Get(cursor,"Moves")==0,
+                            "the exposed substrate alone earns no removal");
+                    }
+                    Require(stripped && !Main.tile[43,42].active() && (bool)Call(host,"RedCompleted",target) &&
+                        demolitionHands==beforeHands+2 && GetOptional(actor,"TaskWork")==null,
+                        $"one dispatch strips and mines {cover}: stripped={stripped} active={Main.tile[43,42].active()} type={Main.tile[43,42].type} hands={demolitionHands-beforeHands}");
+                }
+                OrderPick(TileID.Grass);
+                for (int n=0;n<120 && Main.tile[43,42].type==TileID.Grass;n++) Tick();
+                Require(Main.tile[43,42].active() && Main.tile[43,42].type==TileID.Dirt && Forbid(true),
+                    "revoke permission between stripping and excavation");
+                Until(context,input,CanEdit);
+                for (int n=0;n<240 && (GetOptional(actor,"TaskWork")!=null || GetOptional(actor,"TaskWorldHand")!=null);n++) Tick();
+                Require(GetOptional(actor,"TaskWork")==null && GetOptional(actor,"TaskWorldHand")==null &&
+                    Main.tile[43,42].active() && Main.tile[43,42].type==TileID.Dirt && Forbid(false),
+                    "the stripped substrate still needs current build permission");
+                Until(context,input,CanEdit);
+                OrderPick(TileID.Stone);
+                for (int n=0;n<120;n++)
+                {
+                    Tick();
+                    if (GetOptional(actor,"TaskWorldHand") is object swing && (bool)Get(swing,"Submitted")) break;
+                }
+                Require(Main.tile[43,42].active() && GetOptional(actor,"TaskWorldHand")!=null,
+                    "ordinary rock survives a first native strike");
+                Main.tile[43,42].type=TileID.Dirt;
+                Finish("foreign change");
+                Require(Main.tile[43,42].active() && Main.tile[43,42].type==TileID.Dirt,
+                    "an unrelated body change during animation does not count as a pick transformation");
+                OrderPick(TileID.Dirt);
+                Finish("fresh dirt order");
+                Require(!Main.tile[43,42].active(),"a new instruction can still clear the authorised cell");
+                Console.WriteLine("PASS companion native pick strips grass and moss then clears substrate; revoked and foreign changes remain");
                 // The miner can legitimately pick up the previous stone.
                 // Keep a single known source for the blue debit assertion.
                 foreach (var piece in body.inventory) if (piece.type==ItemID.StoneBlock) piece.TurnToAir();

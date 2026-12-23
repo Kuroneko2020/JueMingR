@@ -490,7 +490,11 @@ namespace JueMingR.TerrariaHost.Tools
         private static void MiningLeave(NativeMiningScope __state){miningScope=__state;}
         private static Exception MiningFinal(NativeMiningScope __state,Exception __exception){miningScope=__state;return __exception;}
         private static void BeforePick(Player __instance,int __0,int __1,out AutoMining.ManualHit __state){__state=ReferenceEquals(__instance,miningScope.Player) && ReferenceEquals(__instance.HeldItem,miningScope.Item) && __0==miningScope.X && __1==miningScope.Y?host.Mining.BeforePick(__instance,__0,__1):default(AutoMining.ManualHit);}
-        private static void AfterPick(Player __instance,AutoMining.ManualHit __state){host?.Mining.AfterPick(__instance,__state);}
+        private static void AfterPick(Player __instance,int __0,int __1,AutoMining.ManualHit __state)
+        {
+            HostCompanions.ObserveConstructionPick(__instance,__0,__1);
+            host?.Mining.AfterPick(__instance,__state);
+        }
         private struct PlantScope {internal HerbHarvest.HarvestReceipt Harvest;internal Action<Exception> Build;}
         [HarmonyPriority(Priority.First)]
         private static bool BeforePlant(Player __instance,out PlantScope __state)

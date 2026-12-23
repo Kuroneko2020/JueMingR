@@ -56,7 +56,14 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 bool changed = state.Result?.State == "succeeded";
                 if (changed) state.Moves++;
-                if (state.PendingHandReleased)
+                if (state.PendingHandReleased && state.Work.Hand.PickSubstrate.HasValue)
+                {
+                    // A stripped tile is still occupied. Leave this cursor
+                    // and layer available for a fresh tool and permission
+                    // check without crediting a removal or advancing the pass.
+                    if (Main.netMode == 1) state.HasUnconfirmedWork = true;
+                }
+                else if (state.PendingHandReleased)
                 {
                     // An optimistic effect only releases this hand. Wait on
                     // the shared terrain ledger before replacing the body.

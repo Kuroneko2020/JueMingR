@@ -108,8 +108,8 @@ namespace NativeWorldTextProbe
                 preview = (BlueprintProjectionTrimPlan)Get(host, "TrimPlan");
                 var objectGeometry = (BlueprintTrimGeometry)Get(host, "TrimObjectGeometry");
                 var manualGeometry = (BlueprintTrimGeometry)Get(host, "TrimManualGeometry");
-                Require(preview.RemovedLayerCount == 3 && objectGeometry.Contains(8, 0) && objectGeometry.Contains(8, 1) &&
-                    manualGeometry.Contains(8, 0) && manualGeometry.Contains(2, 0) && !manualGeometry.Contains(8, 1) && ReferenceEquals(Get(mirrored, "Mask"), baseline),
+                Require(preview.RemovedLayerCount == 3 && objectGeometry.Contains(138, Y) && objectGeometry.Contains(138, Y+1) &&
+                    manualGeometry.Contains(138, Y) && manualGeometry.Contains(132, Y) && !manualGeometry.Contains(138, Y+1) && ReferenceEquals(Get(mirrored, "Mask"), baseline),
                     "cumulative union is exactly two chair Tiles plus the independently selected wall, retaining the chair-foot wall");
                 NativeBlueprintInputRecoveryChecks.PresentWorld(host);
                 NativeQuickItemChecks.Sample(input, Array.Empty<Keys>()); Call(host, "ConfirmTrimProjection"); Call(host, "ProcessInput");

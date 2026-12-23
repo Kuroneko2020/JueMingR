@@ -36,7 +36,8 @@ namespace JueMingR.TerrariaHost.Companions
             hand.Submitted && !hand.Cancelled && !hand.SentToWorld && hand.NativeAt == Main.GameUpdateCount &&
             ReferenceEquals(hand.Execution.Job.Current,hand.Execution) &&
             !CompanionZones.Current.ForbidBuild && WorldActionPermitted(hand.Point,hand.Operation,hand.Placement) &&
-            (hand.Operation != "place_wall" || WallFillPermitted(hand.Point,hand.Source));
+            (hand.Operation != "place_wall" || WallFillPermitted(hand.Point,hand.Source) &&
+                hand.BlueprintPrediction?.Owner.WallFillPending(hand.Point.X,hand.Point.Y,hand.Source)!=true);
 
         internal static bool AllowConstructionPlace(Player player) =>
             !IsConstructionHand(player) || ConstructionPressCurrent(CompanionHooks.CurrentActor.TaskWorldHand);
@@ -60,6 +61,7 @@ namespace JueMingR.TerrariaHost.Companions
             return !body.noBuilding && ReferenceEquals(body.inventory,work.Inventory) &&
                 ReferenceEquals(item,body.inventory[work.Chosen]) && item.type == itemType && !item.IsAir &&
                 item.stack == work.Quantity && (!item.favorited || !item.consumable) &&
+                (work.Operation!="place_wall" || !owner.WallFillPending(work.Point.X,work.Point.Y,item)) &&
                 SupplyAdmitted(actor,body.inventory,0,work.Chosen,ownsSelected:body.selectedItem==work.Chosen) &&
                 (work.Removal == null ? work.Material?.Current(item) != false :
                     owner.DemolitionCurrent(work.Removal) && owner.DemolitionTool(work.Removal,body,item));
@@ -93,15 +95,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var zones = CompanionZones.Current;
             if (source.stack <= 1 || (zones.Kinds & ZoneKind.Build) == 0) return true;
-            bool OtherWall(int x,int y) => (x != point.X || y != point.Y) &&
-                CompanionNativeContact.Loaded(x,y) && Main.tile[x,y].wall != source.createWall;
-            bool Safe(int x,int y)
-            {
-                if (!zones.Has(x,y,ZoneKind.Build)) return true;
-                if (!CompanionNativeContact.Loaded(x,y)) return false;
-                return Main.tile[x,y].wall != 0 || OtherWall(x-1,y) || OtherWall(x+1,y) ||
-                    OtherWall(x,y-1) || OtherWall(x,y+1);
-            }
+            bool Safe(int x,int y) => !zones.Has(x,y,ZoneKind.Build) ||
+                !HostBlueprint.MayFillWall(point.X,point.Y,x,y,source.createWall);
             return Safe(point.X-1,point.Y) && Safe(point.X+1,point.Y) &&
                 Safe(point.X,point.Y-1) && Safe(point.X,point.Y+1);
         }

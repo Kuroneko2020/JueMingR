@@ -177,12 +177,51 @@ namespace NativeWorldTextProbe
                         Main.tile[43,42].type==TileID.Stone && p.inventory[12].stack==3,
                         "confirmed empty receives exactly one stone and the rejected removal keeps the restored dirt");
                     Call(host,"SetAutoBuild",false); Call(host,"ClearProjection");
+                    ConstructionDelayedFill(context,host,tools,input,wire);
                 }
             }
             finally
             {
                 Main.clientPlayer=client; Main.player[1]=actor; Call(context,"UpdateRuntime");
             }
+        }
+
+        private static void ConstructionDelayedFill(object context,object host,object tools,object input,
+            NativeCompanionWorldReceiptChecks.NativeWire wire)
+        {
+            var p=Reset(context,host,tools,input);
+            Main.tile[44,42].wall=WallID.Wood;
+            Main.tile[44,41].wall=Main.tile[44,43].wall=Main.tile[45,42].wall=WallID.Stone;
+            CaptureCell Wall(int dx) => new CaptureCell { X=dx,Layers=CaptureLayer.Wall,WallType=WallID.Stone };
+            var placement=Place(context,host,input,Asset(host,Wall(0),Wall(1),Wall(3)),43,42);
+            Call(host,"SetRemoveConflicts",true);
+            var args=new object[]{placement,Wall(1),Array.Empty<CaptureObject>(),(ushort)0,null};
+            Require((bool)Call(host,"TryBlueDemolition",args),"an actual mismatched wall can be removed");
+            var attempt=Guid.NewGuid();
+            var proof=Call(host,"BindDemolitionPrediction",args[4],attempt,Main.player[1]);
+            Require((bool)Call(host,"BeginTaskBuildNative",proof,attempt),"an actor opens the wall prediction");
+            WorldGen.KillWall(44,42);
+            Call(host,"EndTaskBuildNative",proof);
+            Require((ushort)Call(host,"PendingTaskBuildLayers",44,42)==2 && Main.tile[44,42].wall==0,
+                "only the predicted empty wall is pending");
+            var origin=new BlueprintProjectionBounds(43,42,1,1);
+            var wall=Call(host,"BindTaskBuildPrediction",placement,Get(placement,"View"),origin,origin.Expand(1),(ushort)2,attempt);
+            p.inventory[12].SetDefaults(ItemID.StoneWall);
+            Set(wall,"WallSource",p.inventory[12]);
+            Require(!(bool)Call(host,"TaskBuildPlacementPending",wall),"a single wall cannot trigger the extra fill");
+            p.inventory[12].stack=6;
+            Require((bool)Call(host,"TaskBuildPlacementPending",wall) && !(bool)Call(host,"BeginTaskBuildNative",wall,attempt),
+                "even without zones the pending side hole prevents this companion wall start");
+            Call(host,"SetRemoveConflicts",false); SetAutomatic(host,input,true);
+            Until(context,input,()=>Main.tile[46,42].wall==WallID.Stone);
+            for(int i=0;i<100;i++)Step(context,input);
+            Require(Main.tile[43,42].wall==0 && Main.tile[44,42].wall==0 && p.inventory[12].stack==5,
+                "the player spends one independent wall without filling the unconfirmed hole");
+            wire.Authority[44,42]=new Tile();
+            wire.DecodePrimary(wire.ServerSquare(44,42));
+            Until(context,input,()=>Main.tile[43,42].wall==WallID.Stone && Main.tile[44,42].wall==WallID.Stone);
+            Require(p.inventory[12].stack==3,"native wall work resumes with exactly two more walls after confirmation");
+            Call(host,"SetAutoBuild",false); Call(host,"ClearProjection");
         }
     }
 }

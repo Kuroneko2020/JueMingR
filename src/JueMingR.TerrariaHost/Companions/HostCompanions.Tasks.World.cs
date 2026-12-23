@@ -32,6 +32,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskTravel PickupTravel;
             internal bool TracksMiningDrop => Operation == "mine" && ProductType > 0;
             internal bool EffectConfirmed, ProductAmbiguous;
+            internal ushort? PickSubstrate;
             internal NPC Critter;
             internal int CritterGeneration;
             internal uint CritterDeadline;
@@ -529,7 +530,7 @@ namespace JueMingR.TerrariaHost.Companions
             var hand = actor.TaskWorldHand;
             if (hand == null) return false;
             hand.Pressed = false;
-            if (!canPress || hand.Cancelled || actor.TaskWork?.Paused == true) return true;
+            if (!canPress || hand.Cancelled || hand.PickSubstrate.HasValue || actor.TaskWork?.Paused == true) return true;
             if (hand.Operation=="mine" && hand.Submitted && hand.Source!=null && IsMiningDrill(hand.Source) &&
                 !hand.SentToWorld && hand.Pulses<24 && actor.Body.channel && actor.Body.selectedItem==hand.Slot && WorldHandCurrent(actor,hand))
             {
@@ -689,6 +690,8 @@ namespace JueMingR.TerrariaHost.Companions
                 actor.Body.controlUseItem = false;
                 return false;
             }
+            if (hand.Operation == "place_wall" && hand.BlueprintPrediction != null)
+                hand.BlueprintPrediction.WallSource = hand.Source;
             if (hand.BlueprintPrediction is HostBlueprint.TaskBuildPrediction blueprint &&
                 !blueprint.Owner.BeginTaskBuildNative(blueprint,hand.Execution.AttemptId))
             {
@@ -783,6 +786,20 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
+        // PickTile can leave a different, still active body behind. Record
+        // only the native pick's own coordinates and immediate output. A
+        // later change under a swinging pick is not evidence of this hit.
+        internal static void ObserveConstructionPick(Player player,int x,int y)
+        {
+            if (!IsConstructionHand(player)) return;
+            var hand = CompanionHooks.CurrentActor.TaskWorldHand;
+            if (hand.Operation != "mine" || hand.Removal == null || !hand.Submitted || hand.Cancelled ||
+                hand.NativeAt != Main.GameUpdateCount || hand.Point.X != x || hand.Point.Y != y) return;
+            var tile = Main.tile[x,y];
+            if (tile != null && tile.active() && tile.type != hand.Before.Type)
+                hand.PickSubstrate = tile.type;
+        }
+
         private void AfterWorldTaskHand(Actor actor)
         {
             var hand = actor.TaskWorldHand;
@@ -795,6 +812,23 @@ namespace JueMingR.TerrariaHost.Companions
             bool known = CompanionNativeContact.Loaded(hand.Point.X,hand.Point.Y);
             var actual = known ? new TileFact(Main.tile[hand.Point.X,hand.Point.Y]) : default(TileFact);
             bool changed = known && !WorldTargetCurrent(hand.Before,actual,hand.Operation);
+            if (hand.PickSubstrate.HasValue)
+            {
+                // Check the shared transformation table after the native
+                // ledger has recorded this actor. A later server image may
+                // settle that ledger before the animation ends.
+                if (!known || !actual.Active || actual.Type != hand.PickSubstrate.Value || hand.Cancelled ||
+                    actor.Body.dead || actor.TaskWork?.Current != hand.Execution ||
+                    hand.NativeAt == Main.GameUpdateCount && !((BlueprintWork)hand.Execution.State).Owner.IsPickTransform(hand.Removal,actor.Body))
+                    hand.PickSubstrate = null;
+                else
+                {
+                    if (!FreeHand(actor.Body)) return;
+                    ReleaseWorldHand(actor,hand);
+                    hand.ContinueBlueprint();
+                    return;
+                }
+            }
             var remaining = hand.Slot < 0 ? null : actor.Body.inventory[hand.Slot];
             bool debit = hand.Slot >= 0 && (remaining?.type != hand.Type || remaining.stack < hand.Stack) ||
                 hand.Auxiliary != null && (hand.Auxiliary.stack < hand.AuxiliaryStack ||

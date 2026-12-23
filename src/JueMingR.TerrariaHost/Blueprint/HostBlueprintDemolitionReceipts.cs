@@ -45,6 +45,26 @@ namespace JueMingR.TerrariaHost.Blueprint
             ushort from=proof.BeforeType, to=debt.Expected.Type;
             if (from>=Main.tileMoss.Length || to==UInt16.MaxValue ||
                 (debt.Expected.Difference(TaskBuildValue.Read(x,y))&TaskTileFields)!=0) return false;
+            return PickTransform(from,to);
+        }
+
+        // The scoped hand supplies its actual mining hit on this native
+        // tail. A multiplayer transition additionally needs that hand's
+        // own changed field, never a later read of someone else's tile.
+        internal bool IsPickTransform(DemolitionTarget target,Player actor)
+        {
+            if (target?.Layer!=TaskTileBody || actor==null || !actor.active ||
+                !ReferenceEquals(Main.player[actor.whoAmI],actor) || !TerrainKnown(target.X,target.Y)) return false;
+            var tile=Main.tile[target.X,target.Y];
+            if (!tile.active() || !PickTransform(target.Before.Type,tile.type)) return false;
+            return Main.netMode!=1 || ReadTaskBuildDebt(target.X,target.Y,out var debt) &&
+                debt.TileRemoval?.Actor==actor.whoAmI && debt.TileRemoval.BeforeType==target.Before.Type &&
+                CanContinuePick(target.X,target.Y,debt);
+        }
+
+        private static bool PickTransform(ushort from,ushort to)
+        {
+            if (from>=Main.tileMoss.Length) return false;
             switch (from)
             {
                 case 2: case 23: case 109: case 199: case 477: case 492: return to==TileID.Dirt;

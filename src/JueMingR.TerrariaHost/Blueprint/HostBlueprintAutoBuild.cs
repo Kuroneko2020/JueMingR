@@ -383,6 +383,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             if(placement.Kind==BlueprintPlacementKind.Wall)
             {
                 if(item.createWall!=placement.WallType)return InvalidBuildTarget(target);
+                if(WallFillPending(target.WorldX,target.WorldY,item))
+                    return BlockBuildTarget(target,BlueprintBuildWait.Dynamic);
                 return wallPositionCurrent || NativeWallBuildPosition(target);
             }
             if(item.createTile!=sourcePlacement.TileType || item.createTile!=724 && item.placeStyle!=sourcePlacement.Style)return InvalidBuildTarget(target);
