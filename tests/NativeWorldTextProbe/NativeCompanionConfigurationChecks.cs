@@ -204,8 +204,6 @@ namespace NativeWorldTextProbe
                     Require(budget-->0&&(int)Get(window,"bodyOffset")<(int)Get(window,"bodyMaximum"),"requested configuration control is scroll reachable: "+prefix+" y="+Get(window,"bodyOffset")+"/"+Get(window,"bodyMaximum")+" tail="+string.Join(",",Controls(window).Cast<object>().Select(row => Get(row,"Key").ToString().Split('/')[0]).Reverse().Take(6)));
                     var scrollPoint = NativeToolsUiChecks.Point(Get(window,"configurationViewport"));
                     frame(scrollPoint,false,neutral,-120);
-                    if (budget == 39) Console.WriteLine("SCROLL " + prefix + " requested=" + scrollPoint + " sampled=" + Get(window,"pointer") +
-                        " consumed=" + Get(window,"ConsumeWheel") + " offset=" + Get(window,"bodyOffset") + " maximum=" + Get(window,"bodyMaximum"));
                 }
             };
             Action<string> scrollInventoryTo=prefix=>{
@@ -793,7 +791,7 @@ namespace NativeWorldTextProbe
             try
             {
                 ime.SetValue(imeInput, new PreviewIme(ime.FieldType).GetTransparentProxy());
-                var label = ((IEnumerable)Get(window, "labels")).Cast<object>().Single(e => (string)Get(e, "Text") == "自动传送");
+                var label = ((IEnumerable)Get(window, "labels")).Cast<object>().Single(e => (string)GetOptional(e, "Text") == "自动传送");
                 Step(NativeToolsUiChecks.Point(Get(label, "HintRect")), false, held);
                 Require((bool)Get(Get(window, "hint"), "Visible") &&
                     (string)Get(Get(label, "Description"), "Text") == "到达条件后AI尝试自动传送到玩家",

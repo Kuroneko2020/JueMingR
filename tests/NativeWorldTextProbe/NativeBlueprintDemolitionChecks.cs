@@ -66,6 +66,24 @@ namespace NativeWorldTextProbe
                 Require(Main.tile[43,42].active(),"retired component cannot attack a new building");
                 Call(host,"SetAutoDemolish",false);
                 p=Reset(context,host,tools,input);
+                Require(WorldGen.PlaceObject(44,42,TileID.Chairs,true),"original chair has a real two-member footprint");
+                var cover=new CaptureCell { Layers=CaptureLayer.Wall,WallType=WallID.Wood };
+                Place(context,host,input,Asset(host,cover),44,41);
+                NativeQuickItemChecks.Sample(input,Array.Empty<Keys>()); Call(host,"ToggleRed");
+                Call(host,"AcceptRedPointer",true,false,44,42,200,160);
+                Call(host,"AcceptRedPointer",false,true,44,42,200,160);
+                Call(host,"CommitRed");
+                Require(map.At(44,42)!=null && map.At(44,41)==null,"red spans only touch the lower member");
+                Call(host,"SetAutoDemolish",true);
+                for (int i=0;i<100;i++) Step(context,input);
+                Require(Main.tile[44,41].active() && Main.tile[44,42].active() && map.Regions.Count==1,
+                    "a blue box touching the opposite member protects the whole chair");
+                Call(host,"ClearProjection");
+                Until(context,input,()=>map.Regions.Count==0 && !(bool)Get(Get(tools,"Use"),"Active"));
+                Require(!Main.tile[44,41].active() && !Main.tile[44,42].active() && Main.tile[44,43].active(),
+                    "ordinary partial overlap can remove the whole item without clearing other cells");
+                Call(host,"SetAutoDemolish",false);
+                p=Reset(context,host,tools,input);
                 NativeToolsChecks.Tile(44,42,TileID.Dirt);
                 var cell=new CaptureCell { Layers=CaptureLayer.Tile,TileType=TileID.Stone };
                 Place(context,host,input,Asset(host,cell),44,42); SetAutomatic(host,input,true);

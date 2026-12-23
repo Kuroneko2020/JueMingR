@@ -163,7 +163,7 @@ namespace JueMingR.TerrariaHost.Hotkeys
             // Binding edits bypass Invoke. Recheck the same identity and rename
             // lock at capture and commit, without requiring an active actor.
             Func<bool> available = () => currentIdentity() &&
-                (setting != CompanionSetting.Follow || !host.IsFishing(ownerId, profileId)) &&
+                (setting != CompanionSetting.Follow || !host.IsFishing(ownerId, profileId) && !host.Constructing(profileId)) &&
                 (setting != CompanionSetting.FishingMode || host.CanStartFishing(ownerId, profileId) || host.IsFishing(ownerId, profileId));
             Action command = () => host.ToggleCompanionSetting(ownerId, profileId, setting);
             if (setting == CompanionSetting.FishingMode)

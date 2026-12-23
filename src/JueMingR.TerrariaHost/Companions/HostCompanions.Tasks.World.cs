@@ -800,6 +800,15 @@ namespace JueMingR.TerrariaHost.Companions
                 hand.Auxiliary != null && (hand.Auxiliary.stack < hand.AuxiliaryStack ||
                 !ReferenceEquals(actor.Body.inventory[hand.AuxiliarySlot],hand.Auxiliary));
             bool localEffect = hand.Submitted && changed && WorldEffectMatches(hand,actual) && hand.ObjectPlaced?.Invoke() != false;
+            bool construction = hand.Execution?.State is BlueprintWork work && work.Order != null;
+            if (construction && hand.NeedsDebit)
+            {
+                // A different item in the same slot cannot stand in for a
+                // debit on the actual ingredient held at ItemCheck.
+                var ingredient = hand.Auxiliary ?? hand.Source;
+                debit = ingredient != null && (ingredient.IsAir || ingredient.stack <
+                    (hand.Auxiliary == null ? hand.Stack : hand.AuxiliaryStack));
+            }
             if(blueprint!=null)
             {
                 // Latch the real local effect before a later server image
@@ -821,9 +830,13 @@ namespace JueMingR.TerrariaHost.Companions
             // separately. Never combine a 17/79 echo with a later local read.
             bool actualEffect = localEffect && (blueprint == null && (Main.netMode != 1 || hand.TileEcho) ||
                 blueprint != null && hand.ContainerGone);
-            if (hand.Execution?.State is BlueprintWork work && work.Order != null && hand.NeedsDebit)
-                actualEffect &= (hand.Source?.consumable != true || hand.Source.IsAir || hand.Source.stack < hand.Stack) &&
-                    (hand.Auxiliary == null || hand.Auxiliary.IsAir || hand.Auxiliary.stack < hand.AuxiliaryStack);
+            if (construction)
+            {
+                // Single-player effects happen in this native use. While
+                // waiting out animation, a later player's change is not ours.
+                actualEffect = hand.EffectConfirmed || actualEffect && (!hand.NeedsDebit || debit) &&
+                    (Main.netMode == 1 || hand.NativeAt == Main.GameUpdateCount);
+            }
             hand.EffectConfirmed |= actualEffect;
             if (actualEffect && hand.ProductType > 0 && obtained == 0 && !hand.Cancelled &&
                 actor.TaskWork?.Paused != true && actor.TaskTravel?.Temporary != true)

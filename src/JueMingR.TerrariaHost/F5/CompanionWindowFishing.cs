@@ -51,12 +51,13 @@ namespace JueMingR.TerrariaHost.F5
             fishingPane.ProcessInput(true, keys, point, ready, focused, dragging || rename.AwaitingReceipt, wheel);
             bool escape = (popup || editingFishing) && input.Hotkeys.IsNew((int)Keys.Escape);
             if (escape) input.ConsumeCancellation((int)Keys.Escape);
-            if (!escape && !fishingPane.OwnsPopupGesture) return false;
+            bool listWheel = wheel != 0 && fishingPane.BlocksPageWheel;
+            if (!escape && !listWheel && !fishingPane.OwnsPopupGesture) return false;
 
             // Closing an editor cannot replay the press/release against the
             // configuration buttons or the Terraria world underneath it.
-            OwnsPointer = fishingPane.OwnsPointer || fishingPane.BlockPointer;
-            ConsumeWheel = fishingPane.ConsumeWheel || popup && fishingPane.BlocksPageWheel;
+            OwnsPointer = listWheel || fishingPane.OwnsPointer || fishingPane.BlockPointer;
+            ConsumeWheel = fishingPane.ConsumeWheel || listWheel;
             leftTail |= fishingPane.ConsumeLeft;
             rightTail |= fishingPane.ConsumeRight;
             armedKey = null; previousLeft = left; previousRight = right;

@@ -931,6 +931,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         { preparedBuild = null; ClearBuildContinuation(); if (AutoBuildEnabled) buildActivationRevision++; else RemoveBuildSources(); MaterialBuildEligibilityRevision++; ObserveMaterialDemand(); }
         private void ClearAutomaticBuild()
         {
+            ReleaseRemovalPage(); preparedRemoval = null;
             CancelAutomaticBuild();
             // Common failure revokes producers, not the admitted native use.
             // Keep both its token and matching flight until the original

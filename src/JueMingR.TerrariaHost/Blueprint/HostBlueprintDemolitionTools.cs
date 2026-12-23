@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using JueMingR.Features.Blueprint;
 using JueMingR.TerrariaHost.Tools;
 using Microsoft.Xna.Framework;
@@ -20,10 +21,14 @@ namespace JueMingR.TerrariaHost.Blueprint
         private BlueprintProjectionBounds removalCore;
         private BlueprintProjectionWindow removalPage;
         private int removalX, removalY;
+        private readonly Dictionary<BlueprintProjectionPlacement,(BlueprintProjectionView View,BlueprintProjectionBounds Core,BlueprintProjectionWindow Page)>
+            removalPages=new Dictionary<BlueprintProjectionPlacement,(BlueprintProjectionView,BlueprintProjectionBounds,BlueprintProjectionWindow)>();
+        private long removalRevision;
 
         internal bool PlayerWorkingOn(BlueprintProjectionBounds bounds) =>
             activeRemoval != null && MatchIntersects(activeRemoval.Bounds,bounds) ||
-            activeBuild != null && MatchIntersects(activeBuild.Target.Bounds,bounds);
+            activeBuild != null && MatchIntersects(activeBuild.Target.Bounds,bounds) ||
+            HasSession && player.controlUseItem && bounds.Contains(Player.tileTargetX,Player.tileTargetY);
 
         private void ClearDemolitionSession()
         {
@@ -63,7 +68,11 @@ namespace JueMingR.TerrariaHost.Blueprint
             VerifyRedRegions(tick);
             bool red=AutoDemolishEnabled && RedSceneReady && RedRegions.Count!=0;
             bool blue=AutoBuildEnabled && RemoveConflictsEnabled && projectionScene.Count!=0;
-            if (!blue) ReleaseRemovalPage();
+            if (!blue || removalRevision!=projectionSceneRevision)
+            {
+                if (removalOwner!=null || removalPages.Count!=0) ReleaseRemovalPage();
+                removalRevision=projectionSceneRevision;
+            }
             var p=buildTools?.Player;
             if ((!red && !blue) || !CanRemoveAutomatically(p)) { preparedRemoval=null; return; }
             if (buildTools.Use.Active || tick<nextRemovalSearch) return;
@@ -110,15 +119,18 @@ namespace JueMingR.TerrariaHost.Blueprint
             }
         }
 
-        private void ReleaseRemovalPage()
+        private void ReleaseRemovalPage(bool clear=true)
         {
+            if (clear) removalPages.Clear();
             ReleaseTaskProjectionRead(removalRead);
             removalRead=null; removalOwner=null; removalView=null; removalPage=null; blueCell=0;
         }
 
         // The same immutable window transport as companion work. Even before
         // material inventory is published a true obstruction can be removed.
-        // Keep one nearby page, never the renderer or a full template.
+        // Four bounded immutable cores avoid reopening the library every
+        // three ticks when a second placement exists. Neither world results
+        // nor eligibility survive a pass.
         private void FindBlueRemoval(Player p, BlueprintProjectionBounds reach)
         {
             if (MaterialCatalog==null) return;
@@ -138,9 +150,14 @@ namespace JueMingR.TerrariaHost.Blueprint
                     int right=Math.Min(owner.View.Width,reach.Right-owner.OriginX), bottom=Math.Min(owner.View.Height,reach.Bottom-owner.OriginY);
                     if (left>=right || top>=bottom) continue;
                     var core=new BlueprintProjectionBounds(left,top,right-left,bottom-top);
-                    var read=BeginTaskProjectionRead(owner,owner.View.SourceBounds(core.Expand(18)));
-                    if (read==null) continue;
-                    removalRead=read; removalOwner=owner; removalView=owner.View; removalCore=core;
+                    if (removalPages.TryGetValue(owner,out var retained) && ReferenceEquals(retained.View,owner.View) &&
+                        retained.Core.Equals(core)) removalPage=retained.Page;
+                    else
+                    {
+                        removalRead=BeginTaskProjectionRead(owner,owner.View.SourceBounds(core.Expand(18)));
+                        if (removalRead==null) continue;
+                    }
+                    removalOwner=owner; removalView=owner.View; removalCore=core;
                     removalX=owner.OriginX; removalY=owner.OriginY;
                     break;
                 }
@@ -154,6 +171,9 @@ namespace JueMingR.TerrariaHost.Blueprint
                 if (!removalView.TryApplyWorkCore(removalRead.Window,removalCore,out removalPage,out _))
                 { ReleaseRemovalPage(); return; }
                 ReleaseTaskProjectionRead(removalRead); removalRead=null;
+                if (removalPage.EstimatedBytes<=BuildSourceByteLimit/BuildSourcePartLimit &&
+                    (removalPages.Count<BuildSourcePartLimit || removalPages.ContainsKey(removalOwner)))
+                    removalPages[removalOwner]=(removalView,removalCore,removalPage);
             }
             for (int i=0;i<24 && blueCell<removalPage.Cells.Count;i++)
             {
@@ -170,12 +190,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 }
             }
             if (blueCell<removalPage.Cells.Count) return;
-            if (projectionScene.Count>1 || reach.Left>removalX+removalCore.Left || reach.Top>removalY+removalCore.Top ||
-                reach.Right<removalX+removalCore.Right || reach.Bottom<removalY+removalCore.Bottom ||
-                reach.Left<removalX+removalCore.Left && removalCore.Left>0 || reach.Top<removalY+removalCore.Top && removalCore.Top>0 ||
-                reach.Right>removalX+removalCore.Right && removalCore.Right<removalView.Width ||
-                reach.Bottom>removalY+removalCore.Bottom && removalCore.Bottom<removalView.Height) ReleaseRemovalPage();
-            else blueCell=0;
+            ReleaseRemovalPage(false);
         }
 
         private bool RemovalEnabled(DemolitionTarget target) =>

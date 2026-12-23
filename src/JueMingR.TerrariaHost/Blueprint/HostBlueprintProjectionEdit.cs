@@ -26,11 +26,11 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal bool OwnMirrorCancellation { get { return ProjectionEditing && projectionEditKind == BlueprintProjectionEditKind.Mirror; } }
         internal bool OwnTrimCancellation { get { return ProjectionEditing && projectionEditKind == BlueprintProjectionEditKind.Trim; } }
         internal bool CanInvokeMirror { get { return ControlsEnabled && (OwnMirrorCancellation || CanMoveProjection); } }
-        internal bool CanInvokeTrim { get { return ControlsEnabled && (OwnTrimCancellation || CanRemoveProjection || CanRemoveRed); } }
+        internal bool CanInvokeTrim { get { return ControlsEnabled && (OwnTrimCancellation || CanRemoveProjection || !ProjectionEditing && CanRemoveRed); } }
         internal bool CanInvokeConfirmTrim { get { return ControlsEnabled && OwnTrimCancellation && !trimFinalizing && !TrimDragging &&
             !HasUnverifiedTrimSelection && trimSealedVersion > 0 && TrimHasContent && TrimBatchCurrent(); } }
         internal string MirrorDisabledReason { get { return CanInvokeMirror ? null : ProjectionActionHint; } }
-        internal string TrimDisabledReason { get { return CanInvokeTrim ? null : ProjectionActionHint; } }
+        internal string TrimDisabledReason { get { return CanInvokeTrim ? null : !ProjectionEditing && RedRegions.Count != 0 && !RedSceneReady ? RedDisabledReason : ProjectionActionHint; } }
         internal string ConfirmTrimDisabledReason { get { return CanInvokeConfirmTrim ? null : !ControlsEnabled ? "请先进入可用世界" :
             !OwnTrimCancellation ? "请先进入局部修剪" : trimFinalizing ? "正在应用修剪…" : TrimDragging ? "请先完成当前拖选" :
             HasUnverifiedTrimSelection ? "正在核对修剪范围…" : trimSealedVersion == 0 ? "先拖出修剪范围并松开鼠标" :

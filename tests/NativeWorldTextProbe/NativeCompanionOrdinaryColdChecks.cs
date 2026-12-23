@@ -30,7 +30,9 @@ namespace NativeWorldTextProbe
 
         internal static void Run(string content, string output)
         {
-            string isolated = Path.Combine(Path.GetFullPath(output), "ordinary-companion-" + Guid.NewGuid().ToString("N"));
+            // Leave room for both GUIDs and the atomic archive suffix
+            // under the ordinary .NET Framework path limit.
+            string isolated = Path.Combine(Path.GetFullPath(output), Path.GetRandomFileName());
             RunProcess(content, isolated, "CompanionOrdinaryColdSeed");
             RunProcess(content, isolated, "CompanionOrdinaryColdVerify");
         }
@@ -208,6 +210,14 @@ namespace NativeWorldTextProbe
             Require(GetOptional(context, "Blueprint") != null && GetOptional(context, "Fishing") != null,
                 "ordinary blueprint and fishing are both composed");
 
+            // The hotkey now immediately prepares the independent window.
+            // Supply its actual CPU admission inputs before issuing the key.
+            FiniteCostChecks.SetCpuFont(10);
+            Terraria.GameContent.TextureAssets.MagicPixel = NativeTargetMotionInputChecks.CpuTexture(1,1);
+            Main.screenWidth = 900;
+            Main.screenHeight = 640;
+            Main.UIScale = 1;
+            Terraria.GameInput.PlayerInput.CacheOriginalScreenDimensions();
             var state = Get(shell, "State");
             var renderer = Get(shell, "renderer");
             Call(renderer, "RefreshResources");

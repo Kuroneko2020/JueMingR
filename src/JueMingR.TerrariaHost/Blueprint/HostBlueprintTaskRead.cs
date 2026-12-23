@@ -231,6 +231,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             proof.Before=null;activeTaskBuildCalls.Remove(proof);
             if(proof.WorldEpoch!=taskBuildWorldEpoch || !TaskBuildWorldCurrent)return;
             var bounds=proof.Bounds;ushort affected=0;int at=0;
+            RemovalEvidence removal=null;
             for(int y=bounds.Top;y<bounds.Bottom;y++)for(int x=bounds.Left;x<bounds.Right;x++)
             {
                 var actual=TaskBuildValue.Read(x,y);ushort fields=before[at++].Difference(actual);
@@ -239,8 +240,10 @@ namespace JueMingR.TerrariaHost.Blueprint
                 if(!taskBuildDebts.TryGetValue(region,out var cells))taskBuildDebts.Add(region,cells=new Dictionary<int,TaskBuildDebt>());
                 cells.TryGetValue(key,out var debt);
                 debt.Expected.Merge(actual,fields,debt.Fields);debt.Fields|=fields;
-                if (proof.Removal != null && proof.Removal.X == x && proof.Removal.Y == y && (fields & proof.Removal.Layer) != 0)
-                    debt.Removal = new RemovalEvidence(proof.Removal,proof.Body);
+                // A native furniture break changes more than the clicked
+                // member. A contrary server image must free those members too.
+                if (proof.Removal != null && (fields & proof.Removal.Layer) != 0)
+                    debt.Removal = removal ?? (removal = new RemovalEvidence(proof.Removal,proof.Body));
                 cells[key]=debt;
                 affected|=TaskBuildMatchLayers(fields);
             }
@@ -334,7 +337,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                             // removal. Let later work use the decoded body;
                             // a rejected placement/debit keeps its old guard.
                             var removal = debt.Removal.Layer;
-                            if ((difference & removal) != 0)
+                            if ((difference & removal) != 0 || (DemolitionLayers(Main.tile[x,y]) & removal)==0)
                                 proven |= (ushort)(debt.Fields & RemovalFields(removal));
                             if ((proven & removal) != 0) debt.Removal = null;
                         }

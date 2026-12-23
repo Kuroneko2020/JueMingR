@@ -92,9 +92,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         internal bool RetireRedRegion(RedRegion region)
         {
-            if (!IsRedCurrent(region)) return false;
-            var next = CopyRed(); next.ToggleSpans(region.Spans);
-            redMap.Replace(next.Freeze().Spans);
+            if (!RedSceneReady || !redMap.Remove(region)) return false;
             if (CreatingRed)
             {
                 // An old subtraction must never become a new authorization
@@ -163,7 +161,12 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!released) return;
             var stroke = new BlueprintSelection();
             stroke.ToggleRectangle(redStartX, redStartY, x, y, width, height);
-            foreach (var item in projectionScene) stroke.Exclude(ProtectionBox(item));
+            foreach (var item in projectionScene)
+            {
+                var box = ProtectionBox(item);
+                stroke.Exclude(new BlueprintRectangle(Math.Max(box.Left, RedDragBounds.Left), Math.Max(box.Top, RedDragBounds.Top),
+                    Math.Min(box.RightExclusive, RedDragBounds.RightExclusive), Math.Min(box.BottomExclusive, RedDragBounds.BottomExclusive)));
+            }
             var allowed = stroke.Freeze().Spans;
             redDelta.ToggleSpans(allowed); redPreview.ToggleSpans(allowed);
             CancelRedStroke();

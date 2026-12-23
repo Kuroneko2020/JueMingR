@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using JueMingR.Features.Blueprint;
 using Microsoft.Xna.Framework.Input;
@@ -12,8 +13,30 @@ namespace NativeWorldTextProbe
     // presentation here is an explicit certificate fixture, not a GPU result.
     internal static class NativeBlueprintRedChecks
     {
+        private sealed class SparseRows : IReadOnlyList<BlueprintSpan>
+        {
+            internal int Reads;
+            public int Count => 60000;
+            public BlueprintSpan this[int index]
+            {
+                get
+                {
+                    int x = index % 30 * 100; Reads++;
+                    return new BlueprintSpan(index / 30, x, x + 1);
+                }
+            }
+            public IEnumerator<BlueprintSpan> GetEnumerator()
+            {
+                for (int i = 0; i < Count; i++) yield return this[i];
+            }
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        }
         internal static void Run(object context)
         {
+            var rows = new SparseRows(); var index = new RedRegionMap(); index.Replace(rows); rows.Reads = 0;
+            var visible = index.Visible(new BlueprintRectangle(500, 500, 550, 510)).ToArray();
+            Require(visible.Length == 10 && visible.All(s => s.Left == 500) && rows.Reads < 500 &&
+                index.At(500, 509) == index.At(500, 0), "visible rows seek into 60,000 spans without walking the entire scene");
             WithScene(context, scene =>
             {
                 var host = scene.Host; var map = (RedRegionMap)Get(host, "redMap");
@@ -65,7 +88,11 @@ namespace NativeWorldTextProbe
                 long revision = (long)Get(host, "SceneRevision");
                 Require(map.At(99, 40) != null && map.At(111, 40) != null && ((BlueprintProjectionMask)Get(first, "Mask")).RemovedLayerCount == 0,
                     "cross-color preview stays non-destructive while both templates are verified");
+                var worker = Get(scene.Library, "worker");
+                long copies = (long)Get(worker, "projectionTrimMaskCopies");
+                Require((long)Get(worker, "projectionTrimWorkingBytes") >= 320, "working set includes both verified overlays");
                 Confirm(); scene.WaitFrozen();
+                Require((long)Get(worker, "projectionTrimMaskCopies") == copies + 2, "one final mask composition per affected blue placement");
                 Require(map.Current(unchanged) && ((BlueprintProjectionMask)Get(second, "Mask")).RemovedLayerCount == 0,
                     "all frozen parts still await the same input arbitration");
                 NativeQuickItemChecks.Sample(scene.Input, Array.Empty<Keys>()); Call(host, "ProcessInput");
@@ -89,6 +116,13 @@ namespace NativeWorldTextProbe
                 Require(map.At(140, 40) != null, "air is accepted as a marker before normal world verification");
                 NativeQuickItemChecks.Until(() => { scene.Step(); return map.Regions.Count == 0 && scene.History.Saved; });
                 Require(scene.History.Confirmed.RedSpans.Count == 0, "empty-region retirement saves the final empty scene");
+                Start("ToggleRed"); scene.Pointer(true, -5, 0); scene.Pointer(false, -3, 2); scene.Seal(-4, 1); Confirm();
+                Start("ToggleRemoveRed");
+                Require(!(bool)Get(host, "CanInvokeTrim") && !(bool)Get(host, "CanCreateRed"), "removal owns its world gesture");
+                scene.Seal(-4, 1);
+                Require(map.At(95, 40)?.Area == 8 && (bool)Get(host, "RemovingRed"), "a hole does not select the surrounding region");
+                scene.Seal(-5, 0);
+                Require(map.Regions.Count == 0 && !(bool)Get(host, "ProjectionEditing"), "one real hit releases the entire connected region");
                 Console.WriteLine("PASS red edits: XOR, protected holes, interruption, equal-area and zero, stale region, two-template mixed trim, red-only save and retirement.");
             });
         }

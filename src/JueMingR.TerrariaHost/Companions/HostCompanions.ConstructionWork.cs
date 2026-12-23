@@ -21,6 +21,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal int Span, Column;
             internal ushort Excluded, Layer;
             internal uint? Waiting, Verifying;
+            internal int TimedOutSection = -1;
             internal long LastProgress = -1;
 #if DEBUG
             internal long Inspected;
@@ -142,10 +143,17 @@ namespace JueMingR.TerrariaHost.Companions
 #endif
                 if (!CompanionNativeContact.Loaded(point.X,point.Y))
                 {
-                    state.Awaiting = point;
-                    RegisterSharedTerrainDependency(actor,point);
-                    if (!order.Waiting.HasValue) order.Waiting = Main.GameUpdateCount;
-                    if (Main.GameUpdateCount - order.Waiting.Value < 90) return;
+                    // A failed section request is shared by many cells.
+                    // Keep reading known cells and retry on the next pass.
+                    int section = TerrainKey(Netplay.GetSectionX(point.X),Netplay.GetSectionY(point.Y));
+                    if (order.TimedOutSection != section && !TerrainDependencyExhausted(actor,point))
+                    {
+                        state.Awaiting = point;
+                        RegisterSharedTerrainDependency(actor,point);
+                        if (!order.Waiting.HasValue) order.Waiting = Main.GameUpdateCount;
+                        if (Main.GameUpdateCount - order.Waiting.Value < 90) return;
+                        order.TimedOutSection = section;
+                    }
                     order.Gaps |= ConstructionGap.Unknown;
                     order.Next(state);
                     continue;
@@ -195,6 +203,7 @@ namespace JueMingR.TerrariaHost.Companions
             order.LastProgress = progress;
             order.Gaps = ConstructionGap.None;
             order.Span = order.Column = 0;
+            order.TimedOutSection = -1;
             state.PageX = 0;
             state.PageY = state.View == null ? 0 : (state.View.Height - 1)/64*64;
             state.HasUnconfirmedWork = false;

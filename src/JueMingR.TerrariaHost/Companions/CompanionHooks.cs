@@ -408,7 +408,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return true;
             }
             if (use && a.TaskWorldHand is HostCompanions.TaskWorldHand tail && tail.Previous >= 0 &&
-                tail.Submitted && __instance.selectedItem == tail.Slot && __instance.itemAnimation > 0)
+                tail.Execution?.Operation == "local_construction" && tail.Submitted && __instance.selectedItem == tail.Slot && __instance.itemAnimation > 0)
             {
                 // Keep an already-issued animation off the owner's cursor.
                 // The release must never stage a second placement.

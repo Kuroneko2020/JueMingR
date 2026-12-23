@@ -85,6 +85,7 @@ namespace NativeWorldTextProbe
             var body = (Player)Call(crew,"GetBody",first);
             var other = (Player)Call(crew,"GetBody",second);
             var actor = Call(crew,"Owned",body);
+            var helper = Call(crew,"Owned",other);
             CompanionProfile Profile() => ((IEnumerable)Get(crew,"Profiles")).Cast<CompanionProfile>().Single(row => row.Id == first);
             void Open()
             {
@@ -147,18 +148,49 @@ namespace NativeWorldTextProbe
                 Click("construction-stop");
                 Require(Profile().Behavior.Follow,"stopping restores follow even from standby");
                 body.inventory[0].SetDefaults(ItemID.PlatinumPickaxe);
-                body.inventory[8].SetDefaults(ItemID.WireCutter);
+                other.inventory[8].SetDefaults(ItemID.WireCutter);
+                foreach (var tool in other.inventory) if (tool.pick > 0) tool.TurnToAir();
+                other.Bottom = owner.Bottom + new Vector2(18*16,0);
+                other.velocity = Vector2.Zero;
                 Click("construction-start");
                 Require(Submit(stop)!=null && GetOptional(actor,"TaskWork")!=null,"the old stop cannot retire a later order");
-                owner.position.X += 160;
+                Click("profile:"+second);
+                Click("construction-start");
+                Require(GetOptional(helper,"TaskWork")!=null && Vector2.Distance(owner.Bottom,other.Bottom)<=32,
+                    "one click recalls a distant helper through the ordinary native teleport before work");
+                owner.position.X += 240;
                 Require((Guid)Get(Choice(),"Job")!=Guid.Empty,"distance no longer gates the active order");
                 Call(window,"Close");
+                object Order(object worker) => Get(Get(Get(Get(worker,"TaskWork"),"Current"),"State"),"Order");
+                var miner = Order(actor);
+                var cutter = Order(helper);
+                bool witnessedPick = false, witnessedCutter = false;
+                for (int n=0;n<950 && (GetOptional(actor,"TaskWork")!=null || GetOptional(helper,"TaskWork")!=null);n++)
+                {
+                    long Reads(object order) => (long)(GetOptional(order,"Inspected") ?? 0L);
+                    long firstReads = Reads(miner), secondReads = Reads(cutter);
+                    Tick();
+                    Require(Reads(miner)-firstReads<=96 && Reads(cutter)-secondReads<=96, "bounded red planning per worker");
+                    var a = GetOptional(actor,"TaskWorldHand");
+                    var b = GetOptional(helper,"TaskWorldHand");
+                    Require(a==null || b==null,"only one active hand may claim this cell");
+                    if (a!=null) witnessedPick |= (string)Get(a,"Operation")=="mine";
+                    if (b!=null) witnessedCutter |= (string)Get(b,"Operation")=="cut_wire";
+                    if (GetOptional(actor,"TaskWork")!=null) Require(body.Center.X < owner.Center.X - 96, "miner stays at the site");
+                    if (GetOptional(helper,"TaskWork")!=null) Require(other.Center.X < owner.Center.X - 96, "recalled helper stays at the site");
+                }
+                Require(witnessedPick && witnessedCutter && GetOptional(helper,"TaskWork")==null && GetOptional(helper,"TaskWorldHand")==null &&
+                    ((IEnumerable)Get(crew,"Profiles")).Cast<CompanionProfile>().Single(row=>row.Id==second).Behavior.Follow,
+                    "each worker used its own tool before following again, pick="+witnessedPick+" cutter="+witnessedCutter);
                 Finish("red");
                 Require(!Main.tile[43,42].active() && !Main.tile[43,42].wire() && !Main.tile[43,42].actuator() &&
                     (bool)Call(host,"RedCompleted",region),"native companion pick and cutter finish the entire red area after closing");
                 owner.position = originalPosition;
-                body.Bottom = owner.Bottom;
-                body.velocity = Vector2.Zero;
+                body.Bottom = other.Bottom = owner.Bottom;
+                body.velocity = other.velocity = Vector2.Zero;
+                // The miner can legitimately pick up the previous stone.
+                // Keep a single known source for the blue debit assertion.
+                foreach (var piece in body.inventory) if (piece.type==ItemID.StoneBlock) piece.TurnToAir();
                 body.inventory[9].SetDefaults(ItemID.StoneBlock); body.inventory[9].stack=3;
                 Place(context,host,input,Asset(host,new CaptureCell { Layers=CaptureLayer.Tile, TileType=TileID.GoldBrick },
                     new CaptureCell { X=1, Layers=CaptureLayer.Tile, TileType=TileID.Stone }),42,42);
@@ -171,7 +203,9 @@ namespace NativeWorldTextProbe
                 Finish("blue");
                 Require(!Main.tile[42,42].active() && Main.tile[43,42].active() && Main.tile[43,42].type==TileID.Stone &&
                     body.inventory[9].stack==2 && Scene(host).Length==1 && !(bool)Get(host,"AutoBuildEnabled") &&
-                    !(bool)Get(host,"AutoDemolishEnabled"),"a missing first material yields to the next exact companion debit");
+                    !(bool)Get(host,"AutoDemolishEnabled"),"a missing first material yields to the next exact companion debit " +
+                    $"first={Main.tile[42,42].active()} second={Main.tile[43,42].active()}/{Main.tile[43,42].type} remaining={body.inventory[9].stack} " +
+                    $"scene={Scene(host).Length} owner={owner.Bottom} worker={body.Bottom} helper={other.Bottom}");
                 Require(((IDictionary)Get(crew,"taskLedger")).Count==0,"ordinary dispatch added no historical chat job");
             }
             finally

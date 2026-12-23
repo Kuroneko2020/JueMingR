@@ -66,8 +66,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (Main.netMode != 0 && (Main.netMode != 1 || actor.Connection?.Finished != false)) return "队友连接不可用。";
             if (!CompanionZones.Current.Ready || CompanionZones.Current.ForbidBuild) return "请先关闭当前世界的禁止AI拆建。";
             if (FishingActive(actor) || actor.ContinuousSiteFishing != null || actor.FishingLine.Ending) return "请先停止钓鱼并等收竿结束。";
-            if (actor.TaskWork != null || actor.ManualHand != null || actor.TaskWorldHand != null || HasWaitingWormhole(actor) ||
-                actor.Supplies.Once != null || actor.Supplies.HeldOnce != null) return "请等队友结束当前操作。";
+            if (actor.TaskWork != null || actor.TaskWorldHand != null || HasWaitingWormhole(actor) ||
+                ManualHandBusy(actor) || actor.Supplies.HeldOnce != null) return "请等队友结束当前操作。";
             if (site.Blue != null && !site.Source.TaskProjectionVersionCompatible(site.Blue)) return "无法核对这份蓝图的原版形态。";
             return null;
         }

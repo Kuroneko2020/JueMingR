@@ -81,6 +81,21 @@ namespace JueMingR.Features.Blueprint
             return false;
         }
 
+        // Removing a whole component cannot change connectivity of its
+        // neighbors. Preserve their identity without sorting or unioning again.
+        public bool Remove(RedRegion region)
+        {
+            if (!Current(region)) return false;
+            var spans = new BlueprintSpan[Spans.Count - region.Spans.Count];
+            var active = new RedRegion[spans.Length];
+            var regions = new List<RedRegion>(Regions.Count - 1);
+            foreach (var existing in Regions) if (existing != region) regions.Add(existing);
+            for (int i = 0, j = 0; i < owners.Length; i++)
+                if (owners[i] != region) { spans[j] = Spans[i]; active[j++] = owners[i]; }
+            Spans = Array.AsReadOnly(spans); owners = active; Regions = regions.AsReadOnly();
+            return true;
+        }
+
         // Adjacent rows join only when their half-open X ranges overlap.
         // Build once per completed edit using a sweep, never on Draw or per hit.
         public void Replace(IReadOnlyList<BlueprintSpan> sorted)

@@ -145,6 +145,10 @@ namespace NativeWorldTextProbe
                         Require(dots > 100 && blue > 100 && red > 100,
                             $"committed zone interior retains all patterns ({dots}, {blue}, {red})");
                     }
+                    // Return the final up sample to the ordinary map after
+                    // leaving the zone editor. UiFrame starts after this hook.
+                    NativeToolsUiChecks.Mouse(Vector2.Zero, false);
+                    Call(input, "AfterNativeMouse", new List<string>());
                     Call(shell, "OpenCompanions", Get(Get(Get(shell, "State"), "Layout"), "Viewport"));
                     rest(); rest();
                     Require((bool)Get(window, "Visible"), "the companion manager reopens after editing");
