@@ -166,7 +166,16 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             internal ushort Fields;
             internal TaskBuildValue Expected;
-            internal RemovalEvidence Removal;
+            // Distinct products can arrive in either order at one point.
+            // All wire colours drop the same item, so only one cutter
+            // operation can wait here at a time.
+            internal RemovalEvidence TileRemoval, WallRemoval, CutterRemoval;
+            internal void SetRemoval(ushort layer, RemovalEvidence proof)
+            {
+                if(layer==TaskTileBody)TileRemoval=proof;
+                else if(layer==TaskWallBody)WallRemoval=proof;
+                else CutterRemoval=proof;
+            }
         }
 
         private readonly List<TaskBuildPrediction> activeTaskBuildCalls = new List<TaskBuildPrediction>();
@@ -243,7 +252,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 // A native furniture break changes more than the clicked
                 // member. A contrary server image must free those members too.
                 if (proof.Removal != null && (fields & proof.Removal.Layer) != 0)
-                    debt.Removal = removal ?? (removal = new RemovalEvidence(proof.Removal,proof.Body));
+                    debt.SetRemoval(proof.Removal.Layer,removal ?? (removal = new RemovalEvidence(proof.Removal,proof.Body)));
                 cells[key]=debt;
                 affected|=TaskBuildMatchLayers(fields);
             }
@@ -263,8 +272,13 @@ namespace JueMingR.TerrariaHost.Blueprint
             // an effect after a server correction has invalidated that value.
             return !followLocalValue || (debt.Expected.Difference(TaskBuildValue.Read(x,y))&fields)!=0;
         }
-        internal bool TaskBuildPlacementPending(TaskBuildPrediction proof) =>
-            proof.PlacementFields!=0 && TaskBuildBodyPending(proof.Target,proof.PlacementFields);
+        internal bool TaskBuildPlacementPending(TaskBuildPrediction proof)
+        {
+            var target=proof.Removal;
+            if (target?.Layer==TaskTileBody && ReadTaskBuildDebt(target.X,target.Y,out var debt) &&
+                CanContinuePick(target.X,target.Y,debt)) return false;
+            return proof.PlacementFields!=0 && TaskBuildBodyPending(proof.Target,proof.PlacementFields);
+        }
         internal bool TaskBuildBodyPending(BlueprintProjectionBounds bounds,ushort fields=TaskTileBody)
         {
             if(!HasTaskBuildPredictions)return false;
@@ -331,16 +345,9 @@ namespace JueMingR.TerrariaHost.Blueprint
                         // Evaluate on THIS decoder return, not on a later
                         // Main.tile value. A rejection keeps the guard: a
                         // following 17/79 replay cannot borrow this image.
-                        if (debt.Removal != null)
-                        {
-                            // A complete image can also disprove the local
-                            // removal. Let later work use the decoded body;
-                            // a rejected placement/debit keeps its old guard.
-                            var removal = debt.Removal.Layer;
-                            if ((difference & removal) != 0 || (DemolitionLayers(Main.tile[x,y]) & removal)==0)
-                                proven |= (ushort)(debt.Fields & RemovalFields(removal));
-                            if ((proven & removal) != 0) debt.Removal = null;
-                        }
+                        ResolveRemovalImage(ref debt.TileRemoval,debt.Fields,difference,actual.Type!=UInt16.MaxValue,ref proven);
+                        ResolveRemovalImage(ref debt.WallRemoval,debt.Fields,difference,actual.Wall!=0,ref proven);
+                        ResolveRemovalImage(ref debt.CutterRemoval,debt.Fields,difference,false,ref proven);
                         if(proven==0)continue;
                         debt.Fields&=(ushort)~proven;restored|=TaskBuildMatchLayers(proven);
                         if(debt.Fields==0)cells.Remove(key);else cells[key]=debt;

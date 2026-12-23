@@ -33,8 +33,39 @@ namespace JueMingR.TerrariaHost.Blueprint
             }
         }
 
+        // WorldGen.KillTile(fail:true) can strip grass or moss without
+        // yielding a drop. This is still occupied and unconfirmed, but
+        // another real pick may work the exact surviving substrate. A
+        // changed object, hand policy or corrected image is assessed anew.
+        private static bool CanContinuePick(int x,int y,TaskBuildDebt debt)
+        {
+            var proof=debt.TileRemoval;
+            if (proof==null || proof.Layer!=TaskTileBody || !proof.Single ||
+                !ReferenceEquals(proof.Socket,Netplay.Connection?.Socket)) return false;
+            ushort from=proof.BeforeType, to=debt.Expected.Type;
+            if (from>=Main.tileMoss.Length || to==UInt16.MaxValue ||
+                (debt.Expected.Difference(TaskBuildValue.Read(x,y))&TaskTileFields)!=0) return false;
+            switch (from)
+            {
+                case 2: case 23: case 109: case 199: case 477: case 492: return to==TileID.Dirt;
+                case 633: return to==TileID.Ash;
+                case 60: case 661: case 662: case 70: return to==TileID.Mud;
+                default: return Main.tileMoss[from] && to==TileID.Stone ||
+                    TileID.Sets.tileMossBrick[from] && to==TileID.GrayBrick;
+            }
+        }
+
         private static ushort RemovalFields(ushort layer) => layer==TaskTileBody ? TaskTileFields :
             layer==TaskWallBody ? TaskWallFields : layer;
+
+        // A complete native image can disprove a removal as well as
+        // confirm it. This never releases a rejected placement/debit.
+        private static void ResolveRemovalImage(ref RemovalEvidence proof,ushort fields,ushort difference,bool occupied,ref ushort proven)
+        {
+            if (proof==null) return;
+            if (!occupied || (difference&proof.Layer)!=0) proven|=(ushort)(fields&RemovalFields(proof.Layer));
+            if ((proven&proof.Layer)!=0) proof=null;
+        }
 
         internal TaskBuildPrediction BindDemolitionPrediction(DemolitionTarget target, Guid attempt, Player actor=null)
         {
@@ -49,8 +80,8 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal void ReceiveDemolitionEcho(byte operation, int x, int y, int fail)
         {
             if (operation!=20 || fail!=0 || !HasSession || !ReadTaskBuildDebt(x,y,out var debt) ||
-                debt.Removal?.Layer!=TaskTileBody || (debt.Removal.BeforeType!=470 && debt.Removal.BeforeType!=475)) return;
-            ConfirmRemoval(x,y,debt);
+                debt.TileRemoval==null || (debt.TileRemoval.BeforeType!=470 && debt.TileRemoval.BeforeType!=475)) return;
+            ConfirmRemoval(x,y,debt,debt.TileRemoval);
         }
 
         // Vanilla 1.4.6.2 assigns drops from a server-side tile operation
@@ -66,8 +97,11 @@ namespace JueMingR.TerrariaHost.Blueprint
             var center=item.Center;
             int x=(int)(center.X/16),y=(int)(center.Y/16);
             if (center.X!=x*16+8 || center.Y!=y*16+8 || !ReadTaskBuildDebt(x,y,out var debt)) return;
-            var proof=debt.Removal;
-            if (proof==null || !ReferenceEquals(proof.Socket,Netplay.Connection?.Socket) || !proof.Product(item.inner)) return;
+            bool tile=debt.TileRemoval?.Product(item.inner)==true, wall=debt.WallRemoval?.Product(item.inner)==true;
+            bool cutter=debt.CutterRemoval?.Product(item.inner)==true;
+            if ((tile?1:0)+(wall?1:0)+(cutter?1:0)!=1) return;
+            var proof=tile ? debt.TileRemoval : wall ? debt.WallRemoval : debt.CutterRemoval;
+            if (!ReferenceEquals(proof.Socket,Netplay.Connection?.Socket)) return;
             if (born)
             {
                 proof.Slot=index; proof.Type=item.type; proof.Birth=new WeakReference<WorldItem>(item);
@@ -76,18 +110,17 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (proof.Birth==null || proof.Slot!=index || proof.Type!=item.type ||
                 !proof.Birth.TryGetTarget(out var first) || !ReferenceEquals(first,item)) return;
             proof.Birth=null;
-            if (item.playerIndexTheItemIsReservedFor==proof.Actor) ConfirmRemoval(x,y,debt);
+            if (item.playerIndexTheItemIsReservedFor==proof.Actor) ConfirmRemoval(x,y,debt,proof);
         }
 
-        private void ConfirmRemoval(int x,int y,TaskBuildDebt debt)
+        private void ConfirmRemoval(int x,int y,TaskBuildDebt debt,RemovalEvidence proof)
         {
-            var proof=debt.Removal;
             if (proof==null || !TerrainKnown(x,y) || !ReferenceEquals(proof.Socket,Netplay.Connection?.Socket) ||
                 (DemolitionLayers(Main.tile[x,y]) & proof.Layer)!=0) return;
             int region=TaskBuildRegion(x,y), key=TaskBuildCell(x,y);
             var cells=taskBuildDebts[region];
             debt.Fields&=(ushort)~RemovalFields(proof.Layer);
-            debt.Removal=null;
+            debt.SetRemoval(proof.Layer,null);
             if (debt.Fields==0) cells.Remove(key); else cells[key]=debt;
             if (cells.Count==0) taskBuildDebts.Remove(region);
             InvalidateTaskBuildProof(new BlueprintProjectionBounds(x,y,1,1),proof.Layer);

@@ -101,12 +101,87 @@ namespace NativeWorldTextProbe
                 for (int i=0;i<100;i++) Step(context,input);
                 Require(Scene(host).Length==1 && Main.tile[45,42].active() && p.inventory[12].stack==2,
                     "missing paint leaves the body intact and the projection incomplete");
+                ConstructionDoorObstruction(context,host,tools,input);
+                ConstructionDelayedRebuild(context,host,tools,input);
             }
             finally
             {
                 NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());
                 Call(host,"SetAutoDemolish",false); Call(host,"SetRemoveConflicts",false);
                 Call(host,"SetAutoBuild",false); Call(host,"ClearProjection");
+            }
+        }
+
+        private static void ConstructionDoorObstruction(object context, object host, object tools, object input)
+        {
+            var p = Reset(context, host, tools, input);
+            p.position.X = 42 * 16;
+            var entry = DoorRepairCapture(context, host, input, -1, 1, 1);
+            DoorRepairPlace(45, 0);
+            WorldGen.PlaceWall(44, 40, WallID.Wood);
+            Require(WorldGen.PlaceTile(44, 40, TileID.Dirt, true, true), "a real block stands in the unused wing of a closed door");
+            Place(context, host, input, entry, 44, 40);
+            p.inventory[12].SetDefaults(ItemID.WoodenHammer);
+            Call(host,"SetRemoveConflicts",true);
+            SetAutomatic(host,input,true);
+            Until(context,input,()=>Main.tile[44,40].wall==0 && !(bool)Get(Get(tools,"Use"),"Active"));
+            for (int i=0;i<120;i++) Step(context,input);
+            Require(Main.tile[44,40].active() && Main.tile[44,40].type==TileID.Dirt && Main.tile[45,40].active() && Main.tile[45,40].type==TileID.ClosedDoor,
+                "the original wing keeps its unrelated foreground while the independent wrong wall can be removed");
+            WorldGen.KillTile(45,41);
+            Require(!Main.tile[45,40].active(), "the original door is now gone");
+            Until(context,input,()=>!Main.tile[44,40].active());
+            Require(Main.tile[44,40].wall==0, "without a matching hinge the same block obstructs the saved open door");
+        }
+
+        private static void ConstructionDelayedRebuild(object context, object host, object tools, object input)
+        {
+            Reset(context,host,tools,input);
+            var client=Main.clientPlayer; var actor=Main.player[1];
+            try
+            {
+                using(var wire=new NativeCompanionWorldReceiptChecks.NativeWire(0,1,new Microsoft.Xna.Framework.Rectangle(35,35,18,14)))
+                {
+                    Main.clientPlayer=new Player(); Main.player[1]=new Player {whoAmI=1,active=true};
+                    Call(context,"UpdateRuntime");
+                    var p=Reset(context,host,tools,input);
+                    NativeToolsChecks.Tile(43,42,TileID.Dirt);
+                    NativeToolsChecks.Tile(44,42,TileID.Dirt);
+                    wire.Authority[44,42].active(true); wire.Authority[44,42].type=TileID.Dirt;
+                    CaptureCell Stone(int dx) => new CaptureCell { X=dx,Layers=CaptureLayer.Tile,TileType=TileID.Stone };
+                    var placement=Place(context,host,input,Asset(host,Stone(0),Stone(1),Stone(2)),43,42);
+                    Call(host,"SetRemoveConflicts",true);
+                    var args=new object[]{placement,Stone(1),Array.Empty<CaptureObject>(),(ushort)0,null};
+                    Require((bool)Call(host,"TryBlueDemolition",args),"actor sees actual dirt obstruction");
+                    var attempt=Guid.NewGuid();
+                    var proof=Call(host,"BindDemolitionPrediction",args[4],attempt,Main.player[1]);
+                    Require((bool)Call(host,"BeginTaskBuildNative",proof,attempt),"actor starts actual foreground removal");
+                    WorldGen.KillTile(44,42);
+                    Call(host,"EndTaskBuildNative",proof);
+                    ushort Pending(int x) => (ushort)Call(host,"PendingTaskBuildLayers",x,42);
+                    Require(Pending(44)==1 && !Main.tile[44,42].active(),"actor's predicted removal is awaiting a server image");
+                    SetAutomatic(host,input,true);
+                    Until(context,input,()=>Pending(43)==1 && !Main.tile[43,42].active());
+                    Call(host,"SetRemoveConflicts",false);
+                    p.inventory[12].SetDefaults(ItemID.StoneBlock);p.inventory[12].stack=5;
+                    Until(context,input,()=>Main.tile[45,42].active());
+                    for(int i=0;i<120;i++) Step(context,input);
+                    Require(!Main.tile[43,42].active() && !Main.tile[44,42].active() && Pending(43)==1 && Pending(44)==1 &&
+                        Main.tile[45,42].type==TileID.Stone && p.inventory[12].stack==4,
+                        "only the adjacent point can consume stone while both predicted removals are open");
+                    wire.DecodePrimary(wire.ServerSquare(44,42));
+                    wire.DecodePrimary(wire.ServerSquare(43,42));
+                    Until(context,input,()=>Main.tile[43,42].active());
+                    for(int i=0;i<60;i++) Step(context,input);
+                    Require(Pending(43)==0 && Pending(44)==0 && Main.tile[44,42].active() && Main.tile[44,42].type==TileID.Dirt &&
+                        Main.tile[43,42].type==TileID.Stone && p.inventory[12].stack==3,
+                        "confirmed empty receives exactly one stone and the rejected removal keeps the restored dirt");
+                    Call(host,"SetAutoBuild",false); Call(host,"ClearProjection");
+                }
+            }
+            finally
+            {
+                Main.clientPlayer=client; Main.player[1]=actor; Call(context,"UpdateRuntime");
             }
         }
     }

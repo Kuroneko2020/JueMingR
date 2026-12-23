@@ -95,9 +95,14 @@ namespace NativeWorldTextProbe
                 Call(window,"SelectPage",4);
                 Layout();
             }
+            int demolitionHands = 0;
+            object lastDemolitionHand = null;
             void Tick()
             {
                 Step(context,input);
+                var hand = GetOptional(actor,"TaskWorldHand");
+                if (hand != null && hand != lastDemolitionHand && (string)Get(hand,"Operation") == "mine")
+                { lastDemolitionHand = hand; demolitionHands++; }
                 body.Update(body.whoAmI);
                 other.Update(other.whoAmI);
             }
@@ -207,6 +212,108 @@ namespace NativeWorldTextProbe
                     $"first={Main.tile[42,42].active()} second={Main.tile[43,42].active()}/{Main.tile[43,42].type} remaining={body.inventory[9].stack} " +
                     $"scene={Scene(host).Length} owner={owner.Bottom} worker={body.Bottom} helper={other.Bottom}");
                 Require(((IDictionary)Get(crew,"taskLedger")).Count==0,"ordinary dispatch added no historical chat job");
+                Call(host,"ClearProjection");
+                void Dispatch(string label)
+                {
+                    body.Bottom = other.Bottom = owner.Bottom;
+                    body.velocity = other.velocity = Vector2.Zero;
+                    Open();
+                    Click("construction-start");
+                    Require(GetOptional(actor,"TaskWork")!=null,label+" admitted");
+                    Call(window,"Close");
+                    Finish(label);
+                }
+                void ProtectHole(bool enabled)
+                {
+                    Until(context,input,CanEdit);
+                    var draft = AccessTools.Method(zones,"BeginEdit").Invoke(null,null);
+                    var kind = Enum.Parse(zones.Assembly.GetType(zones.Namespace+".ZoneKind",true),"Build");
+                    Require((bool)Call(draft,"Paint",44,40,44,40,kind,!enabled) &&
+                        (bool)AccessTools.Method(zones,"Confirm").Invoke(null,new[] { draft }),"commit wall-hole permission");
+                    Until(context,input,CanEdit);
+                }
+                var walls = body.inventory[10];
+                walls.SetDefaults(ItemID.StoneWall);
+                walls.stack = 8;
+                int wall = walls.createWall;
+                foreach (var neighbor in new[] { new Point(42,40),new Point(45,40),new Point(44,39),new Point(44,41) })
+                    WorldGen.PlaceWall(neighbor.X,neighbor.Y,wall);
+                ProtectHole(true);
+                Place(context,host,input,Asset(host,
+                    new CaptureCell { X=1,Y=1,Layers=CaptureLayer.Wall,WallType=(ushort)wall },
+                    new CaptureCell { Layers=CaptureLayer.Wall,WallType=(ushort)wall }),42,39);
+                Dispatch("protected automatic wall fill");
+                Require(Main.tile[43,40].wall==0 && Main.tile[44,40].wall==0 && Main.tile[42,39].wall==wall && walls.stack==7,
+                    $"no side fill or extra debit in forbidden hole but another wall progressed: {Main.tile[43,40].wall}/{Main.tile[44,40].wall}/{Main.tile[42,39].wall} stack={walls.stack}");
+                ProtectHole(false);
+                Dispatch("released automatic wall fill");
+                Require(Main.tile[43,40].wall==wall && Main.tile[44,40].wall==wall && walls.stack==5,
+                    "removing the zone restores the genuine two-wall native debit");
+                Console.WriteLine("PASS companion wall side fill forbidden then allowed; other target and 1+2 native wall debits");
+
+                Call(host,"ClearProjection");
+                SubstitutionCatalog(context,host,input);
+                Call(host,"SetSameTypeReplacement",false);
+                Call(host,"SetRemoveConflicts",true);
+                int priorHands = demolitionHands;
+                var wood = SubstitutionItem(ItemID.WoodPlatform);
+                var platform = Asset(host,new CaptureCell { Layers=CaptureLayer.Tile,TileType=TileID.Platforms,FrameY=(short)(18*wood.placeStyle) });
+                void Offer(int slot,int type)
+                {
+                    body.inventory[slot].SetDefaults(type);
+                    body.inventory[slot].stack=3;
+                }
+                void PlatformScene()
+                {
+                    Main.tile[43,42].ClearEverything();
+                    Place(context,host,input,platform,43,42);
+                }
+                Offer(12,ItemID.BonePlatform);
+                PlatformScene();
+                Dispatch("wrong style only");
+                Require(!Main.tile[43,42].active() && body.inventory[12].stack==3 && demolitionHands==priorHands,
+                    "same createTile alone never authorizes a wrong platform or a demolition loop");
+                Offer(13,ItemID.WoodPlatform);
+                Dispatch("exact style later");
+                Require(Main.tile[43,42].active() && Main.tile[43,42].type==TileID.Platforms && Main.tile[43,42].frameY==18*wood.placeStyle &&
+                    body.inventory[12].stack==3 && body.inventory[13].stack==2 && demolitionHands==priorHands,
+                    "a later exact platform is selected, consumed once and retained");
+                Call(host,"ClearProjection");
+                body.inventory[13].TurnToAir();
+                Call(host,"SetSameTypeReplacement",true);
+                Call(host,"SetReplacementCategories",0);
+                PlatformScene();
+                Dispatch("disabled platform category");
+                Require(!Main.tile[43,42].active() && body.inventory[12].stack==3,"disabled category rejects the otherwise valid alternative");
+                Call(host,"SetReplacementCategories",4095);
+                Offer(12,ItemID.CloudPlatform);
+                Dispatch("excluded platform");
+                Require(!Main.tile[43,42].active() && body.inventory[12].stack==3,"explicitly excluded variant does not enter through createTile");
+                Offer(13,ItemID.BonePlatform);
+                Dispatch("approved platform");
+                Require(Main.tile[43,42].active() && Main.tile[43,42].type==TileID.Platforms &&
+                    Main.tile[43,42].frameY==18*SubstitutionItem(ItemID.BonePlatform).placeStyle && body.inventory[13].stack==2 &&
+                    body.inventory[12].stack==3 && demolitionHands==priorHands,"only a permitted substitute is placed and retained");
+                Call(host,"ClearProjection");
+                Main.tile[43,42].ClearEverything();
+                Require(WorldGen.PlaceObject(60,42,TileID.Chairs,true,0,direction:-1),"native source chair");
+                var library=(LibraryState)Get(host,"Library");
+                var chair=NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context,host,input,library,()=>Step(context,input),60,41,1,2,"施工椅子");
+                Require(OpenCapturedAppearance(library,chair).Objects.Any(o=>o.Type==TileID.Chairs && o.Reliable && o.Id>0),
+                    "chair uses actual positive object metadata");
+                Offer(14,ItemID.GlassChair);
+                var glass = SubstitutionItem(ItemID.GlassChair);
+                // Vanilla chair styles include extra vertical spacing.
+                // Compare against a second native placement, not a guessed stride.
+                Require(WorldGen.PlaceObject(63,42,glass.createTile,true,glass.placeStyle,direction:-1),"native reference glass chair");
+                Place(context,host,input,chair,43,41);
+                Dispatch("glass chair");
+                Require(Main.tile[43,41].active() && Main.tile[43,42].active() && Main.tile[43,42].type==glass.createTile &&
+                    Main.tile[43,41].frameY==Main.tile[63,41].frameY && Main.tile[43,42].frameY==Main.tile[63,42].frameY &&
+                    Main.tile[43,41].frameX==Main.tile[60,41].frameX && Main.tile[43,42].frameX==Main.tile[60,42].frameX &&
+                    body.inventory[14].stack==2 && demolitionHands==priorHands && Scene(host).Length==0,
+                    $"whole glass chair with source direction and one debit, no later removal: {Main.tile[43,41].frameX}/{Main.tile[43,41].frameY} expected={Main.tile[60,41].frameX}/{Main.tile[63,41].frameY} stack={body.inventory[14].stack} scene={Scene(host).Length}");
+                Console.WriteLine("PASS companion exact, missing, excluded, disabled and permitted variants; positive glass chair and no replace loop");
             }
             finally
             {
@@ -215,6 +322,7 @@ namespace NativeWorldTextProbe
                 owner.position = originalPosition;
                 Main.spawnTileX=oldSpawn.X; Main.spawnTileY=oldSpawn.Y;
                 if (CanEdit()) Forbid(true);
+                Call(host,"SetRemoveConflicts",false); Call(host,"SetSameTypeReplacement",false); Call(host,"SetReplacementCategories",4095);
                 Call(host,"ClearProjection");
             }
         }

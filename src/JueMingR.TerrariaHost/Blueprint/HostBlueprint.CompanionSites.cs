@@ -76,6 +76,93 @@ namespace JueMingR.TerrariaHost.Blueprint
             }
         }
 
+        // Use the same finite placement catalogue as the player's builder.
+        // A createTile value alone does not identify a platform or chair.
+        internal sealed class CompanionMaterial
+        {
+            private readonly HostBlueprint owner;
+            private readonly Player player;
+            private readonly CaptureCell requested;
+            private readonly CaptureObject? shape;
+            private readonly BlueprintPlacementCatalog catalog;
+            private readonly BlueprintPlacementDescriptor nominal;
+            private BlueprintPlacementDescriptor selected, output;
+            internal CaptureCell Cell { get; private set; }
+            internal CaptureObject? Object { get; private set; }
+
+            internal CompanionMaterial(HostBlueprint owner, Player player, CaptureCell requested, CaptureObject? shape = null, bool wall = false)
+            {
+                this.owner = owner;
+                this.player = player;
+                this.requested = requested;
+                this.shape = shape;
+                catalog = owner.MaterialCatalog;
+                nominal = wall ? catalog?.Wall(requested.WallType) : catalog?.Tile(requested,shape);
+            }
+
+            internal bool Select(Item item, bool alternative)
+            {
+                if (nominal == null) return false;
+                if (!alternative) return Accept(item,nominal);
+                foreach (var variant in catalog.Substitution.CandidatesForItem(nominal,item.type,owner.substitutionPolicy))
+                    if (Accept(item,variant)) return true;
+                return false;
+            }
+
+            private bool NativeOutput(Item item, BlueprintPlacementDescriptor source, out BlueprintPlacementDescriptor result)
+            {
+                result = source;
+                if (!BasicPlacement(source) || item.type != source.UseItemType ||
+                    item.tileWand > 0 || item.GetFlexibleTileWand() != null) return false;
+                if (source.Kind == BlueprintPlacementKind.Wall) return item.createWall == source.WallType;
+                int type = item.createTile, style = item.placeStyle;
+                if (type != source.TileType || style != source.Style) return false;
+                if (type == Terraria.ID.TileID.Torches) player.BiomeTorchPlaceStyle(ref type,ref style);
+                if (type == Terraria.ID.TileID.Campfire) player.BiomeCampfirePlaceStyle(ref type,ref style);
+                return type == source.TileType && style == source.Style ||
+                    catalog.Substitution.TryEffectiveTile(source,type,style,owner.substitutionPolicy,out result);
+            }
+
+            private bool Accept(Item item, BlueprintPlacementDescriptor source)
+            {
+                if (!NativeOutput(item,source,out var result)) return false;
+                var cell = requested;
+                var obj = shape;
+                if (result != nominal && !catalog.Substitution.TryCreateExecution(requested,shape,result,
+                    owner.substitutionPolicy,out cell,out obj)) return false;
+                if (shape.HasValue)
+                {
+                    // This hand owns the original footprint and native origin.
+                    // A new proposal cannot silently move either one.
+                    var from = shape.Value;
+                    if (!obj.HasValue) return false;
+                    var to = obj.Value;
+                    if (from.X != to.X || from.Y != to.Y || from.Width != to.Width || from.Height != to.Height ||
+                        from.OriginX != to.OriginX || from.OriginY != to.OriginY || from.Direction != to.Direction) return false;
+                }
+                selected = source;
+                output = result;
+                Cell = cell;
+                Object = obj;
+                return true;
+            }
+
+            internal bool Current(Item item)
+            {
+                // The player may change the substitution policy during travel.
+                // Recheck the very same source and output, never repick here.
+                if (owner.MaterialCatalog != catalog || !NativeOutput(item,selected,out var result) || result != output) return false;
+                if (selected == nominal) return true;
+                foreach (var variant in catalog.Substitution.CandidatesForItem(nominal,item.type,owner.substitutionPolicy))
+                    if (variant == selected) return true;
+                return false;
+            }
+
+            internal bool Applied(int x, int y) =>
+                owner.DemolitionSource.TryRead(x,y,out var actual) &&
+                BlueprintMaterialSteps.SameBody(Cell,actual,catalog,output.Kind == BlueprintPlacementKind.Wall) == BlueprintBodyState.Same;
+        }
+
         internal static float Distance(Rectangle body, int left, int top, int right, int bottom)
         {
             float dx = Math.Max(0, Math.Max(left * 16 - body.Right, body.Left - right * 16));

@@ -699,7 +699,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             BlueprintBuildTrace.Hit(BuildTraceStage.FlightCurrent);
 #endif
             var p = flight.Player; var source = flight.Source;
-            if ((!IsBuildTargetCurrent(flight.Target) && !NativeTorchPreparationCurrent(flight)) || !ReferenceEquals(p, player))
+            if ((!IsBuildTargetCurrent(flight.Target) && !NativeTorchPreparationCurrent(flight)) || !ReferenceEquals(p, player) ||
+                IsUnconfirmedTarget(flight.Target))
             {
 #if JMR_BLUEPRINT_DIAGNOSTIC
                 DiagnosticReject(flight.Target,BuildTraceStage.FlightCurrent,BuildTraceReason.TargetStale);
@@ -892,7 +893,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             // rejected sibling in the same range keeps its own recovery.
             var materials = flight.Target.Range?.Materials;
             if (materials != null && materials.EligibilityRetryOrdinal == flight.Target.Ordinal) materials.EligibilityRetry = false;
-            if (!IsUnconfirmedTarget(flight.Target)) buildUnconfirmed.Add(new BuildUnconfirmed { Left = flight.Target.Bounds.Left, Top = flight.Target.Bounds.Top,
+            if (!HasUnconfirmedBuild(flight.Target)) buildUnconfirmed.Add(new BuildUnconfirmed { Left = flight.Target.Bounds.Left, Top = flight.Target.Bounds.Top,
                 Right = flight.Target.Bounds.Right, Bottom = flight.Target.Bounds.Bottom, Kind = flight.Target.Placement?.Kind ?? BlueprintPlacementKind.Tile, Layers = BuildTargetLayers(flight.Target) });
             // The world target above prevents replay even with a replacement
             // stack. Once debit settlement has ended, other targets may use
@@ -903,6 +904,20 @@ namespace JueMingR.TerrariaHost.Blueprint
 #endif
         }
         private bool IsUnconfirmedTarget(BlueprintBuildTarget target)
+        {
+            if (HasUnconfirmedBuild(target)) return true;
+            if (!HasTaskBuildPredictions && activeTaskBuildCalls.Count==0) return false;
+            // Local continuity may plan from a predicted empty tile before
+            // Match publishes Unknown. Test the actual occupied rectangle
+            // and layer at admission and again at the native use, never the
+            // surrounding support range. A 20/10 or owned drop wakes Match.
+            var bounds=target.Bounds;
+            ushort layers=BuildTargetLayers(target);
+            for (int y=bounds.Top;y<bounds.Bottom;y++) for (int x=bounds.Left;x<bounds.Right;x++)
+                if ((PendingTaskBuildLayers(x,y)&layers)!=0) return true;
+            return false;
+        }
+        private bool HasUnconfirmedBuild(BlueprintBuildTarget target)
         {
             // Unknown belongs to the actual world layer/footprint, not the
             // disposable projection or a newly selected same-type source.

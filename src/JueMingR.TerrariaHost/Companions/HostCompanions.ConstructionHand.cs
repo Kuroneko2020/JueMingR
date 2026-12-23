@@ -35,7 +35,8 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool ConstructionPressCurrent(TaskWorldHand hand) =>
             hand.Submitted && !hand.Cancelled && !hand.SentToWorld && hand.NativeAt == Main.GameUpdateCount &&
             ReferenceEquals(hand.Execution.Job.Current,hand.Execution) &&
-            !CompanionZones.Current.ForbidBuild && WorldActionPermitted(hand.Point,hand.Operation,hand.Placement);
+            !CompanionZones.Current.ForbidBuild && WorldActionPermitted(hand.Point,hand.Operation,hand.Placement) &&
+            (hand.Operation != "place_wall" || WallFillPermitted(hand.Point,hand.Source));
 
         internal static bool AllowConstructionPlace(Player player) =>
             !IsConstructionHand(player) || ConstructionPressCurrent(CompanionHooks.CurrentActor.TaskWorldHand);
@@ -60,7 +61,7 @@ namespace JueMingR.TerrariaHost.Companions
                 ReferenceEquals(item,body.inventory[work.Chosen]) && item.type == itemType && !item.IsAir &&
                 item.stack == work.Quantity && (!item.favorited || !item.consumable) &&
                 SupplyAdmitted(actor,body.inventory,0,work.Chosen,ownsSelected:body.selectedItem==work.Chosen) &&
-                (work.Removal == null ? work.Substitute?.Invoke(item) != false :
+                (work.Removal == null ? work.Material?.Current(item) != false :
                     owner.DemolitionCurrent(work.Removal) && owner.DemolitionTool(work.Removal,body,item));
         }
 
@@ -82,7 +83,28 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool ConstructionPermitted(WorldUse work) =>
             CompanionZones.Current.Ready && !CompanionZones.Current.ForbidBuild &&
             WorldActionPermitted(work.Point,work.Operation,work.Placement) &&
+            (work.Operation != "place_wall" || WallFillPermitted(work.Point,work.Selected)) &&
             (work.Operation != "actuate" || ObjectPermitted(work.Point.X,work.Point.Y,ZoneKind.Build));
+
+        // PlaceThing_Walls_FillEmptySpace runs inside the same ItemCheck.
+        // With a stack it can spend another wall on a cardinal hole. Count
+        // the requested wall as already present, without touching the tile.
+        private static bool WallFillPermitted(Point point, Item source)
+        {
+            var zones = CompanionZones.Current;
+            if (source.stack <= 1 || (zones.Kinds & ZoneKind.Build) == 0) return true;
+            bool OtherWall(int x,int y) => (x != point.X || y != point.Y) &&
+                CompanionNativeContact.Loaded(x,y) && Main.tile[x,y].wall != source.createWall;
+            bool Safe(int x,int y)
+            {
+                if (!zones.Has(x,y,ZoneKind.Build)) return true;
+                if (!CompanionNativeContact.Loaded(x,y)) return false;
+                return Main.tile[x,y].wall != 0 || OtherWall(x-1,y) || OtherWall(x+1,y) ||
+                    OtherWall(x,y-1) || OtherWall(x,y+1);
+            }
+            return Safe(point.X-1,point.Y) && Safe(point.X+1,point.Y) &&
+                Safe(point.X,point.Y-1) && Safe(point.X,point.Y+1);
+        }
 
         private bool ConstructionHandCurrent(Actor actor, TaskWorldHand hand)
         {

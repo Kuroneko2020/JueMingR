@@ -119,7 +119,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Item[] Inventory;
             internal Item Selected;
             internal int Chosen, Quantity;
-            internal Func<Item,bool> Substitute;
+            internal HostBlueprint.CompanionMaterial Material;
             internal ArrivalSearch Arrival;
             internal TaskWorldHand Hand;
             internal int ExpectedPaint, ExpectedCoating, Facing;
@@ -319,7 +319,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Execution = execution, Point = work.Point, Before = current, Operation = work.Operation, Placement = work.Placement,
                 Slot = slot, Source = item, Type = item?.type ?? 0, Stack = item?.stack ?? 0,
-                CreatedTile = item?.createTile ?? 0, CreatedWall = item?.createWall ?? 0,
+                CreatedTile = work.Material?.Cell.TileType ?? item?.createTile ?? 0, CreatedWall = item?.createWall ?? 0,
                 AuxiliarySlot = auxiliary, Auxiliary = auxiliary >= 0 ? actor.Body.inventory[auxiliary] : null,
                 AuxiliaryStack = auxiliary >= 0 ? actor.Body.inventory[auxiliary].stack : 0,
                 Facing = work.Facing, ObjectReady = work.ObjectReady, ObjectPlaced = work.ObjectPlaced,

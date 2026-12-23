@@ -278,8 +278,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (wall && tile.Wall == 0)
             {
                 order.Layer = HostBlueprint.TaskWallBody;
-                return PrepareBlueprintWork(step,state,point,tile,"place_wall",item => item.createWall == cell.WallType,
-                    substitute:item => source.TaskSubstitute(site.Blue,cell,state.Objects,HostBlueprint.TaskWallBody,item));
+                return PrepareBlueprintWork(step,state,point,tile,"place_wall",null,
+                    material:new HostBlueprint.CompanionMaterial(source,step.Actor.Body,cell,wall:true));
             }
             if (block && cell.ObjectId > 0 && !state.MatchedObjects.Contains(cell.ObjectId))
             {
@@ -294,8 +294,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (block && !tile.Active && cell.ObjectId == 0 && !cell.UnreliableObject)
             {
                 order.Layer = HostBlueprint.TaskTileBody;
-                return PrepareBlueprintWork(step,state,point,tile,"place_tile",item => item.createTile == cell.TileType,
-                    substitute:item => source.TaskSubstitute(site.Blue,cell,state.Objects,HostBlueprint.TaskTileBody,item));
+                return PrepareBlueprintWork(step,state,point,tile,"place_tile",null,
+                    material:new HostBlueprint.CompanionMaterial(source,step.Actor.Body,cell));
             }
             bool sameTile = block && tile.Active && source.TaskSameBody(site.Blue,cell,state.Objects,HostBlueprint.TaskTileBody);
             bool sameWall = wall && tile.Wall != 0 && source.TaskSameBody(site.Blue,cell,state.Objects,HostBlueprint.TaskWallBody);

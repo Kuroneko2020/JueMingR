@@ -75,17 +75,6 @@ namespace JueMingR.TerrariaHost.Blueprint
             return null;
         }
 
-        internal bool TaskSubstitute(BlueprintProjectionPlacement p, CaptureCell cell, IReadOnlyList<CaptureObject> objects, ushort layer, Item item)
-        {
-            if (item == null || item.IsAir || !substitutionPolicy.Enabled || MaterialCatalog == null || !projectionScene.Contains(p)) return false;
-            var placement = layer == TaskWallBody ? MaterialCatalog.Wall(cell.WallType) : MaterialCatalog.Tile(cell, DemolitionObject(cell,objects));
-            if (placement == null) return false;
-            var choices = MaterialCatalog.Substitution?.Candidates(placement,substitutionPolicy);
-            if (choices != null) foreach (var choice in choices)
-                if (BasicPlacement(choice) && choice.UseItemType == item.type) return true;
-            return false;
-        }
-
         internal bool TaskSameBody(BlueprintProjectionPlacement placement, CaptureCell cell, IReadOnlyList<CaptureObject> objects, ushort layer)
         {
             if (!TaskSessionCurrent || !projectionScene.Contains(placement) || !DemolitionSource.TryRead(placement.OriginX+cell.X,placement.OriginY+cell.Y,out var sample)) return false;
@@ -106,7 +95,16 @@ namespace JueMingR.TerrariaHost.Blueprint
                 return BlueprintMaterialSteps.SameBody(cell,sample,MaterialCatalog,false,substitutionPolicy);
             if (!obj.HasValue || !DemolitionSource.TryDescribeTarget(obj.Value,cell,owner.OriginX,owner.OriginY,out var expected))
                 return BlueprintBodyState.Unknown;
-            return SameSubstitutionBody(expected,sample.Object) ? BlueprintBodyState.Same : BlueprintBodyState.Conflict;
+            if (SameSubstitutionBody(expected,sample.Object)) return BlueprintBodyState.Same;
+            // The saved open wing is not required when the matching door
+            // is now closed or faces the other way. Never treat a block in
+            // that old column as either the door to paint or one to remove.
+            // Its wall remains a separate coordinate-owned operation.
+            if (expected.Family == BlueprintWorldObjectFamily.Door && sample.Cell.X != expected.AnchorX &&
+                (!DemolitionSource.TryRead(expected.AnchorX,expected.AnchorY,out var hinge) || hinge.ObjectUnknown ||
+                 (PendingTaskBuildLayers(expected.AnchorX,expected.AnchorY) & TaskTileBody) != 0 ||
+                 SameSubstitutionBody(expected,hinge.Object))) return BlueprintBodyState.Unknown;
+            return BlueprintBodyState.Conflict;
         }
 
         private ushort ReplacementLayers(BlueprintProjectionPlacement owner, CaptureCell cell, CaptureObject? obj,
@@ -158,8 +156,10 @@ namespace JueMingR.TerrariaHost.Blueprint
             // cannot block its own final consumer; retained debts still do.
             if (ReadTaskBuildDebt(x,y,out var debt))
             {
-                if (debt.Removal != null) return false;
-                layers &= (ushort)~TaskBuildMatchLayers(debt.Fields);
+                ushort pending=TaskBuildMatchLayers(debt.Fields);
+                if (CanContinuePick(x,y,debt)) pending &= unchecked((ushort)~TaskTileBody);
+                if (debt.CutterRemoval!=null) pending |= TaskWires|TaskActuator;
+                layers &= (ushort)~pending;
             }
             if (layers == 0) return false;
             var bounds = new BlueprintProjectionBounds(x,y,1,1);

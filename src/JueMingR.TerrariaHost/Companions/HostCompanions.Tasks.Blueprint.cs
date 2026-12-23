@@ -295,7 +295,7 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskOutcome PrepareBlueprintWork(TaskExecution execution, BlueprintWork state, Point point,
             TileFact current,string operation,Func<Item,bool> predicate,int paint=0, int facing=0,
             Func<bool> objectReady=null,Func<bool> objectPlaced=null,int coating=0,BlueprintProjectionBounds? objectBounds=null,
-            Func<Item,bool> substitute=null)
+            HostBlueprint.CompanionMaterial material=null)
         {
             var actor = execution.Actor;
             int itemType = 0;
@@ -306,8 +306,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (item == null || item.IsAir || !FitsWorldOperation(item,operation,current) ||
                     item.favorited && item.consumable || !SupplyAdmitted(actor,actor.Body.inventory,0,slot,ownsSelected:slot==actor.Body.selectedItem))
                     continue;
-                if (predicate(item)) { chosen = slot; break; }
-                if (chosen < 0 && substitute?.Invoke(item) == true) chosen = slot;
+                if (material == null ? predicate(item) : material.Select(item,false)) { chosen = slot; break; }
+                if (chosen < 0 && material?.Select(item,true) == true) chosen = slot;
             }
             if (chosen >= 0) itemType = actor.Body.inventory[chosen].type;
             if (itemType == 0) return TaskOutcome("waiting","缺少目标格所需材料或工具，补齐后可以继续。",state.Moves);
@@ -325,7 +325,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (state.Order != null)
             {
                 PinConstructionSource(work,actor,chosen);
-                if (!predicate(work.Selected)) work.Substitute = substitute;
+                work.Material = material;
+                if (material != null && !objectBounds.HasValue)
+                    work.ObjectPlaced = () => material.Applied(point.X,point.Y);
             }
             if(Main.netMode==1)
             {
@@ -369,7 +371,9 @@ namespace JueMingR.TerrariaHost.Companions
             var obj = state.Objects.FirstOrDefault(candidate=>candidate.Id==expected.ObjectId);
             if (!obj.Reliable || obj.Width <= 0 || obj.Height <= 0 || obj.Width * obj.Height > 256)
                 return TaskOutcome(state.Moves > 0 ? "partial" : "failed","无法确认这件多格物体的原版形态。",state.Moves);
-            var match = new BlueprintWorldMatchSource(ArchiveIdentityCurrent);
+            var material = state.Order == null ? null :
+                new HostBlueprint.CompanionMaterial(state.Owner,execution.Actor.Body,expected,obj);
+            var match = new BlueprintWorldMatchSource(() => state.Order == null ? ArchiveIdentityCurrent() : state.Owner.TaskSessionCurrent);
             if (!match.TryDescribeTarget(obj,expected,state.X,state.Y,out var target))
                 return TaskOutcome("blocked","整件物体的现有原版形态不可确认。",state.Moves);
             int left=state.X+obj.X,top=state.Y+obj.Y;
@@ -396,9 +400,12 @@ namespace JueMingR.TerrariaHost.Companions
             }
             bool Matches()
             {
+                var actualTarget = target;
+                if (material?.Object is CaptureObject placed &&
+                    !match.TryDescribeTarget(placed,material.Cell,state.X,state.Y,out actualTarget)) return false;
                 for (int i=0;i<members.Length;i++)
                     if (!match.TryRead(members[i].X+state.X,members[i].Y+state.Y,out var sample) ||
-                        sample.ObjectUnknown || !target.SameObservedObject(sample.Object)) return false;
+                        sample.ObjectUnknown || !actualTarget.SameObservedObject(sample.Object)) return false;
                 // Paint, coatings and other appearance are separate real
                 // hands after this whole object's native geometry exists.
                 return true;
@@ -411,16 +418,17 @@ namespace JueMingR.TerrariaHost.Companions
             int facing = obj.Direction==1 ? -1 : obj.Direction==2 ? 1 : execution.Actor.Body.direction;
             bool CanPlace()
             {
-                if (!Known() || !BlueprintPlacementQuery.CanPlace(position.X,position.Y,obj.Type,obj.Style,facing,out var choice) ||
+                var proposed = material?.Object ?? obj;
+                if (!Known() || !BlueprintPlacementQuery.CanPlace(position.X,position.Y,proposed.Type,proposed.Style,facing,out var choice) ||
                     choice.xCoord!=left || choice.yCoord!=top) return false;
                 var data=TileObjectData.GetTileData(choice.type,choice.style,choice.alternate);
                 return data!=null && data.Width==obj.Width && data.Height==obj.Height &&
-                    data.RandomStyleRange<=1 && data.CalculatePlacementStyle(choice.style,choice.alternate,choice.random)==obj.PlacementStyle &&
+                    data.RandomStyleRange<=1 && data.CalculatePlacementStyle(choice.style,choice.alternate,choice.random)==proposed.PlacementStyle &&
                     BlueprintPlacementQuery.PostConditions(choice,position.X,position.Y);
             }
             return PrepareBlueprintWork(execution,state,position,new TileFact(Main.tile[position.X,position.Y]),"place_tile",
                 item=>item.createTile==obj.Type && item.placeStyle==obj.Style,facing:facing,objectReady:CanPlace,objectPlaced:Matches,
-                objectBounds:bounds);
+                objectBounds:bounds,material:material);
         }
 
         private void CancelBlueprintWork(TaskExecution execution)
