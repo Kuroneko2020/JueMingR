@@ -236,7 +236,12 @@ namespace NativeWorldTextProbe
             Main.LocalPlayer.lastMouseInterface = false;
             Require((bool)Get(shell, "CanToggleCompanionsFromHotkey"),
                 "ordinary management hotkey fixture satisfies the real Shell admission gates");
-            Call(shell, "ToggleCompanionsFromHotkey", chord);
+            // CPU admission has no graphics device or Main.LoadItem.
+            // CompanionConfigVisual covers the rendered icon collection.
+            var icons = Terraria.GameContent.TextureAssets.Item;
+            Terraria.GameContent.TextureAssets.Item = Array.Empty<ReLogic.Content.Asset<Microsoft.Xna.Framework.Graphics.Texture2D>>();
+            try { Call(shell, "ToggleCompanionsFromHotkey", chord); }
+            finally { Terraria.GameContent.TextureAssets.Item = icons; }
             Require((bool)Get(window, "Visible"), "ordinary management hotkey opens the same window");
             Call(window, "SelectProfile", profile.Id);
             Call(window, "SelectPage", 2);
