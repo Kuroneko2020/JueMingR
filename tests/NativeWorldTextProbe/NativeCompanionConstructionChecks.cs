@@ -20,6 +20,9 @@ namespace NativeWorldTextProbe
         private static void CompanionConstruction(object context, object host, object tools, object input)
         {
             var owner = Reset(context,host,tools,input);
+            // The CPU fixture skips the game's particle pool bootstrap.
+            // A real QuickMount may emit gore even with audio disabled.
+            for (int i=0;i<Main.gore.Length;i++) if (Main.gore[i]==null) Main.gore[i]=new Gore();
             var crew = Get(context,"Companions");
             var profiles = Get(crew,"profiles");
             var map = (RedRegionMap)Get(host,"redMap");
@@ -651,6 +654,20 @@ namespace NativeWorldTextProbe
                     return Order(actor);
                 },() => Profile().Behavior.Follow);
                 ConstructionHouse(context,host,input,actor,owner,body,other,() =>
+                {
+                    Open();
+                    Click("construction-start");
+                    Call(window,"Close");
+                    return Order(actor);
+                },() => Profile().Behavior.Follow);
+                ConstructionNativeHands(context,host,input,actor,owner,body,other,() =>
+                {
+                    Open();
+                    Click("construction-start");
+                    Call(window,"Close");
+                    return Order(actor);
+                },() => Profile().Behavior.Follow);
+                ConstructionAir(context,host,input,actor,owner,body,other,() =>
                 {
                     Open();
                     Click("construction-start");

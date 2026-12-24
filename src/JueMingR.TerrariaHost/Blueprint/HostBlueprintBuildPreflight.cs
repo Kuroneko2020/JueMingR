@@ -230,8 +230,8 @@ namespace JueMingR.TerrariaHost.Blueprint
         private static bool LavaBlocksPlacement(Tile raw,Item item) => raw.liquid > 0 && raw.lava() &&
             (Main.tileSolid[item.createTile] || !TileObjectData.CheckLiquidPlacement(item.createTile,item.placeStyle,raw));
 
-        internal static bool OrdinaryPlacementOccupied(int x,int y,Item item) =>
-            Main.tileSolid[item.createTile] && !Collision.EmptyTile(x,y);
+        internal static bool OrdinaryPlacementOccupied(int x,int y,Item item,bool conversion=false) =>
+            Main.tileSolid[item.createTile] && !Collision.EmptyTile(x,y,ignoreTiles:conversion);
 
         // Use the selected actor's actual item. Multi-cell objects have a
         // separate native placement query covering their full footprint.
@@ -239,6 +239,13 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             if (wall) return HasBuildSupport(x,y,-1,false,true);
             var raw = Main.tile[x,y];
+            if (Main.tileMoss[item.createTile]) return raw.nactive() && raw.type == TileID.Stone;
+            // Wall/side attachment can pass PlaceTile and still lose the
+            // entire block on the first frame. Include the server's actual
+            // fall test (which reads two tiles down), even as a guest.
+            if (TileID.Sets.Falling[item.createTile] &&
+                (!ReadBuildCell(x,y-1,out _) || !ReadBuildCell(x,y+1,out _) || !ReadBuildCell(x,y+2,out _) ||
+                 WorldGen.BlockBelowMakesSandFall(x,y) && WorldGen.AllowsSandfall(Main.tile[x,y-1]))) return false;
             return !LavaBlocksPlacement(raw,item) && LegacyLiquidAllowed(raw,item) &&
                 HasBuildSupport(x,y,item.createTile,TileID.Sets.Platforms[item.createTile],true);
         }

@@ -36,9 +36,11 @@ namespace JueMingR.TerrariaHost.Blueprint
                 scope == Source.projectionBoundScope && (Red != null ? Source.IsRedCurrent(Red) :
                     Blue.OriginX == X && Blue.OriginY == Y && Blue.View == View && Source.projectionScene.Contains(Blue));
 
-            internal CaptureCell Actionable(CaptureCell cell, IReadOnlyList<CaptureObject> objects, ushort exclude)
+            internal CaptureCell Actionable(CaptureCell cell, IReadOnlyList<CaptureObject> objects, ushort exclude,
+                out bool unknown)
             {
                 var selection = Source.SelectProjectionTarget(Blue,cell,DemolitionObject(cell,objects));
+                unknown = selection.UnknownBits != 0;
                 ushort layers = (ushort)(selection.RequiredBits & ~selection.UnknownBits & ~exclude);
                 return new BlueprintConstructionSelection(layers,0,selection.CapabilityRevision).Apply(cell);
             }
@@ -95,6 +97,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             private readonly BlueprintPlacementCatalog catalog;
             private readonly BlueprintPlacementDescriptor nominal;
             private BlueprintPlacementDescriptor selected, output;
+            private Item selectedItem;
+            internal int? Cycle { get; private set; }
             internal CaptureCell Cell { get; private set; }
             internal CaptureObject? Object { get; private set; }
 
@@ -112,16 +116,46 @@ namespace JueMingR.TerrariaHost.Blueprint
             {
                 if (nominal == null) return false;
                 if (!alternative) return Accept(item,nominal);
+                if (nominal.Kind == BlueprintPlacementKind.Tile && Main.tileMoss[requested.TileType]) return false;
                 foreach (var variant in catalog.Substitution.CandidatesForItem(nominal,item.type,owner.substitutionPolicy))
                     if (Accept(item,variant)) return true;
                 return false;
             }
 
-            private bool NativeOutput(Item item, BlueprintPlacementDescriptor source, out BlueprintPlacementDescriptor result)
+            // Stone is the in-place substrate for moss. Gray brick would
+            // yield a different tile and must not satisfy this recipe.
+            internal static bool MossBase(CaptureCell target,Tile tile) =>
+                tile.nactive() && MossSubstrate(target,tile.type);
+
+            internal static int MossItem(HostBlueprint owner,CaptureCell target) =>
+                owner.MaterialCatalog?.Tile(target)?.UseItemType ?? 0;
+
+            private bool NativeOutput(Item item, BlueprintPlacementDescriptor source,
+                out BlueprintPlacementDescriptor result, out int? cycle)
             {
                 result = source;
-                if (!BasicPlacement(source) || item.type != source.UseItemType ||
-                    item.tileWand > 0 || item.GetFlexibleTileWand() != null) return false;
+                cycle = null;
+                if (item.type != source.UseItemType || item.tileWand > 0) return false;
+                var wand = item.GetFlexibleTileWand();
+                if (wand != null)
+                {
+                    // Books, jars and gnomes are themselves consumed, but a
+                    // native cycle picks their appearance. Only accept this
+                    // single-stack form, never a separate wand/ammo pair.
+                    var producer = source.Producer;
+                    if (producer?.Kind != BlueprintSpecialProducerKind.Flexible ||
+                        !producer.ConsumesHeld || producer.ConsumesBucket || wand.ConsumesAmmoItem ||
+                        producer.BucketItemType != item.type || !item.consumable || source.Units != 1 ||
+                        source.ConsumeItemType != item.type || !shape.HasValue ||
+                        !Terraria.ObjectData.TileObjectData.CustomPlace(source.TileType,source.Style) ||
+                        !producer.TryCycle(0,out var offset) ||
+                        !wand.TryGetPlacementOption(player,Player.FlexibleWandRandomSeed,offset,out var option,out var supply) ||
+                        supply != item || option.TileIdToPlace != source.TileType || option.TileStyleToPlace != source.Style)
+                        return false;
+                    cycle = offset;
+                    return true;
+                }
+                if (!BasicPlacement(source)) return false;
                 if (source.Kind == BlueprintPlacementKind.Wall) return item.createWall == source.WallType;
                 int type = item.createTile, style = item.placeStyle;
                 if (type != source.TileType || style != source.Style) return false;
@@ -133,7 +167,7 @@ namespace JueMingR.TerrariaHost.Blueprint
 
             private bool Accept(Item item, BlueprintPlacementDescriptor source)
             {
-                if (!NativeOutput(item,source,out var result)) return false;
+                if (!NativeOutput(item,source,out var result,out var cycle)) return false;
                 var cell = requested;
                 var obj = shape;
                 if (result != nominal && !catalog.Substitution.TryCreateExecution(requested,shape,result,
@@ -149,6 +183,8 @@ namespace JueMingR.TerrariaHost.Blueprint
                         from.OriginX != to.OriginX || from.OriginY != to.OriginY || from.Direction != to.Direction) return false;
                 }
                 selected = source;
+                selectedItem = item;
+                Cycle = cycle;
                 output = result;
                 Cell = cell;
                 Object = obj;
@@ -159,7 +195,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             {
                 // The player may change the substitution policy during travel.
                 // Recheck the very same source and output, never repick here.
-                if (owner.MaterialCatalog != catalog || !NativeOutput(item,selected,out var result) || result != output) return false;
+                if (owner.MaterialCatalog != catalog || !NativeOutput(item,selected,out var result,out var cycle) ||
+                    result != output || cycle != Cycle) return false;
                 if (selected == nominal) return true;
                 foreach (var variant in catalog.Substitution.CandidatesForItem(nominal,item.type,owner.substitutionPolicy))
                     if (variant == selected) return true;
@@ -169,6 +206,21 @@ namespace JueMingR.TerrariaHost.Blueprint
             internal bool Applied(int x, int y) =>
                 owner.DemolitionSource.TryRead(x,y,out var actual) &&
                 BlueprintMaterialSteps.SameBody(Cell,actual,catalog,output.Kind == BlueprintPlacementKind.Wall) == BlueprintBodyState.Same;
+
+            internal bool LegacyAttachment(int x,int y)
+            {
+                var tile = Main.tile[x,y];
+                var item = selectedItem;
+                if (!Object.HasValue || Object.Value.Width != 1 || Object.Value.Height != 1 || tile.active() ||
+                    !Current(item) || LavaBlocksPlacement(tile,item) || !LegacyLiquidAllowed(tile,item)) return false;
+                if (output.TileType != Terraria.ID.TileID.Torches)
+                    return BlueprintPlacementQuery.LegacyPlant(x,y,output.TileType,output.Style);
+                // The target is the selected (possibly substituted) style;
+                // don't borrow the owner's biome or current build flight.
+                return owner.DemolitionSource.TryDescribeTarget(Object.Value,Cell,x-Cell.X,y-Cell.Y,out var target) &&
+                    owner.ReadTorchAttachment(x,y,true,out var cells,out var flattened) && !flattened &&
+                    MatchTorchAttachment(x,y,output.Style,target,cells);
+            }
         }
 
         internal static float Distance(Rectangle body, int left, int top, int right, int bottom)

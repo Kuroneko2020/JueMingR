@@ -810,7 +810,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 // the exact captured descriptor and allowed starting frame.
                 var plant = new CaptureCell { X = flight.Target.WorldX, Y = flight.Target.WorldY, Layers = CaptureLayer.Tile, TileType = (ushort)type,
                     FrameX = checked((short)((type == 82 ? 18 : 34) * flight.Target.Placement.Style)), FrameY = 0 };
-                return SameLegacyBuildBody(flight, plant);
+                return SameLegacyBuildBody(flight.Target.Body, plant);
             }
             // .8 Player explicitly routes the normal torch around custom
             // TileObject.CanPlace. Its deterministic CheckTorch attachment
@@ -819,10 +819,10 @@ namespace JueMingR.TerrariaHost.Blueprint
             CaptureCell[,] cells; bool flattened;
             return ReadBuildTorchCells(flight, predictFlattening, out cells, out flattened) && MatchBuildTorchCells(flight, cells);
         }
-        private static bool SameLegacyBuildBody(BuildFlight flight, CaptureCell cell)
+        private static bool SameLegacyBuildBody(BlueprintWorldObject target, CaptureCell cell)
         {
             var shape = BlueprintCaptureSource.DescribeRead(cell, BlueprintWorldObjectSemantics.TileValue(cell)); BlueprintWorldObject actual;
-            return BlueprintWorldObjectSemantics.TryCreate(cell, shape, out actual) && actual != null && flight.Target.Body.SamePlacement(actual);
+            return BlueprintWorldObjectSemantics.TryCreate(cell, shape, out actual) && actual != null && target.SamePlacement(actual);
         }
         private static bool BuildActive(CaptureCell cell) { return (cell.Layers & CaptureLayer.Tile) != 0 && !cell.Inactive; }
         private static bool BuildTree(int type, CaptureCell above, CaptureCell below)

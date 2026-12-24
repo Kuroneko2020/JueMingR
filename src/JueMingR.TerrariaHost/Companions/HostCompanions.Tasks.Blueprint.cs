@@ -221,7 +221,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var source = state.Owner;
             var current = state.Projection;
-            var display = new BlueprintProjectionBounds(state.PageX,state.PageY,Math.Min(64,state.View.Width-state.PageX),
+            int stride = state.Order == null ? 64 : BuildFrontier.PageWidth(state);
+            var display = new BlueprintProjectionBounds(state.PageX,state.PageY,Math.Min(stride,state.View.Width-state.PageX),
                 Math.Min(64,state.View.Height-state.PageY));
             if (state.Read == null)
                 state.Read = source.BeginTaskProjectionRead(current,state.View.SourceBounds(display.Expand(18)));
@@ -237,16 +238,14 @@ namespace JueMingR.TerrariaHost.Companions
             source.ReleaseTaskProjectionRead(state.Read);
             state.Read = null;
             var cells = effective.Cells.Where(cell=>display.Contains(cell.X,cell.Y));
-            // Local crews finish the far columns of one reachable course
-            // before closing the approach. Build walkable platforms first
-            // within a course so the next one can use them as stands.
-            // This only orders discovery:
-            // attachment, clearance and actual range decide every stroke.
-            var order = state.Order;
-            state.Cells = order == null ? cells.OrderByDescending(cell => cell.Y).ThenBy(cell => cell.X).ToArray() :
-                cells.OrderBy(cell => (display.Bottom-1-cell.Y)/order.Rows)
-                    .ThenByDescending(cell => cell.TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[cell.TileType])
-                    .ThenBy(cell => cell.X*order.Side).ThenByDescending(cell => cell.Y).ToArray();
+            // The chat operation retains its sequential cursor. Local dispatch
+            // chooses a live target only after this normalized page is ready.
+            state.Cells = state.Order == null ? cells.OrderByDescending(cell=>cell.Y).ThenBy(cell=>cell.X).ToArray() : cells.ToArray();
+            if (state.Order != null)
+            {
+                state.Order.Frontier = new BuildFrontier(state);
+                state.Index = -1;
+            }
             state.Members = effective.Cells;
             state.Objects = effective.Objects;
             state.MatchedObjects.Clear();
@@ -301,6 +300,19 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool IsBrush(Item item) => item.type == ItemID.Paintbrush || item.type == ItemID.SpectrePaintbrush;
         private static bool IsRoller(Item item) => item.type == ItemID.PaintRoller || item.type == ItemID.SpectrePaintRoller;
 
+        private CompanionTaskOutcome PrepareMossBase(TaskExecution execution, BlueprintWork state, Point point,
+            TileFact current,CaptureCell target)
+        {
+            // Place only the real recipe base, and only when the matching
+            // final ingredient is available. The next read still needs moss.
+            int moss = HostBlueprint.CompanionMaterial.MossItem(state.Owner,target);
+            if (moss <= 0 || WorldToolSlot(execution.Actor,"place_tile",moss,current,point)<0)
+                return TaskOutcome("waiting","缺少目标格所需材料或工具，补齐后可以继续。",state.Moves);
+            if (WorldToolSlot(execution.Actor,"place_tile",ItemID.StoneBlock,current,point)<0)
+                return TaskOutcome("waiting","空格种苔藓需要石块。",state.Moves,reason:"moss-stone");
+            return PrepareBlueprintWork(execution,state,point,current,"place_tile",item=>item.type==ItemID.StoneBlock);
+        }
+
         private CompanionTaskOutcome PrepareBlueprintWork(TaskExecution execution, BlueprintWork state, Point point,
             TileFact current,string operation,Func<Item,bool> predicate,int paint=0, int facing=0,
             Func<bool> objectReady=null,Func<bool> objectPlaced=null,int coating=0,BlueprintProjectionBounds? objectBounds=null,
@@ -312,7 +324,7 @@ namespace JueMingR.TerrariaHost.Companions
             for (int slot=0;slot<CompanionBehavior.MainInventorySlots;slot++)
             {
                 var item = actor.Body.inventory[slot];
-                if (item == null || item.IsAir || !FitsWorldOperation(item,operation,current) ||
+                if (item == null || item.IsAir || !FitsWorldOperation(item,operation,current,material!=null) ||
                     item.favorited && item.consumable || !SupplyAdmitted(actor,actor.Body.inventory,0,slot,ownsSelected:slot==actor.Body.selectedItem))
                     continue;
                 if (material == null ? predicate(item) : material.Select(item,false)) { chosen = slot; break; }
@@ -412,12 +424,18 @@ namespace JueMingR.TerrariaHost.Companions
                 var actualTarget = target;
                 if (material?.Object is CaptureObject placed &&
                     !match.TryDescribeTarget(placed,material.Cell,state.X,state.Y,out actualTarget)) return false;
+                // The template may show a switched-off light, whereas native
+                // placement starts it on. Require the exact selected body and
+                // one coherent observed phase across *all* members. Comparing
+                // the raw observed phase to the template here would cancel
+                // the order after a paid placement already accepted by Match.
+                var proof = new BlueprintObjectBodyProof(actualTarget);
                 for (int i=0;i<members.Length;i++)
-                    if (!match.TryRead(members[i].X+state.X,members[i].Y+state.Y,out var sample) ||
-                        sample.ObjectUnknown || !actualTarget.SameObservedObject(sample.Object)) return false;
-                // Paint, coatings and other appearance are separate real
-                // hands after this whole object's native geometry exists.
-                return true;
+                {
+                    if (!match.TryRead(members[i].X+state.X,members[i].Y+state.Y,out var sample)) return false;
+                    proof.Observe(sample);
+                }
+                return proof.Complete() == BlueprintBodyState.Same;
             }
             if (!Known()) return TaskOutcome("waiting","正在等待整个物体及原版支撑格的地形。",state.Moves);
             if (Matches()) return null;
@@ -428,7 +446,13 @@ namespace JueMingR.TerrariaHost.Companions
             bool CanPlace()
             {
                 var proposed = material?.Object ?? obj;
-                if (!Known() || !BlueprintPlacementQuery.CanPlace(position.X,position.Y,proposed.Type,proposed.Style,facing,out var choice) ||
+                if (!Known()) return false;
+                // Player uses the legacy torch/plant paths even when capture
+                // found a 1x1 metadata object. The metadata CanPlace gate
+                // alone rejects e.g. a torch on a flat platform.
+                if (material != null && (proposed.Type == TileID.Torches || proposed.Type == TileID.ImmatureHerbs || proposed.Type == TileID.DyePlants))
+                    return material.LegacyAttachment(position.X,position.Y);
+                if (!BlueprintPlacementQuery.CanPlace(position.X,position.Y,proposed.Type,proposed.Style,facing,out var choice) ||
                     choice.xCoord!=left || choice.yCoord!=top) return false;
                 var data=TileObjectData.GetTileData(choice.type,choice.style,choice.alternate);
                 return data!=null && data.Width==obj.Width && data.Height==obj.Height &&

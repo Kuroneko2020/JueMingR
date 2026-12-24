@@ -137,6 +137,23 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (canAttack || combatTarget == null) openingTarget = null;
 
+            // The idle frames between construction hands still belong to
+            // the worksite. Steering back to the standby anchor here makes
+            // a hovering worker cross the room during its own animation.
+            if (!inside && ConstructionThreats!=null && (TaskTravel==null || TaskTravel.LocalHold) &&
+                !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted &&
+                !mobility.Observed.GrappleInFlight && !mobility.Observed.GrappleAttached)
+            {
+                var hold=new CompanionMobilityFrame { Status="停留" };
+                if (body.mount.Active && mobility.Observed.UnlimitedMountHover)
+                {
+                    if (Math.Abs(body.velocity.X)>body.runSlowdown) hold.Move=-Math.Sign(body.velocity.X);
+                    if (Math.Abs(body.velocity.Y)>CompanionNativeContact.HoverAcceleration(body))
+                        hold.Vertical=-Math.Sign(body.velocity.Y);
+                }
+                return hold;
+            }
+
             // A settled or unavailable bank needs ordinary native physics without
             // navigation's small correction inputs. Dangers still get their
             // usual temporary goal, and the fixed anchor remains intact.
@@ -176,6 +193,7 @@ namespace JueMingR.TerrariaHost.Companions
             else Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
             Navigator.FixedOwnerProjectionAt = TaskTravel?.Destination?.OwnerProjectionAt;
             Navigator.HoldingPosition = TaskTravel?.LocalHold == true;
+            Navigator.AirWork = TaskTravel?.AirWork == true;
             var frame = Navigator.Decide(body, mobility, goal, velocity, new NavigationAcceptance(kind, spacing),
                 emergency, escape, jumpClear, followInAir, targetContactKnown, method,
                 TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, taskFishing || TaskTravel != null,

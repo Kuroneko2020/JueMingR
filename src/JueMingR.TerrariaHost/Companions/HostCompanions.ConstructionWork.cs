@@ -13,7 +13,7 @@ namespace JueMingR.TerrariaHost.Companions
     {
         [Flags]
         private enum ConstructionGap { None=0, Supplies=1, Tool=2, Reach=4, Shape=8, Zone=16, Unknown=32, Busy=64,
-            Occupied=128, Stance=256, Refused=512 }
+            Occupied=128, Stance=256, Refused=512, Route=1024, Unresolved=2048, Paint=4096, MossStone=8192 }
 
         private sealed class ConstructionOrder
         {
@@ -26,8 +26,22 @@ namespace JueMingR.TerrariaHost.Companions
             internal ConstructionExit Exit;
             internal bool TriedSide;
             internal uint? MovingAside;
-            internal int Side, Rows;
-            internal int OccupiedAt = -1;
+            internal int Side;
+            internal BuildFrontier Frontier;
+            // A failed journey covers a hand-sized neighbourhood. Give a
+            // disjoint approach one chance, then work from here until a
+            // confirmed action or another builder changes the site.
+            private Rectangle? failedArea;
+            private bool stationary;
+            internal bool TripFailed(Point target) => stationary || failedArea?.Contains(target) == true;
+            internal void Stall(WorldUse work)
+            {
+                if (Frontier == null || work.Arrival == null) return;
+                stationary = failedArea.HasValue;
+                int rx = work.Arrival.HorizontalRadius, ry = work.Arrival.VerticalRadius;
+                failedArea = new Rectangle(work.Point.X-rx,work.Point.Y-ry,rx*2+1,ry*2+1);
+            }
+            internal void ResumeTravel() { failedArea = null; stationary = false; }
             internal Point? Bank;
             internal Point? ConflictingSupport;
             // Only native refusals allocate entries. No history survives
@@ -63,7 +77,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Waiting = null;
                 state.Awaiting = null;
                 state.ShapePulses = 0;
-                if (Site.Red == null) { state.Index++; return; }
+                if (Site.Red == null) { state.Index = -1; return; }
                 var span = Site.Red.Spans[Span];
                 if (++Column >= span.RightExclusive - span.Left) { Span++; Column = 0; }
             }
@@ -121,7 +135,11 @@ namespace JueMingR.TerrariaHost.Companions
                     if (RecoverConstructionHand(actor,state)) return;
                 }
                 else order.Changed = true;
-                if (changed || state.PendingHandReleased) RevisitReleasedCell(state);
+                if (changed || state.PendingHandReleased)
+                {
+                    order.ResumeTravel();
+                    order.Frontier?.Changed(state);
+                }
                 state.Result = null;
                 state.PendingHandReleased = false;
                 state.Work = null;
@@ -186,7 +204,12 @@ namespace JueMingR.TerrariaHost.Companions
                             End("材料信息尚未就绪，已停止施工。");
                         return;
                     }
-                    if (order.Side == 0) ChooseBuildEdge(actor,state);
+                    int stride = BuildFrontier.PageWidth(state);
+                    if (order.Side == 0)
+                    {
+                        ChooseBuildEdge(actor,state);
+                        state.PageX = order.Side < 0 ? (state.View.Width-1)/stride*stride : 0;
+                    }
                     if (state.Cells == null)
                     {
                         var read = ReadBlueprintPage(state);
@@ -199,15 +222,20 @@ namespace JueMingR.TerrariaHost.Companions
                         }
                         order.Waiting = null;
                     }
-                    if (state.Index >= state.Cells.Length)
+                    if (state.Index < 0)
+                    {
+                        ActorTileReach(actor.Body).GetRanges(out int rx,out int ry);
+                        state.Index = order.Frontier.Take(state,actor.Body,rx+actor.Body.blockRange,ry+actor.Body.blockRange);
+                    }
+                    if (state.Index < 0)
                     {
                         state.Cells = null;
-                        order.OccupiedAt = -1;
+                        order.Frontier = null;
                         state.Index = 0;
-                        state.PageX += order.Side*64;
+                        state.PageX += order.Side*stride;
                         if (state.PageX < 0 || state.PageX >= state.View.Width)
                         {
-                            state.PageX = order.Side < 0 ? (state.View.Width-1)/64*64 : 0;
+                            state.PageX = order.Side < 0 ? (state.View.Width-1)/stride*stride : 0;
                             state.PageY -= 64;
                         }
                         return;
@@ -265,6 +293,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (order.Changed || order.LastProgress >= 0 && progress > order.LastProgress)
             {
+                if (order.LastProgress >= 0 && progress > order.LastProgress) order.ResumeTravel();
                 order.Changed = false;
                 order.Verifying = null;
             }
@@ -293,10 +322,10 @@ namespace JueMingR.TerrariaHost.Companions
             order.LastProgress = progress;
             order.Gaps = ConstructionGap.None;
             order.Span = order.Column = 0;
-            order.Side = 0;
+            int stride = state.View == null ? 1 : BuildFrontier.PageWidth(state);
             order.ConflictingSupport = null;
             order.TimedOutSection = -1;
-            state.PageX = 0;
+            state.PageX = order.Side < 0 ? (state.View.Width-1)/stride*stride : 0;
             state.PageY = state.View == null ? 0 : (state.View.Height - 1)/64*64;
             state.HasUnconfirmedWork = false;
         }
@@ -307,6 +336,9 @@ namespace JueMingR.TerrariaHost.Companions
             string reason = "";
             void Add(string text) => reason += (reason.Length == 0 ? "" : "、") + text;
             if ((gaps & ConstructionGap.Supplies) != 0) Add("缺少材料或工具");
+            if ((gaps & ConstructionGap.MossStone) != 0) Add("空格种苔藓需要石块");
+            if ((gaps & ConstructionGap.Paint) != 0) Add("现有颜料或涂料受背包选用限制");
+            if ((gaps & ConstructionGap.Unresolved) != 0) Add("部分图层暂时无法识别");
             if ((gaps & ConstructionGap.Tool) != 0) Add("缺少合适的拆除工具或镐力不足");
             if ((gaps & ConstructionGap.Reach) != 0) Add("够不到或无法操作");
             if ((gaps & ConstructionGap.Shape) != 0) Add("受支撑或物件状态限制");
@@ -314,6 +346,7 @@ namespace JueMingR.TerrariaHost.Companions
             if ((gaps & ConstructionGap.Busy) != 0) Add("还有其他人在施工");
             if ((gaps & ConstructionGap.Occupied) != 0) Add("有人或生物挡住了放置位置");
             if ((gaps & ConstructionGap.Stance) != 0) Add("没找到能安全施工的位置");
+            if ((gaps & ConstructionGap.Route) != 0) Add("未能抵达施工位置");
             if ((gaps & ConstructionGap.Refused) != 0) Add("部分材料无法放下");
             if (pending || (gaps & ConstructionGap.Unknown) != 0 || reason.Length == 0) Add("部分地形或操作结果尚未确认");
             // Report the existing whole-projection layer counts only when
@@ -331,7 +364,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var order = state.Order;
             order.Gaps |= gap;
-            if (gap == ConstructionGap.Occupied && order.OccupiedAt < 0) order.OccupiedAt = state.Index;
+            if (order.Frontier != null) order.Frontier.Defer(state.Cells[state.Index],gap);
             if (order.Layer == 0 || (order.Excluded & order.Layer) != 0) order.Next(state);
             else order.Excluded |= order.Layer;
         }
@@ -369,15 +402,20 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                 }
                 if (Main.GameUpdateCount-(work.AdvancedAt ?? work.Started.Value) < 300) return;
+                state.Order.Stall(work);
             }
             var gap = result.Reason == "occupied" ? ConstructionGap.Busy :
                 result.Reason == "body-occupied" ? ConstructionGap.Occupied :
+                result.Reason == "moss-stone" ? ConstructionGap.MossStone :
+                result.Reason == "paint-unavailable" ? ConstructionGap.Paint :
+                result.Reason == "route-stalled" ? ConstructionGap.Route :
                 result.Reason == "stance" || work?.Arrival != null && moving ? ConstructionGap.Stance :
                 result.Reason == "placement-refused" ? ConstructionGap.Refused :
                 result.Reason == "zone" ? ConstructionGap.Zone :
                 result.Reason == "demolition-tool" ? ConstructionGap.Tool :
                 moving ? ConstructionGap.Reach : result.State == "waiting" ? ConstructionGap.Supplies :
                 result.State == "blocked" ? ConstructionGap.Shape : ConstructionGap.Reach;
+            if (work?.Arrival != null && state.Order.TripFailed(work.Point)) gap = ConstructionGap.Route;
             SkipConstructionWork(step,state,gap);
         }
 
@@ -393,14 +431,16 @@ namespace JueMingR.TerrariaHost.Companions
             if (site.Red != null)
             {
                 if (HostBlueprint.DemolitionLayers(Main.tile[x,y]) == 0) return null;
-                if (source.TryRedDemolition(site.Red,x,y,order.Excluded,out var removal)) return PlanRemoval(step,state,removal);
+                if (source.TryCrewDemolition(site.Red,x,y,order.Excluded,out var removal,step.Actor.Body)) return PlanRemoval(step,state,removal);
                 if (pending == 0 && order.Excluded == 0) order.Gaps |= ConstructionGap.Shape;
                 return null;
             }
             var raw = state.Cells[state.Index];
+            bool mossBase = HostBlueprint.CompanionMaterial.MossBase(raw,Main.tile[x,y]);
             if (source.RemoveConflictsEnabled && source.TryBlueDemolition(site.Blue,raw,state.Objects,order.Excluded,out var conflict))
                 return PlanRemoval(step,state,conflict);
-            var cell = site.Actionable(raw,state.Objects,(ushort)(order.Excluded | pending));
+            var cell = site.Actionable(raw,state.Objects,(ushort)(order.Excluded | pending),out bool unknown);
+            if (unknown) order.Gaps |= ConstructionGap.Unresolved;
             var tile = new TileFact(Main.tile[x,y]);
             bool wall = (cell.Layers & CaptureLayer.Wall) != 0;
             bool block = (cell.Layers & CaptureLayer.Tile) != 0;
@@ -421,10 +461,11 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 state.MatchedObjects.Add(cell.ObjectId);
             }
-            if (block && !tile.Active && single && !cell.UnreliableObject)
+            if (block && (!tile.Active || mossBase) && single && !cell.UnreliableObject)
             {
                 order.Layer = HostBlueprint.TaskTileBody;
                 cell.ObjectId = 0;
+                if (!tile.Active && cell.TileType<Main.tileMoss.Length && Main.tileMoss[cell.TileType]) return PrepareMossBase(step,state,point,tile,cell);
                 return PrepareBlueprintWork(step,state,point,tile,"place_tile",null,
                     material:new HostBlueprint.CompanionMaterial(source,step.Actor.Body,cell));
             }

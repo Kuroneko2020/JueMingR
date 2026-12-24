@@ -44,7 +44,10 @@ namespace JueMingR.TerrariaHost.Companions
 
         // Only automatic removals call this guard. Manual aiming and all
         // player movement remain independent of a crew's standing places.
-        internal static bool ProtectsConstructionFooting(BlueprintProjectionBounds bounds)
+        internal static bool ProtectsConstructionFooting(BlueprintProjectionBounds bounds) =>
+            ReservedConstructionFooting(bounds,null);
+
+        internal static bool ReservedConstructionFooting(BlueprintProjectionBounds bounds, Player worker)
         {
             var host = CompanionHooks.ConstructionHost;
             if (host == null) return false;
@@ -53,11 +56,45 @@ namespace JueMingR.TerrariaHost.Companions
                 var order = OrderOf(actor);
                 if (order == null || actor.Body.dead || !actor.Body.active) continue;
                 var body = actor.Body;
-                if (UnderFoot(bounds,body,CompanionNativeContact.Feet(body)) ||
+                bool self = body == worker && order.Site.Red != null && bounds.Width == 1 && bounds.Height == 1;
+                if (UnderFoot(bounds,body,CompanionNativeContact.Feet(body)) && (!self || !CanDropFromWork(body,bounds)) ||
                     actor.TaskTravel is TaskTravel travel && !travel.LocalHold && UnderFoot(bounds,body,travel.Feet)) return true;
                 if (order.Exit is ConstructionExit exit &&
                     (exit.Offered && !exit.Recovering && bounds.Contains(exit.StepCell.X,exit.StepCell.Y) ||
                      body.Bottom.Y > exit.Landing.Y+1 && UnderFoot(bounds,body,exit.Landing))) return true;
+            }
+            return false;
+        }
+
+        // A worker may mine its own last foothold over a known survivable
+        // landing. Check only the few columns actually under the body, never
+        // edit the world to simulate a break. The native fall keeps its damage.
+        private static bool CanDropFromWork(Player body,BlueprintProjectionBounds removed)
+        {
+            if (body.gravDir!=1 || body.stoned || Math.Abs(body.velocity.X)>1f || body.statLife<=0) return false;
+            foreach (var other in Main.player)
+                if (other != null && other != body && other.active && !other.dead &&
+                    UnderFoot(removed,other,CompanionNativeContact.Feet(other))) return false;
+            int left=body.Hitbox.Left/16, right=(body.Hitbox.Right-1)/16;
+            for (int y=removed.Top;y<=removed.Top+CompanionFallSafety.UnboundedDrop;y++)
+            {
+                bool floor=false;
+                for (int x=left;x<=right;x++)
+                {
+                    if (removed.Contains(x,y)) continue;
+                    var kind=CompanionRouteGrid.Classify(x,y);
+                    if (kind==CompanionRouteGrid.Unknown || CompanionZones.Current.Has(x,y,ZoneKind.Move)) return false;
+                    var tile=Main.tile[x,y];
+                    if (tile.liquid!=0 && (tile.shimmer() || tile.lava() && !body.lavaImmune)) return false;
+                    if (kind==CompanionRouteGrid.Air) continue;
+                    if (tile.halfBrick() || tile.slope()!=0 || Main.tileSand[tile.type]) return false;
+                    floor=true;
+                }
+                if (floor)
+                {
+                    var landing=new Vector2(body.position.X,y*16-body.height);
+                    return CompanionFallSafety.LandingLoss(body,landing,Math.Min(body.fallStart,(int)(body.position.Y/16)))<body.statLife;
+                }
             }
             return false;
         }
@@ -127,6 +164,12 @@ namespace JueMingR.TerrariaHost.Companions
         private void ObserveConstructionExit(Actor actor, ConstructionOrder order)
         {
             var body = actor.Body;
+            // A mined ledge is no longer a return destination. Do not ask
+            // the navigator to hover at a vanished landing or rebuild it.
+            if (order.Exit is ConstructionExit previous && !previous.Offered && !previous.Landed &&
+                SelectedLanding(body,order.Site.Red,previous.Landing) &&
+                !CompanionNativeContact.Supported(body,CompanionNativeContact.TopLeft(body,previous.Landing)))
+                order.Exit=null;
             if (body.gravDir != 1 || actor.TaskTravel?.Temporary == true || order.Exit?.Landed == true ||
                 order.Exit != null && (body.Bottom.Y >= order.Exit.Landing.Y-1 ||
                     Math.Abs(body.velocity.X) > 1.25f || Math.Abs(body.velocity.Y) > 1.25f ||
@@ -191,6 +234,8 @@ namespace JueMingR.TerrariaHost.Companions
             var exit = state.Order.Exit;
             var body = step.Actor.Body;
             if (exit == null || exit.Landed || body.gravDir != 1 ||
+                !exit.Offered && SelectedLanding(body,state.Order.Site.Red,exit.Landing) &&
+                !CompanionNativeContact.Supported(body,CompanionNativeContact.TopLeft(body,exit.Landing)) ||
                 body.Bottom.Y <= exit.Landing.Y+16 && CompanionNativeContact.ObservedSupport(body) &&
                 !SelectedLanding(body,state.Order.Site.Red,body.Bottom)) return false;
             if (body.Bottom.Y <= exit.Landing.Y+16 && Vector2.DistanceSquared(body.Bottom,exit.Landing) <= 16*16 &&

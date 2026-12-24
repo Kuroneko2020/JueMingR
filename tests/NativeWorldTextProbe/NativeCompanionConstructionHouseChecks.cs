@@ -107,14 +107,37 @@ namespace NativeWorldTextProbe
                 var job=Get(actor,"TaskWork");
                 int steps=0;
                 long peak=0;
-                bool climbed=false;
+                bool climbed=false, highUse=false;
+                int direction=0, turns=0, idle=0, longest=0;
+                float extreme=body.Bottom.X, distance=0;
+                int last=Score();
                 while (GetOptional(actor,"TaskWork")!=null && steps++<9000)
                 {
                     long before=(long)Get(order,"Inspected");
                     var position=body.position;
                     Step(context,input);
                     Require(body.position==position && !(bool)Get(order,"Recalling"),label+" native travel");
+                    var hand=GetOptional(actor,"TaskWorldHand");
                     body.Update(body.whoAmI);
+                    if (hand!=null && (bool)Get(hand,"Submitted") && (uint)Get(hand,"NativeAt")==Main.GameUpdateCount)
+                    {
+                        Require((string)Get(hand,"Operation")!="hammer",label+" no repair of a flat platform");
+                        if (((Point)Get(hand,"Point")).Y==top && body.Bottom.Y<floor*16) highUse=true;
+                    }
+                    int progress=Score();
+                    Require(progress>=last,label+" no loss of completed layers");
+                    idle=progress==last ? idle+1 : 0;
+                    last=progress;
+                    longest=Math.Max(longest,idle);
+                    distance+=Vector2.Distance(position,body.position)/16;
+                    int sign=Math.Sign(body.Bottom.X-extreme);
+                    if (sign==direction) extreme=body.Bottom.X;
+                    else if (Math.Abs(body.Bottom.X-extreme)>=3*16)
+                    {
+                        if (direction!=0) turns++;
+                        direction=sign;
+                        extreme=body.Bottom.X;
+                    }
                     other.Update(other.whoAmI);
                     peak=Math.Max(peak,(long)Get(order,"Inspected")-before);
                     if (!climbed && body.velocity.Y==0 && body.Bottom.Y<floor*16)
@@ -127,13 +150,69 @@ namespace NativeWorldTextProbe
                     if ((int)Get(navigator,"routeJobId")>=0) System.Threading.Thread.Sleep(1);
                 }
                 int[] debit=materials.Select((_,i)=>100-body.inventory[12+i].stack).ToArray();
-                Console.WriteLine($"COMPANION house {label} done={Score()}/158 debit={string.Join(",",debit)} steps={steps} feet={body.Bottom} peak={peak} inspected={Get(order,"Inspected")} state={Get(job,"State")} gaps={Get(order,"Gaps")}");
+                Console.WriteLine($"COMPANION house {label} done={Score()}/158 platform={climbed} roof={highUse} turns={turns} distance={distance:F1} idle={longest} debit={string.Join(",",debit)} steps={steps} feet={body.Bottom} peak={peak} inspected={Get(order,"Inspected")} state={Get(job,"State")} gaps={Get(order,"Gaps")}");
                 Require(Score()==158 && debit.SequenceEqual(partial ? new[]{53,36,0,0,3} : new[]{53,90,3,3,3}),
                     label+" all layers and honest material costs");
-                Require((climbed || surrounding) && (string)Get(job,"State")=="succeeded" && Scene(host).Length==0 &&
+                // Jumping or hovering can now finish the roof before landing.
+                // Prove an elevated native use and count actual travel, not
+                // just a successful final projection or a selected waypoint.
+                Require(highUse && longest<300 && turns<16 && distance<220,label+" sustained local roof work");
+                Require((string)Get(job,"State")=="succeeded" && Scene(host).Length==0 &&
                     GetOptional(actor,"TaskWork")==null && GetOptional(actor,"TaskWorldHand")==null &&
                     GetOptional(actor,"TaskTravel")==null && following() && peak<=16,label+" bounded completion");
             }
+            void BuildScaffold()
+            {
+                // The top of this scaffold is beyond a floor jump plus ordinary
+                // reach. A plain worker has to stand on its own new platforms.
+                const int levels=18;
+                Call(host,"ClearProjection");
+                for (int x=42;x<155;x++)
+                for (int y=46;y<=floor+8;y++)
+                {
+                    Main.tile[x,y].ClearEverything();
+                    if (y>=floor) NativeToolsChecks.Tile(x,y,TileID.Dirt);
+                }
+                var tower=Enumerable.Range(0,levels).Select(y=>new CaptureCell { X=0,Y=y,ObjectId=y+1,
+                    TileType=TileID.Platforms,Layers=CaptureLayer.Tile }).ToArray();
+                var parts=tower.Select(c=>new CaptureObject { Id=c.ObjectId,X=0,Y=c.Y,Width=1,Height=1,
+                    Type=TileID.Platforms,Reliable=true }).ToArray();
+                var scaffold=NativeBlueprintProjectionVisualChecks.Save((LibraryState)Get(host,"Library"),
+                    new BlueprintProjectionWindow(new BlueprintProjectionIdentity(Guid.NewGuid(),Guid.NewGuid(),"tower",1,1),1,
+                        new CaptureSummary { Width=1,Height=levels,ContentCount=levels },
+                        new BlueprintProjectionBounds(0,0,1,levels),tower,parts));
+                if (body.mount.Active) body.mount.Dismount(body);
+                body.armor[3].TurnToAir(); body.armor[4].TurnToAir();
+                body.miscEquips[3].TurnToAir(); body.miscEquips[4].TurnToAir();
+                owner.Bottom=new Vector2((left-2)*16,floor*16);
+                other.Bottom=new Vector2((left-5)*16,floor*16);
+                body.Bottom=new Vector2((left+.5f)*16,floor*16);
+                owner.velocity=body.velocity=other.velocity=Vector2.Zero;
+                foreach (var p in new[]{owner,body,other}) p.fallStart=p.fallStart2=(int)(p.position.Y/16);
+                body.inventory[12].SetDefaults(ItemID.WoodPlatform);
+                body.inventory[12].stack=100;
+                Place(context,host,input,scaffold,left,floor-levels);
+                var jobTower=dispatch();
+                var work=Get(actor,"TaskWork");
+                bool landed=false;
+                int climbSteps=0;
+                while (GetOptional(actor,"TaskWork")!=null && climbSteps++<3000)
+                {
+                    Step(context,input);
+                    body.Update(body.whoAmI);
+                    other.Update(other.whoAmI);
+                    int row=(int)(body.Bottom.Y/16);
+                    if (row>=floor-levels && row<floor && body.velocity.Y==0 && body.Bottom.Y==row*16 &&
+                        body.Hitbox.Right>left*16 && body.Hitbox.Left<(left+1)*16 && Main.tile[left,row].active() &&
+                        Main.tile[left,row].type==TileID.Platforms) landed=true;
+                    if ((int)Get(navigator,"routeJobId")>=0) System.Threading.Thread.Sleep(1);
+                }
+                Console.WriteLine($"COMPANION tower steps={climbSteps} landed={landed} debit={100-body.inventory[12].stack} feet={body.Bottom} gaps={Get(jobTower,"Gaps")}");
+                Require(landed && (string)Get(work,"State")=="succeeded" && following() && body.inventory[12].stack==100-levels && Scene(host).Length==0 &&
+                    tower.All(c=>Main.tile[left,floor-levels+c.Y].active() && Main.tile[left,floor-levels+c.Y].type==TileID.Platforms),
+                    "ordinary jumps from newly built platforms complete the tower");
+            }
+            BuildScaffold();
             Build("fresh");
             Build("resume",partial:true);
             Build("plain",equipped:false);

@@ -23,6 +23,9 @@ namespace JueMingR.TerrariaHost.Blueprint
             internal ushort Layer;
             internal BlueprintProjectionBounds Bounds;
             internal RedRegion Region;
+            // Only the worker's own red order can release its support.
+            // Carry that identity to the final native/authority recheck.
+            internal Player Worker;
             internal Func<bool> TemporaryOwned;
             internal BlueprintProjectionPlacement Placement;
             internal BlueprintProjectionView View;
@@ -59,14 +62,18 @@ namespace JueMingR.TerrariaHost.Blueprint
         private static ushort CutterLayer(ushort layers) => (ushort)((layers & 8) != 0 ? 8 : (layers & 128) != 0 ? 128 :
             (layers & 64) != 0 ? 64 : (layers & 32) != 0 ? 32 : layers & 16);
 
-        internal bool TryRedDemolition(RedRegion region, int x, int y, ushort excludedLayers, out DemolitionTarget target)
+        internal bool TryRedDemolition(RedRegion region, int x, int y, ushort excludedLayers, out DemolitionTarget target) =>
+            TryCrewDemolition(region,x,y,excludedLayers,out target,null);
+
+        internal bool TryCrewDemolition(RedRegion region, int x, int y, ushort excludedLayers, out DemolitionTarget target,Player worker)
         {
             target = null;
             if (!IsRedCurrent(region) || !region.Contains(x,y) || !TerrainKnown(x,y) || BlueProtects(x,y)) return false;
             var layers = DemolitionLayers(Main.tile[x,y]);
             ushort allowed = (ushort)((layers & 3 | CutterLayer(layers)) & ~excludedLayers);
-            if (!TryDemolitionLayer(x,y,allowed,true,out target)) return false;
+            if (!TryDemolitionLayer(x,y,allowed,true,out target,worker)) return false;
             target.Region = region;
+            target.Worker = worker;
             return true;
         }
 
@@ -123,6 +130,11 @@ namespace JueMingR.TerrariaHost.Blueprint
             return BlueprintBodyState.Conflict;
         }
 
+        private static bool MossSubstrate(CaptureCell target,ushort actual) =>
+            actual == Terraria.ID.TileID.Stone && (target.Layers & CaptureLayer.Tile) != 0 &&
+            target.ObjectId == 0 && !target.UnreliableObject &&
+            target.TileType < Main.tileMoss.Length && Main.tileMoss[target.TileType];
+
         private ushort ReplacementLayers(BlueprintProjectionPlacement owner, CaptureCell cell, CaptureObject? obj,
             BlueprintWorldMatchSample sample, ushort requested)
         {
@@ -133,7 +145,10 @@ namespace JueMingR.TerrariaHost.Blueprint
             var actual = sample.Cell;
             // Conversion recipes, owned temporary Hoik bases and stateful
             // furniture are intermediate work even if the next tool is missing.
-            if (BlueprintSubstrateRecipe.TryGet(cell.TileType,out var recipe) && actual.TileType == recipe.BaseTile) return bits;
+            // Either builder can observe the other one's stone intermediate.
+            // Preserve only the foreground, keeping any wall conflict above.
+            if (!actual.Inactive && MossSubstrate(cell,actual.TileType) ||
+                BlueprintSubstrateRecipe.TryGet(cell.TileType,out var recipe) && actual.TileType == recipe.BaseTile) return bits;
             if (HoikTarget(cell) && hoikBases.TryGetValue(WiringCoordinate(actual.X,actual.Y),out var basis) &&
                 ReferenceEquals(basis.Owner,owner) && basis.OriginX == owner.OriginX && basis.OriginY == owner.OriginY &&
                 ReferenceEquals(basis.Tile,Main.tile[actual.X,actual.Y]) && SameHoikForeground(basis.Expected,actual)) return bits;
@@ -164,7 +179,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             return true;
         }
 
-        private bool TryDemolitionLayer(int x, int y, ushort layers, bool red, out DemolitionTarget target)
+        private bool TryDemolitionLayer(int x, int y, ushort layers, bool red, out DemolitionTarget target, Player worker=null)
         {
             target = null;
             if (layers == 0 || !WorldGen.InWorld(x,y,3)) return false;
@@ -180,7 +195,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (layers == 0) return false;
             var bounds = new BlueprintProjectionBounds(x,y,1,1);
             ushort layer = 0;
-            if ((layers & TaskTileBody) != 0 && CanRemoveForeground(x,y,red,out var occupied))
+            if ((layers & TaskTileBody) != 0 && CanRemoveForeground(x,y,red,out var occupied,worker))
             { bounds = occupied; layer = TaskTileBody; }
             else if ((layers & TaskWallBody) != 0 && CanRemoveWall(x,y)) layer = TaskWallBody;
             else layer = CutterLayer(layers);
@@ -197,7 +212,7 @@ namespace JueMingR.TerrariaHost.Blueprint
 
         private static bool CanRemoveWall(int x, int y) => NeighboursKnown(x,y) && Player.CanPlayerSmashWall(x,y);
 
-        private bool CanRemoveForeground(int x, int y, bool red, out BlueprintProjectionBounds bounds)
+        private bool CanRemoveForeground(int x, int y, bool red, out BlueprintProjectionBounds bounds, Player worker=null)
         {
             bounds = new BlueprintProjectionBounds(x,y,1,1);
             if (!NeighboursKnown(x,y) || !DemolitionSource.TryRead(x,y,out var sample) || sample.ObjectUnknown) return false;
@@ -216,7 +231,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!tile.active() || tile.type >= Main.tileContainer.Length) return false;
             if (Main.tileContainer[tile.type] && (tile.type == 21 || tile.type == 467 || tile.type == 88) &&
                 (actual == null || Chest.FindChest(bounds.Left,bounds.Top) < 0 || !Chest.CanDestroyChest(bounds.Left,bounds.Top))) return false;
-            return !HostCompanions.ProtectsConstructionFooting(bounds) &&
+            return !HostCompanions.ReservedConstructionFooting(bounds,worker) &&
                 WorldGen.CanKillTile(x,y) && WorldGen.CheckTileBreakability(x,y)==0 &&
                 !Terraria.GameContent.FixExploitManEaters.SpotProtected(x,y);
         }
@@ -236,7 +251,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 if (placement.OriginX != target.OriginX || placement.OriginY != target.OriginY || target.Policy != substitutionRevision ||
                     !ReferenceEquals(placement.View,target.View) || !TryBlueObstruction(placement,target.Cell,target.Object,other,out now)) return false;
             }
-            else if (!TryRedDemolition(target.Region,target.X,target.Y,other,out now)) return false;
+            else if (!TryCrewDemolition(target.Region,target.X,target.Y,other,out now,target.Worker)) return false;
             return now.Layer == target.Layer && now.Bounds.Equals(target.Bounds) && (target.Before.Difference(now.Before) & target.Layer) == 0;
         }
 

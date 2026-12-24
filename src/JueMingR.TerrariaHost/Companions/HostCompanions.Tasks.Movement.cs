@@ -66,6 +66,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal Vector2 Feet;
             internal bool FollowOwner, Temporary, Arrived, LocalHold;
+            internal bool AirWork;
             internal string Name;
             internal ArrivalSearch Destination;
             internal Guid Control;
@@ -98,6 +99,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal Point? Awaiting, PreferredFooting, OnlyFooting;
             internal Rectangle? ResourceBounds;
             internal bool PreferredChecked;
+            internal bool AirChecked;
+            internal Vector2? Takeoff;
             internal readonly Dictionary<Point, Queue<Point>> Deferred = new Dictionary<Point, Queue<Point>>();
             internal readonly HashSet<Vector2> Offered = new HashSet<Vector2>();
             internal Queue<Point> Reopened;
@@ -999,6 +1002,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (target.Arrived) previous.Arrived = true;
                 previous.LocalHold = target.LocalHold;
+                previous.AirWork = target.AirWork;
                 previous.Name = target.Name;
                 ApplyTaskTravelMethod(actor, owner);
                 return;

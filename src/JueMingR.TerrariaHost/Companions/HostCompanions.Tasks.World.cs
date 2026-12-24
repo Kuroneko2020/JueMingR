@@ -27,6 +27,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal Item Auxiliary;
             internal int Slot, Type, Stack, CreatedTile, CreatedWall, Previous = -1, Pulses, ProductType, ProductBefore, PickedUpProduct;
             internal int AuxiliarySlot = -1, AuxiliaryStack, Facing;
+            internal int FirstPaintSlot = -1, Paint, Coating;
+            internal int? PlacementCycle;
             internal ArrivalSearch PickupSite;
             internal WorldItem ProductDrop;
             internal TaskTravel PickupTravel;
@@ -311,25 +313,24 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
             if (RequiredWorldWorkTrip(execution) is CompanionTaskOutcome trip) return trip;
-            // A construction trip ends at the chosen stand. Entering reach
-            // in the middle of a jump cannot replace the landing with a hold.
-            bool travelling = construction != null && actor.TaskTravel is TaskTravel tripGoal &&
-                !tripGoal.LocalHold && (tripGoal.Temporary || !tripGoal.Arrived);
+            // A construction destination just brings the real body into
+            // range. Its jump or flight can expose a legal use before landing.
+            // Defense still owns temporary movement and the native hand
+            // rechecks the actual position before each use.
+            bool travelling = construction != null && actor.TaskTravel?.Temporary == true;
             if (!WorldWorkTravelReady(execution) || !ActorTileReachReady(actor.Body) ||
                 travelling || !actor.Body.IsInTileInteractionRange(x,y,ActorTileReach(actor.Body),ConstructionReach(actor.Body,work.Selected,work.Operation)) ||
                 construction != null && !ConstructionStance(actor,construction,work,CompanionNativeContact.Feet(actor.Body),false))
             {
                 if (tail != null) return TaskOutcome("running","等待收回材料再移动。");
+                if (construction != null) return ApproachConstructionWork(actor,construction,work);
                 if (work.Arrival == null)
-                    work.Arrival = construction != null ? ConstructionApproach(actor,construction,work) :
-                        new ArrivalSearch { X = x, Y = y, HorizontalRadius = 7, VerticalRadius = 8 };
+                    work.Arrival = new ArrivalSearch { X = x, Y = y, HorizontalRadius = 7, VerticalRadius = 8 };
                 RotateTaskFooting(actor, work.Arrival, actor.TaskTravel?.Arrived == true && ActorTileReachReady(actor.Body));
                 if (actor.TaskTravel == null)
                 {
-                    Func<Vector2,bool> accept = construction == null ? null :
-                        new Func<Vector2,bool>(landing => ConstructionStance(actor,construction,work,landing,true));
-                    if (!FindTaskFooting(actor,work.Arrival,out var feet,out bool exhausted,accept))
-                        return exhausted ? TaskOutcome("failed", "已知通路无法抵达原版作业范围。", reason: construction == null ? "route_unreachable" : "stance") :
+                    if (!FindTaskFooting(actor,work.Arrival,out var feet,out bool exhausted))
+                        return exhausted ? TaskOutcome("failed", "已知通路无法抵达原版作业范围。", reason: "route_unreachable") :
                             TaskFootingWait(work.Arrival);
                     actor.TaskControlId = execution.Job.Id;
                     SetTaskTravel(actor,new TaskTravel { Feet = feet, Name = "作业地点" });
@@ -345,8 +346,18 @@ namespace JueMingR.TerrariaHost.Companions
             int slot = work.Selected != null ? work.Chosen : switchClick ? -1 : WorldToolSlot(actor,work.Operation,itemType,current,work.Point);
             if (slot < 0 && !switchClick) return TaskOutcome("failed","队友缺少目标适用且可用的物品。");
             var item = slot < 0 ? null : actor.Body.inventory[slot];
-            int auxiliary = WorldAuxiliarySlot(actor,work.Operation,work.ExpectedPaint,work.ExpectedCoating);
-            if (auxiliary == -2) return TaskOutcome("waiting","原版会选用的颜料或电线不适用或尚不可用。");
+            int auxiliary = WorldAuxiliarySlot(actor,work.Operation,work.ExpectedPaint,work.ExpectedCoating,out _);
+            if (auxiliary == -2)
+            {
+                if (construction != null && (work.ExpectedPaint > 0 || work.ExpectedCoating > 0))
+                    for (int i=0;i<58;i++)
+                    {
+                        var stock = actor.Body.inventory[i];
+                        if (!stock.IsAir && stock.paint == work.ExpectedPaint && stock.paintCoating == work.ExpectedCoating)
+                            return TaskOutcome("waiting","原版会选用的颜料不适用或尚不可用。",reason:"paint-unavailable");
+                    }
+                return TaskOutcome("waiting","原版会选用的颜料或电线不适用或尚不可用。");
+            }
             HoldTaskHandPosition(execution);
             BindWorldHand(execution,work,current,slot,item,auxiliary,productType);
             if (tail != null)
@@ -363,11 +374,13 @@ namespace JueMingR.TerrariaHost.Companions
             work.Hand = new TaskWorldHand
             {
                 Execution = execution, Point = work.Point, Before = current, Operation = work.Operation, Placement = work.Placement,
-                StagedAt = Main.GameUpdateCount,
+                StagedAt = Main.GameUpdateCount, PlacementCycle = work.Material?.Cycle,
                 Slot = slot, Source = item, Type = item?.type ?? 0, Stack = item?.stack ?? 0,
                 CreatedTile = work.Material?.Cell.TileType ?? item?.createTile ?? 0, CreatedWall = item?.createWall ?? 0,
                 AuxiliarySlot = auxiliary, Auxiliary = auxiliary >= 0 ? actor.Body.inventory[auxiliary] : null,
                 AuxiliaryStack = auxiliary >= 0 ? actor.Body.inventory[auxiliary].stack : 0,
+                Paint = auxiliary >= 0 ? actor.Body.inventory[auxiliary].paint : 0,
+                Coating = auxiliary >= 0 ? actor.Body.inventory[auxiliary].paintCoating : 0,
                 Facing = work.Facing, ObjectReady = work.ObjectReady, ObjectPlaced = work.ObjectPlaced,
                 BlueprintPrediction = work.BlueprintPrediction, Removal = work.Removal, NeedsDebit = item?.consumable==true || auxiliary>=0,
                 ProductType = productType, ProductBefore = productType > 0 ? CountTaskInventory(actor,productType) : 0
@@ -440,9 +453,11 @@ namespace JueMingR.TerrariaHost.Companions
 
         // Vanilla chooses the first matching supply, independently of the
         // selected tool slot. A protected earlier stack blocks this attempt.
-        private int WorldAuxiliarySlot(Actor actor, string operation, int expectedPaint, int expectedCoating)
+        private int WorldAuxiliarySlot(Actor actor, string operation, int expectedPaint, int expectedCoating,
+            out int firstPaint)
         {
             var body = actor.Body;
+            firstPaint = -1;
             int slot = -1;
             if (operation == "place_wire")
             {
@@ -453,10 +468,26 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var chosen = body.FindPaintOrCoating();
                 bool coat = operation == "coat_tile" || operation == "coat_wall";
-                if (chosen == null || coat && (chosen.paint != 0 || chosen.paintCoating == 0 ||
-                    expectedCoating > 0 && chosen.paintCoating != expectedCoating) || !coat &&
-                    (chosen.paintCoating != 0 || expectedPaint > 0 && chosen.paint != expectedPaint)) return -2;
-                for (int i=0;i<58;i++) if (ReferenceEquals(chosen,body.inventory[i])) { slot=i; break; }
+                bool Matches(Item paint) => coat
+                    ? paint.paint == 0 && paint.paintCoating != 0 && (expectedCoating == 0 || paint.paintCoating == expectedCoating)
+                    : paint.paintCoating == 0 && paint.paint != 0 && (expectedPaint == 0 || paint.paint == expectedPaint);
+                bool Movable(int i) => (i < 50 || i >= 54) && !body.inventory[i].favorited &&
+                    SupplyAdmitted(actor,body.inventory,0,i,ownsSelected:i==body.selectedItem);
+                if (chosen == null) return -2;
+                firstPaint = Array.IndexOf(body.inventory,chosen,0,58);
+                if (firstPaint < 0 || !Movable(firstPaint)) return -2;
+                if (Matches(chosen)) return firstPaint;
+                // Only a local construction order may arrange its own paint.
+                // Re-evaluate both slots again at ItemCheck, never bind a
+                // displaced priority stack for the duration of the trip.
+                if (!(actor.TaskWork?.Current?.State is BlueprintWork blueprint) || blueprint.Order == null) return -2;
+                for (int i=0;i<58;i++)
+                {
+                    var paint = body.inventory[i];
+                    if (!paint.IsAir && Matches(paint) && Movable(i) &&
+                        (firstPaint < 54 || paint.FitsAmmoSlot()) && (i < 54 || chosen.FitsAmmoSlot())) return i;
+                }
+                return -2;
             }
             else return -1;
             return slot >= 0 && !body.inventory[slot].favorited &&
@@ -488,7 +519,7 @@ namespace JueMingR.TerrariaHost.Companions
             return best;
         }
 
-        private static bool FitsWorldOperation(Item item, string operation, TileFact tile)
+        private static bool FitsWorldOperation(Item item, string operation, TileFact tile, bool construction=false)
         {
             switch (operation)
             {
@@ -496,7 +527,8 @@ namespace JueMingR.TerrariaHost.Companions
                 case "axe": return tile.Active && item.axe > 0 && !item.channel;
                 case "hammer": return tile.Active && item.hammer > 0 && !item.channel;
                 case "remove_wall": return !tile.Active && tile.Wall > 0 && item.hammer > 0 && !item.channel;
-                case "place_tile": return !tile.Active && item.createTile >= 0;
+                case "place_tile": return item.createTile >= 0 && (!tile.Active ||
+                    construction && tile.Type == TileID.Stone && !tile.Inactive && Main.tileMoss[item.createTile]);
                 case "place_wall": return tile.Wall == 0 && item.createWall > 0;
                 case "coat_tile":
                 case "paint_tile": return tile.Active && (item.type == ItemID.Paintbrush || item.type == ItemID.SpectrePaintbrush);
@@ -752,7 +784,7 @@ namespace JueMingR.TerrariaHost.Companions
                 ConstructionReach(actor.Body,(hand.Execution.State as BlueprintWork)?.Work?.Selected,hand.Operation)) &&
             (hand.AuxiliarySlot < 0 || ReferenceEquals(actor.Body.inventory[hand.AuxiliarySlot],hand.Auxiliary) &&
              hand.Auxiliary.stack == hand.AuxiliaryStack &&
-             WorldAuxiliarySlot(actor,hand.Operation,hand.Auxiliary.paint,hand.Auxiliary.paintCoating) == hand.AuxiliarySlot) &&
+             WorldAuxiliarySlot(actor,hand.Operation,hand.Paint,hand.Coating,out hand.FirstPaintSlot) == hand.AuxiliarySlot) &&
             WorldTargetCurrent(hand.Before,new TileFact(Main.tile[hand.Point.X,hand.Point.Y]),hand.Operation) &&
             hand.ObjectReady?.Invoke() != false;
 
@@ -1146,10 +1178,10 @@ namespace JueMingR.TerrariaHost.Companions
                 case "remove_wall": return actual.Wall == 0;
                 case "place_tile": return actual.Active && actual.Type == hand.CreatedTile;
                 case "place_wall": return actual.Wall == hand.CreatedWall;
-                case "paint_tile": return actual.Active && actual.Type == hand.Before.Type && actual.Paint != hand.Before.Paint;
-                case "paint_wall": return actual.Wall == hand.Before.Wall && actual.WallPaint != hand.Before.WallPaint;
-                case "coat_tile": return actual.Active && actual.Type == hand.Before.Type && actual.TileCoating != hand.Before.TileCoating;
-                case "coat_wall": return actual.Wall == hand.Before.Wall && actual.WallCoating != hand.Before.WallCoating;
+                case "paint_tile": return actual.Active && actual.Type == hand.Before.Type && actual.Paint == hand.Paint && actual.Paint != hand.Before.Paint;
+                case "paint_wall": return actual.Wall == hand.Before.Wall && actual.WallPaint == hand.Paint && actual.WallPaint != hand.Before.WallPaint;
+                case "coat_tile": return actual.Active && actual.Type == hand.Before.Type && (actual.TileCoating & ~hand.Before.TileCoating) == hand.Coating;
+                case "coat_wall": return actual.Wall == hand.Before.Wall && (actual.WallCoating & ~hand.Before.WallCoating) == hand.Coating;
                 case "scrape_tile": return actual.Active && actual.Type == hand.Before.Type &&
                     (actual.Paint != hand.Before.Paint || actual.TileCoating != hand.Before.TileCoating);
                 case "scrape_wall": return actual.Wall == hand.Before.Wall &&

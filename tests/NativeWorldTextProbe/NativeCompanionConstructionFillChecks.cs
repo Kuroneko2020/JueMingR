@@ -15,7 +15,7 @@ namespace NativeWorldTextProbe
         private static void ConstructionFill(object context, object host, object input, object actor,
             Player owner, Player body, Player other, Func<object> dispatch, Func<bool> following)
         {
-            const int left=65, floor=86;
+            const int floor=86;
             // The CPU fixture skips the vanilla menu's movement data bootstrap.
             Terraria.Initializers.WingStatsInitializer.Load();
             NativeCombatLiveContextChecks.InitializeMount();
@@ -25,6 +25,7 @@ namespace NativeWorldTextProbe
             void Build(string label,string[] rows,float feet,bool equipped=false,bool occupied=false,bool unsupported=false,bool mirror=false,bool tunnel=false)
             {
                 int width=rows[0].Length, height=rows.Length, top=floor-height;
+                int left=Math.Min(65,146-width);
                 Call(host,"ClearProjection");
                 int WorldX(int x) => mirror ? left+width-1-x : left+x;
                 for (int x=42;x<155;x++)
@@ -109,6 +110,11 @@ namespace NativeWorldTextProbe
                         {
                             Require(!tunnel || outside && body.Hitbox.Right<=left*16,
                                 "cross the only opening before the first solid blocks the three-tile-high tunnel");
+                            if (width>64)
+                            {
+                                var point=(Point)Get(hand,"Point");
+                                Require(point.X==left+width-1-uses,label+" retreat continuously across the seam");
+                            }
                             uses++;
                         }
                     }
@@ -151,7 +157,11 @@ namespace NativeWorldTextProbe
             Build("occupied",Enumerable.Repeat(new string('.',13),5).ToArray(),6.5f,occupied:true);
             Build("unsupported",new[]{".    ","     ","    ."},2.5f,unsupported:true);
             Build("wide mirrored",Enumerable.Repeat(new string('.',13),5).ToArray(),6.5f,mirror:true);
-            Build("pages",new[]{new string('.',67)},3.5f);
+            // A short strip spans two storage regions in one planning page.
+            // A longer course on the same terrain still crosses two
+            // work pages. Neither case should force the worker to backtrack.
+            Build("strip",new[]{new string('.',67)},3.5f);
+            Build("pages",new[]{new string('.',97)},3.5f);
             Build("floor conflict",new[]{"########!########"},8.5f);
         }
     }

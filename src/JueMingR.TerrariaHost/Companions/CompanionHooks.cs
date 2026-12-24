@@ -257,6 +257,11 @@ namespace JueMingR.TerrariaHost.Companions
             private readonly uint[,] staticHits;
             private readonly IDisposable personalView;
             private readonly bool exactWorldUse, autoPaint, autoActuator;
+            private readonly bool smartMouse, smartPad;
+            private int paintSlot = -1, firstPaint;
+            private int? priorCycle;
+            private int priorSeed;
+            private Point priorTarget;
             private readonly bool constructionReach;
             private readonly int rangeX, rangeY;
             private readonly BiomeScope scene;
@@ -294,6 +299,11 @@ namespace JueMingR.TerrariaHost.Companions
                     // resource intent. Native builder accessory side effects
                     // must not consume other paint, wire, or actuators.
                     actor.Body.autoPaint = actor.Body.autoActuator = false;
+                    // SpinSmartPlatform otherwise inherits the human's input
+                    // and can slope existing neighbors outside the order.
+                    smartMouse = Main.SmartCursorWanted_Mouse;
+                    smartPad = Main.SmartCursorWanted_GamePad;
+                    Main.SmartCursorWanted_Mouse = Main.SmartCursorWanted_GamePad = false;
                     // The native mining leaf reads Simple's static ranges
                     // even though this ItemCheck belongs to a remote body.
                     // Use the very same actor reach as the construction gate.
@@ -306,10 +316,41 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                 }
             }
+            // Vanilla paints with its first stack. Both real, movable stacks
+            // have been checked at the hand. Lend the priority slot for this
+            // ItemCheck only, then return the same objects with native debits
+            // (including an exhausted stack) intact, before observing changes.
+            internal void SelectMaterial(HostCompanions.TaskWorldHand hand)
+            {
+                // ModifyFlexibleWandPlacementInfo also writes a per-cursor
+                // seed and last target. Keep all three with their owner.
+                if (hand.PlacementCycle is int cycle)
+                {
+                    priorCycle = Player.FlexibleWandCycleOffset;
+                    priorSeed = Player.FlexibleWandRandomSeed;
+                    priorTarget = Player.FlexibleWandLastPosition;
+                    Player.FlexibleWandCycleOffset = cycle;
+                }
+                if (hand.FirstPaintSlot < 0 || hand.FirstPaintSlot == hand.AuxiliarySlot) return;
+                firstPaint = hand.FirstPaintSlot;
+                paintSlot = hand.AuxiliarySlot;
+                SwapPaint();
+            }
+            private void SwapPaint()
+            {
+                var items = Actor.Body.inventory;
+                var displaced = items[firstPaint];
+                items[firstPaint] = items[paintSlot];
+                items[paintSlot] = displaced;
+            }
             public void Dispose()
             {
                 if(ended)return;ended=true;
-                try{if(life!=Actor.Body.statLife || mana!=Actor.Body.statMana || inventory && resources!=Resources(Actor.Body))Actor.Dirty=true;}
+                try
+                {
+                    if (paintSlot >= 0) SwapPaint();
+                    if(life!=Actor.Body.statLife || mana!=Actor.Body.statMana || inventory && resources!=Resources(Actor.Body))Actor.Dirty=true;
+                }
                 finally
                 {
                     // Resource observation must not strand the temporary actor
@@ -321,7 +362,17 @@ namespace JueMingR.TerrariaHost.Companions
                     finally
                     {
                         if (constructionReach) { Player.tileRangeX = rangeX; Player.tileRangeY = rangeY; }
-                        if (exactWorldUse) { Actor.Body.autoPaint = autoPaint; Actor.Body.autoActuator = autoActuator; }
+                        if (priorCycle.HasValue)
+                        {
+                            Player.FlexibleWandCycleOffset = priorCycle.Value;
+                            Player.FlexibleWandRandomSeed = priorSeed;
+                            Player.FlexibleWandLastPosition = priorTarget;
+                        }
+                        if (exactWorldUse)
+                        {
+                            Actor.Body.autoPaint = autoPaint; Actor.Body.autoActuator = autoActuator;
+                            Main.SmartCursorWanted_Mouse = smartMouse; Main.SmartCursorWanted_GamePad = smartPad;
+                        }
                         scene.Dispose();
                         Main.myPlayer=oldPlayer;Main.mouseX=x;Main.mouseY=y;Player.tileTargetX=tileX;Player.tileTargetY=tileY;Main.mapFullscreen=map;Main.mouseItem=mouse;current=previous;
                         ApplyHumanShieldHits(HumanShieldHits);
@@ -419,6 +470,7 @@ namespace JueMingR.TerrariaHost.Companions
             if(use && host.PrepareWorldTaskItem(a,out Vector2 taskAim))
             {
                 __state=new Scope(a,taskAim,true,false,exactWorldUse:true);
+                __state.SelectMaterial(a.TaskWorldHand);
                 return true;
             }
             if (use && a.TaskWorldHand is HostCompanions.TaskWorldHand tail && tail.Previous >= 0 &&

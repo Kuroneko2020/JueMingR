@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.Blueprint;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -20,8 +21,6 @@ namespace JueMingR.TerrariaHost.Companions
             int first = feet.X < (state.X + state.View.Width*.5f)*16 ? -1 : 1;
             order.Side = first;
             order.Bank = null;
-            ActorTileReach(body).GetRanges(out _,out int reach);
-            order.Rows = Math.Max(1,reach + (body.height+15)/16 + body.blockRange);
             var search = new ArrivalSearch();
             for (int n=0;n<=16 && !order.Bank.HasValue;n++)
                 for (int i=0;i<2;i++)
@@ -41,7 +40,7 @@ namespace JueMingR.TerrariaHost.Companions
                         break;
                     }
                 }
-            state.PageX = order.Side < 0 ? (state.View.Width-1)/64*64 : 0;
+
         }
 
         private static bool ConstructionPlacement(WorldUse work) =>
@@ -63,7 +62,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!work.Placement.HasValue && !state.Owner.CompanionAttachment(p.X,p.Y,work.Selected,work.Operation=="place_wall"))
                 return ConstructionGap.Shape;
             if (work.Operation == "place_tile" && !work.Placement.HasValue &&
-                !body.Hitbox.Intersects(WorkPixels(work)) && HostBlueprint.OrdinaryPlacementOccupied(p.X,p.Y,work.Selected))
+                !body.Hitbox.Intersects(WorkPixels(work)) && HostBlueprint.OrdinaryPlacementOccupied(p.X,p.Y,work.Selected,
+                    conversion:Main.tileMoss[work.Selected.createTile]))
                 return ConstructionGap.Occupied;
             return ConstructionGap.None;
         }
@@ -86,9 +86,14 @@ namespace JueMingR.TerrariaHost.Companions
             if (box.Bottom <= state.Y*16)
                 return OpenBuildLane(actor,box,-1,0) || OpenBuildLane(actor,box,1,0);
             int left = state.X*16, right = (state.X+state.View.Width)*16;
-            int side = box.Right <= left ? -1 : box.Left >= right ? 1 : state.Order.Side;
-            if (side < 0 ? target.Left < box.Right : target.Right > box.Left) return false;
-            return OpenBuildLane(actor,box,side,Math.Max(0,side < 0 ? box.Right-left : right-box.Left));
+            // The sweep direction is only a preference. Check the lane on
+            // the actual free side of the work, or straight up over the
+            // projection when placing a floor below an open shaft.
+            if (target.Left >= box.Right && OpenBuildLane(actor,box,-1,Math.Max(0,box.Right-left)) ||
+                target.Right <= box.Left && OpenBuildLane(actor,box,1,Math.Max(0,right-box.Left))) return true;
+            int rise=box.Bottom-state.Y*16;
+            return target.Top>=box.Bottom && rise<=16*CompanionNavigator.ConstructionRise(actor.Body,actor.Mobility) &&
+                CompanionMobilityGeometry.TransportSpace(new Vector2(box.X,box.Y-rise),box.Width,box.Height+rise);
         }
 
         // Crossing a projection boundary does not prove egress. In a low
@@ -129,7 +134,7 @@ namespace JueMingR.TerrariaHost.Companions
                     work.Point.Y < (int)(top.Y/16)-ry-boost || work.Point.Y >= Math.Ceiling((top.Y+body.height)/16)+ry+boost)
                     return false;
             }
-            if (work.Removal != null && work.Operation=="mine") return !UnderFoot(work.Removal.Bounds,body,feet);
+            if (work.Removal != null && work.Operation=="mine") return !UnderFoot(work.Removal.Bounds,body,feet) || !candidate && work.Removal.Worker==body;
             if (!ConstructionPlacement(work)) return true;
             if (state.Order.Refused != null && state.Order.Refused.TryGetValue((work.Point,work.Operation),out var prior) &&
                 prior.Type == work.Selected.type && prior.Feet == feet.ToTileCoordinates()) return false;
@@ -199,23 +204,164 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        // One index belongs to the current page only. A moving NPC can
-        // vacate the deep face while the next block goes in. Revisit it
-        // within two adjacent columns before retreating out of reach.
-        private static void RevisitReleasedCell(BlueprintWork state)
+        private static bool ClearWorkLane(Vector2 from,Vector2 to,int width,int height) =>
+            CompanionMobilityGeometry.TransportSpace(new Vector2(Math.Min(to.X,from.X)-width*.5f,from.Y-height),
+                width+(int)Math.Ceiling(Math.Abs(to.X-from.X)),height) &&
+            CompanionMobilityGeometry.TransportSpace(new Vector2(to.X-width*.5f,Math.Min(from.Y,to.Y)-height),
+                width,height+(int)Math.Ceiling(Math.Abs(to.Y-from.Y)));
+
+        // Probe just the current column and the two adjacent work lanes.
+        // The approach remains owned by this single work item. Ordinary
+        // terrain search is still responsible for detours and long trips.
+        private bool TryAirWork(Actor actor,BlueprintWork state,WorldUse work,ArrivalSearch area)
         {
-            var order = state.Order;
-            if (order.OccupiedAt < 0 || state.Index <= order.OccupiedAt) return;
-            var cell = state.Cells[order.OccupiedAt];
-            if (state.Index-order.OccupiedAt > order.Rows*2) order.OccupiedAt = -1;
-            else if (CompanionNativeContact.Loaded(state.X+cell.X,state.Y+cell.Y) &&
-                Collision.EmptyTile(state.X+cell.X,state.Y+cell.Y))
+            var body=actor.Body;
+            var mobility=actor.Mobility.Observed;
+            int rise=CompanionNavigator.ConstructionRise(body,actor.Mobility);
+            if (body.gravDir!=1 || !mobility.Ready || mobility.Controlled || mobility.Wet || mobility.Pulley ||
+                mobility.GrappleAttached || mobility.GrappleInFlight || actor.Mobility.AwaitingEquipmentObservation ||
+                body.mount.Active && !mobility.UnlimitedMountHover) return false;
+            var feet=body.Bottom;
+            // On foot the next jump starts from a real contact. If the
+            // preceding press happened in midair, let ordinary navigation
+            // finish the jump onto an available platform first.
+            if (!body.mount.Active && !mobility.WingAbilities && !CompanionNativeContact.ObservedSupport(body)) return false;
+            // A last solid can be exactly where the worker is standing.
+            // In an open shaft a horizontal search can never free that
+            // space. Aim just above it, in reach of a downward use.
+            bool clearBody=work.Operation=="place_tile" && Main.tileSolid[work.Selected.createTile] &&
+                !Main.tileSolidTop[work.Selected.createTile] &&
+                body.Hitbox.Intersects(WorkPixels(work));
+            float targetY=(area.Y+Math.Max(1,area.VerticalRadius-2))*16;
+            bool descend=area.Y*16>=feet.Y;
+            if (clearBody) targetY=WorkPixels(work).Top-4;
+            else if (descend) targetY=(area.Y+1)*16;
+            else targetY=Math.Min(feet.Y,targetY);
+            float dy=feet.Y-targetY;
+            if (dy==0 && !mobility.UnlimitedMountHover || Math.Abs(dy)>32*16 ||
+                Math.Abs(area.X-feet.X/16)>(mobility.UnlimitedMountHover ? 96 : 24)) return false;
+            int width=body.width,height=body.height;
+            if (descend || dy>CompanionRouteGrid.JumpRise(mobility))
             {
-                state.Index = order.OccupiedAt;
-                order.OccupiedAt = -1;
-                order.Excluded = order.Layer = 0;
-                state.ShapePulses = 0;
+                var mount=CompanionNavigator.WorkMount(body,mobility);
+                if (mount.Valid) { width=mount.Width; height=mount.Height; }
+                else if (descend && !mobility.UnlimitedMountHover || dy>rise*16) return false;
             }
+            int radius=Math.Max(1,area.HorizontalRadius-1);
+            int side=state.Order.Side!=0 ? state.Order.Side : feet.X<(area.X+.5f)*16 ? -1 : 1;
+            for (int i=0;i<9;i++)
+            {
+                int offset=i<3 ? Math.Min(3,radius) : i<5 ? radius : i<7 ? Math.Max(1,radius-1) : area.HorizontalRadius;
+                float x=i==0 ? feet.X : (area.X+.5f+offset*side*(i%2==1?1:-1))*16;
+                float y=(clearBody && i>0 || area.Takeoff.HasValue && !descend &&
+                    feet.Y<=(area.Y+area.VerticalRadius-1)*16) ? feet.Y :
+                    i>=7 ? (area.Y+area.VerticalRadius-1)*16 : targetY;
+                var point=new Vector2(x,y);
+                if (Vector2.DistanceSquared(feet,point)<4 || !ConstructionStance(actor,state,work,point,true) ||
+                    !ClearWorkLane(feet,point,width,height)) continue;
+                SetTaskTravel(actor,new TaskTravel { Feet=point,Name="作业地点",AirWork=true });
+                return true;
+            }
+            // A roof or overhang can separate the two columns. Take at
+            // most one exposed turn outside the projection. Check both
+            // legs for this mount, including the inward approach at the
+            // far end, before leaving the current working elevation.
+            if (mobility.UnlimitedMountHover && !area.Takeoff.HasValue && state.View!=null)
+            {
+                bool over=feet.Y>state.Y*16 && Math.Abs(area.X-feet.X/16)>12;
+                if (!over && !descend) return false;
+                int bank=feet.X/16<state.X+state.View.Width*.5f ? -1 : 1;
+                for (int k=0;k<2;k++,bank=-bank)
+                {
+                    int edge=bank<0 ? state.X-2 : state.X+state.View.Width+2;
+                    float level=over ? state.Y*16-8 : Math.Min(area.Y+area.VerticalRadius-1,state.Y+state.View.Height)*16;
+                    var outside=new Vector2(edge*16,level);
+                    var across=new Vector2((area.X+.5f+(over?0:bank*radius))*16,level);
+                    if (Math.Abs(outside.X-feet.X)>24*16 || Math.Abs(outside.Y-feet.Y)>32*16 ||
+                        !ClearWorkLane(feet,outside,width,height) || !ClearWorkLane(outside,across,width,height) ||
+                        !over && !ConstructionStance(actor,state,work,across,true)) continue;
+                    area.Takeoff=outside;
+                    SetTaskTravel(actor,new TaskTravel { Feet=outside,Name="作业地点",AirWork=true });
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // A distant cell's nearest solid floor may be outside tile reach.
+        // Approach that takeoff with normal navigation, then choose an air
+        // lane from the observed body. There is only one such detour per trip.
+        private bool ApproachTakeoff(Actor actor,BlueprintWork state,ArrivalSearch area)
+        {
+            var body=actor.Body;
+            int side=area.X<state.X+state.View.Width/2 ? -1 : 1;
+            if (Math.Abs(area.X-body.Bottom.X/16)<=area.HorizontalRadius+2 || body.gravDir!=1) return false;
+            for (int n=0;n<4;n++)
+            {
+                int x=area.X+(n%2==0 ? 0 : side*3);
+                int y=n<2 ? state.Y : state.Y+state.View.Height;
+                if (WorldGen.InWorld(x,y,5) && TryFooting(body,actor.Mobility.Observed,area,new Point(x,y),out var feet,out _) &&
+                    !CompanionZoneMotion.AtFeet(body,feet))
+                {
+                    SetTaskTravel(actor,new TaskTravel { Feet=feet,Name="作业地点" });
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private CompanionTaskOutcome ApproachConstructionWork(Actor actor,BlueprintWork state,WorldUse work)
+        {
+            if (state.Order.TripFailed(work.Point))
+                return TaskOutcome("failed","前往此区域的路线受阻。",reason:"route-stalled");
+            var area=work.Arrival ?? (work.Arrival=ConstructionApproach(actor,state,work));
+            if (actor.TaskTravel is TaskTravel trip && !trip.Temporary)
+            {
+                float distance=Vector2.DistanceSquared(actor.Body.Bottom,trip.Feet);
+                // Close to a ground destination the transport controller can
+                // hold Down under a lip forever, even when its own progress
+                // counter is being reset by repeated landing attempts.
+                // Use the order's actual approach progress, not that counter.
+                bool hover=actor.Body.mount.Active && actor.Mobility.Observed.UnlimitedMountHover;
+                if ((trip.AirWork || hover) && actor.Body.velocity.LengthSquared()<.01f &&
+                    Main.GameUpdateCount-(work.AdvancedAt ?? work.Started ?? Main.GameUpdateCount)>=48)
+                    return TaskOutcome("failed","已知通路无法抵达原版作业范围。",reason:"stance");
+                if (area.Takeoff==trip.Feet && (trip.Arrived || distance<=(trip.AirWork?6*6:16*16)))
+                {
+                    SetTaskTravel(actor,null);
+                    area.AirChecked=false;
+                }
+                else if (trip.AirWork && distance<4) SetTaskTravel(actor,null);
+            }
+            RotateTaskFooting(actor,area,actor.TaskTravel?.Arrived==true && ActorTileReachReady(actor.Body));
+            if (actor.TaskTravel==null && !area.AirChecked)
+            {
+                area.AirChecked=true;
+                TryAirWork(actor,state,work,area);
+            }
+            if (actor.TaskTravel==null)
+            {
+                if (!FindTaskFooting(actor,area,out var feet,out bool exhausted,
+                    landing=>ConstructionStance(actor,state,work,landing,true)))
+                {
+                    if (exhausted && !area.Takeoff.HasValue && state.View!=null && ApproachTakeoff(actor,state,area))
+                    {
+                        area.Takeoff=actor.TaskTravel.Feet;
+                        return TaskTravelProgress(actor,"正在接近原版作业范围。");
+                    }
+                    return exhausted ? TaskOutcome("failed","已知通路无法抵达原版作业范围。",reason:"stance") :
+                        TaskFootingWait(area);
+                }
+                var body=actor.Body;
+                var delta=feet-body.Bottom;
+                // Use the same direct hover control for nearby ordinary
+                // feet. A target on a floor does not mandate dismounting
+                // before the hand can use it.
+                bool hover=body.mount.Active && actor.Mobility.Observed.UnlimitedMountHover &&
+                    delta.LengthSquared()<96*96 && ClearWorkLane(body.Bottom,feet,body.width,body.height);
+                SetTaskTravel(actor,new TaskTravel { Feet=feet,Name="作业地点",AirWork=hover });
+            }
+            return TaskTravelProgress(actor,"正在接近原版作业范围。");
         }
     }
 }

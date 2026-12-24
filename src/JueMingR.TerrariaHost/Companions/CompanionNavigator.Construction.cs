@@ -48,6 +48,66 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal int ConstructionCells { get; private set; }
 
+        internal bool AirWork { private get; set; }
+
+        internal static CompanionMountChoice WorkMount(Player body,CompanionMobilitySnapshot state)
+        {
+            if (body.mount.Active || state.MountChoices == null || body.noItems || body.cursed) return default;
+            foreach (var choice in state.MountChoices)
+            {
+                if (!choice.Hover || choice.FlightTicks != CompanionMountChoice.UnboundedFlight ||
+                    choice.Type == MountID.Drill || MountID.Sets.DontHoldItems[choice.Type] ||
+                    choice.Type == MountID.Bat && body.dripping || !choice.SourceCurrent(body) ||
+                    !CompanionMobilityGeometry.MountFits(body,choice.Type)) continue;
+                using (CompanionCollisionScope.Save()) if (body.mount.CanMount(choice.Type,body)) return choice;
+            }
+            return default;
+        }
+
+        // A work approach is a clear horizontal leg followed by a short
+        // rise. The native hand interrupts it as soon as the real body is
+        // usable. Never wait for a fixed stand to materialize in the air.
+        private void ApproachAirWork(Player body,CompanionMobilityState native,Vector2 goal,ref CompanionMobilityFrame frame)
+        {
+            var state = native.Observed;
+            if (!state.Ready || native.AwaitingEquipmentObservation || state.Controlled || state.Wet ||
+                state.Pulley || state.GrappleAttached || state.GrappleInFlight || body.gravDir != 1) return;
+            var delta = goal-body.Bottom;
+            var mount = delta.Y>0 || -delta.Y>CompanionRouteGrid.JumpRise(state) ? WorkMount(body,state) : default;
+            if (mount.Valid)
+            {
+                if (state.HandBusy || native.Result == CompanionMobilityResult.Started) return;
+                frame.Activation = CompanionMovementActivation.QuickMount;
+                frame.MountTypePlusOne = mount.Type+1;
+                frame.ItemSlot = mount.ItemSlot;
+                frame.Sequence = transportSequence = ++sequence;
+                frame.ActionId = pendingAction = ++actionId;
+                return;
+            }
+            var drift = CompanionStepSelector.RestDrift(body.velocity.X,body.runSlowdown);
+            if (Math.Abs(delta.X-drift)>1) frame.Move=Math.Sign(delta.X-drift);
+            if (Math.Abs(delta.X)<=6)
+            {
+                if (body.mount.Active && state.UnlimitedMountHover)
+                {
+                    frame.Vertical = HoverPursuit(body,delta.Y,0);
+                    // Follow spacing can leave a stationary rider several
+                    // pixels inside the target. Until the hand accepts the
+                    // actual body, finish the last few pixels of this leg.
+                    if (frame.Vertical==0 && Math.Abs(body.velocity.Y)<.01f && Math.Abs(delta.Y)>1)
+                        frame.Vertical=Math.Sign(delta.Y);
+                    if (supported && frame.Vertical<0 && !body.releaseUp) frame.Jump=state.ReleaseJump;
+                }
+                else if (delta.Y < -1)
+                {
+                    frame.Jump = supported ? state.ReleaseJump :
+                        body.jump > 0 || CanFly(body,native) && state.WingTime > 0;
+                }
+            }
+            frame.ActionId = pendingAction = ++actionId;
+            GuardBoundary(body,ref frame);
+        }
+
         // Clearance planning can use already available lift. Boarding a
         // different mount and reaching the stand remain navigation actions.
         internal static int ConstructionRise(Player body,CompanionMobilityState native)
