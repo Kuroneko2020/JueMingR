@@ -549,6 +549,20 @@ namespace JueMingR.TerrariaHost.Companions
             flight > 0 && (flight >= CompanionMountChoice.UnboundedFlight ||
                 (jumpHeight + flight * 1.5f) * jumpSpeed >= rise);
 
+        // A short clear strip proves room to mount, not a shortcut past
+        // the turn. A shared stair endpoint can be within the floor-span
+        // tolerance even while the next step continues away from the goal.
+        private bool FollowingTurn(Vector2 feet, int side)
+        {
+            if (program.Kind == CompanionStepSelector.Kind.Drop && programFrame < program.Length) return true;
+            if (route == null) return false;
+            if (route.ApproachingDrop(feet, out _) || route.TryPlatformRise(feet, out _)) return true;
+            if (route.TryFloorSpan(feet, out float end)) return (end - feet.X) * side < 0;
+            int i = route.Cursor;
+            if (i + 1 < route.Moves.Length && Vector2.DistanceSquared(route.Points[i + 1], feet) <= 4f) i++;
+            return (route.Points[i + 1].X - route.Points[i].X) * side < 0;
+        }
+
         private bool SelectMount(Player body, CompanionMobilitySnapshot state, Vector2 delta, bool wings,
             ref CompanionMobilityFrame frame, Ridge? turn = null)
         {
@@ -564,7 +578,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool run = supported && !state.Wet && distance > 240f && Math.Abs(delta.Y) < 48f;
             bool ridgeLift = turn.HasValue;
             bool tight = !ridgeLift && supported && distance > 48 && Math.Abs(delta.Y) < 32 && !Corridor(body, body.width, body.height, side, 42);
-            if (!ridgeLift && !climb && !swim && !run && !tight) return false;
+            if (!ridgeLift && !climb && !swim && (!run && !tight || FollowingTurn(body.Bottom, side))) return false;
             if (!ridgeLift && climb && !swim)
             {
                 if (mountExit.Side != 0 && TryMountExit(body, state, delta, default, ref frame)) return true;

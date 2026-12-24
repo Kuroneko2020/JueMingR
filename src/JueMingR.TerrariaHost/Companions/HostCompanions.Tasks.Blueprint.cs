@@ -163,6 +163,8 @@ namespace JueMingR.TerrariaHost.Companions
                     return PrepareBlueprintWork(execution,state,point,actual,"place_wall",
                         item => item.createWall == expected.WallType);
                 }
+                bool platform = (expected.Layers & CaptureLayer.Tile) != 0 && source.CompanionPlatform(expected,state.Objects);
+                if (platform) expected.ObjectId = 0;
                 if ((expected.Layers & CaptureLayer.Tile) != 0 && expected.ObjectId > 0 &&
                     !state.MatchedObjects.Contains(expected.ObjectId))
                 {
@@ -170,14 +172,14 @@ namespace JueMingR.TerrariaHost.Companions
                     if (objectWork != null) return objectWork;
                     state.MatchedObjects.Add(expected.ObjectId);
                 }
-                bool bodyPresent=actual.Active && actual.Type==expected.TileType;
+                bool bodyPresent=actual.Active && actual.Type==expected.TileType && (!platform || actual.FrameY==expected.FrameY);
                 if ((expected.Layers & CaptureLayer.Tile) != 0 && expected.ObjectId==0 && !bodyPresent && !Pending(HostBlueprint.TaskTileBody))
                 {
                     if (actual.Active) return TaskOutcome("blocked","蓝图目标已被其他实心方块占用。",state.Moves);
                     if (expected.UnreliableObject)
                         return TaskOutcome(state.Moves > 0 ? "partial" : "failed","这件物体缺少可核实的原版放置形态。",state.Moves);
                     return PrepareBlueprintWork(execution,state,point,actual,"place_tile",
-                        item => item.createTile == expected.TileType);
+                        item => item.createTile == expected.TileType && (!platform || 18*item.placeStyle == expected.FrameY));
                 }
                 if ((expected.Layers & CaptureLayer.Tile) != 0 && expected.ObjectId == 0 && bodyPresent &&
                     (actual.Slope != expected.Slope || actual.Half != expected.HalfBrick) &&
@@ -236,11 +238,14 @@ namespace JueMingR.TerrariaHost.Companions
             state.Read = null;
             var cells = effective.Cells.Where(cell=>display.Contains(cell.X,cell.Y));
             // Local crews finish the far columns of one reachable course
-            // before closing the approach. This only orders discovery:
+            // before closing the approach. Build walkable platforms first
+            // within a course so the next one can use them as stands.
+            // This only orders discovery:
             // attachment, clearance and actual range decide every stroke.
             var order = state.Order;
             state.Cells = order == null ? cells.OrderByDescending(cell => cell.Y).ThenBy(cell => cell.X).ToArray() :
                 cells.OrderBy(cell => (display.Bottom-1-cell.Y)/order.Rows)
+                    .ThenByDescending(cell => cell.TileType < TileID.Sets.Platforms.Length && TileID.Sets.Platforms[cell.TileType])
                     .ThenBy(cell => cell.X*order.Side).ThenByDescending(cell => cell.Y).ToArray();
             state.Members = effective.Cells;
             state.Objects = effective.Objects;

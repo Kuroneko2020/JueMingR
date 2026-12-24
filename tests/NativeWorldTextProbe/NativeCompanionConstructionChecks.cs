@@ -650,6 +650,13 @@ namespace NativeWorldTextProbe
                     Call(window,"Close");
                     return Order(actor);
                 },() => Profile().Behavior.Follow);
+                ConstructionHouse(context,host,input,actor,owner,body,other,() =>
+                {
+                    Open();
+                    Click("construction-start");
+                    Call(window,"Close");
+                    return Order(actor);
+                },() => Profile().Behavior.Follow);
             }
             finally
             {

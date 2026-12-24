@@ -129,7 +129,9 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (site.Completed)
             {
-                if (state.Work?.Hand != null && !FreeHand(actor.Body)) return;
+                // A successful placement may already have released the
+                // planning cursor while its native animation still owns use.
+                if (actor.TaskWorldHand != null && !FreeHand(actor.Body)) return;
                 if (BeginConstructionExit(step,state)) return;
                 EndTask(actor,step.Job,"succeeded",site.Blue == null ? "整片红图已拆除。" : "整份蓝图已搭建完成。");
                 return;
@@ -408,7 +410,8 @@ namespace JueMingR.TerrariaHost.Companions
                 return PrepareBlueprintWork(step,state,point,tile,"place_wall",null,
                     material:new HostBlueprint.CompanionMaterial(source,step.Actor.Body,cell,wall:true));
             }
-            if (block && cell.ObjectId > 0 && !state.MatchedObjects.Contains(cell.ObjectId))
+            bool single = cell.ObjectId == 0 || block && source.CompanionPlatform(cell,state.Objects);
+            if (block && !single && !state.MatchedObjects.Contains(cell.ObjectId))
             {
                 order.Layer = HostBlueprint.TaskTileBody;
                 if (!source.TaskSameBody(site.Blue,cell,state.Objects,HostBlueprint.TaskTileBody))
@@ -418,9 +421,10 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 state.MatchedObjects.Add(cell.ObjectId);
             }
-            if (block && !tile.Active && cell.ObjectId == 0 && !cell.UnreliableObject)
+            if (block && !tile.Active && single && !cell.UnreliableObject)
             {
                 order.Layer = HostBlueprint.TaskTileBody;
+                cell.ObjectId = 0;
                 return PrepareBlueprintWork(step,state,point,tile,"place_tile",null,
                     material:new HostBlueprint.CompanionMaterial(source,step.Actor.Body,cell));
             }
@@ -430,7 +434,7 @@ namespace JueMingR.TerrariaHost.Companions
                 UnderFoot(new BlueprintProjectionBounds(x,y,1,1),step.Actor.Body,CompanionNativeContact.Feet(step.Actor.Body)) &&
                 site.ConflictingSupport(cell,state.Objects)) order.ConflictingSupport = point;
             if (block && !sameTile || wall && !sameWall) order.Gaps |= ConstructionGap.Shape;
-            if (sameTile && cell.ObjectId == 0 && (tile.Slope != cell.Slope || tile.Half != cell.HalfBrick))
+            if (sameTile && single && (tile.Slope != cell.Slope || tile.Half != cell.HalfBrick))
             {
                 order.Layer = HostBlueprint.TaskTileBody;
                 if (++state.ShapePulses > 8) return TaskOutcome("blocked","原版锤形未达到投影要求。");

@@ -452,10 +452,24 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         private static bool BuildPlatformForm(BlueprintBuildTarget target, int type)
         {
-            return target.Placement.Platform && !target.Placement.RequiresObject && target.Cell.TileType == type &&
-                target.Cell.FrameY == 18 * target.Placement.Style && target.Bounds.Width == 1 && target.Bounds.Height == 1 &&
+            return PlatformMaterial(target.Placement,target.Cell,type) && target.Bounds.Width == 1 && target.Bounds.Height == 1 &&
                 target.WorldX == target.Bounds.Left && target.WorldY == target.Bounds.Top &&
                 (target.Body == null || target.Body.Kind == type && target.Body.Width == 1 && target.Body.Height == 1);
+        }
+
+        private static bool PlatformMaterial(BlueprintPlacementDescriptor placement,CaptureCell cell,int type) =>
+            placement?.Platform == true && !placement.RequiresObject && cell.TileType == type && cell.FrameY == 18 * placement.Style;
+
+        // Capture assigns even a single platform an object ID. Its FrameX
+        // (and reverse placement variant) comes from neighbours after the
+        // stroke. Only the hand uses the single-cell profile. The original
+        // object still owns conflict checks and final matching.
+        internal bool CompanionPlatform(CaptureCell cell,IReadOnlyList<CaptureObject> objects)
+        {
+            if (cell.UnreliableObject || cell.TileType >= TileID.Sets.Platforms.Length || !TileID.Sets.Platforms[cell.TileType]) return false;
+            var obj = DemolitionObject(cell,objects);
+            return (cell.ObjectId == 0 || obj is CaptureObject o && DemolitionSource.TryDescribeTarget(o,cell,0,0,out _)) &&
+                PlatformMaterial(MaterialCatalog?.Tile(cell,obj),cell,cell.TileType);
         }
         private bool BuildEmpty(int x,int y,bool wall)
         {

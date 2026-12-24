@@ -19,6 +19,7 @@ namespace NativeWorldTextProbe
             // The CPU fixture skips the vanilla menu's movement data bootstrap.
             Terraria.Initializers.WingStatsInitializer.Load();
             NativeCombatLiveContextChecks.InitializeMount();
+            ConstructionCadence(context,host,input,actor,owner,body,other,dispatch);
             var navigator=Get(Get(actor,"Behavior"),"Navigator");
             // '.' missing, '#' correct, '!' wrong support, space outside the plan.
             void Build(string label,string[] rows,float feet,bool equipped=false,bool occupied=false,bool unsupported=false,bool mirror=false,bool tunnel=false)

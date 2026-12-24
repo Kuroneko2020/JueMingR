@@ -42,7 +42,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal HostBlueprint.DemolitionTarget Removal;
             internal uint StagedAt, NativeAt, RetryAt, NextPickupCheck;
             internal bool Pressed, Submitted, SentToWorld, TileEcho, Cancelled, ContainerGone;
-            internal bool InheritedSwing;
+            internal bool InheritedSwing, PlacementReturned;
             internal Point? SwitchReservation;
         }
 
@@ -282,7 +282,15 @@ namespace JueMingR.TerrariaHost.Companions
             var current = new TileFact(Main.tile[x,y]);
             if (!WorldTargetCurrent(work.Before,current,work.Operation))
                 return TaskOutcome("failed","目标已被改变，本步未使用物品。");
-            if (actor.TaskWorldHand != null) return TaskOutcome("waiting","队友正在收尾上一件原版用物。");
+            var tail = actor.TaskWorldHand;
+            if (tail != null)
+            {
+                if (!tail.PlacementReturned || tail.Execution != execution)
+                    return TaskOutcome("waiting","队友正在收尾上一件原版用物。");
+                if (tail.Cancelled || tail.Operation != work.Operation || work.Placement.HasValue ||
+                    tail.Slot != work.Chosen || actor.Body.selectedItem != tail.Slot || !ReferenceEquals(work.Selected,tail.Source))
+                    return TaskOutcome("running","等待收回上一种材料。");
+            }
             var construction = work.Selected == null ? null : (BlueprintWork)execution.State;
             if (construction != null)
             {
@@ -296,6 +304,7 @@ namespace JueMingR.TerrariaHost.Companions
                     return TaskOutcome("blocked","换过站位仍无法放下。",reason:"placement-refused");
                 if (work.Arrival == null || actor.TaskTravel?.Arrived == true)
                 {
+                    if (work.ObjectReady?.Invoke() == false) return TaskOutcome("blocked","整件物体的原版占位、朝向或支撑条件尚未满足。");
                     var gap = PlacementGap(actor.Body,construction,work);
                     if (gap == ConstructionGap.Occupied) return TaskOutcome("blocked","放置位置被占用。",reason:"body-occupied");
                     if (gap != ConstructionGap.None) return TaskOutcome("blocked","放置条件尚未满足。");
@@ -310,6 +319,7 @@ namespace JueMingR.TerrariaHost.Companions
                 travelling || !actor.Body.IsInTileInteractionRange(x,y,ActorTileReach(actor.Body),ConstructionReach(actor.Body,work.Selected,work.Operation)) ||
                 construction != null && !ConstructionStance(actor,construction,work,CompanionNativeContact.Feet(actor.Body),false))
             {
+                if (tail != null) return TaskOutcome("running","等待收回材料再移动。");
                 if (work.Arrival == null)
                     work.Arrival = construction != null ? ConstructionApproach(actor,construction,work) :
                         new ArrivalSearch { X = x, Y = y, HorizontalRadius = 7, VerticalRadius = 8 };
@@ -328,7 +338,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!WorldActionPermitted(work.Point, work.Operation, work.Placement))
                 return TaskOutcome("blocked","当前行动设置不允许在这里操作。");
-            if (work.ObjectReady?.Invoke() == false) return TaskOutcome("blocked","整件物体的原版占位、朝向或支撑条件尚未满足。");
+            if (construction == null && work.ObjectReady?.Invoke() == false) return TaskOutcome("blocked","整件物体的原版占位、朝向或支撑条件尚未满足。");
             bool switchClick = work.Operation == "switch";
             if (switchClick && (!current.Active || current.Inactive || current.Type != TileID.Switches && current.Type != TileID.Lever))
                 return TaskOutcome("failed","该目标不是当前可点击的开关或拉杆。");
@@ -339,6 +349,11 @@ namespace JueMingR.TerrariaHost.Companions
             if (auxiliary == -2) return TaskOutcome("waiting","原版会选用的颜料或电线不适用或尚不可用。");
             HoldTaskHandPosition(execution);
             BindWorldHand(execution,work,current,slot,item,auxiliary,productType);
+            if (tail != null)
+            {
+                work.Hand.Previous = tail.Previous;
+                work.Hand.InheritedSwing = true;
+            }
             return TaskOutcome("running","已进入作业范围，等待队友握持原版工具。");
         }
 
@@ -551,7 +566,7 @@ namespace JueMingR.TerrariaHost.Companions
             var hand = actor.TaskWorldHand;
             if (hand == null) return;
             ReleaseWorldHand(actor,hand);
-            if (hand.Submitted)
+            if (hand.Submitted && !hand.PlacementReturned)
             {
                 var result = hand.Operation == "extract" && ExtractionInputDebited(hand) ?
                     TaskOutcome("succeeded", "已观察到本次原版提炼消耗。", 1) :
@@ -575,6 +590,14 @@ namespace JueMingR.TerrariaHost.Companions
             // Placement is a single use. Mining may need many genuine
             // strikes; a refused placement needs a new decision instead.
             if (hand.Submitted && SingleConstructionPlacement(hand)) return true;
+            if (hand.InheritedSwing && SingleConstructionPlacement(hand))
+            {
+                // ItemCheck decrements itemTime before PlaceThing. Only the
+                // actual use frame owns the new aim and network pre-image.
+                if (actor.Body.itemTime <= 1 && actor.Body.selectedItem == hand.Slot && WorldHandCurrent(actor,hand))
+                    actor.Body.controlUseItem = hand.Pressed = true;
+                return true;
+            }
             if (ContinuousRemoval(hand) && hand.Previous >= 0)
             {
                 // Keep the real held input across itemTime and auto-reuse.
@@ -858,6 +881,11 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var hand = actor.TaskWorldHand;
             if (hand == null) return;
+            if (hand.PlacementReturned)
+            {
+                if (actor.Body.dead || FreeHand(actor.Body)) ReleaseWorldHand(actor,hand);
+                return;
+            }
             if (hand.Operation == "switch") { AfterTaskSwitch(actor, hand); return; }
             if (hand.Critter != null) { AfterCritterTaskHand(actor,hand); return; }
             var blueprint=hand.BlueprintPrediction;
@@ -929,6 +957,20 @@ namespace JueMingR.TerrariaHost.Companions
             }
             hand.EffectConfirmed |= actualEffect;
             if (actualEffect && ContinueRemoval(actor,hand,stripped:false)) return;
+            // Return the result to the ordinary planner during cooldown.
+            // Only selection survives until a legal same-stack hand takes
+            // over, or vanilla finishes the animation. A guest's accepted
+            // prediction advances the cursor only, never confirms success.
+            if ((actualEffect || hand.BlueprintLocalEffect) && SingleConstructionPlacement(hand) &&
+                !hand.Placement.HasValue && !hand.Cancelled && !actor.Body.dead && hand.Previous >= 0 &&
+                actor.TaskWork?.Current == hand.Execution && !actor.TaskWork.Paused &&
+                !hand.Source.IsAir && hand.Source.type == hand.Type && hand.Source.autoReuse)
+            {
+                hand.PlacementReturned = true;
+                if (hand.BlueprintLocalEffect) hand.ContinueBlueprint();
+                else hand.Completed(TaskOutcome("succeeded","已观察到目标世界格变化。",1));
+                return;
+            }
             // No native result to settle. The old aim and selection survive
             // the animation tail, then give way without skipping this layer.
             // Real sends, debits and local effects keep their receipt path.
