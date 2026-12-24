@@ -154,6 +154,9 @@ namespace NativeWorldTextProbe
                 Click("profile:"+first);
                 Click("construction-stop");
                 Require(Profile().Behavior.Follow,"stopping restores follow even from standby");
+                Require((Guid)Get(Choice(),"Previous")== (Guid)Get(stop,"Job") &&
+                    (string)Get(Control("construction-start"),"Text")=="继续拆除" && Submit(stale)!=null,
+                    "stopped red work is only a manual continuation, not a reusable start click");
                 body.inventory[0].SetDefaults(ItemID.PlatinumPickaxe);
                 other.inventory[8].SetDefaults(ItemID.WireCutter);
                 foreach (var tool in other.inventory) if (tool.pick > 0) tool.TurnToAir();
@@ -312,7 +315,8 @@ namespace NativeWorldTextProbe
                 foreach (var piece in body.inventory) if (piece.type==ItemID.StoneBlock) piece.TurnToAir();
                 body.inventory[9].SetDefaults(ItemID.StoneBlock); body.inventory[9].stack=3;
                 Place(context,host,input,Asset(host,new CaptureCell { Layers=CaptureLayer.Tile, TileType=TileID.GoldBrick },
-                    new CaptureCell { X=1, Layers=CaptureLayer.Tile, TileType=TileID.Stone }),42,42);
+                    new CaptureCell { X=1, Layers=CaptureLayer.Tile, TileType=TileID.Stone },
+                    new CaptureCell { X=2, Layers=CaptureLayer.Tile, TileType=TileID.GoldBrick }),42,42);
                 Open();
                 Click("construction-start");
                 Click("profile:"+second);
@@ -326,6 +330,7 @@ namespace NativeWorldTextProbe
                     $"first={Main.tile[42,42].active()} second={Main.tile[43,42].active()}/{Main.tile[43,42].type} remaining={body.inventory[9].stack} " +
                     $"scene={Scene(host).Length} owner={owner.Bottom} worker={body.Bottom} helper={other.Bottom}");
                 Require(((IDictionary)Get(crew,"taskLedger")).Count==0,"ordinary dispatch added no historical chat job");
+                CheckWorkResume(crew,actor,body,Profile,Open,Choice,Control,Submit,Click,Tick,Finish,window);
                 Call(host,"ClearProjection");
                 void Dispatch(string label)
                 {
@@ -561,6 +566,12 @@ namespace NativeWorldTextProbe
                     for (int n=0;n<900 && GetOptional(actor,"TaskWork")!=null;n++)
                     {
                         Tick();
+                        if (body.velocity.Y < 0 && GetOptional(actor,"TaskWork") != null &&
+                            GetOptional(returning,"Exit") is object withdrawal && (bool)Get(withdrawal,"Returning") &&
+                            !(bool)Get(withdrawal,"Recovering"))
+                            Require(GetOptional(actor,"TaskTravel") is object travel &&
+                                (Vector2)Get(travel,"Feet") == (Vector2)Get(withdrawal,"Landing") &&
+                                !(bool)Get(travel,"FollowOwner"), "an airborne withdrawal retains its own landing");
                         peak=Math.Max(peak,(int)Get(nav,"ConstructionCells"));
                         var placed = Main.tile[59,top+4];
                         if (placed.active() && placed.type==(weak ? TileID.Stone : TileID.Platforms) && firstStep<0)

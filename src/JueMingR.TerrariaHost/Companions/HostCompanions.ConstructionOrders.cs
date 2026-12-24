@@ -14,21 +14,38 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool Constructing(Actor actor) => OrderOf(actor) != null;
         internal bool Constructing(Guid id) => actors.TryGetValue(id, out var actor) && Constructing(actor);
 
+        // One nearby-site preference per profile in this owner's world. A
+        // respawn or rejoin may reuse it, never the old activation or hand.
+        // A retired region or projection view must not stay alive for this.
+        private readonly Dictionary<Guid,(long Epoch, Guid Job, WeakReference<object> Target, int X, int Y)> lastConstruction =
+            new Dictionary<Guid,(long,Guid,WeakReference<object>,int,int)>();
+
+        private Guid PreviousConstruction(CompanionTaskIdentity identity, Site site)
+        {
+            if (lastConstruction.TryGetValue(identity.ProfileId,out var last) && last.Epoch == identity.DataEpoch &&
+                last.X == site.X && last.Y == site.Y && last.Target.TryGetTarget(out var target) &&
+                ReferenceEquals(target,(object)site.Red ?? site.View)) return last.Job;
+            return Guid.Empty;
+        }
+
         // This is a snapshot for one release, never a reservation. The
         // displayed progress may change without invalidating the button.
         internal readonly struct ConstructionChoice
         {
             internal readonly Site Site;
             internal readonly CompanionTaskIdentity Identity;
-            internal readonly Guid Job;
+            internal readonly Guid Job, Previous;
             internal readonly int Index, Count, Others;
             internal readonly string Block;
-            internal ConstructionChoice(Site site, CompanionTaskIdentity identity, Guid job, int index, int count, int others, string block)
+            internal ConstructionChoice(Site site, CompanionTaskIdentity identity, Guid job, int index, int count, int others, string block,
+                Guid previous = default)
             {
                 Site = site; Identity = identity; Job = job; Index = index; Count = count; Others = others; Block = block;
+                Previous = previous;
             }
             internal bool Same(ConstructionChoice other) => Site.Same(other.Site) && SameTaskIdentity(Identity,other.Identity) &&
-                Job == other.Job && Index == other.Index && Count == other.Count && Others == other.Others && Block == other.Block;
+                Job == other.Job && Previous == other.Previous && Index == other.Index && Count == other.Count &&
+                Others == other.Others && Block == other.Block;
         }
 
         internal ConstructionChoice ReadConstruction(CompanionProfile profile, HostBlueprint.NearbySites nearby, Site selected, bool cycle)
@@ -42,10 +59,14 @@ namespace JueMingR.TerrariaHost.Companions
             if (sites.Count == 0) return default;
             int index = 0;
             for (int i = 0; i < sites.Count; i++)
+            {
                 if (sites[i].Same(selected)) { index = cycle ? (i+1)%sites.Count : i; break; }
+                if (PreviousConstruction(identity,sites[i]) != Guid.Empty) index = i;
+            }
             Site site = sites[index];
             int others = CrewCount(site);
-            return new ConstructionChoice(site,identity,Guid.Empty,index,sites.Count,others,ConstructionBlock(site,identity,others,out _));
+            return new ConstructionChoice(site,identity,Guid.Empty,index,sites.Count,others,ConstructionBlock(site,identity,others,out _),
+                PreviousConstruction(identity,site));
         }
 
         private int CrewCount(Site site)
@@ -86,7 +107,8 @@ namespace JueMingR.TerrariaHost.Companions
                 return "该次施工已经结束。";
             }
             if (site.Source == null || !ReferenceEquals(site.Source,TaskBlueprint()) || !site.Current || site.Completed ||
-                owner == null || !site.Near(owner.Hitbox)) return "附近的施工场景已变化。";
+                owner == null || !site.Near(owner.Hitbox) || choice.Previous != PreviousConstruction(choice.Identity,site))
+                return "附近的施工场景已变化。";
             string blocked = ConstructionBlock(site,choice.Identity,CrewCount(site),out var actor);
             if (blocked != null) return blocked;
             var work = new BlueprintWork
@@ -109,6 +131,10 @@ namespace JueMingR.TerrariaHost.Companions
             ClearTaskControl(actor);
             actor.TaskCeaseFire = null;
             actor.TaskWork = job;
+            // Even an explicit continuation is a fresh order. Re-read the
+            // current world and supplies instead of replaying pending strokes.
+            lastConstruction[choice.Identity.ProfileId] = (choice.Identity.DataEpoch,job.Id,
+                new WeakReference<object>((object)site.Red ?? site.View),site.X,site.Y);
             actor.TaskControlId = job.Id;
             actor.AutoTeleport?.ResetObservation();
             actor.Behavior.Navigator.IntentChanged(actor.Mobility);
@@ -132,6 +158,7 @@ namespace JueMingR.TerrariaHost.Companions
             var job = step.Job;
             var actor = step.Actor;
             if (actor.TaskWork != job || job.Current != step) return;
+            if (state == "succeeded") lastConstruction.Remove(job.Identity.ProfileId);
             job.State = state;
             job.Current = null;
             actor.TaskWork = null;

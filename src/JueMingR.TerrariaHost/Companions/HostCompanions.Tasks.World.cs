@@ -510,8 +510,20 @@ namespace JueMingR.TerrariaHost.Companions
                 hand.SwitchReservation = null;
             }
             actor.TaskWorldHand = null;
-            if (hand.Previous >= 0 && actor.Body.selectedItem == hand.Slot)
+            if (hand.Previous < 0 || actor.Body.selectedItem != hand.Slot) return;
+            // KillMe retires the hand while the companion is temporarily
+            // local. Local Select buffers a change that the remote body's
+            // Update will never consume, blocking ItemCheck after respawn.
+            int previous = Main.myPlayer;
+            if (actor.Body.whoAmI != previous)
+            {
                 actor.Body.selectedItemState.Select(hand.Previous);
+                return;
+            }
+            if (CompanionHooks.CurrentActor != actor || owner == null || owner.whoAmI == previous) return;
+            Main.myPlayer = owner.whoAmI;
+            try { actor.Body.selectedItemState.Select(hand.Previous); }
+            finally { Main.myPlayer = previous; }
         }
 
         private void RetireWorldHand(Actor actor)
@@ -894,6 +906,26 @@ namespace JueMingR.TerrariaHost.Companions
             }
             hand.EffectConfirmed |= actualEffect;
             if (actualEffect && ContinueRemoval(actor,hand,stripped:false)) return;
+            // No native result to settle. The old aim and selection survive
+            // the animation tail, then give way without skipping this layer.
+            // Real sends, debits and local effects keep their receipt path.
+            if (construction && !hand.Cancelled && !actor.Body.dead && !actualEffect && !hand.SentToWorld &&
+                (!hand.Submitted || !debit) && !hand.BlueprintLocalEffect && actor.TaskWork?.Current == hand.Execution &&
+                OrderOf(actor)?.LastThreat != null)
+            {
+                if (FreeHand(actor.Body) && !actor.Body.channel)
+                {
+                    ReleaseWorldHand(actor,hand);
+                    var interrupted = (BlueprintWork)hand.Execution.State;
+                    interrupted.Work = null;
+                    if (interrupted.Order.Exit?.Recovering == true)
+                    {
+                        interrupted.Order.Exit.Recovering = false;
+                        SetTaskTravel(actor,new TaskTravel { Feet=interrupted.Order.Exit.Landing, Name="工地出口" });
+                    }
+                }
+                return;
+            }
             if (actualEffect && hand.ProductType > 0 && obtained == 0 && !hand.Cancelled &&
                 actor.TaskWork?.Paused != true && actor.TaskTravel?.Temporary != true)
                 ApproachTaskProduct(actor,hand);

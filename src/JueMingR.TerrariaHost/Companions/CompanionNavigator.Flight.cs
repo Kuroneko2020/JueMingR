@@ -269,7 +269,10 @@ namespace JueMingR.TerrariaHost.Companions
             float relative = vx - targetVelocity.X;
             float brake = Math.Max(.1f, state.WingSlowdown);
             float error = dx - relative * Math.Abs(relative) / (2f * brake);
-            if (Math.Abs(error) > 10f) frame.Move = Math.Sign(error);
+            // A bank's last support can be narrower than the normal pursuit
+            // band. Brake toward its actual feet, including an edge landing.
+            float align = acceptance.RequiresStableSupport ? Math.Min(2f,acceptance.Horizontal) : 10f;
+            if (Math.Abs(error) > align) frame.Move = Math.Sign(error);
             else if (Math.Abs(targetVelocity.X) > 1f && Math.Abs(vx) <= Math.Abs(targetVelocity.X) + .2f)
                 frame.Move = Math.Sign(targetVelocity.X);
 

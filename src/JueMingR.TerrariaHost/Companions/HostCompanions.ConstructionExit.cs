@@ -14,7 +14,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal Vector2 Landing;
             internal uint Started;
-            internal bool Returning, Offered, Recovering, Invalid;
+            internal bool Returning, Offered, Recovering, Invalid, Landed;
             internal Point StepCell;
             internal Tile Step;
             internal ushort Backdrop;
@@ -116,16 +116,61 @@ namespace JueMingR.TerrariaHost.Companions
         private void ObserveConstructionExit(Actor actor, ConstructionOrder order)
         {
             var body = actor.Body;
-            if (body.gravDir != 1 || actor.TaskTravel?.Temporary == true ||
-                order.Exit != null && body.Bottom.Y >= order.Exit.Landing.Y-1 ||
+            if (body.gravDir != 1 || actor.TaskTravel?.Temporary == true || order.Exit?.Landed == true ||
+                order.Exit != null && (body.Bottom.Y >= order.Exit.Landing.Y-1 ||
+                    Math.Abs(body.velocity.X) > 1.25f || Math.Abs(body.velocity.Y) > 1.25f ||
+                    order.Exit.Landing.Y <= order.Site.Red.Bounds.Top*16 && !SelectedLanding(body,order.Site.Red,order.Exit.Landing)) ||
                 !CompanionNativeContact.ObservedSupport(body)) return;
             var landing = body.Bottom;
             if (order.Exit == null && owner != null && owner.active && !owner.dead && owner.gravDir == 1 &&
-                owner.Bottom.Y+16 < landing.Y && owner.Bottom.Y >= landing.Y-12*16 &&
+                owner.Bottom.Y+16 < landing.Y &&
                 Math.Abs(owner.Bottom.X-landing.X)<=10*16 && CompanionNativeContact.ObservedSupport(owner) &&
-                !CompanionZoneMotion.AtFeet(body,owner.Bottom))
+                !CompanionZoneMotion.AtFeet(body,owner.Bottom) &&
+                (owner.Bottom.Y >= landing.Y-12*16 || actor.Behavior.Navigator.DirectBankFlight(body,actor.Mobility,owner.Bottom)))
                 landing = owner.Bottom;
             order.Exit = new ConstructionExit { Landing=landing };
+            PreferOutsideBank(actor,order);
+        }
+
+        private static bool SelectedLanding(Player body, RedRegion red, Vector2 feet)
+        {
+            int y = (int)Math.Floor((feet.Y+.5f)/16);
+            int left = (int)Math.Floor((feet.X-body.width*.5f)/16);
+            int end = (int)Math.Ceiling((feet.X+body.width*.5f)/16);
+            for (int x=left;x<end;x++) if (red.Contains(x,y)) return true;
+            return false;
+        }
+
+        // Do not reserve a column in the excavation if the same upper
+        // floor has a reachable, permanent lip. Only check at acquisition
+        // and on exhaustion, when a previously buried opening may be clear.
+        private static bool PreferOutsideBank(Actor actor, ConstructionOrder order)
+        {
+            var exit = order.Exit;
+            var body = actor.Body;
+            if (exit == null || exit.Landed || exit.Offered || body.Bottom.Y < exit.Landing.Y ||
+                !CompanionNativeContact.ObservedSupport(body)) return false;
+            var red = order.Site.Red;
+            int y = (int)Math.Floor((exit.Landing.Y+.5f)/16);
+            int x = (int)(exit.Landing.X/16);
+            if (!SelectedLanding(body,red,exit.Landing)) return false;
+            int probes = 0;
+            for (int d=1;d<=24;d++)
+                for (int side=1;side>=-1;side-=2)
+                {
+                    int candidate = x + side*d;
+                    if (red.Contains(candidate,y) || !CompanionNativeContact.Loaded(candidate,y) ||
+                        !Main.tile[candidate,y].nactive()) continue;
+                    // Feet over the outer seam still overlap the receiving
+                    // tile, without claiming the adjacent selected column.
+                    var bank = new Vector2(candidate*16+8+side*8,y*16);
+                    if (SelectedLanding(body,red,bank)) continue;
+                    if (++probes > 4) return false;
+                    if (!actor.Behavior.Navigator.DirectBankFlight(body,actor.Mobility,bank)) continue;
+                    exit.Landing = bank;
+                    return true;
+                }
+            return false;
         }
 
         // Natural completion and partial exhaustion both withdraw before
@@ -133,7 +178,12 @@ namespace JueMingR.TerrariaHost.Companions
         private bool BeginConstructionExit(TaskExecution step, BlueprintWork state)
         {
             var exit = state.Order.Exit;
-            if (exit == null || step.Actor.Body.gravDir != 1 || step.Actor.Body.Bottom.Y <= exit.Landing.Y+16) return false;
+            var body = step.Actor.Body;
+            if (exit == null || exit.Landed || body.gravDir != 1 ||
+                body.Bottom.Y <= exit.Landing.Y+16 && CompanionNativeContact.ObservedSupport(body) &&
+                !SelectedLanding(body,state.Order.Site.Red,body.Bottom)) return false;
+            if (body.Bottom.Y <= exit.Landing.Y+16 && Vector2.DistanceSquared(body.Bottom,exit.Landing) <= 16*16 &&
+                CompanionNativeContact.ObservedSupport(body)) return false;
             if (state.Work?.Hand != null) CancelWorldUse(step);
             state.Work = null;
             exit.Returning = true;
@@ -223,6 +273,21 @@ namespace JueMingR.TerrariaHost.Companions
             void Finish(string reason = null)
             {
                 bool done = order.Site.Completed;
+                if (reason == null && !done)
+                {
+                    // One local pass after landing. Former support is now
+                    // ordinary red terrain. Never descend again to chase it.
+                    exit.Returning = exit.Recovering = false;
+                    exit.Landed = true;
+                    order.Span = order.Column = order.Layer = order.Excluded = 0;
+                    order.Changed = false;
+                    order.Verifying = null;
+                    state.Work = null;
+                    state.Result = null;
+                    state.PendingHandReleased = false;
+                    SetTaskTravel(actor,null);
+                    return;
+                }
                 string result = done ? "整片红图已拆除。" : RemainingWork(order.Gaps,state.HasUnconfirmedWork);
                 EndTask(actor,step.Job,done && reason==null ? "succeeded" : "partial",result + reason);
             }

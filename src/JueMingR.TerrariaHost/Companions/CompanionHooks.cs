@@ -141,7 +141,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static void CompanionSwingFrame(Player __instance, float mountOffset, Item sItem, Rectangle __result)
         {
             var actor = current?.Actor;
-            if (actor != null && ReferenceEquals(actor.Body, __instance) && sItem.shoot <= 0 && HostSwingAttack.Handles(sItem))
+            if (actor != null && ReferenceEquals(actor.Body, __instance) && CompanionItemRules.ContactSwing(sItem))
                 actor.Behavior.Swing.Observe(sItem, __result, mountOffset);
         }
         internal static bool ProjectileCanDealDamage(Projectile projectile) => canDamage(projectile);

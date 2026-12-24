@@ -17,6 +17,10 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal HostBlueprint.CompanionSite Site;
             internal bool Recalling, Changed;
+            internal readonly FishingThreats Threats = new FishingThreats();
+            internal uint? LastThreat;
+            internal NPC Attacker;
+            internal int AttackerGeneration;
             internal ConstructionExit Exit;
             internal bool TriedSide;
             internal uint? MovingAside;
@@ -69,6 +73,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!ReferenceEquals(site.Source,TaskBlueprint()) || !site.Current && !site.Completed)
             { End("施工范围已变化，已停止原来的工作。"); return; }
             if (order.Recalling) return;
+            if (HoldConstructionForDefense(step,state)) return;
             if (site.Red != null)
             {
                 if (order.Exit?.Returning == true) { PumpConstructionExit(step,state); return; }
@@ -221,6 +226,11 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var order = state.Order;
             long progress = order.Site.Progress().Done;
+            if (order.Exit?.Landed == true && !order.Changed)
+            {
+                EndTask(step.Actor,step.Job,"partial",RemainingWork(order.Gaps,state.HasUnconfirmedWork));
+                return;
+            }
             if (order.Changed || order.LastProgress >= 0 && progress > order.LastProgress)
             {
                 order.Changed = false;
@@ -235,6 +245,12 @@ namespace JueMingR.TerrariaHost.Companions
                 bool verifying = state.HasUnconfirmedWork || order.Gaps == ConstructionGap.None;
                 if ((!busy && !verifying) || Main.GameUpdateCount - order.Verifying.Value >= (busy ? 420u : 180u))
                 {
+                    if (PreferOutsideBank(step.Actor,order))
+                    {
+                        order.Span = order.Column = 0;
+                        order.Verifying = null;
+                        return;
+                    }
                     if (TryLeaveFooting(step.Actor,order)) return;
                     if (BeginConstructionExit(step,state)) return;
                     EndTask(step.Actor,step.Job,"partial",RemainingWork(order.Gaps,state.HasUnconfirmedWork));
@@ -284,12 +300,17 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var work = state.Work;
             if (work?.Hand != null) return;
-            if (work != null && (result.State == "running" || result.Reason == "waiting_for_world" ||
-                result.Reason == "temporary_control") && Main.GameUpdateCount - work.Started.Value < 300) return;
+            // An accepted jump can be between takeoff and landing for many
+            // planning turns. Keep this same cell and destination during the
+            // action or its local retry, within the original travel allowance.
+            bool moving = result.Reason == "native_action" || result.Reason == "route_recovery" ||
+                result.Reason == "waiting_for_world" || result.Reason == "temporary_control";
+            if (work != null && (result.State == "running" || moving) &&
+                Main.GameUpdateCount - work.Started.Value < 300) return;
             var gap = result.Reason == "occupied" ? ConstructionGap.Busy :
                 result.Reason == "zone" ? ConstructionGap.Zone :
                 result.Reason == "demolition-tool" ? ConstructionGap.Tool :
-                result.State == "waiting" ? ConstructionGap.Supplies :
+                moving ? ConstructionGap.Reach : result.State == "waiting" ? ConstructionGap.Supplies :
                 result.State == "blocked" ? ConstructionGap.Shape : ConstructionGap.Reach;
             SkipConstructionWork(step,state,gap);
         }
@@ -379,6 +400,8 @@ namespace JueMingR.TerrariaHost.Companions
             var actor = step.Actor;
             int slot = RemovalSlot(actor,state.Owner,target,out bool reachable);
             if (slot < 0) return TaskOutcome("blocked","缺少合适的拆除工具。",reason:"demolition-tool");
+            if (state.Order.Exit?.Landed == true && (!reachable || !ActorTileReachReady(actor.Body)))
+                return TaskOutcome("failed","不在工地出口的操作范围内。");
             if (!reachable && target.Region != null && state.Order.Excluded == 0 &&
                 LocalRemoval(actor,state,target.Layer,slot,null,out var nearby))
                 target = nearby;

@@ -35,7 +35,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!SupportedOwnerGoal(body, goal, out width)) return false;
             }
-            else if (acceptance.Kind != NavigationGoalKind.FishingStand) return false;
+            else if (!acceptance.RequiresStableSupport) return false;
             if (!TryDeckSpan(goal, width, out float left, out float right)) return false;
             float depth = goal.Y - body.Bottom.Y;
             // A target can switch to a platform while this body is still
@@ -121,7 +121,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool Fits(int width, int height) => CompanionMobilityGeometry.TransportSpace(
                 feetGoal - new Vector2(width * .5f, height), width, height);
             Point cell = feetGoal.ToTileCoordinates();
-            bool hoverDeck = body.mount.Active && state.MountHover &&
+            bool hoverDeck = body.mount.Active && state.MountHover && !state.UnlimitedMountHover &&
                 CompanionRouteGrid.Classify(cell.X, cell.Y) == CompanionRouteGrid.Platform;
             if (!hoverDeck && Fits(body.width, body.height)) return false;
             if (body.mount.Active)

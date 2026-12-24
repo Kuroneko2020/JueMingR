@@ -70,6 +70,11 @@ namespace JueMingR.TerrariaHost.Companions
         private bool hasSupportedFeetY;
         private bool hasLastGoalY;
         private float lastGoalY, gravityDirection;
+        // Local hand holds and explicit overland trips are not requests to
+        // take off. Mobile goals otherwise share both graph and execution;
+        // owner motion, arrival tolerances and build permission stay separate.
+        internal bool HoldingPosition { private get; set; }
+        private bool equipmentTravel;
         private int sequence, ownerAirFrames;
         private uint lastRescue;
         private Point? awaitingCell, missingContact, routeMissing;
@@ -198,7 +203,7 @@ namespace JueMingR.TerrariaHost.Companions
                     body.velocity.Y * gravityDirection > 0f;
                 if ((attempted || walkedOut) && program.Length > 0 && !committed)
                 {
-                    walkedOff = wasSupported && !TemporaryControl && acceptance.Kind == NavigationGoalKind.Follow &&
+                    walkedOff = wasSupported && !TemporaryControl && equipmentTravel &&
                         program.Kind == CompanionStepSelector.Kind.Walk;
                     committed = true;
                 }
@@ -446,7 +451,9 @@ namespace JueMingR.TerrariaHost.Companions
             ownerAirFrames = following && ownerInAir ? ownerAirFrames + 1 : 0;
             // Only filter a brief rise. A lower floor, a fixed task and a real
             // landing must reach arrival, the selector and the worker unchanged.
-            bool wings = following && CanFly(body, native);
+            equipmentTravel = following || desired.Kind == NavigationGoalKind.FishingStand ||
+                desired.Kind == NavigationGoalKind.FixedStand && !HoldingPosition && method != CompanionTravelMethod.Walk;
+            bool wings = equipmentTravel && CanFly(body, native);
             // Admit a sustained wing ascent only once the lift can actually
             // start. Otherwise a speculative short hop takes over first.
             bool chasingHeight = !following || (lastSupportedFeetY - feetGoal.Y) * body.gravDir <= 0f ||
@@ -456,7 +463,7 @@ namespace JueMingR.TerrariaHost.Companions
             // A submerged wing ascent can already be under way when the
             // owner leaves the pool. Restoring the pool floor as target then
             // sends Down+Jump (hover) instead of continuing to the surface.
-            bool waterLift = following && state.Wet && state.WingAbilities && state.WingTime > 0 &&
+            bool waterLift = equipmentTravel && state.Wet && state.WingAbilities && state.WingTime > 0 &&
                 !state.Lava && !state.Shimmer && !native.AwaitingEquipmentObservation && !body.mount.Active &&
                 !state.Pulley && !state.GrappleAttached && !state.GrappleInFlight && body.gravDir == 1;
             if (!chasingHeight && !waterLift) feetGoal.Y = lastSupportedFeetY;
@@ -467,7 +474,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             lastGoal = feetGoal;
             hasGoal = true;
-            if (!following || leavingZone || emergency || offered.HasValue || body.mount.Active || state.Pulley ||
+            if (!equipmentTravel || leavingZone || emergency || offered.HasValue || body.mount.Active || state.Pulley ||
                 state.Wet || body.gravDir != 1f || native.AwaitingEquipmentObservation)
                 ResetAgility();
             if (FollowClimb(body, native, now, ref frame)) return frame;
@@ -490,7 +497,7 @@ namespace JueMingR.TerrariaHost.Companions
                 frame.Status = "停留";
                 return frame;
             }
-            if (following && (wedgeDirection != 0 || !offered.HasValue) &&
+            if (equipmentTravel && (wedgeDirection != 0 || !offered.HasValue) &&
                 TryWedge(body, feetGoal, emergency, jumpClear, ref frame)) return frame;
             if (leavingZone)
             {
@@ -530,14 +537,15 @@ namespace JueMingR.TerrariaHost.Companions
             // update only. The travel job and its final acceptance stay put.
             if (!tactical && !committed && TryFacilities(body, native, ref feetGoal, ref desired, ref frame)) return frame;
             if (desired.Kind == NavigationGoalKind.Waypoint) following = false;
+            if (tactical || desired.Kind == NavigationGoalKind.Waypoint) equipmentTravel = false;
             float dx = feetGoal.X - feet.X, dy = (feet.Y - feetGoal.Y) * body.gravDir;
             int direction = Math.Abs(dx) > 2f ? Math.Sign(dx) : 0;
             if (!doorGoal || tactical) passage = hatchDirection = 0;
-            if (!following || !wings)
+            if (!equipmentTravel || !wings)
             {
                 // The equipment frame withholds all wing inputs. Only a
                 // free airborne pursuit can revalidate its lift next tick.
-                bool recheck = following && native.AwaitingEquipmentObservation && Flying &&
+                bool recheck = equipmentTravel && native.AwaitingEquipmentObservation && Flying &&
                     !supported && !shaftTop.HasValue && !airExit.Active;
                 StopFlight();
                 if (recheck)
@@ -571,7 +579,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // route see stalled receipts before any of its consumers
                 // can claim this update. Ordinary projection still runs
                 // in the selector, and only Observe grants progress.
-                if (following && route != null && NoProgressFrames - routeLostAt >= RouteAbandonFrames)
+                if (equipmentTravel && route != null && NoProgressFrames - routeLostAt >= RouteAbandonFrames)
                     TrackRoute(feet, feetGoal, now);
             }
             if (doorGoal && !tactical && (doorBypass.Side != 0 && ContinueDoorBypass(body, native, feetGoal, ref frame) ||
@@ -586,14 +594,11 @@ namespace JueMingR.TerrariaHost.Companions
                  recoverHover && LandStalledHover(body, native, ref frame))) return frame;
             bool stepGoalActive = following || ReturningFromSite && !tactical && desired.Kind == NavigationGoalKind.FixedStand;
             if (stepGoalActive && FollowStep(body, native, feetGoal, ref frame)) return frame;
-            if (following && TryObstacleFlight(body, native, feetGoal, wings, ref frame)) return frame;
-            // A mounted angler needs the same controlled approach and landing.
-            // Keep mount selection and other travel modes with ordinary follow.
-            if ((following || !tactical && desired.Kind == NavigationGoalKind.FishingStand && hoverDoor) &&
-                TryEnvironment(body, native, feetGoal, targetVelocity, ownerInAir, ref frame)) return frame;
-            if (following && TryOverheadHook(body, native, dx, dy, wings, ref frame)) return frame;
-            if (following && TryAgility(body, native, dx, dy, wings, ref frame)) return frame;
-            bool wallDetour = following && wings && NeedsWallRoute(body, dx, dy);
+            if (equipmentTravel && TryObstacleFlight(body, native, feetGoal, wings, ref frame)) return frame;
+            if (equipmentTravel && TryEnvironment(body, native, feetGoal, targetVelocity, ownerInAir, ref frame)) return frame;
+            if (equipmentTravel && TryOverheadHook(body, native, dx, dy, wings, ref frame)) return frame;
+            if (equipmentTravel && TryAgility(body, native, dx, dy, wings, ref frame)) return frame;
+            bool wallDetour = equipmentTravel && wings && NeedsWallRoute(body, dx, dy);
             if (wallDetour && supported && !committed && route == null && !routeMissing.HasValue)
             {
                 RequestRoute(body, state, feet, feetGoal, now);
@@ -609,7 +614,7 @@ namespace JueMingR.TerrariaHost.Companions
                     return frame;
                 }
             }
-            if (following && wings && !wallDetour && Fly(body, state, dx, dy, targetVelocity, ownerInAir, ref frame))
+            if (equipmentTravel && wings && !wallDetour && Fly(body, state, dx, dy, targetVelocity, ownerInAir, ref frame))
             {
                 if (!shaftTop.HasValue && !airExit.Active && !supported)
                     OfferDash(body, state, dx, ref frame);
@@ -641,7 +646,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // Walking against a submerged bank cannot break the surface.
                 // Let native JumpMovement start a supported jump; the next
                 // dry update can then hand off to the actual equipped wing.
-                if (following && dy > LiftHeight && (waterLift ||
+                if (equipmentTravel && dy > LiftHeight && (waterLift ||
                     supported && direction != 0 && !state.Lava && !body.mount.Active &&
                     state.ReleaseJump && CompanionTerrain.TryStride(body, direction, out var bank) && bank.Wall))
                     frame.Jump = true;
@@ -735,14 +740,14 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else KeepJumpHold(body, ref frame);
             if (!awaitingCell.HasValue) frame.ActionId = pendingAction = ++actionId;
-            if (following && !prohibitedGoal && (!committed || program.Kind == CompanionStepSelector.Kind.Walk) &&
+            if (equipmentTravel && !prohibitedGoal && (!committed || program.Kind == CompanionStepSelector.Kind.Walk) &&
                 (!wings || supported && !ownerInAir) &&
                 !frame.Drop && !frame.Jump)
                 OfferDash(body, state, dx, ref frame);
-            if (following && supported && (state.DashActive || dashBrake != 0) &&
+            if (equipmentTravel && supported && (state.DashActive || dashBrake != 0) &&
                 !state.Wet && body.gravDir > 0 && !frame.Drop && !Flying)
                 BrakeDash(body, state, dx, ref frame);
-            if (following && frame.Drop && committed && !supported && body.hasDeadCellsDownDash &&
+            if (equipmentTravel && frame.Drop && committed && !supported && body.hasDeadCellsDownDash &&
                 body.velocity.Y > 0 && state.ReleaseJump && !body.mount.Active && !body.isPerformingJump_DownDash &&
                 body.gravDir > 0 && program.Direction == 0 && Math.Abs(body.velocity.X) < .05f && program.Landed &&
                 program.Predicted[program.Length].Y - body.position.Y > 48f && RamLanding(body))
@@ -830,7 +835,7 @@ namespace JueMingR.TerrariaHost.Companions
             grid.TriedSides = triedSides;
             if (shaftLiquid.HasValue) grid.BlockedLaunch = blockedLaunch;
             routeSide = 0;
-            if (acceptance.Kind == NavigationGoalKind.Follow && !grid.RestrictedGoal && !state.Wet &&
+            if (equipmentTravel && !grid.RestrictedGoal && !state.Wet &&
                 !body.mount.Active && !body.noItems && !body.cursed && !state.Pulley && body.gravDir == 1)
             {
                 if (CanClimbPlatform(body, state))
@@ -853,7 +858,7 @@ namespace JueMingR.TerrariaHost.Companions
             // A ground detour may end at an open launch column below
             // the goal. The worker can suggest that column only, and Fly
             // revalidates clearance and current fuel from the actual body.
-            grid.AllowWingExit = acceptance.Kind == NavigationGoalKind.Follow && state.WingAbilities &&
+            grid.AllowWingExit = equipmentTravel && state.WingAbilities &&
                 state.WingTimeMax > 0 && !state.Wet && !body.mount.Active && body.gravDir == 1f &&
                 grid.Cell(grid.StartX, grid.StartY) == CompanionRouteGrid.Platform;
             if (acceptance.Kind == NavigationGoalKind.Follow && route == null && !grid.RestrictedGoal &&
@@ -906,7 +911,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (result.Status == CompanionRouteStatus.Exhausted || result.Status == CompanionRouteStatus.RegionLimited)
             {
-                if (acceptance.Kind == NavigationGoalKind.Follow && result.NextSide != 0)
+                if (equipmentTravel && result.NextSide != 0)
                 {
                     routeSide = result.NextSide;
                     routeStatus = NavigationQueryStatus.NeedsMoreRegion;

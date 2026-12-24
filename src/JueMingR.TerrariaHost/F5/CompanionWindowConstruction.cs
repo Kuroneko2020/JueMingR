@@ -48,7 +48,8 @@ namespace JueMingR.TerrariaHost.F5
             }
             bool working = choice.Job != Guid.Empty;
             bool blue = site.Blue != null;
-            string action = working ? "停止" : blue ? "开始搭建" : "开始拆除";
+            bool resume = choice.Previous != Guid.Empty;
+            string action = working ? "停止" : resume ? (blue ? "继续搭建" : "继续拆除") : (blue ? "开始搭建" : "开始拆除");
             float width = ConfigurationWidth(action);
             float switchWidth = choice.Count > 1 ? ConfigurationWidth("切换") + 6 : 0;
             string number = choice.Count > 1 ? (choice.Index + 1) + "/" + choice.Count + "  " : "";
@@ -88,7 +89,7 @@ namespace JueMingR.TerrariaHost.F5
                 }
             }
             contentY += row + 4;
-            if (working)
+            if (working || resume)
             {
                 var progress = new F5Rect(configurationViewport.X + 4,contentY,configurationViewport.Width - 8,row);
                 if (ConfigurationVisible(progress))
@@ -100,7 +101,8 @@ namespace JueMingR.TerrariaHost.F5
                 }
                 contentY += row + 4;
             }
-            else if (blue) ConfigurationText(choice.Others > 0 ? "已有AI队友正在搭建" : "按自动建造的配置施工",row);
+            if (working) return;
+            if (blue) ConfigurationText(choice.Others > 0 ? "已有AI队友正在搭建" : "按自动建造的配置施工",row);
             else if (choice.Others != 0)
                 ConfigurationText("有" + (choice.Others == 1 ? "一" : choice.Others.ToString()) + "名AI队友正在拆除",row);
         }

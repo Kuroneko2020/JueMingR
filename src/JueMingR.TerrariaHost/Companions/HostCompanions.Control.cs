@@ -45,10 +45,7 @@ namespace JueMingR.TerrariaHost.Companions
                 hand.Pressed = false;
                 hand.Cancelled = true;
                 if (!hand.Submitted && !hand.InheritedSwing)
-                {
-                    if (hand.Previous >= 0) p.selectedItemState.Select(hand.Previous);
                     ReleaseWorldHand(actor, hand);
-                }
             }
             CancelUnstartedRecallItems(actor);
         }
@@ -77,6 +74,10 @@ namespace JueMingR.TerrariaHost.Companions
             combat.Armed = default;
             var fishing = a.Fishing;
             if (fishing != null) a.Behavior.RefreshFishingThreats(p, fishing.Threats);
+            var order = OrderOf(a);
+            a.Behavior.ConstructionThreats = order?.Threats;
+            if (order != null) ObserveConstructionThreat(a, order);
+            bool defending = order?.LastThreat != null;
             EnsureTaskSearchFrame();
             bool planning = PlanningEligible(a) && (ReferenceEquals(a, tacticalPlanningActor) || actors.Count == 1);
 
@@ -162,8 +163,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (a.TaskTravel != null)
             {
-                a.TaskTravel.Temporary = fishingTail || frame.TemporaryGoal;
-                if (!fishingTail && !frame.TemporaryGoal && !a.TaskTravel.FollowOwner && a.Fishing == null)
+                a.TaskTravel.Temporary = fishingTail || frame.TemporaryGoal || defending;
+                if (!a.TaskTravel.Temporary && !a.TaskTravel.FollowOwner && a.Fishing == null)
                     a.TaskTravel.Arrived = a.Behavior.Navigator.TaskArrived(p,a.TaskTravel.Feet);
             }
             ObserveFishingApproach(a, frame);
@@ -181,7 +182,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (behavior.AutoTeleportEnabled && behavior.AutoTeleportBlockedEnabled && FishingFollowsOwner(a))
                 CaptureAutoTeleportMovement(a, delivery, frame.TemporaryGoal);
 
-            bool taskWorldHand = StageWorldTaskHand(a, !fishingTail && !mobilityHand && !manualSupply && !frame.TemporaryGoal && heldSlot < 0);
+            bool taskWorldHand = StageWorldTaskHand(a, !defending && !fishingTail && !mobilityHand && !manualSupply && !frame.TemporaryGoal && heldSlot < 0);
             bool occupiedHand = mobilityHand || manualSupply || a.Supplies.LifeFrame == Main.GameUpdateCount || heldSlot >= 0 || buff || taskWorldHand;
             if (fishing != null)
             {
@@ -285,8 +286,10 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if(a.Fishing != null && !frame.TemporaryGoal && !preemptFishing && a.Fishing.Status != null)
                 a.Status = a.Fishing.Status;
-            if (OrderOf(a) is ConstructionOrder construction && !frame.TemporaryGoal)
-                a.Status = construction.Recalling ? "正在传送" : construction.Site.Blue == null ? "正在拆除" : "正在搭建";
+            if (defending)
+                a.Status = combat.StartedAttack ? "正在反击" : "施工避险中";
+            else if (order != null && !frame.TemporaryGoal)
+                a.Status = order.Recalling ? "正在传送" : order.Site.Blue == null ? "正在拆除" : "正在搭建";
             // Navigation may still move the body. Apply the manual aim after
             // the ordinary idle/attack paths have released their old aim.
             if(directed) ApplyManualHand(a);
@@ -429,7 +432,14 @@ namespace JueMingR.TerrariaHost.Companions
                 {p.controlUseItem=false;a.WasUsing=false;}
                 else a.Aim=point;
             }
-            PrepareAttackAim(a, hand);
+            if (CompanionItemRules.MeleeTool(hand.Weapon))
+            {
+                // Recompute after movement, at the last use edge. The melee
+                // box follows facing and animation, mining follows tileTarget.
+                if (p.controlUseItem && !TryToolSwingAim(p,hand.Weapon,a.Aim,out a.Aim))
+                {p.controlUseItem=false;a.WasUsing=false;}
+            }
+            else PrepareAttackAim(a, hand);
             if(p.controlUseItem && hand.Weapon!=null && p.releaseUseItem && FreeHand(p))
             {
                 // Check the actual weapon-specific gate at this final aim.
@@ -557,6 +567,9 @@ namespace JueMingR.TerrariaHost.Companions
         internal void ObserveDeath(Actor a)
         {
             if(a.Closing)return;
+            // Retirement clears the local order before death renews the
+            // activation. Preserve follow intent without resubmitting work.
+            bool wasConstructing = Constructing(a);
             PreserveExtractionGoalTiles(a);
             RetireTaskForBodyChange(a,"队友死亡，待执行动作已撤回。");
             RetireWorldHand(a);
@@ -578,7 +591,7 @@ namespace JueMingR.TerrariaHost.Companions
             a.AutoTeleport?.ResetObservation();
             a.AutoTeleportDelay=0;
             CancelItemGestureForActor(a);
-            var following = a.Fishing != null && !a.Preferences.Follow ? a.Profile.Behavior : null;
+            var following = (wasConstructing || a.Fishing != null) && !a.Preferences.Follow ? a.Profile.Behavior : null;
             if (following != null) following.Follow = true;
             EndFishingActivity(a, retire: true);
             SetAttackTarget(a,null);a.Combat.Reset();a.Behavior=new CompanionBehaviorHost();IdleAim(a);a.Body.controlUseItem=false;a.Status="等待复活";

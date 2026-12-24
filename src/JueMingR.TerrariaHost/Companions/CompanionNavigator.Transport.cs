@@ -556,7 +556,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (choices == null || choices.Length == 0) return false;
             int side = Math.Sign(delta.X);
             float distance = Math.Abs(delta.X);
-            bool climb = !wings && delta.Y < -MountClimbHeight;
+            // A wing icon alone cannot veto a capable mount. Reserve the
+            // open ascent for wings only while their observed lift covers it.
+            bool climb = delta.Y < -MountClimbHeight && (!wings ||
+                WingLiftRows(state, state.WingTime, supported) * 16 < -delta.Y);
             bool swim = state.Wet && (Math.Abs(delta.Y) > 32f || distance > 80f || state.Breath < state.BreathMax / 2);
             bool run = supported && !state.Wet && distance > 240f && Math.Abs(delta.Y) < 48f;
             bool ridgeLift = turn.HasValue;
@@ -677,8 +680,11 @@ namespace JueMingR.TerrariaHost.Companions
             // feet are still entirely outside the lip. Do not release X
             // into an unsupported stop. The corrected approach must pass
             // the same climb, wall and zone checks as ordinary pursuit.
-            bool receiving = powered && !ground && !ownerInAir && Math.Abs(delta.X) <= RideApproachWidth &&
-                SupportedOwnerGoal(body, body.Bottom + delta, out _);
+            // A fixed task needs real support. Fishing can also hold a
+            // stationary broom just beyond the lip, beside the actual bank.
+            bool receiving = (powered || state.UnlimitedMountHover && acceptance.Kind == NavigationGoalKind.FixedStand) &&
+                !ground && !ownerInAir && Math.Abs(delta.X) <= RideApproachWidth &&
+                (acceptance.RequiresStableSupport || SupportedOwnerGoal(body, body.Bottom + delta, out _));
             if (receiving && !advance)
             {
                 float drift = CompanionStepSelector.RestDrift(body.velocity.X, body.runSlowdown * .5f);

@@ -48,6 +48,40 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal int ConstructionCells { get; private set; }
 
+        // A known bank outside the work area can replace an old foothold
+        // only with a usable lift and both legs clear for that actual shape.
+        // Never infer fuel from a later landing or treat unknown space as air.
+        internal bool DirectBankFlight(Player body, CompanionMobilityState native, Vector2 bank)
+        {
+            var state = native.Observed;
+            var delta = bank - body.Bottom;
+            if (!state.Ready || native.AwaitingEquipmentObservation || body.gravDir != 1 || state.Wet ||
+                state.Controlled || state.Pulley || state.GrappleAttached || state.GrappleInFlight ||
+                delta.Y > 0 || -delta.Y > ExitRows * 16 || Math.Abs(delta.X) > ExitRows * 16 ||
+                !FootingAfterDismount(body,bank)) return false;
+            bool Clear(int width, int height)
+            {
+                var turn = new Vector2(body.Bottom.X - width * .5f, bank.Y - height);
+                return CompanionMobilityGeometry.TransportSpace(turn,width,height + (int)Math.Ceiling(-delta.Y)) &&
+                    CompanionMobilityGeometry.TransportSpace(turn + new Vector2(Math.Min(0,delta.X),0),
+                        width + (int)Math.Ceiling(Math.Abs(delta.X)),height);
+            }
+            if (CanFly(body,native) && state.WingTime > 0 &&
+                WingLiftRows(state,state.WingTime,grounded:true) * 16 >= -delta.Y && Clear(body.width,body.height))
+                return true;
+            if (body.mount.Active) return state.UnlimitedMountHover && Clear(body.width,body.height);
+            if (state.MountChoices == null || body.noItems || body.cursed) return false;
+            foreach (var choice in state.MountChoices)
+            {
+                if (!choice.Hover || choice.FlightTicks != CompanionMountChoice.UnboundedFlight ||
+                    choice.Type == MountID.Drill || choice.Type == MountID.Bat && body.dripping ||
+                    !choice.SourceCurrent(body) || !CompanionMobilityGeometry.MountFits(body,choice.Type) ||
+                    !Clear(choice.Width,choice.Height)) continue;
+                using (CompanionCollisionScope.Save()) if (body.mount.CanMount(choice.Type,body)) return true;
+            }
+            return false;
+        }
+
         // Ordinary follow and a red order's final retreat can share the
         // local cliff proof. The latter must leave a recoverable foothold,
         // never a rope, and cannot repeat after spending it.
@@ -86,6 +120,9 @@ namespace JueMingR.TerrariaHost.Companions
                 Math.Abs(feet.Y - floor * 16) > 1f || Math.Abs(goal.Y - top * 16) > 2f ||
                 Math.Abs(feet.X - goal.X) > 32 * 16 || CompanionZoneMotion.AtFeet(body, goal)) return false;
             nextConstruction = now + 30;
+            // A throttled mount search or a still-pending route is not
+            // evidence for spending an item at an open, flyable bank.
+            if (DirectBankFlight(body,native,goal)) return false;
             int reads = 0;
             for (int offset = 1; offset <= 5; offset++)
             {
