@@ -48,6 +48,18 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal int ConstructionCells { get; private set; }
 
+        // Clearance planning can use already available lift. Boarding a
+        // different mount and reaching the stand remain navigation actions.
+        internal static int ConstructionRise(Player body,CompanionMobilityState native)
+        {
+            var state = native.Observed;
+            int jump = (int)(CompanionRouteGrid.JumpRise(state)/16);
+            if (!state.Ready || native.AwaitingEquipmentObservation || state.Controlled || state.Wet ||
+                state.Pulley || state.GrappleAttached || state.GrappleInFlight) return 0;
+            if (body.mount.Active && state.UnlimitedMountHover) return ExitRows;
+            return CanFly(body,native) ? Math.Max(jump,WingLiftRows(state,state.WingTime,grounded:true)) : jump;
+        }
+
         // A known bank outside the work area can replace an old foothold
         // only with a usable lift and both legs clear for that actual shape.
         // Never infer fuel from a later landing or treat unknown space as air.

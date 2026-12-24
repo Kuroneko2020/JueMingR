@@ -43,7 +43,15 @@ namespace JueMingR.TerrariaHost.Blueprint
                 return new BlueprintConstructionSelection(layers,0,selection.CapabilityRevision).Apply(cell);
             }
 
+            // A protected support cannot become a demolition target until
+            // the worker has actually moved. Ask the same replacement policy
+            // whether moving would expose work, never bypass the protection.
+            internal bool ConflictingSupport(CaptureCell cell,IReadOnlyList<CaptureObject> objects) =>
+                Source.RemoveConflictsEnabled && Source.DemolitionSource.TryRead(X+cell.X,Y+cell.Y,out var sample) &&
+                (Source.ReplacementLayers(Blue,cell,DemolitionObject(cell,objects),sample,TaskTileBody) & TaskTileBody) != 0;
+
             internal bool Completed => Blue != null ? Blue.CompletedByWorldMatch : Source.RedCompleted(Red);
+            internal bool CatalogReady => Source.MaterialCatalog != null;
             internal string Caption => Blue != null ? "蓝图 · " + Blue.Name :
                 "红图 · " + (Red.Bounds.RightExclusive - X) + " × " + (Red.Bounds.BottomExclusive - Y);
 

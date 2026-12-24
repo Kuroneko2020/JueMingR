@@ -40,7 +40,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Func<bool> ObjectReady, ObjectPlaced;
             internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
             internal HostBlueprint.DemolitionTarget Removal;
-            internal uint NativeAt, RetryAt, NextPickupCheck;
+            internal uint StagedAt, NativeAt, RetryAt, NextPickupCheck;
             internal bool Pressed, Submitted, SentToWorld, TileEcho, Cancelled, ContainerGone;
             internal bool InheritedSwing;
             internal Point? SwitchReservation;
@@ -126,6 +126,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskWorldHand Hand;
             internal int ExpectedPaint, ExpectedCoating, Facing;
             internal uint? Started;
+            internal uint? AdvancedAt;
+            internal float Closest = float.MaxValue;
             internal Func<bool> ObjectReady, ObjectPlaced;
             internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
             internal HostBlueprint.DemolitionTarget Removal;
@@ -281,26 +283,43 @@ namespace JueMingR.TerrariaHost.Companions
             if (!WorldTargetCurrent(work.Before,current,work.Operation))
                 return TaskOutcome("failed","目标已被改变，本步未使用物品。");
             if (actor.TaskWorldHand != null) return TaskOutcome("waiting","队友正在收尾上一件原版用物。");
-            if (work.Selected != null)
+            var construction = work.Selected == null ? null : (BlueprintWork)execution.State;
+            if (construction != null)
             {
-                var state = (BlueprintWork)execution.State;
                 if (!ConstructionPermitted(work)) return TaskOutcome("blocked","当前行动设置不允许在这里操作。",reason:"zone");
-                if (ConstructionOccupied(actor,work,state.Owner)) return TaskOutcome("blocked","这里有人施工。",reason:"occupied");
-                if (!ConstructionSiteCurrent(state,work) || !ConstructionSourceCurrent(actor,work,itemType,state.Owner))
+                if (ConstructionOccupied(actor,work,construction.Owner)) return TaskOutcome("blocked","这里有人施工。",reason:"occupied");
+                if (!ConstructionSiteCurrent(construction,work) || !ConstructionSourceCurrent(actor,work,itemType,construction.Owner))
                     return TaskOutcome("failed","施工物品或目标已变化。");
+                if (construction.Order.Refused != null &&
+                    construction.Order.Refused.TryGetValue((work.Point,work.Operation),out var prior) &&
+                    prior.Type == itemType && prior.Exhausted)
+                    return TaskOutcome("blocked","换过站位仍无法放下。",reason:"placement-refused");
+                if (work.Arrival == null || actor.TaskTravel?.Arrived == true)
+                {
+                    var gap = PlacementGap(actor.Body,construction,work);
+                    if (gap == ConstructionGap.Occupied) return TaskOutcome("blocked","放置位置被占用。",reason:"body-occupied");
+                    if (gap != ConstructionGap.None) return TaskOutcome("blocked","放置条件尚未满足。");
+                }
             }
             if (RequiredWorldWorkTrip(execution) is CompanionTaskOutcome trip) return trip;
+            // A construction trip ends at the chosen stand. Entering reach
+            // in the middle of a jump cannot replace the landing with a hold.
+            bool travelling = construction != null && actor.TaskTravel is TaskTravel tripGoal &&
+                !tripGoal.LocalHold && (tripGoal.Temporary || !tripGoal.Arrived);
             if (!WorldWorkTravelReady(execution) || !ActorTileReachReady(actor.Body) ||
-                !actor.Body.IsInTileInteractionRange(x,y,ActorTileReach(actor.Body),ConstructionReach(actor.Body,work.Selected,work.Operation)))
+                travelling || !actor.Body.IsInTileInteractionRange(x,y,ActorTileReach(actor.Body),ConstructionReach(actor.Body,work.Selected,work.Operation)) ||
+                construction != null && !ConstructionStance(actor,construction,work,CompanionNativeContact.Feet(actor.Body),false))
             {
-                work.Arrival = work.Arrival ?? new ArrivalSearch { X = x, Y = y, HorizontalRadius = 7, VerticalRadius = 8 };
+                if (work.Arrival == null)
+                    work.Arrival = construction != null ? ConstructionApproach(actor,construction,work) :
+                        new ArrivalSearch { X = x, Y = y, HorizontalRadius = 7, VerticalRadius = 8 };
                 RotateTaskFooting(actor, work.Arrival, actor.TaskTravel?.Arrived == true && ActorTileReachReady(actor.Body));
                 if (actor.TaskTravel == null)
                 {
-                    Func<Vector2,bool> accept = work.Removal?.Region != null && work.Operation=="mine"
-                        ? new Func<Vector2,bool>(landing => !UnderFoot(work.Removal.Bounds,actor.Body,landing)) : null;
+                    Func<Vector2,bool> accept = construction == null ? null :
+                        new Func<Vector2,bool>(landing => ConstructionStance(actor,construction,work,landing,true));
                     if (!FindTaskFooting(actor,work.Arrival,out var feet,out bool exhausted,accept))
-                        return exhausted ? TaskOutcome("failed", "已知通路无法抵达原版作业范围。", reason: "route_unreachable") :
+                        return exhausted ? TaskOutcome("failed", "已知通路无法抵达原版作业范围。", reason: construction == null ? "route_unreachable" : "stance") :
                             TaskFootingWait(work.Arrival);
                     actor.TaskControlId = execution.Job.Id;
                     SetTaskTravel(actor,new TaskTravel { Feet = feet, Name = "作业地点" });
@@ -329,6 +348,7 @@ namespace JueMingR.TerrariaHost.Companions
             work.Hand = new TaskWorldHand
             {
                 Execution = execution, Point = work.Point, Before = current, Operation = work.Operation, Placement = work.Placement,
+                StagedAt = Main.GameUpdateCount,
                 Slot = slot, Source = item, Type = item?.type ?? 0, Stack = item?.stack ?? 0,
                 CreatedTile = work.Material?.Cell.TileType ?? item?.createTile ?? 0, CreatedWall = item?.createWall ?? 0,
                 AuxiliarySlot = auxiliary, Auxiliary = auxiliary >= 0 ? actor.Body.inventory[auxiliary] : null,
@@ -552,6 +572,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (hand == null) return false;
             hand.Pressed = false;
             if (!canPress || hand.Cancelled || hand.PickSubstrate.HasValue || actor.TaskWork?.Paused == true) return true;
+            // Placement is a single use. Mining may need many genuine
+            // strikes; a refused placement needs a new decision instead.
+            if (hand.Submitted && SingleConstructionPlacement(hand)) return true;
             if (ContinuousRemoval(hand) && hand.Previous >= 0)
             {
                 // Keep the real held input across itemTime and auto-reuse.
@@ -935,6 +958,9 @@ namespace JueMingR.TerrariaHost.Companions
                 outcome = TaskOutcome("succeeded", hand.ProductType == 0 ? "已观察到目标世界格变化。" :
                     "已从实际作业取得物品 " + obtained + " 件。", hand.ProductType == 0 ? 1 : obtained,
                     obtained > 0 ? obtained.ToString(CultureInfo.InvariantCulture) : null);
+            else if (hand.Submitted && SingleConstructionPlacement(hand) && !changed && !debit && !hand.SentToWorld &&
+                !hand.Cancelled && FreeHand(actor.Body))
+                outcome = TaskOutcome("failed","这次放置没有生效。",reason:"placement-refused");
             else if (hand.Submitted && (changed || debit || hand.SentToWorld) && Main.GameUpdateCount - hand.NativeAt >= 150)
                 outcome = TaskOutcome("unconfirmed","原版已提交或有可见变化，未能确认完整结果。");
             else if (!hand.Submitted && !WorldHandCurrent(actor,hand))

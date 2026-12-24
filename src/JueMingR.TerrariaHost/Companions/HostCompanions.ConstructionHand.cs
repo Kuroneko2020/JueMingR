@@ -107,13 +107,19 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool ConstructionSiteCurrent(BlueprintWork state, WorldUse work) => state.Order.Site.Current ||
             work.Removal?.TemporaryOwned != null && state.Order.Exit?.Returning == true && state.Order.Site.Completed;
 
+        private static bool SingleConstructionPlacement(TaskWorldHand hand) =>
+            (hand.Operation == "place_tile" || hand.Operation == "place_wall") &&
+            hand.Execution.State is BlueprintWork state && state.Order != null;
+
         private bool ConstructionHandCurrent(Actor actor, TaskWorldHand hand)
         {
             if (!(hand.Execution.State is BlueprintWork state) || state.Order == null) return true;
             var work = state.Work;
             return work?.Hand == hand && !hand.Cancelled && ConstructionSiteCurrent(state,work) &&
                 actor.Profile.DataEpoch == hand.Execution.Job.Identity.DataEpoch && ConstructionPermitted(work) &&
-                !ConstructionOccupied(actor,work,state.Owner) && ConstructionSourceCurrent(actor,work,hand.Type,state.Owner);
+                !ConstructionOccupied(actor,work,state.Owner) && ConstructionSourceCurrent(actor,work,hand.Type,state.Owner) &&
+                PlacementGap(actor.Body,state,work) == ConstructionGap.None &&
+                ConstructionStance(actor,state,work,CompanionNativeContact.Feet(actor.Body),false);
         }
 
         private static int ChestRemoval(ushort type) => type == 21 ? 1 : type == 88 ? 3 : type == 467 ? 5 : -1;

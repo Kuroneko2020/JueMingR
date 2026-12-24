@@ -481,6 +481,28 @@ namespace NativeWorldTextProbe
                 Console.WriteLine($"COMPANION side target={Main.tile[55,60].active()} feet={body.Bottom}");
                 Require(!Main.tile[55,60].active() && body.Bottom.Y==60*16 && GetOptional(actor,"TaskWork")==null,
                     "safe lateral relocation clears the original support without dropping or chasing the new one");
+                // Clearing either neighbour first cuts the level route to the
+                // safe bank. Check the first real break and the whole strip.
+                NativeToolsChecks.Tile(55,60,TileID.Stone);
+                body.Bottom=new Vector2(55*16+8,60*16);
+                body.velocity=Vector2.Zero;
+                body.inventory[7].SetDefaults(ItemID.SolarFlarePickaxe);
+                RedOrder(53,60,57,60);
+                int Remaining() => Enumerable.Range(53,5).Count(x=>Main.tile[x,60].active());
+                bool ClearOfStrip() => body.Hitbox.Right<=53*16 || body.Hitbox.Left>=58*16;
+                var strip=Order(actor);
+                for (int n=0;n<950 && GetOptional(actor,"TaskWork")!=null;n++)
+                {
+                    var beforeStep=body.position;
+                    long reads=(long)Get(strip,"Inspected");
+                    Tick();
+                    Require((long)Get(strip,"Inspected")-reads<=96 && Vector2.Distance(beforeStep,body.position)<32f &&
+                        body.Bottom.Y==60*16 && (Remaining()==5 || ClearOfStrip()),"walk off the intact strip before breaking it");
+                }
+                Require(Remaining()==0 && map.At(53,60)==null && ClearOfStrip() && Main.tile[52,60].active() &&
+                    Main.tile[58,60].active() && GetOptional(actor,"TaskWork")==null && GetOptional(actor,"TaskWorldHand")==null &&
+                    GetOptional(actor,"TaskTravel")==null && Profile().Behavior.Follow,"clear five red supports and leave both banks intact");
+                Console.WriteLine("PASS companion stepped off five red floor tiles before breaking the first; both banks intact");
                 // Replay only the network seam on the real step just placed
                 // below. Keep the local order's original watcher live as the
                 // independent check of a same-reference replacement.
@@ -621,6 +643,13 @@ namespace NativeWorldTextProbe
                 Escape(79,true,true,true);
                 Escape(79,true,true,true,sameReference:true);
                 Require((bool)Call(host,"RetireRedRegion",map.At(59,73)),"release the isolated sealed-wall region");
+                ConstructionFill(context,host,input,actor,owner,body,other,() =>
+                {
+                    Open();
+                    Click("construction-start");
+                    Call(window,"Close");
+                    return Order(actor);
+                },() => Profile().Behavior.Follow);
             }
             finally
             {

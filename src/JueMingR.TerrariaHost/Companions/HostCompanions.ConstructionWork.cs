@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using JueMingR.Features.Blueprint;
 using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.Blueprint;
@@ -11,7 +12,8 @@ namespace JueMingR.TerrariaHost.Companions
     internal sealed partial class HostCompanions
     {
         [Flags]
-        private enum ConstructionGap { None=0, Supplies=1, Tool=2, Reach=4, Shape=8, Zone=16, Unknown=32, Busy=64 }
+        private enum ConstructionGap { None=0, Supplies=1, Tool=2, Reach=4, Shape=8, Zone=16, Unknown=32, Busy=64,
+            Occupied=128, Stance=256, Refused=512 }
 
         private sealed class ConstructionOrder
         {
@@ -24,6 +26,13 @@ namespace JueMingR.TerrariaHost.Companions
             internal ConstructionExit Exit;
             internal bool TriedSide;
             internal uint? MovingAside;
+            internal int Side, Rows;
+            internal int OccupiedAt = -1;
+            internal Point? Bank;
+            internal Point? ConflictingSupport;
+            // Only native refusals allocate entries. No history survives
+            // the order or controls an unrelated worker's next dispatch.
+            internal Dictionary<(Point,string),(int Type,Point Feet,bool Exhausted)> Refused;
             internal ConstructionGap Gaps;
             internal int Span, Column;
             private uint scanFrame;
@@ -78,14 +87,14 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (order.Exit?.Returning == true) { PumpConstructionExit(step,state); return; }
                 ObserveConstructionExit(actor,order);
-                if (order.MovingAside.HasValue && !site.Completed)
-                {
-                    var travel = actor.TaskTravel;
-                    if (Main.GameUpdateCount - order.MovingAside.Value < 180 && travel != null &&
-                        (!travel.Arrived || travel.Temporary || !StableTaskArrival(travel))) return;
-                    order.MovingAside = null;
-                    SetTaskTravel(actor,null);
-                }
+            }
+            if (order.MovingAside.HasValue && !site.Completed)
+            {
+                var travel = actor.TaskTravel;
+                if (Main.GameUpdateCount - order.MovingAside.Value < 180 && travel != null &&
+                    (!travel.Arrived || travel.Temporary || !StableTaskArrival(travel))) return;
+                order.MovingAside = null;
+                SetTaskTravel(actor,null);
             }
             if (state.PendingHandReleased || state.Result != null)
             {
@@ -107,11 +116,12 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 else if (!changed)
                 {
-                    if (state.Result.State == "unconfirmed" && state.Work.Hand.SentToWorld)
+                    if (state.Result.State == "unconfirmed" && (state.Work.Hand.SentToWorld || ConstructionPlacement(state.Work)))
                     { End("未能确认本次原版操作，已停止施工。"); return; }
-                    SkipConstructionLayer(state,ConstructionGap.Reach);
+                    if (RecoverConstructionHand(actor,state)) return;
                 }
                 else order.Changed = true;
+                if (changed || state.PendingHandReleased) RevisitReleasedCell(state);
                 state.Result = null;
                 state.PendingHandReleased = false;
                 state.Work = null;
@@ -131,7 +141,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     // A staged but never usable hand cannot pin an activity
                     // forever. Submitted native uses still own their tail.
-                    if (Main.GameUpdateCount - work.Started.Value > 600)
+                    if (Main.GameUpdateCount - work.Hand.StagedAt > 600)
                     {
                         if (work.Hand.Submitted) End("未能确认本次用物，已停止施工。");
                         else { CancelWorldUse(step); SkipConstructionWork(step,state,ConstructionGap.Reach); }
@@ -144,6 +154,10 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             if (!HasTaskSearchGrant(actor)) return;
+            // Step off the excavation while the floor is still continuous.
+            // The same move can become impossible after clearing both sides.
+            if (site.Red != null && order.Span == 0 && order.Column == 0 && order.Exit?.Landed != true &&
+                TryLeaveFooting(actor,state)) return;
             // Read at most a single page and a bounded prefix per granted
             // planning turn. A stopped job has no watcher of its own.
             for (int budget = site.Red != null ? 96 : 16; budget > 0; budget--)
@@ -160,6 +174,17 @@ namespace JueMingR.TerrariaHost.Companions
                 else
                 {
                     if (state.PageY < 0) { FinishPass(step,state); return; }
+                    // At a cold world start every layer is unresolved until
+                    // the native material catalog arrives. Do not read and
+                    // sort page after page just to discard all their cells.
+                    if (state.Cells == null && !site.CatalogReady)
+                    {
+                        if (!order.Waiting.HasValue) order.Waiting = Main.GameUpdateCount;
+                        if (Main.GameUpdateCount - order.Waiting.Value >= 600)
+                            End("材料信息尚未就绪，已停止施工。");
+                        return;
+                    }
+                    if (order.Side == 0) ChooseBuildEdge(actor,state);
                     if (state.Cells == null)
                     {
                         var read = ReadBlueprintPage(state);
@@ -175,9 +200,14 @@ namespace JueMingR.TerrariaHost.Companions
                     if (state.Index >= state.Cells.Length)
                     {
                         state.Cells = null;
+                        order.OccupiedAt = -1;
                         state.Index = 0;
-                        state.PageX += 64;
-                        if (state.PageX >= state.View.Width) { state.PageX = 0; state.PageY -= 64; }
+                        state.PageX += order.Side*64;
+                        if (state.PageX < 0 || state.PageX >= state.View.Width)
+                        {
+                            state.PageX = order.Side < 0 ? (state.View.Width-1)/64*64 : 0;
+                            state.PageY -= 64;
+                        }
                         return;
                     }
                     var cell = state.Cells[state.Index];
@@ -228,7 +258,7 @@ namespace JueMingR.TerrariaHost.Companions
             long progress = order.Site.Progress().Done;
             if (order.Exit?.Landed == true && !order.Changed)
             {
-                EndTask(step.Actor,step.Job,"partial",RemainingWork(order.Gaps,state.HasUnconfirmedWork));
+                EndTask(step.Actor,step.Job,"partial",RemainingWork(order,state.HasUnconfirmedWork));
                 return;
             }
             if (order.Changed || order.LastProgress >= 0 && progress > order.LastProgress)
@@ -241,7 +271,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // Someone hitting the last chair, a falling block or a
                 // delayed proof does not mean this region is clear.
                 if (!order.Verifying.HasValue) order.Verifying = Main.GameUpdateCount;
-                bool busy = (order.Gaps & ConstructionGap.Busy) != 0;
+                bool busy = (order.Gaps & (ConstructionGap.Busy | ConstructionGap.Occupied)) != 0;
                 bool verifying = state.HasUnconfirmedWork || order.Gaps == ConstructionGap.None;
                 if ((!busy && !verifying) || Main.GameUpdateCount - order.Verifying.Value >= (busy ? 420u : 180u))
                 {
@@ -251,9 +281,9 @@ namespace JueMingR.TerrariaHost.Companions
                         order.Verifying = null;
                         return;
                     }
-                    if (TryLeaveFooting(step.Actor,order)) return;
+                    if (TryLeaveFooting(step.Actor,state)) return;
                     if (BeginConstructionExit(step,state)) return;
-                    EndTask(step.Actor,step.Job,"partial",RemainingWork(order.Gaps,state.HasUnconfirmedWork));
+                    EndTask(step.Actor,step.Job,"partial",RemainingWork(order,state.HasUnconfirmedWork));
                     return;
                 }
                 step.Job.NextTick = Main.GameUpdateCount + 15;
@@ -261,14 +291,17 @@ namespace JueMingR.TerrariaHost.Companions
             order.LastProgress = progress;
             order.Gaps = ConstructionGap.None;
             order.Span = order.Column = 0;
+            order.Side = 0;
+            order.ConflictingSupport = null;
             order.TimedOutSection = -1;
             state.PageX = 0;
             state.PageY = state.View == null ? 0 : (state.View.Height - 1)/64*64;
             state.HasUnconfirmedWork = false;
         }
 
-        private static string RemainingWork(ConstructionGap gaps, bool pending)
+        private static string RemainingWork(ConstructionOrder order, bool pending)
         {
+            var gaps = order.Gaps;
             string reason = "";
             void Add(string text) => reason += (reason.Length == 0 ? "" : "、") + text;
             if ((gaps & ConstructionGap.Supplies) != 0) Add("缺少材料或工具");
@@ -277,7 +310,18 @@ namespace JueMingR.TerrariaHost.Companions
             if ((gaps & ConstructionGap.Shape) != 0) Add("受支撑或物件状态限制");
             if ((gaps & ConstructionGap.Zone) != 0) Add("受到禁区限制");
             if ((gaps & ConstructionGap.Busy) != 0) Add("还有其他人在施工");
+            if ((gaps & ConstructionGap.Occupied) != 0) Add("有人或生物挡住了放置位置");
+            if ((gaps & ConstructionGap.Stance) != 0) Add("没找到能安全施工的位置");
+            if ((gaps & ConstructionGap.Refused) != 0) Add("部分材料无法放下");
             if (pending || (gaps & ConstructionGap.Unknown) != 0 || reason.Length == 0) Add("部分地形或操作结果尚未确认");
+            // Report the existing whole-projection layer counts only when
+            // every range is current. Native presses are not progress.
+            var site = order.Site;
+            if (!pending && site.Blue != null && site.Source.TaskProjectionHasKnownDifference(site.Blue))
+            {
+                var progress = site.Progress();
+                return "本次施工结束，已搭建 " + progress.Done + " / " + progress.Total + "。" + reason + "。";
+            }
             return "本次施工结束，" + reason + "。";
         }
 
@@ -285,6 +329,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var order = state.Order;
             order.Gaps |= gap;
+            if (gap == ConstructionGap.Occupied && order.OccupiedAt < 0) order.OccupiedAt = state.Index;
             if (order.Layer == 0 || (order.Excluded & order.Layer) != 0) order.Next(state);
             else order.Excluded |= order.Layer;
         }
@@ -305,9 +350,28 @@ namespace JueMingR.TerrariaHost.Companions
             // action or its local retry, within the original travel allowance.
             bool moving = result.Reason == "native_action" || result.Reason == "route_recovery" ||
                 result.Reason == "waiting_for_world" || result.Reason == "temporary_control";
-            if (work != null && (result.State == "running" || moving) &&
-                Main.GameUpdateCount - work.Started.Value < 300) return;
+            if (work != null && (result.State == "running" || moving))
+            {
+                // A long walk across pages may outlast the local stall
+                // window. Count only new ground towards this work point;
+                // switching stands or pacing in place earns no extension.
+                // AdvanceWorldUse still owns the total trip limit.
+                if (step.Actor.TaskTravel?.Temporary == false)
+                {
+                    var target = new Vector2(work.Point.X*16+8,work.Point.Y*16+8);
+                    float distance = Vector2.Distance(step.Actor.Body.Center,target);
+                    if (distance <= work.Closest-16)
+                    {
+                        work.Closest = distance;
+                        work.AdvancedAt = Main.GameUpdateCount;
+                    }
+                }
+                if (Main.GameUpdateCount-(work.AdvancedAt ?? work.Started.Value) < 300) return;
+            }
             var gap = result.Reason == "occupied" ? ConstructionGap.Busy :
+                result.Reason == "body-occupied" ? ConstructionGap.Occupied :
+                result.Reason == "stance" || work?.Arrival != null && moving ? ConstructionGap.Stance :
+                result.Reason == "placement-refused" ? ConstructionGap.Refused :
                 result.Reason == "zone" ? ConstructionGap.Zone :
                 result.Reason == "demolition-tool" ? ConstructionGap.Tool :
                 moving ? ConstructionGap.Reach : result.State == "waiting" ? ConstructionGap.Supplies :
@@ -362,6 +426,9 @@ namespace JueMingR.TerrariaHost.Companions
             }
             bool sameTile = block && tile.Active && source.TaskSameBody(site.Blue,cell,state.Objects,HostBlueprint.TaskTileBody);
             bool sameWall = wall && tile.Wall != 0 && source.TaskSameBody(site.Blue,cell,state.Objects,HostBlueprint.TaskWallBody);
+            if (block && tile.Active && !sameTile &&
+                UnderFoot(new BlueprintProjectionBounds(x,y,1,1),step.Actor.Body,CompanionNativeContact.Feet(step.Actor.Body)) &&
+                site.ConflictingSupport(cell,state.Objects)) order.ConflictingSupport = point;
             if (block && !sameTile || wall && !sameWall) order.Gaps |= ConstructionGap.Shape;
             if (sameTile && cell.ObjectId == 0 && (tile.Slope != cell.Slope || tile.Half != cell.HalfBrick))
             {

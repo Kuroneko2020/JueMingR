@@ -234,10 +234,14 @@ namespace JueMingR.TerrariaHost.Companions
                     TaskOutcome(state.Moves > 0 ? "partial" : "failed","无法核对当前蓝图区块的实际形态。",state.Moves);
             source.ReleaseTaskProjectionRead(state.Read);
             state.Read = null;
-            // Walls first, then physical blocks from the bottom, with
-            // paint and wire applied only after their target exists.
-            state.Cells = effective.Cells.Where(cell=>display.Contains(cell.X,cell.Y))
-                .OrderByDescending(cell => cell.Y).ThenBy(cell => cell.X).ToArray();
+            var cells = effective.Cells.Where(cell=>display.Contains(cell.X,cell.Y));
+            // Local crews finish the far columns of one reachable course
+            // before closing the approach. This only orders discovery:
+            // attachment, clearance and actual range decide every stroke.
+            var order = state.Order;
+            state.Cells = order == null ? cells.OrderByDescending(cell => cell.Y).ThenBy(cell => cell.X).ToArray() :
+                cells.OrderBy(cell => (display.Bottom-1-cell.Y)/order.Rows)
+                    .ThenBy(cell => cell.X*order.Side).ThenByDescending(cell => cell.Y).ToArray();
             state.Members = effective.Cells;
             state.Objects = effective.Objects;
             state.MatchedObjects.Clear();

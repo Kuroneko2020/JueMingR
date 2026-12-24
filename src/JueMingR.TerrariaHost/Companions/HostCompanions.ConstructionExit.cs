@@ -69,22 +69,27 @@ namespace JueMingR.TerrariaHost.Companions
                 bounds.Right*16 > feet.X - body.width*.5f;
         }
 
-        // One lateral move, on a continuous known floor, can expose the
-        // last protected cells. Never chase the worker's new support.
-        private bool TryLeaveFooting(Actor actor, ConstructionOrder order)
+        // Step clear of a selected floor before breaking the approach,
+        // or expose a blue replacement after the other work is exhausted.
+        // Only use a continuous known floor. Never chase each new support.
+        private bool TryLeaveFooting(Actor actor, BlueprintWork state)
         {
+            var order = state.Order;
             var red = order.Site.Red;
             var body = actor.Body;
-            if (red == null || order.TriedSide || body.gravDir != 1 || body.mount.Active ||
+            if (order.TriedSide || red == null && !order.ConflictingSupport.HasValue || body.gravDir != 1 || body.mount.Active ||
                 !CompanionNativeContact.ObservedSupport(body)) return false;
             int row = (int)Math.Round(body.Bottom.Y/16f);
             int left = body.Hitbox.Left/16, right = (body.Hitbox.Right-1)/16;
+            // Correct blue floor beside the obstructing support remains a
+            // valid destination, even halfway across a very wide projection.
+            bool Selected(int x) => red != null ? red.Contains(x,row) : x >= left && x <= right;
             bool needed = false;
             for (int x=left;x<=right;x++)
-                if (red.Contains(x,row) && CompanionNativeContact.Loaded(x,row) && Main.tile[x,row].nactive() &&
-                    !CompanionZones.Current.Has(x,row,ZoneKind.Build) && !order.Site.Source.BlueProtects(x,row)) needed=true;
+                if (Selected(x) && CompanionNativeContact.Loaded(x,row) && Main.tile[x,row].nactive() &&
+                    !CompanionZones.Current.Has(x,row,ZoneKind.Build) &&
+                    (red != null ? !order.Site.Source.BlueProtects(x,row) : order.ConflictingSupport.Value == new Point(x,row))) needed=true;
             if (!needed) return false;
-            order.TriedSide = true;
             for (int side=1;side>=-1;side-=2)
             {
                 var here = body.position;
@@ -98,11 +103,17 @@ namespace JueMingR.TerrariaHost.Companions
                     if (distance < 2) continue;
                     bool outside = true;
                     for (int x=left-1;x<=right+1;x++)
-                        if (red.Contains(x+side*distance,row)) outside = false;
+                        if (Selected(x+side*distance)) outside = false;
                     if (!outside) continue;
                     SetTaskTravel(actor,new TaskTravel { Feet=body.Bottom + new Vector2(side*distance*16,0), Name="工地侧面" });
+                    order.TriedSide=true;
                     order.MovingAside=Main.GameUpdateCount;
                     order.Span=order.Column=0;
+                    if (red == null)
+                    {
+                        order.Side=0;
+                        state.PageY=(state.View.Height-1)/64*64;
+                    }
                     order.Gaps=ConstructionGap.None;
                     order.Verifying=null;
                     return true;
@@ -288,7 +299,7 @@ namespace JueMingR.TerrariaHost.Companions
                     SetTaskTravel(actor,null);
                     return;
                 }
-                string result = done ? "整片红图已拆除。" : RemainingWork(order.Gaps,state.HasUnconfirmedWork);
+                string result = done ? "整片红图已拆除。" : RemainingWork(order,state.HasUnconfirmedWork);
                 EndTask(actor,step.Job,done && reason==null ? "succeeded" : "partial",result + reason);
             }
             if (exit.Recovering)

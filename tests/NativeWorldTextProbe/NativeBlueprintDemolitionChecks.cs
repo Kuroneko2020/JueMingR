@@ -179,12 +179,52 @@ namespace NativeWorldTextProbe
                         "confirmed empty receives exactly one stone and the rejected removal keeps the restored dirt");
                     Call(host,"SetAutoBuild",false); Call(host,"ClearProjection");
                     ConstructionDelayedFill(context,host,tools,input,wire);
+                    ConstructionRelaySupport(context,host,tools,input,wire);
                 }
             }
             finally
             {
                 Main.clientPlayer=client; Main.player[1]=actor; Call(context,"UpdateRuntime");
             }
+        }
+
+        // A native 17 relay is not a section image. Keep the original
+        // recipient's debt, but test attachment against the live neighbour.
+        private static void ConstructionRelaySupport(object context,object host,object tools,object input,
+            NativeCompanionWorldReceiptChecks.NativeWire wire)
+        {
+            wire.ResetTiles();
+            Reset(context,host,tools,input);
+            const int x=45, y=42;
+            var stone=new Item(ItemID.StoneBlock);
+            var placement=Place(context,host,input,Asset(host,
+                new CaptureCell { Layers=CaptureLayer.Tile,TileType=TileID.Stone },
+                new CaptureCell { Y=1,Layers=CaptureLayer.Tile,TileType=TileID.Stone }),x,y-1);
+            object Proof(int row,Guid attempt)
+            {
+                var point=new BlueprintProjectionBounds(x,row,1,1);
+                return Call(host,"BindTaskBuildPrediction",placement,Get(placement,"View"),point,point.Expand(1),(ushort)1,attempt);
+            }
+            bool Attached() => (bool)Call(host,"CompanionAttachment",x,y-1,stone,false);
+            var id=Guid.NewGuid();
+            var lower=Proof(y,id);
+            Require(!Attached() && (bool)Call(host,"BeginTaskBuildNative",lower,id),"no support before placement");
+            Require(WorldGen.PlaceTile(x,y,TileID.Stone),"real local support");
+            Call(host,"EndTaskBuildNative",lower);
+            var request=wire.Serialize(()=>NetMessage.SendData(17,number:1,number2:x,number3:y,number4:TileID.Stone));
+            var frames=wire.ServerReceive(wire.Authority,wire.Actor,request,wire.Primary);
+            Require(frames.Length==1 && frames[0][2]==17 && wire.Authority[x,y].active(),"authority placed and relayed only 17");
+            wire.DecodePrimary(frames[0]);
+            var retry=Guid.NewGuid();
+            Require((ushort)Call(host,"PendingTaskBuildLayers",x,y)==1 && !(bool)Call(host,"BeginTaskBuildNative",Proof(y,retry),retry),
+                "weak relay does not authorize replay of the same block");
+            Require(Attached() && !(bool)Call(host,"TaskBuildPlacementPending",Proof(y-1,Guid.NewGuid())),
+                "an adjoining fresh target can use the visible support without settling it");
+            wire.Authority[x,y]=new Tile();
+            wire.DecodePrimary(wire.ServerSquare(x,y));
+            Require(!Main.tile[x,y].active() && !Attached(),"correction removes attachment immediately");
+            Call(host,"ClearProjection");
+            Console.WriteLine("PASS pending block17 prevents duplicate submission, supports an adjacent target and loses support on tile20");
         }
 
         private static void ConstructionDelayedFill(object context,object host,object tools,object input,

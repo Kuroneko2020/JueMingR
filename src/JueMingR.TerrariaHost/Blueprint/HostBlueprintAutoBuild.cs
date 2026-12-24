@@ -429,20 +429,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             // for every real native support read, including the platform-only
             // diagonal extension. Unreadable is Deferred, never absent.
             long supportReads=buildUnavailableReads;
-            bool connected;
-            if(BuildUsesAnyCardinalNeighbor(item.createTile))
-                connected=BuildNeighbor(target.WorldX-1,target.WorldY,true) || BuildNeighbor(target.WorldX+1,target.WorldY,true) ||
-                    BuildNeighbor(target.WorldX,target.WorldY-1,true) || BuildNeighbor(target.WorldX,target.WorldY+1,true);
-            else
-                connected=BuildNeighbor(target.WorldX,target.WorldY,false) || BuildNeighbor(target.WorldX-1,target.WorldY,false) ||
-                    BuildNeighbor(target.WorldX+1,target.WorldY,false) || BuildNeighbor(target.WorldX,target.WorldY-1,false) || BuildNeighbor(target.WorldX,target.WorldY+1,false);
-            if(connected)return true;
-            if(platform)for(int x=target.WorldX-1;x<=target.WorldX+1;x++)for(int y=target.WorldY-1;y<=target.WorldY+1;y++)
-            {
-                BlueprintWorldMatchSample sample;
-                if(ReadBuildCell(x,y,out sample) && (sample.Cell.Layers&CaptureLayer.Tile)!=0)return true;
-            }
-            return FinishBuildPredicate(target,false,supportReads);
+            return HasBuildSupport(target.WorldX,target.WorldY,item.createTile,platform,false) ||
+                FinishBuildPredicate(target,false,supportReads);
         }
         private bool NativeWallBuildPosition(BlueprintBuildTarget target)
         {
@@ -450,8 +438,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if(!ReadBuildCell(target.WorldX,target.WorldY,out destination))return DeferBuildTarget(target);
             if((destination.Cell.Layers&CaptureLayer.Wall)!=0)return BlockBuildTarget(target);
             long reads=buildUnavailableReads;
-            bool connected=BuildNeighbor(target.WorldX-1,target.WorldY,true) || BuildNeighbor(target.WorldX+1,target.WorldY,true) ||
-                BuildNeighbor(target.WorldX,target.WorldY-1,true) || BuildNeighbor(target.WorldX,target.WorldY+1,true);
+            bool connected=HasBuildSupport(target.WorldX,target.WorldY,-1,false,false);
             return FinishBuildPredicate(target,connected,reads);
         }
         private static bool BuildUsesAnyCardinalNeighbor(int type)
@@ -475,14 +462,42 @@ namespace JueMingR.TerrariaHost.Blueprint
             BlueprintWorldMatchSample sample;
             return ReadBuildCell(x,y,out sample) && (sample.Cell.Layers&(wall?CaptureLayer.Wall:CaptureLayer.Tile))==0;
         }
-        private bool BuildNeighbor(int x,int y,bool wall)
+        private bool BuildNeighbor(int x,int y,bool any,bool diagonal=false,bool companion=false)
         {
-            BlueprintWorldMatchSample sample;
-            if(!ReadBuildCell(x,y,out sample))return false;
-            if((sample.Cell.Layers&CaptureLayer.Wall)!=0)return true;
-            if((sample.Cell.Layers&CaptureLayer.Tile)==0)return false;
-            int type=sample.Cell.TileType;
-            return wall || Main.tileSolid[type] || TileID.Sets.IsBeam[type] || Main.tileRope[type] || type==TileID.MinecartTrack;
+            int support;
+            if (companion)
+            {
+                if (!TerrainKnown(x,y)) return false;
+                var raw = Main.tile[x,y];
+                if (!diagonal && raw.wall != 0) return true;
+                if (!raw.active()) return false;
+                support = raw.type;
+            }
+            else
+            {
+                if (!ReadBuildCell(x,y,out var sample)) return false;
+                if (!diagonal && (sample.Cell.Layers & CaptureLayer.Wall) != 0) return true;
+                if ((sample.Cell.Layers & CaptureLayer.Tile) == 0) return false;
+                support = sample.Cell.TileType;
+            }
+            return diagonal || any || Main.tileSolid[support] || TileID.Sets.IsBeam[support] ||
+                Main.tileRope[support] || support == TileID.MinecartTrack;
+        }
+
+        // Both builders use the same ordinary native attachment rule. A
+        // companion reads the live cells without touching the player's
+        // eligibility counters. Adjacent support follows the current world,
+        // including a locally placed neighbour until corrected. This never
+        // clears its pending layer for replay or certifies completion.
+        private bool HasBuildSupport(int x,int y,int type,bool platform,bool companion)
+        {
+            bool any = type < 0 || BuildUsesAnyCardinalNeighbor(type);
+            bool Supports(int i,int j,bool diagonal=false) => BuildNeighbor(i,j,any,diagonal,companion);
+            if (!any && Supports(x,y) || Supports(x-1,y) || Supports(x+1,y) || Supports(x,y-1) || Supports(x,y+1)) return true;
+            if (platform)
+                for (int i=x-1;i<=x+1;i++) for (int j=y-1;j<=y+1;j++)
+                    if (Supports(i,j,true)) return true;
+            return false;
         }
         private ToolIntent ChooseAutomaticBuild(Player p)
         {
