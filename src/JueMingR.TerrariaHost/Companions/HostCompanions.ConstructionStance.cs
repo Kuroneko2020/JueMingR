@@ -59,8 +59,15 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!ConstructionPlacement(work)) return ConstructionGap.None;
             var p = work.Point;
-            if (!work.Placement.HasValue && !state.Owner.CompanionAttachment(p.X,p.Y,work.Selected,work.Operation=="place_wall"))
-                return ConstructionGap.Shape;
+            bool wall=work.Operation=="place_wall";
+            if (!work.Placement.HasValue && !state.Owner.CompanionAttachment(p.X,p.Y,work.Selected,wall))
+            {
+                // A dry single tile or a wall failed its attachment check.
+                // Liquids can independently veto a tile, so keep that case
+                // with the other placement conditions.
+                var raw=Main.tile[p.X,p.Y];
+                return wall || raw.liquid==0 && !raw.checkingLiquid() ? ConstructionGap.Support : ConstructionGap.Shape;
+            }
             if (work.Operation == "place_tile" && !work.Placement.HasValue &&
                 !body.Hitbox.Intersects(WorkPixels(work)) && HostBlueprint.OrdinaryPlacementOccupied(p.X,p.Y,work.Selected,
                     conversion:Main.tileMoss[work.Selected.createTile]))
@@ -210,6 +217,19 @@ namespace JueMingR.TerrariaHost.Companions
             CompanionMobilityGeometry.TransportSpace(new Vector2(to.X-width*.5f,Math.Min(from.Y,to.Y)-height),
                 width,height+(int)Math.Ceiling(Math.Abs(to.Y-from.Y)));
 
+        // Direct air control travels horizontally before pressing Jump.
+        // Empty space is not proof of a walkable run-up. Check native support
+        // through the takeoff spot, leaving gaps and changes of elevation to
+        // ordinary navigation. A rider already hovering needs no ground.
+        private static bool SupportedRunUp(Player body,float x)
+        {
+            float delta=x-body.Bottom.X;
+            int steps=Math.Max(1,(int)Math.Ceiling(Math.Abs(delta)/8));
+            for (int i=0;i<=steps;i++)
+                if (!CompanionNativeContact.Supported(body,body.position+new Vector2(delta*i/steps,0))) return false;
+            return true;
+        }
+
         // Probe just the current column and the two adjacent work lanes.
         // The approach remains owned by this single work item. Ordinary
         // terrain search is still responsible for detours and long trips.
@@ -258,15 +278,17 @@ namespace JueMingR.TerrariaHost.Companions
                     i>=7 ? (area.Y+area.VerticalRadius-1)*16 : targetY;
                 var point=new Vector2(x,y);
                 if (Vector2.DistanceSquared(feet,point)<4 || !ConstructionStance(actor,state,work,point,true) ||
-                    !ClearWorkLane(feet,point,width,height)) continue;
+                    !ClearWorkLane(feet,point,width,height) ||
+                    !body.mount.Active && x!=feet.X && !SupportedRunUp(body,x)) continue;
                 SetTaskTravel(actor,new TaskTravel { Feet=point,Name="作业地点",AirWork=true });
                 return true;
             }
-            // A roof or overhang can separate the two columns. Take at
-            // most one exposed turn outside the projection. Check both
-            // legs for this mount, including the inward approach at the
-            // far end, before leaving the current working elevation.
-            if (mobility.UnlimitedMountHover && !area.Takeoff.HasValue && state.View!=null)
+            // A roof can lie between the chosen takeoff and a lower hand.
+            // From the roof allow one turn down outside the eaves, even
+            // after a trip to the roof. That lower waypoint cannot itself
+            // qualify as a roof stop. Both legs still require clearance.
+            bool fromRoof=descend && area.Y>=state.Y && area.Takeoff?.Y<=state.Y*16 && feet.Y<=state.Y*16;
+            if (mobility.UnlimitedMountHover && (!area.Takeoff.HasValue || fromRoof) && state.View!=null)
             {
                 bool over=feet.Y>state.Y*16 && Math.Abs(area.X-feet.X/16)>12;
                 if (!over && !descend) return false;

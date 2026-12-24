@@ -13,7 +13,7 @@ namespace JueMingR.TerrariaHost.Companions
     {
         [Flags]
         private enum ConstructionGap { None=0, Supplies=1, Tool=2, Reach=4, Shape=8, Zone=16, Unknown=32, Busy=64,
-            Occupied=128, Stance=256, Refused=512, Route=1024, Unresolved=2048, Paint=4096, MossStone=8192 }
+            Occupied=128, Stance=256, Refused=512, Route=1024, Unresolved=2048, Paint=4096, MossStone=8192, Support=16384 }
 
         private sealed class ConstructionOrder
         {
@@ -105,8 +105,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (order.MovingAside.HasValue && !site.Completed)
             {
                 var travel = actor.TaskTravel;
-                if (Main.GameUpdateCount - order.MovingAside.Value < 180 && travel != null &&
-                    (!travel.Arrived || travel.Temporary || !StableTaskArrival(travel))) return;
+                if (WaitingToLeaveFooting(actor,travel,order.MovingAside.Value)) return;
                 order.MovingAside = null;
                 SetTaskTravel(actor,null);
             }
@@ -341,7 +340,8 @@ namespace JueMingR.TerrariaHost.Companions
             if ((gaps & ConstructionGap.Unresolved) != 0) Add("部分图层暂时无法识别");
             if ((gaps & ConstructionGap.Tool) != 0) Add("缺少合适的拆除工具或镐力不足");
             if ((gaps & ConstructionGap.Reach) != 0) Add("够不到或无法操作");
-            if ((gaps & ConstructionGap.Shape) != 0) Add("受支撑或物件状态限制");
+            if ((gaps & ConstructionGap.Support) != 0) Add("未找到可用的放置支撑");
+            if ((gaps & ConstructionGap.Shape) != 0) Add("物件状态或施工条件不符");
             if ((gaps & ConstructionGap.Zone) != 0) Add("受到禁区限制");
             if ((gaps & ConstructionGap.Busy) != 0) Add("还有其他人在施工");
             if ((gaps & ConstructionGap.Occupied) != 0) Add("有人或生物挡住了放置位置");
@@ -406,6 +406,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             var gap = result.Reason == "occupied" ? ConstructionGap.Busy :
                 result.Reason == "body-occupied" ? ConstructionGap.Occupied :
+                result.Reason == "support" ? ConstructionGap.Support :
                 result.Reason == "moss-stone" ? ConstructionGap.MossStone :
                 result.Reason == "paint-unavailable" ? ConstructionGap.Paint :
                 result.Reason == "route-stalled" ? ConstructionGap.Route :

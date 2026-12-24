@@ -49,6 +49,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal int ConstructionCells { get; private set; }
 
         internal bool AirWork { private get; set; }
+        internal bool BoardForWork { private get; set; }
 
         internal static CompanionMountChoice WorkMount(Player body,CompanionMobilitySnapshot state)
         {
@@ -73,7 +74,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!state.Ready || native.AwaitingEquipmentObservation || state.Controlled || state.Wet ||
                 state.Pulley || state.GrappleAttached || state.GrappleInFlight || body.gravDir != 1) return;
             var delta = goal-body.Bottom;
-            var mount = delta.Y>0 || -delta.Y>CompanionRouteGrid.JumpRise(state) ? WorkMount(body,state) : default;
+            var mount = BoardForWork || delta.Y>0 || -delta.Y>CompanionRouteGrid.JumpRise(state) ? WorkMount(body,state) : default;
             if (mount.Valid)
             {
                 if (state.HandBusy || native.Result == CompanionMobilityResult.Started) return;
@@ -84,6 +85,7 @@ namespace JueMingR.TerrariaHost.Companions
                 frame.ActionId = pendingAction = ++actionId;
                 return;
             }
+            if (BoardForWork) return;
             var drift = CompanionStepSelector.RestDrift(body.velocity.X,body.runSlowdown);
             if (Math.Abs(delta.X-drift)>1) frame.Move=Math.Sign(delta.X-drift);
             if (Math.Abs(delta.X)<=6)

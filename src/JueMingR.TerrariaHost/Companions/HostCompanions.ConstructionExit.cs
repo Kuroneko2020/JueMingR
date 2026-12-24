@@ -57,7 +57,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (order == null || actor.Body.dead || !actor.Body.active) continue;
                 var body = actor.Body;
                 bool self = body == worker && order.Site.Red != null && bounds.Width == 1 && bounds.Height == 1;
-                if (UnderFoot(bounds,body,CompanionNativeContact.Feet(body)) && (!self || !CanDropFromWork(body,bounds)) ||
+                if (UnderFoot(bounds,body,CompanionNativeContact.Feet(body)) &&
+                        (!self || SharedFooting(body,bounds) || !CanDropFromWork(body,bounds)) ||
                     actor.TaskTravel is TaskTravel travel && !travel.LocalHold && UnderFoot(bounds,body,travel.Feet)) return true;
                 if (order.Exit is ConstructionExit exit &&
                     (exit.Offered && !exit.Recovering && bounds.Contains(exit.StepCell.X,exit.StepCell.Y) ||
@@ -72,9 +73,10 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool CanDropFromWork(Player body,BlueprintProjectionBounds removed)
         {
             if (body.gravDir!=1 || body.stoned || Math.Abs(body.velocity.X)>1f || body.statLife<=0) return false;
-            foreach (var other in Main.player)
-                if (other != null && other != body && other.active && !other.dead &&
-                    UnderFoot(removed,other,CompanionNativeContact.Feet(other))) return false;
+            // A live, item-capable hover supports itself even above an
+            // unobserved abyss. Owning a mount item never grants this.
+            if (body.mount.Active && body.mount.Type!=MountID.Drill && !MountID.Sets.DontHoldItems[body.mount.Type] &&
+                CompanionMobilityGeometry.StableHoverNear(body,body.Bottom,followInAir:true)) return true;
             int left=body.Hitbox.Left/16, right=(body.Hitbox.Right-1)/16;
             for (int y=removed.Top;y<=removed.Top+CompanionFallSafety.UnboundedDrop;y++)
             {
@@ -106,6 +108,30 @@ namespace JueMingR.TerrariaHost.Companions
                 bounds.Right*16 > feet.X - body.width*.5f;
         }
 
+        private static bool SharedFooting(Player body,BlueprintProjectionBounds bounds)
+        {
+            foreach (var other in Main.player)
+                if (other != null && other != body && other.active && !other.dead &&
+                    UnderFoot(bounds,other,CompanionNativeContact.Feet(other))) return true;
+            return false;
+        }
+
+        private static bool WaitingToLeaveFooting(Actor actor,TaskTravel travel,uint start)
+        {
+            if (travel==null || Main.GameUpdateCount-start>=180) return false;
+            if (travel.Temporary) return true;
+            // A mount request is not proof. Only the active ride can
+            // replace this foothold, and the hand checks it again.
+            if (travel.BoardForWork)
+            {
+                var native=actor.Mobility;
+                return !actor.Body.mount.Active && Main.GameUpdateCount-start<30 &&
+                    !(native.Action==CompanionMovementActivation.QuickMount && native.Started>=start &&
+                        native.Result==CompanionMobilityResult.Rejected);
+            }
+            return !travel.Arrived || !StableTaskArrival(travel);
+        }
+
         // Step clear of a selected floor before breaking the approach,
         // or expose a blue replacement after the other work is exhausted.
         // Only use a continuous known floor. Never chase each new support.
@@ -121,12 +147,28 @@ namespace JueMingR.TerrariaHost.Companions
             // Correct blue floor beside the obstructing support remains a
             // valid destination, even halfway across a very wide projection.
             bool Selected(int x) => red != null ? red.Contains(x,row) : x >= left && x <= right;
-            bool needed = false;
+            int support=-1;
             for (int x=left;x<=right;x++)
                 if (Selected(x) && CompanionNativeContact.Loaded(x,row) && Main.tile[x,row].nactive() &&
                     !CompanionZones.Current.Has(x,row,ZoneKind.Build) &&
-                    (red != null ? !order.Site.Source.BlueProtects(x,row) : order.ConflictingSupport.Value == new Point(x,row))) needed=true;
-            if (!needed) return false;
+                    (red != null ? !order.Site.Source.BlueProtects(x,row) : order.ConflictingSupport.Value == new Point(x,row)))
+                    support=x;
+            if (support<0) return false;
+            bool Start(TaskTravel travel)
+            {
+                SetTaskTravel(actor,travel);
+                order.TriedSide=true;
+                order.MovingAside=Main.GameUpdateCount;
+                order.Span=order.Column=0;
+                if (red == null)
+                {
+                    order.Side=0;
+                    state.PageY=(state.View.Height-1)/64*64;
+                }
+                order.Gaps=ConstructionGap.None;
+                order.Verifying=null;
+                return true;
+            }
             for (int side=1;side>=-1;side-=2)
             {
                 var here = body.position;
@@ -142,21 +184,17 @@ namespace JueMingR.TerrariaHost.Companions
                     for (int x=left-1;x<=right+1;x++)
                         if (Selected(x+side*distance)) outside = false;
                     if (!outside) continue;
-                    SetTaskTravel(actor,new TaskTravel { Feet=body.Bottom + new Vector2(side*distance*16,0), Name="工地侧面" });
-                    order.TriedSide=true;
-                    order.MovingAside=Main.GameUpdateCount;
-                    order.Span=order.Column=0;
-                    if (red == null)
-                    {
-                        order.Side=0;
-                        state.PageY=(state.View.Height-1)/64*64;
-                    }
-                    order.Gaps=ConstructionGap.None;
-                    order.Verifying=null;
-                    return true;
+                    return Start(new TaskTravel { Feet=body.Bottom + new Vector2(side*distance*16,0), Name="工地侧面" });
                 }
             }
-            return false;
+            // No level bank. If a real fall would be unsafe, board once
+            // while still supported and restart the normal red scan. Never
+            // move off the edge merely because a mount was found in a slot.
+            var bounds=new BlueprintProjectionBounds(support,row,1,1);
+            if (red==null || CanDropFromWork(body,bounds) || SharedFooting(body,bounds) ||
+                CompanionZoneMotion.AtFeet(body,body.Bottom) ||
+                !CompanionNavigator.WorkMount(body,actor.Mobility.Observed).Valid) return false;
+            return Start(new TaskTravel { Feet=body.Bottom,Name="作业地点",AirWork=true,BoardForWork=true });
         }
 
         // A stable upper landing remains the exit even when the operator

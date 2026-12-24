@@ -23,16 +23,18 @@ namespace NativeWorldTextProbe
             // Start on the ground or on the selected platform itself.
             // After dispatch even the final contact and fall belong to
             // Player.Update. No injected jump, hover or hand acknowledgement.
-            void Mine(int height,bool fromTop,bool wings=false,bool column=false,int life=0)
+            void Mine(int height,bool fromTop,bool wings=false,bool column=false,int life=0,bool cliff=false,
+                bool broom=false)
             {
                 // The ordinary fixture starts in the low-gravity layer.
                 // Move the fall cases down to real normal-gravity terrain.
-                int floor=life==0 ? 86 : 112;
+                int floor=cliff ? 88 : life==0 ? 86 : 112;
+                int bottom=cliff ? floor+30 : floor;
                 for (int x=42;x<155;x++)
-                for (int y=46;y<=floor+8;y++)
+                for (int y=46;y<=bottom+8;y++)
                 {
                     Main.tile[x,y].ClearEverything();
-                    if (y>=floor) NativeToolsChecks.Tile(x,y,TileID.Dirt);
+                    if (y>=(cliff && x>=left-12 ? bottom : floor)) NativeToolsChecks.Tile(x,y,TileID.Dirt);
                 }
                 int top=floor-height;
                 if (life>0)
@@ -42,8 +44,10 @@ namespace NativeWorldTextProbe
                     body.immuneTime=0;
                 }
                 body.armor[3]=new Item(wings ? ItemID.LongRainbowTrailWings : 0);
-                body.Bottom=new Vector2((left+(fromTop ? .5f : -4.5f))*16,(fromTop ? top : floor)*16);
-                owner.Bottom=new Vector2((left-6)*16,floor*16);
+                body.miscEquips[3]=new Item(broom ? ItemID.WitchBroom : 0);
+                if (broom) Require(!body.mount.Active,"start with broom available but unmounted");
+                body.Bottom=new Vector2((left+(cliff ? -13.5f : fromTop ? .5f : -4.5f))*16,(fromTop ? top : floor)*16);
+                owner.Bottom=new Vector2((left-(cliff ? 17 : 6))*16,floor*16);
                 other.Bottom=new Vector2((left-19)*16,floor*16);
                 foreach (var p in new[]{owner,body,other})
                 {
@@ -61,6 +65,15 @@ namespace NativeWorldTextProbe
                 var order=dispatch();
                 var job=Get(actor,"TaskWork");
                 bool airborne=false;
+                float lowest=body.Bottom.Y;
+                int minLife=body.statLife;
+                bool airTrip=false, mountedAtBreak=false, died=false;
+                void ObserveFall()
+                {
+                    lowest=Math.Max(lowest,body.Bottom.Y);
+                    minLife=Math.Min(minLife,body.statLife);
+                    died|=body.dead;
+                }
                 int steps=0;
                 while (steps<300 && GetOptional(actor,"TaskWork")!=null)
                 {
@@ -68,8 +81,13 @@ namespace NativeWorldTextProbe
                     long read=(long)Get(order,"Inspected");
                     var before=body.Bottom;
                     Step(context,input);
+                    if (GetOptional(actor,"TaskTravel") is object trip && (bool)Get(trip,"AirWork")) airTrip=true;
+                    bool supported=Main.tile[left,top].active();
                     body.Update(body.whoAmI);
+                    if (supported && !Main.tile[left,top].active())
+                        mountedAtBreak=body.mount.Active && body.mount.Type==MountID.WitchBroom;
                     other.Update(other.whoAmI);
+                    ObserveFall();
                     if (body.Bottom.Y<floor*16 && !Main.tile[left,top].active()) airborne=true;
                     Require(Vector2.Distance(before,body.Bottom)<32 && (long)Get(order,"Inspected")-read<=96,
                         "air work uses native movement and bounded red discovery");
@@ -82,10 +100,25 @@ namespace NativeWorldTextProbe
                         Step(context,input);
                         body.Update(body.whoAmI);
                         other.Update(other.whoAmI);
+                        ObserveFall();
                     }
                     Console.WriteLine($"COMPANION air fall start={life} after={body.statLife} y={body.Bottom.Y} gravity={body.gravity}");
-                    if (life==20)
+                    if (broom)
                     {
+                        Console.WriteLine($"COMPANION broom atBreak={mountedAtBreak} lowest={lowest} life={body.statLife}");
+                        Require(mountedAtBreak && !died && minLife>=life,
+                            "available broom protects the worker before the last support is removed");
+                    }
+                    else if (life==20)
+                    {
+                        if (cliff)
+                        {
+                            // A clear jump column over a pit is not a launch
+                            // point. Include the unassisted post-order fall.
+                            Console.WriteLine($"COMPANION cliff airTrip={airTrip} floor={floor*16} lowest={lowest} died={died} minLife={minLife}");
+                            Require(!airTrip && !died && minLife>=life && lowest<=floor*16+1 && !body.mount.Active &&
+                                body.gravity>=.39f,"bare worker keeps ground on the way to a jump");
+                        }
                         // A long preceding build may have enabled natural
                         // regeneration. Verify no injury and no lost support.
                         Require(body.statLife>=life && !body.dead && Main.tile[left,top].active() &&
@@ -93,7 +126,7 @@ namespace NativeWorldTextProbe
                         Require((bool)Call(host,"RetireRedRegion",map.At(left,top)),"release blocked fall trial");
                         return;
                     }
-                    Require(!body.dead && body.statLife>0 && body.statLife<life && body.Bottom.Y==floor*16,
+                    else Require(!body.dead && body.statLife>0 && body.statLife<life && body.Bottom.Y==floor*16,
                         "survivable fall settles real damage on the receiving floor");
                 }
                 Require(airborne && !Main.tile[left,top].active() && !Main.tile[left+1,top].active() &&
@@ -107,6 +140,8 @@ namespace NativeWorldTextProbe
             Mine(22,false,wings:true);
             Mine(30,true,life:20);
             Mine(30,true,life:100);
+            Mine(10,false,life:20,cliff:true);
+            Mine(30,true,life:20,broom:true);
         }
     }
 }

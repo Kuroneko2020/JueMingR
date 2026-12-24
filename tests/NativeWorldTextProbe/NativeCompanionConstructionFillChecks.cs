@@ -134,7 +134,8 @@ namespace NativeWorldTextProbe
                 Console.WriteLine($"COMPANION fill {label} done={done}/{cells.Length} uses={uses} debit={debit} steps={steps} moves={movements} feet={body.Bottom} peak={peak} inspected={scanned}");
                 Require(done==cells.Length-remaining && uses==missing.Length-remaining && debit==uses &&
                     (!replace || strikes>0) && (!occupied || released),label+" one use and one debit for each feasible missing tile");
-                Require(unsupported ? !Main.tile[left,top].active() && (string)Get(job,"State")=="partial" && Scene(host).Length==1 :
+                Require(unsupported ? !Main.tile[left,top].active() && (string)Get(job,"State")=="partial" &&
+                    Get(order,"Gaps").ToString().Contains("Support") && Scene(host).Length==1 :
                     traveled && movements>0 && (!tunnel || body.Hitbox.Right<=left*16) &&
                     !body.Hitbox.Intersects(new Rectangle(left*16,top*16,width*16,height*16)) &&
                     (string)Get(job,"State")=="succeeded" && Scene(host).Length==0,label+" exit and actual projection result");

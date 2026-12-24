@@ -309,6 +309,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (work.ObjectReady?.Invoke() == false) return TaskOutcome("blocked","整件物体的原版占位、朝向或支撑条件尚未满足。");
                     var gap = PlacementGap(actor.Body,construction,work);
                     if (gap == ConstructionGap.Occupied) return TaskOutcome("blocked","放置位置被占用。",reason:"body-occupied");
+                    if (gap == ConstructionGap.Support) return TaskOutcome("blocked","未找到可用的放置支撑。",reason:"support");
                     if (gap != ConstructionGap.None) return TaskOutcome("blocked","放置条件尚未满足。");
                 }
             }

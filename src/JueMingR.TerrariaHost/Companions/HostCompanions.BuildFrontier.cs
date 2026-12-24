@@ -59,7 +59,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal void Defer(CaptureCell cell,ConstructionGap gap)
             {
                 int offset = (cell.Y-top)*width+cell.X-left;
-                if (gap == ConstructionGap.Shape || gap == ConstructionGap.Occupied)
+                if (gap == ConstructionGap.Support || gap == ConstructionGap.Shape || gap == ConstructionGap.Occupied)
                     waiting[offset] = true;
                 if (gap == ConstructionGap.Occupied) occupied = offset;
             }
@@ -101,7 +101,10 @@ namespace JueMingR.TerrariaHost.Companions
                 int cx = (int)(body.Center.X/16)-x0, cy = (int)(body.Center.Y/16)-y0;
                 int xmin = body.Hitbox.Left/16-x0-rx, xmax = (body.Hitbox.Right-1)/16-x0+rx;
                 int ymin = body.Hitbox.Top/16-y0-ry, ymax = (body.Hitbox.Bottom-1)/16-y0+ry;
-                int course = Math.Max(1,ry+(body.height+15)/16);
+                // Once an upper surface closes, the next hole is reachable
+                // only below the feet. Body height adds upward reach, never
+                // downward reach. Boarding a mount must not move the seam.
+                int course = Math.Max(1,ry);
                 int side = state.Order.Side, best = -1, bestCost = int.MaxValue;
                 int Cost(int x,int y)
                 {

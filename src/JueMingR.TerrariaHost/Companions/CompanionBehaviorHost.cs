@@ -194,6 +194,7 @@ namespace JueMingR.TerrariaHost.Companions
             Navigator.FixedOwnerProjectionAt = TaskTravel?.Destination?.OwnerProjectionAt;
             Navigator.HoldingPosition = TaskTravel?.LocalHold == true;
             Navigator.AirWork = TaskTravel?.AirWork == true;
+            Navigator.BoardForWork = TaskTravel?.BoardForWork == true;
             var frame = Navigator.Decide(body, mobility, goal, velocity, new NavigationAcceptance(kind, spacing),
                 emergency, escape, jumpClear, followInAir, targetContactKnown, method,
                 TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, taskFishing || TaskTravel != null,
