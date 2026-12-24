@@ -235,6 +235,8 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeBlueprintTrimAccumulationChecks.cs'=@('native-BlueprintCpu','native-BlueprintMirrorTrimCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintRedChecks.cs'=@('native-BlueprintCpu','native-BlueprintMirrorTrimCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintDemolitionChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeBlueprintDemolitionContinuityChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeRedTerrainChecks.cs'=@('native-BlueprintConstructionCpu')
         'tests/NativeWorldTextProbe/NativeCompanionConstructionChecks.cs'=@('native-BlueprintConstructionCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintTrimInputChecks.cs'=@('native-BlueprintCpu','native-BlueprintMirrorTrimCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintMemberBatchChecks.cs'=@('native-BlueprintCpu','native-BlueprintMirrorTrimCpu')
@@ -1000,7 +1002,7 @@ function Get-WorkloadNativeScopes {
         'BlueprintPersistenceCpu'=@('blueprint-host','storage-host','shared-host');
         'BlueprintQualificationCpu'=@('blueprint-host');
         'BlueprintSupplyContinuationCpu'=@('blueprint-host','tools-host');
-        'BlueprintConstructionCpu'=@('blueprint-host','tools-host');
+        'BlueprintConstructionCpu'=@('blueprint-host','tools-host','companion-host');
         'BlueprintBuildCadenceCpu'=@('blueprint-host','tools-host');
         'BlueprintPreparationCpu'=@('blueprint-host','tools-host');
         'BlueprintStructureCpu'=@('blueprint-host','tools-host');

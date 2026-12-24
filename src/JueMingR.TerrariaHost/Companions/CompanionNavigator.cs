@@ -584,7 +584,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!tactical && desired.Kind == NavigationGoalKind.FixedStand &&
                 (TryFixedStand(body, native, feetGoal, ref frame) ||
                  recoverHover && LandStalledHover(body, native, ref frame))) return frame;
-            if (following && FollowStep(body, native, feetGoal, ref frame)) return frame;
+            bool stepGoalActive = following || ReturningFromSite && !tactical && desired.Kind == NavigationGoalKind.FixedStand;
+            if (stepGoalActive && FollowStep(body, native, feetGoal, ref frame)) return frame;
             if (following && TryObstacleFlight(body, native, feetGoal, wings, ref frame)) return frame;
             // A mounted angler needs the same controlled approach and landing.
             // Keep mount selection and other travel modes with ordinary follow.
@@ -630,7 +631,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return frame;
             }
 
-            if (following && !prohibitedGoal && TryConstruction(body, native, feetGoal, ref frame)) return frame;
+            if (stepGoalActive && !prohibitedGoal && TryConstruction(body, native, feetGoal, ref frame)) return frame;
             if (state.Wet && !state.Shimmer)
             {
                 ClearProgram();

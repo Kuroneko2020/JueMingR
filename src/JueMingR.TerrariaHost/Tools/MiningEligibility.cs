@@ -13,11 +13,11 @@ namespace JueMingR.TerrariaHost.Tools
             typeof(Func<Player,int,int,int,int,Tile,int>),typeof(Player).GetMethod("GetPickaxeDamage",BindingFlags.Instance|BindingFlags.NonPublic));
         // GetPickaxeDamage mutates the hit buffer for racks and legacy
         // mannequins. Only the real ItemCheck may enter those branches.
-        internal static bool DemolitionPower(Player player, Item tool, int x, int y, Tile tile)
+        internal static int DemolitionDamage(Player player, Item tool, int x, int y, Tile tile)
         {
-            if (tool.pick <= 0 || tile.type == 504) return false;
-            if (tile.type == 128 || tile.type == 269 || tile.type == 334) return true;
-            return damage(player,x,y,tool.pick,0,tile)>0;
+            if (tool.pick <= 0 || tile.type == 504) return 0;
+            if (tile.type == 128 || tile.type == 269 || tile.type == 334) return tool.pick;
+            return damage(player,x,y,tool.pick,0,tile) * (Main.getGoodWorld ? 2 : 1);
         }
         internal static bool CanProgress(Player player,Item tool,int x,int y,int type)
         {

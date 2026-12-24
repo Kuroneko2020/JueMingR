@@ -103,7 +103,9 @@ namespace NativeWorldTextProbe
                 var hand = GetOptional(actor,"TaskWorldHand");
                 if (hand != null && hand != lastDemolitionHand && (string)Get(hand,"Operation") == "mine")
                 { lastDemolitionHand = hand; demolitionHands++; }
+                int rangeX=Player.tileRangeX, rangeY=Player.tileRangeY;
                 body.Update(body.whoAmI);
+                Require(Player.tileRangeX==rangeX && Player.tileRangeY==rangeY,"worker returns the owner's exact native reach");
                 other.Update(other.whoAmI);
             }
             void Finish(string label)
@@ -258,6 +260,53 @@ namespace NativeWorldTextProbe
                 Finish("fresh dirt order");
                 Require(!Main.tile[43,42].active(),"a new instruction can still clear the authorised cell");
                 Console.WriteLine("PASS companion native pick strips grass and moss then clears substrate; revoked and foreign changes remain");
+                void RedOrder(int left,int top,int right,int bottom)
+                {
+                    // An unsmashable natural wall keeps the previous red
+                    // region alive. Painting the same cell would erase it.
+                    if (map.At(left,top)==null)
+                    {
+                        NativeQuickItemChecks.Sample(input,Array.Empty<Keys>()); Call(host,"ToggleRed");
+                        Call(host,"AcceptRedPointer",true,false,left,top,200,160);
+                        Call(host,"AcceptRedPointer",false,true,right,bottom,200,160);
+                        Call(host,"CommitRed");
+                    }
+                    Open(); Click("construction-start"); Call(window,"Close");
+                    Require(GetOptional(actor,"TaskWork")!=null,"red work admitted");
+                }
+                body.Bottom = other.Bottom = owner.Bottom;
+                body.velocity = other.velocity = Vector2.Zero;
+                body.inventory[7].SetDefaults(ItemID.SolarFlarePickaxe);
+                body.inventory[8].SetDefaults(ItemID.LunarHamaxeSolar);
+                int selected = body.selectedItem;
+                for (int x=43;x<=48;x++)
+                {
+                    NativeToolsChecks.Tile(x,42,(x&1)==0 ? TileID.Mud : TileID.Dirt);
+                    Main.tile[x,42].wall = WallID.DirtUnsafe;
+                }
+                RedOrder(43,42,48,42);
+                var sweep = Order(actor);
+                var picks = new System.Collections.Generic.List<int>();
+                var wallsHit = new System.Collections.Generic.List<int>();
+                for (int n=0;n<360 && GetOptional(actor,"TaskWork")!=null;n++)
+                {
+                    long beforeScan = (long)(GetOptional(sweep,"Inspected") ?? 0L);
+                    Tick();
+                    Require((long)(GetOptional(sweep,"Inspected") ?? 0L)-beforeScan<=96,"hand continuation shares red scan allowance");
+                    for (int x=43;x<=48;x++)
+                    {
+                        if (!Main.tile[x,42].active() && x-43 == picks.Count) picks.Add(n);
+                        if (Main.tile[x,42].wall == 0 && x-43 == wallsHit.Count) wallsHit.Add(n);
+                    }
+                    Require(wallsHit.Count==0 || picks.Count==6,"continuous foreground before walls");
+                }
+                Finish("continuous demolition");
+                Console.WriteLine("COMPANION red solar pick="+string.Join(",",picks)+" hamaxe="+string.Join(",",wallsHit));
+                Require(picks.Count==6 && wallsHit.Count==6 && body.selectedItem==selected &&
+                    picks.Select((t,i)=>t-picks[0]==i*6).All(v=>v) && wallsHit.Select((t,i)=>t-wallsHit[0]==i*3).All(v=>v),
+                    "a faster later pick and a single hammer swing use every native opportunity and restore selection");
+                body.inventory[7].TurnToAir();
+                body.inventory[8].TurnToAir();
                 // The miner can legitimately pick up the previous stone.
                 // Keep a single known source for the blue debit assertion.
                 foreach (var piece in body.inventory) if (piece.type==ItemID.StoneBlock) piece.TurnToAir();
@@ -379,6 +428,188 @@ namespace NativeWorldTextProbe
                     body.inventory[14].stack==2 && demolitionHands==priorHands && Scene(host).Length==0,
                     $"whole glass chair with source direction and one debit, no later removal: {Main.tile[43,41].frameX}/{Main.tile[43,41].frameY} expected={Main.tile[60,41].frameX}/{Main.tile[63,41].frameY} stack={body.inventory[14].stack} scene={Scene(host).Length}");
                 Console.WriteLine("PASS companion exact, missing, excluded, disabled and permitted variants; positive glass chair and no replace loop");
+                for (int x=45;x<65;x++) NativeToolsChecks.Tile(x,60,TileID.Stone);
+                owner.Bottom = other.Bottom = new Vector2(52*16+8,60*16);
+                body.Bottom = new Vector2(55*16+8,60*16);
+                owner.velocity = body.velocity = other.velocity = Vector2.Zero;
+                RedOrder(55,60,55,60);
+                // Reverse of the reach-accessory case below. An owner with
+                // longer range cannot lend it to a worker's native ItemCheck.
+                // Exercise the actual scope finalizer with a pending error.
+                void ShortWorker()
+                {
+                    var hooks=crew.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks",true);
+                    var type=hooks.GetNestedType("Scope",BindingFlags.NonPublic);
+                    IDisposable Scope(bool exact) => (IDisposable)Activator.CreateInstance(type,
+                        BindingFlags.NonPublic|BindingFlags.Instance,null,new object[]{actor,body.Center,false,false,false,exact,false},null);
+                    int x=Player.tileRangeX, y=Player.tileRangeY;
+                    int longX=Player.DefaultTileRangeX+3, longY=Player.DefaultTileRangeY+2;
+                    bool Reaches() => body.IsInTileInteractionRange(55,64,Terraria.DataStructures.TileReachCheckSettings.Simple);
+                    try
+                    {
+                        Player.tileRangeX=longX; Player.tileRangeY=longY;
+                        using (Scope(false))
+                        {
+                            Require(Reaches(),"unrelated scopes leave the entering range untouched");
+                            var inner=Scope(true);
+                            try { Require(!Reaches(),"the worker cannot borrow the owner's long reach"); }
+                            finally
+                            {
+                                var failure=new InvalidOperationException();
+                                Require(ReferenceEquals(failure,AccessTools.Method(hooks,"ScopeFinal").Invoke(null,new object[]{failure,inner})),
+                                    "the native finalizer returns the original exception");
+                            }
+                            Require(Player.tileRangeX==longX && Player.tileRangeY==longY,"the exact outer reach is restored even on failure");
+                        }
+                    }
+                    finally { Player.tileRangeX=x; Player.tileRangeY=y; }
+                }
+                ShortWorker();
+                Require((bool)AccessTools.Method(crew.GetType(),"ProtectsConstructionFooting").Invoke(null,
+                    new object[] { new BlueprintProjectionBounds(55,60,1,1) }),"worker footing is reserved for the full dispatch");
+                for (int n=0;n<360 && GetOptional(actor,"TaskWork")!=null;n++)
+                {
+                    Tick();
+                    if (!Main.tile[55,60].active())
+                        Require(body.Hitbox.Right<=55*16 || body.Hitbox.Left>=56*16,"stand aside before clearing own support");
+                }
+                Console.WriteLine($"COMPANION side target={Main.tile[55,60].active()} feet={body.Bottom}");
+                Require(!Main.tile[55,60].active() && body.Bottom.Y==60*16 && GetOptional(actor,"TaskWork")==null,
+                    "safe lateral relocation clears the original support without dropping or chasing the new one");
+                // Replay only the network seam on the real step just placed
+                // below. Keep the local order's original watcher live as the
+                // independent check of a same-reference replacement.
+                void CheckTemporaryEcho(object order,object mobility,int y)
+                {
+                    var original=Get(order,"Exit");
+                    var pending=Activator.CreateInstance(original.GetType(),true);
+                    var result=Get(mobility,"Result");
+                    var started=Get(mobility,"Started");
+                    byte[] placement={11,0,MessageID.TileManipulation,1,59,0,(byte)y,0,(byte)TileID.Platforms,0,0};
+                    byte[] hit={11,0,MessageID.TileManipulation,0,59,0,(byte)y,0,1,0,0};
+                    void Echo(byte[] packet) => Call(crew,"ObserveStepEcho",packet,2,packet.Length-2);
+                    try
+                    {
+                        Set(order,"Exit",pending);
+                        Set(pending,"Offered",true);
+                        Set(pending,"StepCell",new Point(59,y));
+                        Set(pending,"Backdrop",Main.tile[59,y].wall);
+                        Set(mobility,"Result",Enum.Parse(result.GetType(),"Started"));
+                        Set(mobility,"Started",Main.GameUpdateCount);
+                        AccessTools.Method(crew.GetType(),"ObserveStepPrediction").Invoke(null,new[]{actor,placement});
+                        var watch=Get(pending,"Watch");
+                        Require((bool)Get(watch,"Current") && !(bool)Get(pending,"Confirmed"),"identity captured before accepted send");
+                        AccessTools.Method(crew.GetType(),"ObserveStepSend").Invoke(null,new[]{actor,placement});
+                        Echo(hit);
+                        Echo(placement);
+                        Require((bool)Get(mobility,"ConstructionEcho") && !(bool)Get(pending,"Invalid") && (bool)Get(watch,"Current"),
+                            "the first matching receipt and a failed hit keep the original proof");
+                        Tile placed=Main.tile[59,y];
+                        WorldGen.KillTile(59,y,noItem:true);
+                        Require(!placed.active() && WorldGen.PlaceTile(59,y,TileID.Platforms,forced:true) &&
+                            ReferenceEquals(placed,Main.tile[59,y]) && placed.active() && placed.type==TileID.Platforms,
+                            "real removal and placement reuse the same Tile instance");
+                        Require(!(bool)Get(watch,"Current"),"same-reference replacement revokes the exact original prediction");
+                        Echo(placement);
+                        Require((bool)Get(pending,"Invalid"),"a second placement is foreign even before ObserveMobility");
+                        Call(crew,"RememberTemporaryStep",actor);
+                        Require(ReferenceEquals(watch,Get(pending,"Watch")) && !(bool)Call(crew,"SameTemporaryStep",pending),
+                            "delayed confirmation cannot transfer ownership to a replacement");
+                    }
+                    finally
+                    {
+                        (GetOptional(pending,"Watch") as IDisposable)?.Dispose();
+                        Set(order,"Exit",original);
+                        Set(mobility,"Result",result);
+                        Set(mobility,"Started",started);
+                        Set(mobility,"ConstructionSent",false);
+                        Set(mobility,"ConstructionEcho",false);
+                    }
+                }
+                // The same eight-tile bank is a normal jump under the
+                // fixture's low gravity. Below the space band it takes a step.
+                void Escape(int floor, bool needsStep, bool soil=false, bool replace=false, bool weak=false, bool sameReference=false)
+                {
+                    // The preceding real recovery drops an ordinary
+                    // platform. It must not augment this trial's stack.
+                    bool Material(int type) => type==ItemID.WoodPlatform || type==ItemID.StoneBlock || type==ItemID.DirtBlock;
+                    foreach (var drop in Main.item) if (drop != null && Material(drop.type)) drop.TurnToAir();
+                    foreach (var piece in body.inventory) if (Material(piece.type) || piece.pick>0) piece.TurnToAir();
+                    int top = floor-8;
+                    if (Main.tile[59,top+4].active()) WorldGen.KillTile(59,top+4,noItem:true);
+                    for (int x=8;x<112;x++)
+                    {
+                        NativeToolsChecks.Tile(x,floor,TileID.Stone);
+                        if (x>=60) for (int y=top;y<floor;y++) NativeToolsChecks.Tile(x,y,TileID.Stone);
+                    }
+                    NativeToolsChecks.Tile(59,top+2,weak ? TileID.Mud : TileID.Dirt);
+                    if (soil) for (int x=52;x<=66;x++) for (int y=top-4;y<=floor+1;y++) Main.tile[x,y].wall=WallID.DirtUnsafe;
+                    var grip = body.armor[3];
+                    if (weak) body.armor[3] = new Item(ItemID.ExtendoGrip);
+                    body.inventory[7].SetDefaults(weak ? ItemID.PlatinumPickaxe : ItemID.SolarFlarePickaxe);
+                    body.inventory[8].SetDefaults(weak ? ItemID.StoneBlock : ItemID.WoodPlatform);
+                    body.inventory[8].stack=4;
+                    body.Bottom = new Vector2(56*16+8,floor*16);
+                    owner.Bottom = other.Bottom = new Vector2(61*16+8,top*16);
+                    owner.velocity = body.velocity = other.velocity = Vector2.Zero;
+                    RedOrder(59,top+2,59,top+2);
+                    var returning = Order(actor);
+                    int firstStep=-1, topAt=-1, recovered=-1, peak=0;
+                    bool mountedStep=false, unbrokenHit=false;
+                    var nav=Get(Get(actor,"Behavior"),"Navigator");
+                    var mob=Get(actor,"Mobility");
+                    for (int n=0;n<900 && GetOptional(actor,"TaskWork")!=null;n++)
+                    {
+                        Tick();
+                        peak=Math.Max(peak,(int)Get(nav,"ConstructionCells"));
+                        var placed = Main.tile[59,top+4];
+                        if (placed.active() && placed.type==(weak ? TileID.Stone : TileID.Platforms) && firstStep<0)
+                        {
+                            Require(body.inventory[8].stack==3,"one real foothold debit, remaining="+body.inventory[8].stack);
+                            firstStep=n;
+                            if (sameReference) CheckTemporaryEcho(returning,mob,top+4);
+                            else if (replace) Main.tile[59,top+4]=(Tile)placed.Clone();
+                            else
+                            {
+                                WorldGen.KillTile(60,top+4,fail:true);
+                                WorldGen.KillTile(59,top+4,fail:true);
+                                Require(placed.active() && Main.tile[60,top+4].active(),"failed hits preserve both cells");
+                            }
+                        }
+                        if (weak && firstStep>=0 && placed.active() && body.hitTile.data.Any(h=>h.X==59 && h.Y==top+4 &&
+                            h.type==1 && h.damage>0 && h.damage<100)) unbrokenHit=true;
+                        if (firstStep>=0 && Math.Abs(body.Bottom.Y-(top+4)*16)<.01f && Math.Abs(body.velocity.Y)<.01f)
+                            mountedStep = true;
+                        if (topAt<0 && body.Bottom.Y<=top*16+1 && body.Bottom.X>60*16 && Math.Abs(body.velocity.Y)<.01f) topAt=n;
+                        if (firstStep>=0 && !placed.active() && recovered<0) recovered=n;
+                        Require(firstStep<0 || !Main.tile[59,top+2].active(),"temporary exit follows the final removal");
+                        Require(recovered<0 || topAt>=0 && n>topAt,"never dismantle a needed escape step");
+                        if ((int)Get(nav,"routeJobId")>=0) System.Threading.Thread.Sleep(1);
+                    }
+                    var exit = Get(returning,"Exit");
+                    Console.WriteLine($"COMPANION exit floor={floor} soil={soil} replaced={replace} reused={sameReference} weakHit={unbrokenHit} placed={firstStep} landing={topAt} removed={recovered} feet={body.Bottom} " +
+                        $"stack={body.inventory[8].stack} nav={Get(nav,"QueryStatus")} peak={peak} offered={Get(exit,"Offered")} " +
+                        $"invalid={Get(exit,"Invalid")} action={Get(mob,"Action")} result={Get(mob,"Result")}");
+                    Finish("step recovery");
+                    body.armor[3] = grip;
+                    if (needsStep) Require(!((IDictionary)Get(Get(host,"projectionChanges"),"watches")).Contains(
+                        Get(Get(exit,"Watch"),"id")),"order end retires the one-cell watch");
+                    Require(!weak || unbrokenHit,"the real weaker pick needed a further hit to recover stone");
+                    if (soil) Require(Main.tile[59,top+4].wall==WallID.DirtUnsafe && Main.tile[59,top+2].wall==WallID.DirtUnsafe,
+                        "a temporary foothold leaves the sealed natural backdrop intact");
+                    Require((map.At(59,top+2)!=null)==soil,"only the unsmashable wall keeps the red order available");
+                    Require(topAt>=0 && Main.tile[59,top+4].active()==replace && Main.tile[60,top+4].active() &&
+                        !Main.tile[59,top+2].active() && peak<=5+4*11*18 && (needsStep ?
+                        firstStep>=0 && mountedStep && topAt>firstStep && (replace ? recovered<0 && (bool)Get(exit,"Invalid") : recovered>topAt) :
+                        firstStep<0 && body.inventory[8].stack==4),"natural escape first, otherwise one temporary exit and own step recovered");
+                }
+                Escape(60,false);
+                Escape(79,true);
+                Escape(79,true,weak:true);
+                Escape(79,true,true);
+                Escape(79,true,true,true);
+                Escape(79,true,true,true,sameReference:true);
+                Require((bool)Call(host,"RetireRedRegion",map.At(59,73)),"release the isolated sealed-wall region");
             }
             finally
             {

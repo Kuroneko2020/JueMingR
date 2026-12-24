@@ -19,9 +19,11 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal sealed class DemolitionTarget
         {
             internal int X, Y, OriginX, OriginY;
+            internal int? PlayerJointBoost;
             internal ushort Layer;
             internal BlueprintProjectionBounds Bounds;
             internal RedRegion Region;
+            internal Func<bool> TemporaryOwned;
             internal BlueprintProjectionPlacement Placement;
             internal BlueprintProjectionView View;
             internal CaptureCell Cell;
@@ -65,6 +67,20 @@ namespace JueMingR.TerrariaHost.Blueprint
             ushort allowed = (ushort)((layers & 3 | CutterLayer(layers)) & ~excludedLayers);
             if (!TryDemolitionLayer(x,y,allowed,true,out target)) return false;
             target.Region = region;
+            return true;
+        }
+
+        // A companion can outlive the work region while withdrawing. Its
+        // own placement receipt and current exit state are the authority
+        // for this one support only, including at the final native recheck.
+        internal bool TryTemporaryRemoval(int x,int y,Func<bool> stillOwned,out DemolitionTarget target)
+        {
+            target=null;
+            if (!TaskSessionCurrent || !TerrainKnown(x,y) || BlueProtects(x,y) || stillOwned?.Invoke()!=true ||
+                !TryDemolitionLayer(x,y,TaskTileBody,false,out var step) ||
+                step.Bounds.Width!=1 || step.Bounds.Height!=1) return false;
+            step.TemporaryOwned=stillOwned;
+            target=step;
             return true;
         }
 
@@ -200,7 +216,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!tile.active() || tile.type >= Main.tileContainer.Length) return false;
             if (Main.tileContainer[tile.type] && (tile.type == 21 || tile.type == 467 || tile.type == 88) &&
                 (actual == null || Chest.FindChest(bounds.Left,bounds.Top) < 0 || !Chest.CanDestroyChest(bounds.Left,bounds.Top))) return false;
-            return WorldGen.CanKillTile(x,y) && WorldGen.CheckTileBreakability(x,y)==0 &&
+            return !HostCompanions.ProtectsConstructionFooting(bounds) &&
+                WorldGen.CanKillTile(x,y) && WorldGen.CheckTileBreakability(x,y)==0 &&
                 !Terraria.GameContent.FixExploitManEaters.SpotProtected(x,y);
         }
 
@@ -210,7 +227,11 @@ namespace JueMingR.TerrariaHost.Blueprint
             DemolitionTarget now;
             var placement = target.Placement;
             ushort other = (ushort)~target.Layer;
-            if (placement != null)
+            if (target.TemporaryOwned!=null)
+            {
+                if (!TryTemporaryRemoval(target.X,target.Y,target.TemporaryOwned,out now)) return false;
+            }
+            else if (placement != null)
             {
                 if (placement.OriginX != target.OriginX || placement.OriginY != target.OriginY || target.Policy != substitutionRevision ||
                     !ReferenceEquals(placement.View,target.View) || !TryBlueObstruction(placement,target.Cell,target.Object,other,out now)) return false;
@@ -225,12 +246,44 @@ namespace JueMingR.TerrariaHost.Blueprint
                 target == null || !TerrainKnown(target.X,target.Y)) return false;
             var tile = Main.tile[target.X,target.Y];
             if (target.Layer == TaskWallBody)
-                return item.hammer > 0 && (!tile.active() || item.pick == 0 && !Main.tileHammer[tile.type] && (item.axe == 0 || !Main.tileAxe[tile.type]));
+            {
+                // The mining consumer runs before TryHittingWall. A longer
+                // hammer must not start pounding behind a red solid that its
+                // pick cannot reach. Blue walls can be independent conflicts
+                // behind a correct body; the exact hammer leaf stays vetoed.
+                return item.hammer > 0 && (!tile.active() || item.pick == 0 && !Main.tileHammer[tile.type] &&
+                    (item.axe == 0 || !Main.tileAxe[tile.type]) && (target.Region == null || !PoundableBody(tile)));
+            }
             if (target.Layer != TaskTileBody) return item.type == ItemID.WireCutter;
             if (!tile.active()) return false;
             if (Main.tileHammer[tile.type]) return item.hammer > 0 && (tile.type != 26 || item.hammer >= 80 && Main.hardMode);
             if (Main.tileAxe[tile.type]) return item.axe > 0;
-            return MiningEligibility.DemolitionPower(p,item,target.X,target.Y,tile);
+            return MiningEligibility.DemolitionDamage(p,item,target.X,target.Y,tile)>0;
+        }
+
+        private static bool PoundableBody(Tile tile) => Main.tileSolid[tile.type] || tile.type == 314 ||
+            tile.type == 424 || tile.type == 442 || tile.type == 351 || tile.type == 470 || TileID.Sets.IsLivingFire[tile.type];
+
+        // Rank eligible hands using the native damage and item-time paths.
+        // These are estimates for a fresh hit buffer only. Actual damage,
+        // transforms, animations and the next use remain owned by ItemCheck.
+        internal static int DemolitionInterval(Player p, Item tool, DemolitionTarget target) =>
+            Math.Max(1, target.Layer == TaskWallBody ? tool.useTime / 2 :
+                target.Layer == TaskTileBody && tool.pick > 0 && !tool.channel ? (int)(tool.useTime * p.pickSpeed) : tool.useTime);
+
+        internal static int DemolitionHits(Player p, Item tool, DemolitionTarget target)
+        {
+            int amount;
+            if (target.Layer == TaskWallBody) amount = (int)(tool.hammer * 1.5f);
+            else if (target.Layer != TaskTileBody || Main.tileNoFail[target.Before.Type]) return 1;
+            else if (Main.tileAxe[target.Before.Type])
+            {
+                amount = (int)(tool.axe * (target.Before.Type == 80 ? 3 : 1) * 1.2f);
+                if (Main.getGoodWorld) amount = (int)(amount * 1.3);
+            }
+            else if (Main.tileHammer[target.Before.Type]) amount = tool.hammer;
+            else amount = MiningEligibility.DemolitionDamage(p,tool,target.X,target.Y,Main.tile[target.X,target.Y]);
+            return 1 + 99 / Math.Max(1,amount);
         }
     }
 }

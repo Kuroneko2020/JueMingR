@@ -102,6 +102,7 @@ namespace NativeWorldTextProbe
                 Require(Scene(host).Length==1 && Main.tile[45,42].active() && p.inventory[12].stack==2,
                     "missing paint leaves the body intact and the projection incomplete");
                 ConstructionDoorObstruction(context,host,tools,input);
+                DemolitionContinuity(context,host,tools,input);
                 ConstructionDelayedRebuild(context,host,tools,input);
             }
             finally

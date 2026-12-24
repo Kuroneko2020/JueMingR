@@ -13,7 +13,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal static bool IsConstructionOwner(Player player) =>
             ReferenceEquals(Main.ActivePlayerFileData?.Player,player) &&
             CompanionHooks.CurrentActor is Actor actor && ReferenceEquals(actor.Body,Main.LocalPlayer) &&
-            actor.TaskWorldHand?.Execution.State is BlueprintWork state && state.Order != null;
+            (actor.TaskWorldHand?.Execution.State is BlueprintWork state && state.Order != null ||
+             actor.Mobility.Action == CompanionMovementActivation.PlaceStep &&
+             actor.Mobility.Result == CompanionMobilityResult.Started && actor.Mobility.Started == Main.GameUpdateCount &&
+             OrderOf(actor)?.Exit?.Offered == true);
 
         internal static bool IsConstructionHand(Player player) =>
             CompanionHooks.CurrentActor is Actor actor && ReferenceEquals(actor.Body,player) &&
@@ -101,11 +104,14 @@ namespace JueMingR.TerrariaHost.Companions
                 Safe(point.X,point.Y-1) && Safe(point.X,point.Y+1);
         }
 
+        private static bool ConstructionSiteCurrent(BlueprintWork state, WorldUse work) => state.Order.Site.Current ||
+            work.Removal?.TemporaryOwned != null && state.Order.Exit?.Returning == true && state.Order.Site.Completed;
+
         private bool ConstructionHandCurrent(Actor actor, TaskWorldHand hand)
         {
             if (!(hand.Execution.State is BlueprintWork state) || state.Order == null) return true;
             var work = state.Work;
-            return work?.Hand == hand && !hand.Cancelled && state.Order.Site.Current &&
+            return work?.Hand == hand && !hand.Cancelled && ConstructionSiteCurrent(state,work) &&
                 actor.Profile.DataEpoch == hand.Execution.Job.Identity.DataEpoch && ConstructionPermitted(work) &&
                 !ConstructionOccupied(actor,work,state.Owner) && ConstructionSourceCurrent(actor,work,hand.Type,state.Owner);
         }

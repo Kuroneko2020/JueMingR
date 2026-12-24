@@ -318,6 +318,12 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 state.PreviousSelection = p.selectedItem;
                 state.HandPressed = true;
+                if (state.Action == CompanionMovementActivation.PlaceStep && OrderOf(actor)?.Exit is ConstructionExit exit)
+                {
+                    exit.Offered = true;
+                    exit.StepCell = state.Target.ToTileCoordinates();
+                    exit.Backdrop = Main.tile[exit.StepCell.X,exit.StepCell.Y].wall;
+                }
                 p.selectedItemState.Select(state.SourceSlot);
                 p.controlUseItem = true;
                 state.Started = Main.GameUpdateCount;
@@ -658,6 +664,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 case CompanionMovementActivation.PlaceStep:
                     done = StepPlaced(actor);
+                    if (done) RememberTemporaryStep(actor);
                     allowance = Main.netMode == 1 && state.ConstructionSent ? 90 : 0;
                     break;
                 case CompanionMovementActivation.Hook:

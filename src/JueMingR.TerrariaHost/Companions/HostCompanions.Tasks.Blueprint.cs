@@ -433,7 +433,11 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void CancelBlueprintWork(TaskExecution execution)
         {
-            if (execution.State is BlueprintWork state) state.Owner.ReleaseTaskProjectionRead(state.Read);
+            if (execution.State is BlueprintWork state)
+            {
+                state.Order?.Exit?.Watch?.Dispose();
+                state.Owner.ReleaseTaskProjectionRead(state.Read);
+            }
             CancelWorldUse(execution);
         }
     }

@@ -65,6 +65,7 @@ namespace NativeWorldTextProbe
                     }
                     if (family == null && !preparationOnly)
                     {
+                        check("red smart cursor cadence",()=>RedTerrainCadence(context,host,tools,input));
                         check("red area and real obstruction demolition",()=>ConstructionDemolition(context,host,tools,input));
                         check("nearby companion orders and construction",()=>CompanionConstruction(context,host,tools,input));
                     }

@@ -5,14 +5,13 @@ using JueMingR.TerrariaHost.Tools;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
-using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Blueprint
 {
     internal sealed partial class HostBlueprint
     {
         private DemolitionTarget preparedRemoval, activeRemoval;
-        private int removalSlot, redPoint, blueIndex, blueCell;
+        private int removalSlot, blueIndex, blueCell;
         private bool preferBlueRemoval, preferPlacement;
         private ulong nextRemovalSearch;
         private TaskProjectionRead removalRead;
@@ -34,34 +33,21 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             ClearRedWatches(); ReleaseRemovalPage();
             activeRemoval=preparedRemoval=null;
+            refusedRemoval=default;
             demolitionTiles=demolitionSections=demolitionSource=null;
-            nextRemovalSearch=0; redPoint=blueIndex=0;
+            nextRemovalSearch=0; blueIndex=0; preferBlueRemoval=preferPlacement=false;
         }
 
-        private bool CanRemoveAutomatically(Player p) => p != null && ReferenceEquals(p,player) && !p.noBuilding &&
+        private bool RetainRemoval(Player p) => p != null && ReferenceEquals(p,player) && !p.noBuilding &&
             ControlsEnabled && !WorldActionsBlocked && !State.Active && !HasActiveCaptureWork && !ProjectionEditing &&
             pendingProjection == null && !deletePending && buildTools != null && !buildTools.ManualLeft &&
-            buildTools.Admit(p,false) && !WorldGen.isGeneratingOrLoadingWorld;
+            buildTools.CanRetainUse(p,false) && !WorldGen.isGeneratingOrLoadingWorld;
+
+        private bool CanRemoveAutomatically(Player p) => RetainRemoval(p) && buildTools.Input.CanRunAutomaticActions;
 
         private static bool ToolReaches(Player p, Item tool, DemolitionTarget target) =>
-            p.IsInTileInteractionRange(target.X,target.Y,TileReachCheckSettings.Simple,tool.tileBoost +
-                (target.Operation == "cut_wire" ? p.blockRange : 0));
-
-        private bool PrepareRemoval(Player p, DemolitionTarget target)
-        {
-            int best = -1, power = -1;
-            for (int i=0;i<50;i++)
-            {
-                var item = p.inventory[i];
-                if (!DemolitionTool(target,p,item) || !ToolReaches(p,item,target) || !buildTools.Candidate(p,i)) continue;
-                int strength = target.Layer == TaskWallBody ? item.hammer : target.Layer != TaskTileBody ? 1 :
-                    Main.tileAxe[target.Before.Type] ? item.axe : Main.tileHammer[target.Before.Type] ? item.hammer : item.pick;
-                if (strength > power) { best=i; power=strength; }
-            }
-            if (best < 0) return false;
-            preparedRemoval=target; removalSlot=best;
-            return true;
-        }
+            p.IsInTileInteractionRange(target.X,target.Y,TileReachCheckSettings.Simple,
+                Math.Min(target.PlayerJointBoost??int.MaxValue,RemovalBoost(p,tool)));
 
         private void AdvanceDemolition(ulong tick)
         {
@@ -74,49 +60,29 @@ namespace JueMingR.TerrariaHost.Blueprint
                 removalRevision=projectionSceneRevision;
             }
             var p=buildTools?.Player;
-            if ((!red && !blue) || !CanRemoveAutomatically(p)) { preparedRemoval=null; return; }
-            if (buildTools.Use.Active || tick<nextRemovalSearch) return;
+            if ((!red && !blue) || !RetainRemoval(p)) { preparedRemoval=null; return; }
+            // A non-advancing outer update is not a cancellation. It may
+            // retain a proposal but cannot search, consume it or press use.
+            if (!buildTools.Input.CanRunAutomaticActions || buildTools.Use.Active) return;
+            DiscoverRemoval(p,red,blue);
+        }
+
+        private void DiscoverRemoval(Player p,bool red,bool blue)
+        {
+            // Selection and the outer update can both visit this opportunity.
+            // Use the world's clock, not the number of outer Update calls.
+            ulong tick=buildTools.Tick;
+            if (tick<nextRemovalSearch) return;
             if (preparedRemoval!=null && RemovalEnabled(preparedRemoval) && DemolitionCurrent(preparedRemoval) &&
                 DemolitionTool(preparedRemoval,p,p.inventory[removalSlot]) && ToolReaches(p,p.inventory[removalSlot],preparedRemoval) &&
                 buildTools.Candidate(p,removalSlot)) return;
             preparedRemoval=null;
-            int boost=0;
-            for (int i=0;i<50;i++)
-            {
-                var item=p.inventory[i];
-                if (item!=null && (item.pick>0 || item.axe>0 || item.hammer>0 || item.type==ItemID.WireCutter))
-                    boost=Math.Max(boost,item.tileBoost+(item.type==ItemID.WireCutter ? p.blockRange : 0));
-            }
-            int rx=Player.tileRangeX+boost+2, ry=Player.tileRangeY+boost+3;
-            var reach=new BlueprintProjectionBounds((int)(p.Center.X/16)-rx,(int)(p.Center.Y/16)-ry,2*rx+1,2*ry+1);
+            nextRemovalSearch=tick+1;
+            if (!RemovalInventory(p,-1,out var reach)) return;
             if (preferBlueRemoval && blue) FindBlueRemoval(p,reach);
             if (preparedRemoval==null && red) FindRedRemoval(p,reach);
             if (preparedRemoval==null && !preferBlueRemoval && blue) FindBlueRemoval(p,reach);
-            if (preparedRemoval==null) nextRemovalSearch=tick+3;
-            else preferBlueRemoval=preparedRemoval.Region!=null;
-        }
-
-        // Cursor through the player's reach, never the world or a distant
-        // component. A missing pick must not hide wires at the same location.
-        private void FindRedRemoval(Player p, BlueprintProjectionBounds reach)
-        {
-            int count=reach.Width*reach.Height;
-            for (int i=0;i<Math.Min(count,64);i++)
-            {
-                if (redPoint>=count) redPoint=0;
-                int index=redPoint++, x=reach.Left+index%reach.Width, y=reach.Top+index/reach.Width;
-#if DEBUG
-                DemolitionSearchReads++;
-#endif
-                var region=redMap.At(x,y);
-                if (region==null || !TerrainKnown(x,y) || DemolitionLayers(Main.tile[x,y])==0) continue;
-                ushort skip=0;
-                while (TryRedDemolition(region,x,y,skip,out var target))
-                {
-                    if (PrepareRemoval(p,target)) return;
-                    skip |= target.Layer;
-                }
-            }
+            if (preparedRemoval==null && removalOwner==null) nextRemovalSearch=tick+3;
         }
 
         private void ReleaseRemovalPage(bool clear=true)
@@ -131,7 +97,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         // Four bounded immutable cores avoid reopening the library every
         // three ticks when a second placement exists. Neither world results
         // nor eligibility survive a pass.
-        private void FindBlueRemoval(Player p, BlueprintProjectionBounds reach)
+        private void FindBlueRemoval(Player p, BlueprintProjectionBounds reach,int held=-1)
         {
             if (MaterialCatalog==null) return;
             if (removalOwner!=null && (!projectionScene.Contains(removalOwner) || !ReferenceEquals(removalOwner.View,removalView) ||
@@ -175,22 +141,18 @@ namespace JueMingR.TerrariaHost.Blueprint
                     (removalPages.Count<BuildSourcePartLimit || removalPages.ContainsKey(removalOwner)))
                     removalPages[removalOwner]=(removalView,removalCore,removalPage);
             }
-            for (int i=0;i<24 && blueCell<removalPage.Cells.Count;i++)
+            removalPoints.Clear();
+            for (int i=0;i<removalPage.Cells.Count;i++)
             {
-                var cell=removalPage.Cells[blueCell++];
-#if DEBUG
-                DemolitionSearchReads++;
-#endif
+                var cell=removalPage.Cells[i];
                 if (!removalCore.Contains(cell.X,cell.Y) || !reach.Contains(cell.X+removalX,cell.Y+removalY)) continue;
-                ushort skip=0;
-                while (TryBlueDemolition(removalOwner,cell,removalPage.Objects,skip,out var target))
-                {
-                    if (PrepareRemoval(p,target)) return;
-                    skip |= target.Layer;
-                }
+                CollectRemovalPoint(cell.X+removalX,cell.Y+removalY,i,(ushort)(BlueprintConstructionTargets.Layers(cell)&3));
             }
-            if (blueCell<removalPage.Cells.Count) return;
-            ReleaseRemovalPage(false);
+            // Budget the full material / object comparisons. Only a completed
+            // rejection pass moves the page; preparation is not a hit.
+            SelectRemoval(p,held,ref blueCell,24);
+            if (preparedRemoval!=null) { blueCell=0; return; }
+            if (blueCell>=removalPoints.Count) ReleaseRemovalPage(false);
         }
 
         private bool RemovalEnabled(DemolitionTarget target) =>
@@ -203,6 +165,12 @@ namespace JueMingR.TerrariaHost.Blueprint
                 var normal=ChooseAutomaticBuild(p);
                 if (normal!=null) { preferPlacement=false; return normal; }
             }
+            // A confirmed red-only scene needs neither an async template
+            // nor a material read. Use the first real selection opportunity,
+            // after normal tool arbitration and before vanilla ItemCheck.
+            if (preparedRemoval==null && AutoDemolishEnabled && RedSceneReady && RedRegions.Count!=0 &&
+                !(AutoBuildEnabled && RemoveConflictsEnabled && projectionScene.Count!=0) && CanRemoveAutomatically(p))
+                DiscoverRemoval(p,true,false);
             var next=preparedRemoval;
             if (next==null || !CanRemoveAutomatically(p) || !buildTools.Candidate(p,removalSlot)) return ChooseAutomaticBuild(p);
             int slot=removalSlot; var tool=p.inventory[slot];
@@ -210,37 +178,106 @@ namespace JueMingR.TerrariaHost.Blueprint
                 DemolitionCurrent(next) && DemolitionTool(next,p,tool) && ToolReaches(p,tool,next);
             preparedRemoval=null;
             if (!Current()) return ChooseAutomaticBuild(p);
-            var attempt=Guid.NewGuid();
-            var prediction=BindDemolitionPrediction(next,attempt);
-            bool submitted=false;
-            // Switching back between single presses can outlast hitTile's
-            // damage retention (notably a wooden hammer). Let vanilla hold
-            // this point for several animations. A refused point still
-            // yields the hand and cursor to the next candidate.
-            int remaining=Math.Max(tool.useAnimation,tool.useTime)*6+1;
+            var intent=new ToolIntent { Kind=ToolKind.Build, Demolition=true, Slot=slot, MaximumConsumption=0, PreciseTarget=true };
+            Guid attempt=default;
+            TaskBuildPrediction prediction=null;
+            bool submitted=false, struck=false, advance=false, damaged=false;
+            int priorDamage=0, remaining=Math.Max(tool.useAnimation,tool.useTime)*6+1;
+            ulong lookupTick=buildTools.Tick;
+            (Vector2, Vector2, Rectangle, float, int, int, int) Cursor() =>
+                (Main.MouseWorld,p.position,p.Hitbox,p.gravDir,Player.tileRangeX,Player.tileRangeY,RemovalBoost(p,tool));
+            var cursor=Cursor();
+            void Aim()
+            {
+                intent.Target=new Vector2(next.X*16+8,next.Y*16+8);
+                attempt=Main.netMode==1 ? Guid.NewGuid() : Guid.Empty;
+                prediction=BindDemolitionPrediction(next,attempt);
+                if (advance) remaining=Math.Max(tool.useAnimation,tool.useTime)*6+1;
+                damaged=advance=false;
+            }
+
+            // Selection and sync see the real cursor; ItemCheck already
+            // sees our borrowed aim. Sample at most once per world step,
+            // before borrowing. Movement can put the proposed point out of
+            // reach after lookup. Yield only that check, never hit the old
+            // coordinate or retire the whole swing during its cooldown.
+            ToolReadiness Refresh()
+            {
+                if (remaining<=0 || !CanRemoveAutomatically(p) || !RemovalEnabled(next) ||
+                    !ReferenceEquals(tool,p.inventory[slot])) return ToolReadiness.Invalid;
+                if (tool.shoot>0 || tool.channel) return advance ? ToolReadiness.Invalid : ToolReadiness.Ready;
+                if (buildTools.Use.InNativeUse)
+                    return advance || !ToolReaches(p,tool,next) ? ToolReadiness.Pending : ToolReadiness.Ready;
+                ulong now=buildTools.Tick;
+                if (lookupTick==now) return ToolReadiness.Ready;
+                lookupTick=now;
+                var sample=Cursor();
+                // A changing aim can redirect an unstruck proposal, but
+                // never scatter real damage among several surviving tiles.
+                if (!advance && (damaged || cursor==sample) && Current()) return ToolReadiness.Ready;
+                cursor=sample;
+                if (!RemovalInventory(p,slot,out var reach)) return ToolReadiness.Invalid;
+                if (next.Region!=null) FindRedRemoval(p,reach,slot);
+                else FindBlueRemoval(p,reach,slot);
+                if (preparedRemoval==null) return ToolReadiness.Invalid;
+                activeRemoval=next=preparedRemoval; preparedRemoval=null;
+                Aim();
+                return ToolReadiness.Ready;
+            }
+            int Damage()
+            {
+                int key=p.hitTile.TryFinding(next.X,next.Y,next.Layer==TaskWallBody ? 2 : 1);
+                return key<0 ? 0 : p.hitTile.data[key].damage;
+            }
+            bool Consume(ToolBuildConsumer consumer,Item material,bool wall,bool animation)
+            {
+                if (!submitted) return false;
+                if (consumer==ToolBuildConsumer.Mining && (next.Layer&3)!=0)
+                {
+                    struck=true; priorDamage=Damage();
+                    return true;
+                }
+                return consumer==ToolBuildConsumer.Cut && next.Layer==TaskTileBody ||
+                    consumer==ToolBuildConsumer.HittingWall && next.Layer==TaskWallBody ||
+                    consumer==ToolBuildConsumer.Wiring && next.Operation=="cut_wire";
+            }
+            void Refuse()
+            {
+                refusedRemoval=(next.X,next.Y,next.Layer);
+                buildTools.Use.Cancel();
+            }
             void EndCheck()
             {
                 if (prediction?.Before!=null) EndTaskBuildNative(prediction);
-                if (!submitted || --remaining<=0 || !DemolitionCurrent(next)) buildTools.Use.Cancel();
+                if (!submitted) { Refuse(); return; }
+                if (!DemolitionCurrent(next))
+                {
+                    refusedRemoval=default;
+                    advance=true;
+                    return;
+                }
+                // Consumer callbacks, not outer updates, distinguish a real
+                // missed strike from an ordinary cooldown. Weak blows renew
+                // the deadline only on observable damage in vanilla's cache.
+                if (struck)
+                {
+                    if (Damage()<=priorDamage) { Refuse(); return; }
+                    damaged=true;
+                    remaining=Math.Max(tool.useAnimation,tool.useTime)*6+1;
+                }
+                else if (--remaining<=0) Refuse();
             }
-            return new ToolIntent
-            {
-                Kind=ToolKind.Build, Demolition=true, Slot=slot, MaximumConsumption=0, PreciseTarget=true,
-                Target=new Vector2(next.X*16+8,next.Y*16+8),
-                Valid=Current,
-                Refresh=()=>remaining>0,
-                TargetRejected=_=>buildTools.Use.Cancel(),
-                Admitted=()=> { activeRemoval=next; preferPlacement=true; },
-                ResolvedTarget=(x,y)=>x==next.X && y==next.Y,
-                NativeBeginning=()=> { submitted=prediction==null || BeginTaskBuildNative(prediction,attempt); },
-                NativeConsumer=(consumer,material,wall,animation)=>submitted &&
-                    (consumer==ToolBuildConsumer.Mining && (next.Layer & 3)!=0 ||
-                     consumer==ToolBuildConsumer.Cut && next.Layer==TaskTileBody ||
-                     consumer==ToolBuildConsumer.HittingWall && next.Layer==TaskWallBody ||
-                     consumer==ToolBuildConsumer.Wiring && next.Operation=="cut_wire"),
-                NativeChecked=EndCheck,
-                Completed=(started,unknown)=> { if (prediction?.Before!=null) EndTaskBuildNative(prediction); activeRemoval=null; }
-            };
+            Aim();
+            intent.Valid=Current;
+            intent.Readiness=Refresh;
+            intent.TargetRejected=_=>Refuse();
+            intent.Admitted=()=> { activeRemoval=next; preferPlacement=true; preferBlueRemoval=next.Region!=null; };
+            intent.ResolvedTarget=(x,y)=>x==next.X && y==next.Y;
+            intent.NativeBeginning=()=> { struck=false; submitted=prediction==null || BeginTaskBuildNative(prediction,attempt); };
+            intent.NativeConsumer=Consume;
+            intent.NativeChecked=EndCheck;
+            intent.Completed=(started,unknown)=> { if (prediction?.Before!=null) EndTaskBuildNative(prediction); activeRemoval=null; };
+            return intent;
         }
     }
 }

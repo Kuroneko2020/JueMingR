@@ -11,6 +11,7 @@ namespace JueMingR.TerrariaHost.Companions
         private int stepSequence, stepSide, stepFloor;
         private Point stepTile;
         private Vector2 stepGoal;
+        internal bool ReturningFromSite, TemporaryStepSpent;
 
         private bool FollowStep(Player body, CompanionMobilityState native, Vector2 goal, ref CompanionMobilityFrame frame)
         {
@@ -47,15 +48,16 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal int ConstructionCells { get; private set; }
 
-        // Never spend materials on a pending/partial route, a chase in the
-        // air or a tactical goal. A failed search plus an actual local
-        // cliff is required. A region limit alone proves no such thing.
+        // Ordinary follow and a red order's final retreat can share the
+        // local cliff proof. The latter must leave a recoverable foothold,
+        // never a rope, and cannot repeat after spending it.
         private bool TryConstruction(Player body, CompanionMobilityState native, Vector2 goal, ref CompanionMobilityFrame frame)
         {
             ConstructionCells = 0;
             var state = native.Observed;
             uint now = Main.GameUpdateCount;
-            if (CompanionZones.Current.ForbidBuild || state.StepSlotPlusOne == 0 && state.RopeSlotPlusOne == 0 ||
+            if (CompanionZones.Current.ForbidBuild || ReturningFromSite && (TemporaryStepSpent || state.StepSlotPlusOne == 0) ||
+                state.StepSlotPlusOne == 0 && state.RopeSlotPlusOne == 0 ||
                 committed || !supported || Flying || leavingZone || TemporaryControl ||
                 ownerAirFrames != 0 || body.mount.Active || state.Pulley || state.Wet || state.HandBusy || state.DashActive ||
                 body.gravDir != 1f || body.noItems || body.cursed || body.Size != body.DefaultSize ||
@@ -79,7 +81,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool CanReach(int firstRise) => Math.Max(firstRise, rise - firstRise) * 16 <= jump - 6;
             int ropeHeight = Math.Min(8, rise);
             bool foothold = state.StepSlotPlusOne != 0 && CanReach(rise / 2);
-            bool canGrip = state.RopeSlotPlusOne != 0 && CanReach(ropeHeight - 4);
+            bool canGrip = !ReturningFromSite && state.RopeSlotPlusOne != 0 && CanReach(ropeHeight - 4);
             if (side == 0 || rise * 16 <= jump + 16 || rise > 12 || !foothold && !canGrip ||
                 Math.Abs(feet.Y - floor * 16) > 1f || Math.Abs(goal.Y - top * 16) > 2f ||
                 Math.Abs(feet.X - goal.X) > 32 * 16 || CompanionZoneMotion.AtFeet(body, goal)) return false;
@@ -117,7 +119,7 @@ namespace JueMingR.TerrariaHost.Companions
         // No destruction, attachment to houses or modification of wiring.
         // Check the whole approach and both landings, not just the empty aim.
         // A previous step (including a rope) also closes this candidate.
-        private static bool SafeBank(Player body, int x, int floor, int top, int side, ref int reads)
+        private bool SafeBank(Player body, int x, int floor, int top, int side, ref int reads)
         {
             var zones = CompanionZones.Current;
             if (!zones.Ready || zones.ForbidBuild || floor - top < 6 || floor - top > 12 ||
@@ -133,7 +135,13 @@ namespace JueMingR.TerrariaHost.Companions
                     reads++;
                     if (!CompanionNativeContact.Loaded(column, y)) return false;
                     Tile tile = Main.tile[column, y];
-                    if (tile.wall != 0 || tile.liquid != 0 || tile.wire() || tile.wire2() || tile.wire3() || tile.wire4() ||
+                    // A sealed unsafe dirt backdrop can remain after red
+                    // demolition. Never extend this exception to follow,
+                    // housing walls, painted or coated backdrops.
+                    if (tile.wall != 0 && (!ReturningFromSite ||
+                        tile.wall != WallID.DirtUnsafe && (tile.wall < WallID.DirtUnsafe1 || tile.wall > WallID.DirtUnsafe4) ||
+                        tile.wallColor() != 0 || tile.invisibleWall() || tile.fullbrightWall()) ||
+                        tile.liquid != 0 || tile.wire() || tile.wire2() || tile.wire3() || tile.wire4() ||
                         tile.actuator() || tile.inActive() || tile.color() != 0 || tile.invisibleBlock() ||
                         tile.fullbrightBlock() || tile.halfBrick() || tile.slope() != 0) return false;
                     if (tile.active() && tile.type != TileID.Dirt && tile.type != TileID.Stone && tile.type != TileID.ClayBlock &&

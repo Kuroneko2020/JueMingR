@@ -42,6 +42,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal HostBlueprint.DemolitionTarget Removal;
             internal uint NativeAt, RetryAt, NextPickupCheck;
             internal bool Pressed, Submitted, SentToWorld, TileEcho, Cancelled, ContainerGone;
+            internal bool InheritedSwing;
             internal Point? SwitchReservation;
         }
 
@@ -285,7 +286,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var state = (BlueprintWork)execution.State;
                 if (!ConstructionPermitted(work)) return TaskOutcome("blocked","当前行动设置不允许在这里操作。",reason:"zone");
                 if (ConstructionOccupied(actor,work,state.Owner)) return TaskOutcome("blocked","这里有人施工。",reason:"occupied");
-                if (!state.Order.Site.Current || !ConstructionSourceCurrent(actor,work,itemType,state.Owner))
+                if (!ConstructionSiteCurrent(state,work) || !ConstructionSourceCurrent(actor,work,itemType,state.Owner))
                     return TaskOutcome("failed","施工物品或目标已变化。");
             }
             if (RequiredWorldWorkTrip(execution) is CompanionTaskOutcome trip) return trip;
@@ -296,7 +297,9 @@ namespace JueMingR.TerrariaHost.Companions
                 RotateTaskFooting(actor, work.Arrival, actor.TaskTravel?.Arrived == true && ActorTileReachReady(actor.Body));
                 if (actor.TaskTravel == null)
                 {
-                    if (!FindTaskFooting(actor,work.Arrival,out var feet,out bool exhausted))
+                    Func<Vector2,bool> accept = work.Removal?.Region != null && work.Operation=="mine"
+                        ? new Func<Vector2,bool>(landing => !UnderFoot(work.Removal.Bounds,actor.Body,landing)) : null;
+                    if (!FindTaskFooting(actor,work.Arrival,out var feet,out bool exhausted,accept))
                         return exhausted ? TaskOutcome("failed", "已知通路无法抵达原版作业范围。", reason: "route_unreachable") :
                             TaskFootingWait(work.Arrival);
                     actor.TaskControlId = execution.Job.Id;
@@ -316,6 +319,13 @@ namespace JueMingR.TerrariaHost.Companions
             int auxiliary = WorldAuxiliarySlot(actor,work.Operation,work.ExpectedPaint,work.ExpectedCoating);
             if (auxiliary == -2) return TaskOutcome("waiting","原版会选用的颜料或电线不适用或尚不可用。");
             HoldTaskHandPosition(execution);
+            BindWorldHand(execution,work,current,slot,item,auxiliary,productType);
+            return TaskOutcome("running","已进入作业范围，等待队友握持原版工具。");
+        }
+
+        private static void BindWorldHand(TaskExecution execution, WorldUse work, TileFact current, int slot, Item item, int auxiliary, int productType)
+        {
+            var actor = execution.Actor;
             work.Hand = new TaskWorldHand
             {
                 Execution = execution, Point = work.Point, Before = current, Operation = work.Operation, Placement = work.Placement,
@@ -328,7 +338,6 @@ namespace JueMingR.TerrariaHost.Companions
                 ProductType = productType, ProductBefore = productType > 0 ? CountTaskInventory(actor,productType) : 0
             };
             actor.TaskWorldHand = work.Hand;
-            return TaskOutcome("running","已进入作业范围，等待队友握持原版工具。");
         }
 
         private void HoldTaskHandPosition(TaskExecution execution)
@@ -485,7 +494,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!ReferenceEquals(hand?.Execution,execution)) return;
             hand.Cancelled = true;
             hand.Pressed = false;
-            if (!hand.Submitted) ReleaseWorldHand(actor,hand);
+            if (!hand.Submitted && !hand.InheritedSwing) ReleaseWorldHand(actor,hand);
         }
 
         private void ReleaseWorldHand(Actor actor, TaskWorldHand hand)
@@ -531,6 +540,16 @@ namespace JueMingR.TerrariaHost.Companions
             if (hand == null) return false;
             hand.Pressed = false;
             if (!canPress || hand.Cancelled || hand.PickSubstrate.HasValue || actor.TaskWork?.Paused == true) return true;
+            if (ContinuousRemoval(hand) && hand.Previous >= 0)
+            {
+                // Keep the real held input across itemTime and auto-reuse.
+                // Terraria alone grants toolTime hits. Never synthesize
+                // releaseUseItem or let an invalidated aim fall through.
+                if (!hand.SentToWorld && !hand.EffectConfirmed && hand.Pulses < 24 &&
+                    actor.Body.selectedItem == hand.Slot && WorldHandCurrent(actor,hand))
+                    actor.Body.controlUseItem = hand.Pressed = true;
+                return true;
+            }
             if (hand.Operation=="mine" && hand.Submitted && hand.Source!=null && IsMiningDrill(hand.Source) &&
                 !hand.SentToWorld && hand.Pulses<24 && actor.Body.channel && actor.Body.selectedItem==hand.Slot && WorldHandCurrent(actor,hand))
             {
@@ -823,6 +842,7 @@ namespace JueMingR.TerrariaHost.Companions
                     hand.PickSubstrate = null;
                 else
                 {
+                    if (ContinueRemoval(actor,hand,stripped:true)) return;
                     if (!FreeHand(actor.Body)) return;
                     ReleaseWorldHand(actor,hand);
                     hand.ContinueBlueprint();
@@ -849,6 +869,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // can replace it. Its only authority is to return the hand
                 // and continue the Blueprint cursor, never to sign success.
                 if(blueprintNativeTail)hand.BlueprintLocalEffect=hand.SentToWorld && localEffect && (!hand.NeedsDebit || debit);
+                if (hand.BlueprintLocalEffect && ContinueRemoval(actor,hand,stripped:false)) return;
                 bool deferPlacement=!hand.Submitted && blueprint.Owner.TaskBuildPlacementPending(blueprint);
                 if((hand.BlueprintLocalEffect || deferPlacement) && !hand.Cancelled && hand.ContinueBlueprint!=null && FreeHand(actor.Body) && !actor.Body.dead)
                 {
@@ -872,6 +893,7 @@ namespace JueMingR.TerrariaHost.Companions
                     (Main.netMode == 1 || hand.NativeAt == Main.GameUpdateCount);
             }
             hand.EffectConfirmed |= actualEffect;
+            if (actualEffect && ContinueRemoval(actor,hand,stripped:false)) return;
             if (actualEffect && hand.ProductType > 0 && obtained == 0 && !hand.Cancelled &&
                 actor.TaskWork?.Paused != true && actor.TaskTravel?.Temporary != true)
                 ApproachTaskProduct(actor,hand);
@@ -885,6 +907,8 @@ namespace JueMingR.TerrariaHost.Companions
                 outcome = TaskOutcome("unconfirmed","原版已提交或有可见变化，未能确认完整结果。");
             else if (!hand.Submitted && !WorldHandCurrent(actor,hand))
                 outcome = TaskOutcome("failed","开始前目标、范围或原物品已变化。");
+            else if (ContinuousRemoval(hand) && !hand.SentToWorld && !hand.Cancelled && !WorldHandCurrent(actor,hand))
+                outcome = TaskOutcome("failed","当前目标、范围或原工具已变化。");
             else if (actor.Body.dead || hand.Pulses >= 24 || hand.Cancelled && FreeHand(actor.Body) && !changed && !hand.SentToWorld)
                 outcome = TaskOutcome(hand.Submitted ? "unconfirmed" : "cancelled","本次世界操作未能确认完成。");
             if (outcome == null || !FreeHand(actor.Body) && !actor.Body.dead) return;

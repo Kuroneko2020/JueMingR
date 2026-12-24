@@ -134,22 +134,8 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             var box = new BlueprintRectangle(view.X, view.Y, view.X + view.Width, view.Y + view.Height);
             var fill = Color.FromNonPremultiplied(255, 45, 58, host.CreatingRed ? 90 : 58);
-            var stripe = Color.FromNonPremultiplied(255, 88, 81, 170);
-            var pixel = TextureAssets.MagicPixel.Value;
-            // No world reads. The hatch gets sparser with zoom-out so a tunnel
-            // filling the screen doesn't turn into one sprite per tile.
-            int stride = Math.Max(3, (int)Math.Ceiling(3 / Math.Max(.1f, Main.GameViewMatrix.ZoomMatrix.M11)));
             foreach (var span in host.VisibleRed(box))
-            {
                 Fill(span.Left, span.Y, span.RightExclusive, span.Y + 1, fill);
-                int x = span.Left + Math.Min(span.RightExclusive - span.Left - 1, ((span.Y - span.Left) % stride + stride) % stride);
-                for (; x < span.RightExclusive; x += stride)
-                {
-                    var center = Main.ReverseGravitySupport(new Vector2(x * 16 + 8, span.Y * 16 + 8) - Main.screenPosition);
-                    Main.spriteBatch.Draw(pixel, center, new Rectangle(0, 0, 1, 1), stripe, -.7853982f,
-                        new Vector2(.5f, .5f), new Vector2(18, 2), Microsoft.Xna.Framework.Graphics.SpriteEffects.None, 0);
-                }
-            }
             var drag = host.RedDragBounds;
             if (!drag.IsEmpty) Outline(drag.Left, drag.Top, drag.RightExclusive - drag.Left, drag.BottomExclusive - drag.Top, view, Color.OrangeRed);
             if ((host.CreatingRed || host.RemovingRed) && host.CanRetainEdit && host.Pointer.HasPoint)

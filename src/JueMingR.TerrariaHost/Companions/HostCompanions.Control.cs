@@ -44,7 +44,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 hand.Pressed = false;
                 hand.Cancelled = true;
-                if (!hand.Submitted)
+                if (!hand.Submitted && !hand.InheritedSwing)
                 {
                     if (hand.Previous >= 0) p.selectedItemState.Select(hand.Previous);
                     ReleaseWorldHand(actor, hand);
@@ -134,6 +134,9 @@ namespace JueMingR.TerrariaHost.Companions
             a.Behavior.OwnerTrail=FishingFollowsOwner(a)?ObserveFollowOwner():null;
             a.Behavior.TaskTravel = fishingTail ? null : a.TaskTravel;
             a.Behavior.TaskControlId = a.TaskControlId;
+            var withdrawal = OrderOf(a)?.Exit;
+            a.Behavior.Navigator.ReturningFromSite = withdrawal?.Returning == true && !withdrawal.Recovering;
+            a.Behavior.Navigator.TemporaryStepSpent = withdrawal?.Offered == true;
             a.Behavior.TaskCombat = a.TaskCombat;
             a.Behavior.EffectiveFollow = FishingFollowsOwner(a);
             CompanionMobilityFrame frame;
@@ -523,7 +526,7 @@ namespace JueMingR.TerrariaHost.Companions
             if(a.Profile.PermanentlyDead || a.PermanentDeathPending)return;
             if (a.DrainingActions)
             {
-                if (a.TaskWorldHand?.Submitted == true) AfterWorldTaskHand(a);
+                if (a.TaskWorldHand?.Submitted == true || a.TaskWorldHand?.InheritedSwing == true) AfterWorldTaskHand(a);
                 return;
             }
             ObserveAttackHand(a);

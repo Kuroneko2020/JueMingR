@@ -17,8 +17,25 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal HostBlueprint.CompanionSite Site;
             internal bool Recalling, Changed;
+            internal ConstructionExit Exit;
+            internal bool TriedSide;
+            internal uint? MovingAside;
             internal ConstructionGap Gaps;
             internal int Span, Column;
+            private uint scanFrame;
+            private int scanned;
+            // Native hand completion and the outer planner may run in
+            // either order. Share one existing red-cell allowance.
+            internal bool Inspect()
+            {
+                if (scanFrame != Main.GameUpdateCount) { scanFrame = Main.GameUpdateCount; scanned = 0; }
+                if (scanned >= 96) return false;
+                scanned++;
+#if DEBUG
+                Inspected++;
+#endif
+                return true;
+            }
             internal ushort Excluded, Layer;
             internal uint? Waiting, Verifying;
             internal int TimedOutSection = -1;
@@ -52,6 +69,19 @@ namespace JueMingR.TerrariaHost.Companions
             if (!ReferenceEquals(site.Source,TaskBlueprint()) || !site.Current && !site.Completed)
             { End("施工范围已变化，已停止原来的工作。"); return; }
             if (order.Recalling) return;
+            if (site.Red != null)
+            {
+                if (order.Exit?.Returning == true) { PumpConstructionExit(step,state); return; }
+                ObserveConstructionExit(actor,order);
+                if (order.MovingAside.HasValue && !site.Completed)
+                {
+                    var travel = actor.TaskTravel;
+                    if (Main.GameUpdateCount - order.MovingAside.Value < 180 && travel != null &&
+                        (!travel.Arrived || travel.Temporary || !StableTaskArrival(travel))) return;
+                    order.MovingAside = null;
+                    SetTaskTravel(actor,null);
+                }
+            }
             if (state.PendingHandReleased || state.Result != null)
             {
                 bool changed = state.Result?.State == "succeeded";
@@ -84,7 +114,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (site.Completed)
             {
-                if (state.Work?.Hand?.Submitted == true && !FreeHand(actor.Body)) return;
+                if (state.Work?.Hand != null && !FreeHand(actor.Body)) return;
+                if (BeginConstructionExit(step,state)) return;
                 EndTask(actor,step.Job,"succeeded",site.Blue == null ? "整片红图已拆除。" : "整份蓝图已搭建完成。");
                 return;
             }
@@ -116,8 +147,10 @@ namespace JueMingR.TerrariaHost.Companions
                 if (site.Red != null)
                 {
                     if (order.Span >= site.Red.Spans.Count) { FinishPass(step,state); return; }
+                    if (!order.Inspect()) return;
                     var span = site.Red.Spans[order.Span];
-                    point = new Point(span.Left+order.Column,span.Y);
+                    point = new Point(((span.Y-site.Red.Bounds.Top)&1) == 0 ?
+                        span.Left+order.Column : span.RightExclusive-1-order.Column,span.Y);
                 }
                 else
                 {
@@ -146,7 +179,7 @@ namespace JueMingR.TerrariaHost.Companions
                     point = new Point(state.X+cell.X,state.Y+cell.Y);
                 }
 #if DEBUG
-                order.Inspected++;
+                if (site.Red == null) order.Inspected++;
 #endif
                 if (!CompanionNativeContact.Loaded(point.X,point.Y))
                 {
@@ -202,6 +235,8 @@ namespace JueMingR.TerrariaHost.Companions
                 bool verifying = state.HasUnconfirmedWork || order.Gaps == ConstructionGap.None;
                 if ((!busy && !verifying) || Main.GameUpdateCount - order.Verifying.Value >= (busy ? 420u : 180u))
                 {
+                    if (TryLeaveFooting(step.Actor,order)) return;
+                    if (BeginConstructionExit(step,state)) return;
                     EndTask(step.Actor,step.Job,"partial",RemainingWork(order.Gaps,state.HasUnconfirmedWork));
                     return;
                 }
@@ -342,25 +377,50 @@ namespace JueMingR.TerrariaHost.Companions
         {
             state.Order.Layer = target.Layer;
             var actor = step.Actor;
+            int slot = RemovalSlot(actor,state.Owner,target,out bool reachable);
+            if (slot < 0) return TaskOutcome("blocked","缺少合适的拆除工具。",reason:"demolition-tool");
+            if (!reachable && target.Region != null && state.Order.Excluded == 0 &&
+                LocalRemoval(actor,state,target.Layer,slot,null,out var nearby))
+                target = nearby;
+            var work = state.Work = RemovalWork(step,state,target,slot);
+            state.MaterialType = work.Selected.type;
+            var result = AdvanceWorldUse(step,work,state.MaterialType,0);
+            BindBlueprintHand(step,state);
+            return result;
+        }
+
+        private int RemovalSlot(Actor actor,HostBlueprint source,HostBlueprint.DemolitionTarget target,out bool reachable)
+        {
+            int slot = -1, best = int.MaxValue;
+            reachable = false;
+            var body = actor.Body;
+            var range = ActorTileReach(body);
             for (int i = 0; i < CompanionBehavior.MainInventorySlots; i++)
             {
-                var item = actor.Body.inventory[i];
-                if (!state.Owner.DemolitionTool(target,actor.Body,item) ||
-                    !SupplyAdmitted(actor,actor.Body.inventory,0,i,ownsSelected:i==actor.Body.selectedItem)) continue;
-                var bounds = target.Bounds;
-                var work = state.Work = new WorldUse
-                {
-                    Point = new Point(target.X,target.Y), Before = new TileFact(Main.tile[target.X,target.Y]),
-                    Operation = target.Operation, Removal = target, Placement = new Rectangle(bounds.Left,bounds.Top,bounds.Width,bounds.Height),
-                    BlueprintPrediction = state.Owner.BindDemolitionPrediction(target,step.AttemptId,actor.Body)
-                };
-                PinConstructionSource(work,actor,i);
-                state.MaterialType = item.type;
-                var result = AdvanceWorldUse(step,work,state.MaterialType,0);
-                BindBlueprintHand(step,state);
-                return result;
+                var item = body.inventory[i];
+                if (!source.DemolitionTool(target,body,item) ||
+                    !SupplyAdmitted(actor,body.inventory,0,i,ownsSelected:i==body.selectedItem)) continue;
+                bool here = body.IsInTileInteractionRange(target.X,target.Y,range,ConstructionReach(body,item,target.Operation));
+                int cost = HostBlueprint.DemolitionInterval(body,item,target) * HostBlueprint.DemolitionHits(body,item,target);
+                if (reachable && !here || reachable == here && cost >= best) continue;
+                slot = i;
+                best = cost;
+                reachable = here;
             }
-            return TaskOutcome("blocked","缺少合适的拆除工具。",reason:"demolition-tool");
+            return slot;
+        }
+
+        private static WorldUse RemovalWork(TaskExecution step, BlueprintWork state, HostBlueprint.DemolitionTarget target,int slot)
+        {
+            var bounds = target.Bounds;
+            var work = new WorldUse
+            {
+                Point = new Point(target.X,target.Y), Before = new TileFact(Main.tile[target.X,target.Y]),
+                Operation = target.Operation, Removal = target, Placement = new Rectangle(bounds.Left,bounds.Top,bounds.Width,bounds.Height),
+                BlueprintPrediction = state.Owner.BindDemolitionPrediction(target,step.AttemptId,step.Actor.Body)
+            };
+            PinConstructionSource(work,step.Actor,slot);
+            return work;
         }
     }
 }
