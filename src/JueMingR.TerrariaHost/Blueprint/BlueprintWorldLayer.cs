@@ -161,8 +161,9 @@ namespace JueMingR.TerrariaHost.Blueprint
             projection.Renderer.ObservePoint(projection.View.SourceX(host.Pointer.CellX - x), host.Pointer.CellY - y);
             projection.Renderer.Draw(x, y, projection.Summary.Width,projection.MirroredHorizontally);
             string error; if (projection.Renderer.TryTakeError(out error)) { host.ProjectionDrawFailed(projection, error); return false; }
-            if (projection.Renderer.Submitted && !(host.ProjectionMode == BlueprintProjectionMode.Following &&
-                ReferenceEquals(host.ProjectionCandidate, projection))) projection.RecordDisplay(Pass,x,y,projection.Renderer.SubmittedPoint);
+            if (projection.Renderer.Submitted && (!ReferenceEquals(host.ProjectionCandidate,projection) ||
+                host.ProjectionMode != BlueprintProjectionMode.Following && projection.Renderer.PreviewComplete))
+                projection.RecordDisplay(Pass,x,y,projection.Renderer.SubmittedPoint);
             return true;
         }
         private static void DrawTrimGeometry(BlueprintTrimGeometry selected,int originX,int originY,Platform.WorldTargets.WorldTargetView view,Color fill,Color edgeInk)

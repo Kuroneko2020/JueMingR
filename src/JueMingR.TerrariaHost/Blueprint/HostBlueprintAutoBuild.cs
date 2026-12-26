@@ -288,6 +288,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             var item = p.inventory[slot];
             int direction = target.Placement.Direction == (int)TileObjectDirection.PlaceLeft ? -1 :
                 target.Placement.Direction == (int)TileObjectDirection.PlaceRight ? 1 : p.direction;
+            if (item.createTile == TileID.MinecartTrack) direction = BlueprintTrackMirror.Facing(target.Cell.FrameX, direction);
             if (p.pulley && p.pulleyDir == 2 && direction != p.direction ||
                 !p.IsInTileInteractionRange(target.WorldX, target.WorldY, TileReachCheckSettings.Simple, item.tileBoost + p.blockRange))
             { WaitForBuild(target, BlueprintBuildWait.Player);
@@ -398,6 +399,12 @@ namespace JueMingR.TerrariaHost.Blueprint
             {
                 BlueprintWorldMatchSample empty;
                 if(!ReadBuildCell(target.WorldX,target.WorldY,out empty) || (empty.Cell.Layers&CaptureLayer.Tile)!=0)return false;
+                if (nativeType == TileID.MinecartTrack)
+                {
+                    long reads = buildUnavailableReads;
+                    return FinishBuildPredicate(target, PreflightBuildOrdinary(target,item) &&
+                        HasBuildSupport(target.WorldX,target.WorldY,nativeType,false,false), reads);
+                }
                 if(nativeType==TileID.ProjectilePressurePad)
                 {
                     for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){BlueprintWorldMatchSample support;if(!ReadBuildCell(target.WorldX+dx,target.WorldY+dy,out support))return false;}
@@ -505,6 +512,14 @@ namespace JueMingR.TerrariaHost.Blueprint
         // clears its pending layer for replay or certifies completion.
         private bool HasBuildSupport(int x,int y,int type,bool platform,bool companion)
         {
+            // Native track placement accepts any foreground or wall in the
+            // entire 3x3, including diagonal walls and the target's own wall.
+            if (type == TileID.MinecartTrack)
+            {
+                for (int i=x-1;i<=x+1;i++) for (int j=y-1;j<=y+1;j++)
+                    if (BuildNeighbor(i,j,true,false,companion)) return true;
+                return false;
+            }
             bool any = type < 0 || BuildUsesAnyCardinalNeighbor(type);
             bool Supports(int i,int j,bool diagonal=false) => BuildNeighbor(i,j,any,diagonal,companion);
             if (!any && Supports(x,y) || Supports(x-1,y) || Supports(x+1,y) || Supports(x,y-1) || Supports(x,y+1)) return true;

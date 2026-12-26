@@ -12,16 +12,22 @@ namespace JueMingR.TerrariaHost.F5
         private int constructionProgress = -1;
         private (long Done,long Total) shownProgress;
         private long constructionVersion;
+        private string constructionResult;
 
         private void ClearConstructionView()
         {
             construction = default;
+            constructionResult = null;
             constructionProgress = -1;
             nearbySites.Clear();
         }
 
-        private bool ConstructionViewChanged() =>
-            !construction.Same(host.ReadConstruction(CurrentProfile(), nearbySites, construction.Site, false));
+        private bool ConstructionViewChanged()
+        {
+            var profile=CurrentProfile();
+            return constructionResult!=host.ConstructionResult(profile) ||
+                !construction.Same(host.ReadConstruction(profile, nearbySites, construction.Site, false));
+        }
 
         private void RefreshConstructionProgress()
         {
@@ -39,11 +45,13 @@ namespace JueMingR.TerrariaHost.F5
             var choice = host.ReadConstruction(profile, nearbySites, construction.Site, false);
             if (!construction.Same(choice)) constructionVersion++;
             construction = choice;
+            constructionResult = host.ConstructionResult(profile);
             constructionProgress = -1;
             var site = choice.Site;
             if (site.Source == null)
             {
                 ConfigurationText("三格内没有可施工场景",row);
+                if (constructionResult!=null) ConfigurationText(constructionResult,row);
                 return;
             }
             bool working = choice.Job != Guid.Empty;
@@ -105,6 +113,7 @@ namespace JueMingR.TerrariaHost.F5
             if (blue) ConfigurationText(choice.Others > 0 ? "已有AI队友正在搭建" : "按自动建造的配置施工",row);
             else if (choice.Others != 0)
                 ConfigurationText("有" + (choice.Others == 1 ? "一" : choice.Others.ToString()) + "名AI队友正在拆除",row);
+            if (constructionResult!=null) ConfigurationText(constructionResult,row);
         }
     }
 }

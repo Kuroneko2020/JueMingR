@@ -41,10 +41,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (box.Intersects(target)) return false;
             if (Main.tileSolidTop[work.Selected.createTile]) return true;
             if (box.Bottom <= state.Y*16)
-                return OpenBuildLane(actor,box,-1,0) || OpenBuildLane(actor,box,1,0);
+                return OpenBuildLane(actor,box,-1,0,target) || OpenBuildLane(actor,box,1,0,target);
             int left = state.X*16, right = (state.X+state.View.Width)*16;
-            if (target.Left >= box.Right && OpenBuildLane(actor,box,-1,Math.Max(0,box.Right-left),target.Center.X) ||
-                target.Right <= box.Left && OpenBuildLane(actor,box,1,Math.Max(0,right-box.Left),target.Center.X)) return true;
+            if (target.Left >= box.Right && OpenBuildLane(actor,box,-1,Math.Max(0,box.Right-left),target) ||
+                target.Right <= box.Left && OpenBuildLane(actor,box,1,Math.Max(0,right-box.Left),target)) return true;
             int rise=box.Bottom-state.Y*16;
             return target.Top>=box.Bottom && rise<=16*CompanionNavigator.ConstructionRise(actor.Body,actor.Mobility) &&
                 CompanionMobilityGeometry.TransportSpace(new Vector2(box.X,box.Y-rise),box.Width,box.Height+rise);
@@ -52,54 +52,91 @@ namespace JueMingR.TerrariaHost.Companions
 
         // Crossing a projection boundary does not prove egress. A low tunnel
         // can stay clear for several body lengths yet end in a solid wall.
-        private bool OpenBuildLane(Actor actor,Rectangle box,int side,int toEdge,int? barrier=null)
+        private bool OpenBuildLane(Actor actor,Rectangle box,int side,int toEdge,Rectangle? barrier=null)
         {
             var body = actor.Body;
             int distance = Math.Min(16*16,toEdge+box.Width+box.Height);
             var origin = new Vector2(box.X,box.Y);
             var start = origin + new Vector2(side < 0 ? -distance : 0,0);
+            bool closure=barrier.HasValue && SealsOpening(barrier.Value,box);
             if (CompanionMobilityGeometry.TransportSpace(start,box.Width+distance,box.Height))
-                return !ClosedBuildPocket(box,side,barrier ?? box.Center.X);
+            {
+                if (!ClosedBuildPocket(box,side,barrier,closure)) return true;
+                if (!closure) return false;
+            }
             if (body.gravDir != 1) return false;
             int rise = Math.Min(12,CompanionNavigator.ConstructionRise(body,actor.Mobility));
             for (int y=1;y<=rise;y++)
             {
                 var up = new Vector2(0,16*y);
                 if (!CompanionMobilityGeometry.TransportSpace(origin-up,box.Width,16)) break;
-                if (CompanionMobilityGeometry.TransportSpace(start-up,box.Width+distance,box.Height)) return true;
+                if (!CompanionMobilityGeometry.TransportSpace(start-up,box.Width+distance,box.Height)) continue;
+                var raised=box;
+                raised.Y-=16*y;
+                if (!ClosedBuildPocket(raised,side,barrier,closure)) return true;
+                if (!closure) return false;
             }
             return false;
         }
 
-        // Only trace a low, bounded corridor. In the open the first missing
-        // ceiling ends the probe. Keep the same body width when considering
-        // an opening above or below: a one-tile notch cannot admit a player.
-        private bool ClosedBuildPocket(Rectangle box,int side,int barrier)
+        // Only losing an existing passage calls for the stricter exit
+        // check. Filling against a solid back wall does not close a door,
+        // even if there is no clearance above or below the new block.
+        private static bool SealsOpening(Rectangle barrier,Rectangle body)
+        {
+            int left=barrier.Left-body.Width, width=barrier.Width+2*body.Width;
+            bool Fits(int y) => CompanionMobilityGeometry.TransportSpace(new Vector2(left,y),width,body.Height);
+            if (Fits(barrier.Top-body.Height) || Fits(barrier.Bottom)) return false;
+            // Probe the current world at each floor crossing the proposed
+            // solid, with room to enter and leave on both sides. Keep this
+            // local to the object and the worker's actual body.
+            for (int feet=barrier.Top+16;feet<barrier.Bottom+body.Height;feet+=16)
+                if (Fits(feet-body.Height)) return true;
+            return false;
+        }
+
+        // Treat the proposed solid as occupied without editing the world.
+        // A recess beside the closing tile only counts as a way around it
+        // when the whole body can clear that tile, in both dimensions. Test
+        // the lane we actually reached, including a raised approach.
+        private bool ClosedBuildPocket(Rectangle box,int side,Rectangle? barrier,bool closure)
         {
             int ceiling = box.Top/16-1, floor = (box.Bottom+15)/16;
             int start = (side < 0 ? box.Right-1 : box.Left)/16;
             int opening = (box.Width+15)/16, above=0, below=0;
+            int top = Math.Min(box.Top,barrier?.Top ?? box.Top)-box.Height;
+            int bottom = Math.Max(box.Bottom,barrier?.Bottom ?? box.Bottom)+box.Height;
+            bool Clear(int x,int y)
+            {
+                if (barrier.HasValue && barrier.Value.Contains(x*16+8,y*16+8)) return false;
+                byte tile=CompanionRouteGrid.Classify(x,y);
+                return tile!=CompanionRouteGrid.Unknown && tile!=CompanionRouteGrid.Solid &&
+                    !CompanionZones.Current.Has(x,y,ZoneKind.Move);
+            }
             for (int i=0;i<32;i++)
             {
                 int x = start + i*side;
-                byte top = CompanionRouteGrid.Classify(x,ceiling);
-                byte bottom = CompanionRouteGrid.Classify(x,floor);
-                if (top==CompanionRouteGrid.Unknown || bottom==CompanionRouteGrid.Unknown) return true;
-                above = top==CompanionRouteGrid.Solid ? 0 : above+1;
-                below = bottom==CompanionRouteGrid.Solid ? 0 : below+1;
-                if (above>=opening || below>=opening) return false;
-                for (int y=ceiling+1;y<floor;y++)
+                for (int y=ceiling+1;y<floor;y++) if (!Clear(x,y)) return true;
+                if (closure)
                 {
-                    byte cell = CompanionRouteGrid.Classify(x,y);
-                    if (cell==CompanionRouteGrid.Unknown || cell==CompanionRouteGrid.Solid ||
-                        CompanionZones.Current.Has(x,y,ZoneKind.Move)) return true;
+                    // Local headroom cannot cross the closed doorway.
+                    // Keep tracing this lane to the owner or its end.
+                    if (owner!=null && owner.active && !owner.dead && Math.Abs(owner.Bottom.Y-box.Bottom)<16 &&
+                        (int)(owner.Center.X/16)==x) return false;
+                    continue;
                 }
+                int up=ceiling, down=floor;
+                while ((up+1)*16>top && Clear(x,up)) up--;
+                while (down*16<bottom && Clear(x,down)) down++;
+                above = (up+1)*16<=top ? above+1 : 0;
+                below = down*16>=bottom ? below+1 : 0;
+                if (above>=opening || below>=opening) return false;
             }
             // An uninterrupted low passage at the limit is inconclusive.
             // Prefer keeping a currently open passage to a nearby owner.
             // Someone elsewhere or behind a wall cannot decide this lane.
             if (owner==null || !owner.active || owner.dead || Math.Abs(owner.Bottom.Y-box.Bottom)>=16 ||
-                Math.Abs(owner.Center.X-box.Center.X)>16*10 || (owner.Center.X-barrier)*side>=0) return false;
+                Math.Abs(owner.Center.X-box.Center.X)>16*10 || (owner.Center.X-(barrier?.Center.X ?? box.Center.X))*side>=0) return false;
             int left=Math.Min(box.Left,owner.Hitbox.Left), right=Math.Max(box.Right,owner.Hitbox.Right);
             return CompanionMobilityGeometry.TransportSpace(new Vector2(left,box.Y),right-left,box.Height);
         }

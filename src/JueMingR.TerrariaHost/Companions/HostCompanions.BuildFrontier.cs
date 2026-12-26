@@ -15,11 +15,16 @@ namespace JueMingR.TerrariaHost.Companions
             private readonly int left, top, width, height, columns;
             private readonly int[] slots;
             private readonly byte[] pending, passable;
-            private readonly bool[] waiting, solid;
+            private readonly ConstructionGap[] waiting;
+            private readonly bool[] solid;
             private int open;
             private readonly bool backfill;
-            internal bool MultiCourseFill => backfill && height>1 && width>1;
-            private int occupied = -1;
+            private int occupied = -1, edge = -1, heading;
+            private Rectangle bay;
+            internal int Retreat { get; private set; }
+            internal bool Below(Point p) => bay.Contains(p);
+            internal bool OnLowerFace(int y) => y==bay.Bottom;
+            internal int Level(Point p,int reach) => p.Y<bay.Top+reach-1 ? bay.Top-1 : bay.Bottom;
 
             // Keep the 64x64 core / 100x100 halo read budgets. A short
             // panorama can share one hand frontier across storage seams.
@@ -39,7 +44,7 @@ namespace JueMingR.TerrariaHost.Companions
                 slots = new int[width*height];
                 pending = new byte[columns*((height+7)/8)];
                 passable = new byte[pending.Length];
-                waiting = new bool[slots.Length];
+                waiting = new ConstructionGap[slots.Length];
                 solid = new bool[slots.Length];
 
                 for (int i=0;i<state.Cells.Length;i++)
@@ -52,10 +57,24 @@ namespace JueMingR.TerrariaHost.Companions
                         cell.TileType<Main.tileSolid.Length && Main.tileSolid[cell.TileType] && !Main.tileSolidTop[cell.TileType];
                     if (!solid[y*width+x]) { passable[Bin(x,y)]++; open++; }
                 }
-                backfill = open==0;
+                // A full page, including a single strip over the bank,
+                // has no aisle. On a mixed page only the buried parts
+                // need this constraint, not the entire surrounding shell.
+                backfill = open==0 && state.Cells.Length==slots.Length;
             }
 
             private int Bin(int x,int y) => y/8*columns+x/8;
+
+            private bool Buried(int x,int y) => x>0 && y>0 && x+1<width && y+1<height &&
+                solid[y*width+x] && solid[y*width+x-1] && solid[y*width+x+1] &&
+                solid[(y-1)*width+x] && solid[(y+1)*width+x];
+
+            internal bool InFill(BlueprintWork state,Point p)
+            {
+                if (backfill) return width>1 && height>1;
+                int x=p.X-state.X-left, y=p.Y-state.Y-top;
+                return Buried(x,y) || Buried(x-1,y) || Buried(x+1,y) || Buried(x,y-1) || Buried(x,y+1);
+            }
 
             // The page owns the remaining work. A station estimate must
             // neither wake a rejected slot nor advance the page.
@@ -63,7 +82,11 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 int i=x-state.X-left, j=y-state.Y-top;
                 if ((uint)i>=width || (uint)j>=height) return false;
-                int slot=slots[j*width+i];
+                int offset=j*width+i;
+                int slot=slots[offset];
+                // A run may unlock its next tile, not an occupied cell
+                // or an unrelated native refusal. This is a forecast only.
+                if (waiting[offset]==ConstructionGap.Support) slot=Math.Abs(slot);
                 if (slot<=0) return false;
                 ref readonly var cell=ref state.Cells[slot-1];
                 var tile=Main.tile[x,y];
@@ -77,14 +100,14 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 int offset = (cell.Y-top)*width+cell.X-left;
                 if (gap == ConstructionGap.Support || gap == ConstructionGap.Shape || gap == ConstructionGap.Occupied)
-                    waiting[offset] = true;
+                    waiting[offset] = gap;
                 if (gap == ConstructionGap.Occupied) occupied = offset;
             }
 
             private void Wake(int offset)
             {
-                if (!waiting[offset] || slots[offset] >= 0) return;
-                waiting[offset] = false;
+                if (waiting[offset]==ConstructionGap.None || slots[offset] >= 0) return;
+                waiting[offset] = ConstructionGap.None;
                 if (!solid[offset]) { passable[Bin(offset%width,offset/width)]++; open++; }
                 slots[offset] = -slots[offset];
                 pending[Bin(offset%width,offset/width)]++;
@@ -98,6 +121,18 @@ namespace JueMingR.TerrariaHost.Companions
                 var work = state.Work;
                 var area = work.Placement ?? new Rectangle(work.Point.X,work.Point.Y,1,1);
                 int x0 = state.X+left, y0 = state.Y+top;
+                if (!backfill && work.Operation=="place_tile" && !work.Placement.HasValue)
+                {
+                    int x=work.Point.X-x0, y=work.Point.Y-y0;
+                    if (InFill(state,work.Point) || Below(work.Point)) edge=-1;
+                    else if ((uint)x<width && (uint)y<height)
+                    {
+                        int next=y*width+x;
+                        if (edge<0 || Math.Abs(edge%width-x)+Math.Abs(edge/width-y)!=1) heading=0;
+                        else if (edge/width==y) heading=Math.Sign(next-edge);
+                        edge=next;
+                    }
+                }
                 for (int y=Math.Max(0,area.Top-y0-1);y<Math.Min(height,area.Bottom-y0+1);y++)
                     for (int x=Math.Max(0,area.Left-x0-1);x<Math.Min(width,area.Right-x0+1);x++)
                         if (Math.Abs(slots[y*width+x]) != state.Index+1) Wake(y*width+x);
@@ -123,6 +158,32 @@ namespace JueMingR.TerrariaHost.Companions
                 // downward reach. Boarding a mount must not move the seam.
                 int course = Math.Max(1,ry);
                 int side = state.Order.Side, best = -1, bestCost = int.MaxValue;
+
+                // A filled bay beneath a continuous floor has two working
+                // faces. Finish the downward reach from the existing bank
+                // first, then work back along the lower floor by column.
+                int NextColumn()
+                {
+                    for (int i=0;i<bay.Width;i++)
+                    {
+                        int x=(Retreat<0 ? bay.Right-1-i : bay.Left+i)-x0;
+                        for (int y=bay.Top-y0;y<Math.Min(bay.Bottom-y0,bay.Top-y0+course-1);y++)
+                            if (slots[y*width+x]>0) return y*width+x;
+                    }
+                    for (int i=0;i<bay.Width;i++)
+                    {
+                        int x=(Retreat<0 ? bay.Right-1-i : bay.Left+i)-x0;
+                        for (int y=bay.Bottom-y0-1;y>=bay.Top-y0;y--)
+                            if (slots[y*width+x]>0) return y*width+x;
+                    }
+                    return -1;
+                }
+                if (bay.Width>0 && open==0)
+                {
+                    int next=NextColumn();
+                    if (next>=0) return Claim(next);
+                    bay=default;
+                }
                 int Cost(int x,int y)
                 {
                     int deep = side < 0 ? width-1-x : x;
@@ -177,6 +238,21 @@ namespace JueMingR.TerrariaHost.Companions
                             if (cost<bestCost) { bestCost=cost;best=slot; }
                         }
                 }
+                // An accepted placement creates a new face. Follow it
+                // around corners before comparing unrelated elevations.
+                // Keep the horizontal direction across a rise. Neither a
+                // planned use nor a hammer swing creates another support.
+                if (edge>=0 && open==0)
+                {
+                    int x=edge%width, y=edge/width;
+                    int dir=heading!=0 ? heading : cx>x ? -1 : 1;
+                    bool Available(int i,int j) => (uint)i<width && (uint)j<height && slots[j*width+i]>0;
+                    if (Available(x+dir,y)) return Claim(edge+dir);
+                    if (Available(x-dir,y)) return Claim(edge-dir);
+                    if (Available(x,y-1)) return Claim(edge-width);
+                    if (Available(x,y+1)) return Claim(edge+width);
+                    edge=-1;
+                }
                 var candidates = open>0 ? passable : pending;
                 int first=-1, lower=int.MaxValue;
                 for (int k=0;k<pending.Length;k++)
@@ -189,10 +265,40 @@ namespace JueMingR.TerrariaHost.Companions
                 Consider(first);
                 for (int k=0;k<pending.Length;k++)
                     if (k!=first && candidates[k]>0 && LowerBound(k)<bestCost) Consider(k);
-                if (!solid[best]) { passable[Bin(best%width,best/width)]--; open--; }
-                pending[Bin(best%width,best/width)]--;
-                slots[best]=-slots[best];
-                return -slots[best]-1;
+                if (!backfill && open==0 && solid[best])
+                {
+                    int floor=(int)Math.Round(body.Bottom.Y/16)-y0;
+                    int bottom=best/width, x=best%width;
+                    if (floor>=0 && floor+course<bottom && bottom-floor<=course*3 && solid[floor*width+x])
+                    {
+                        while (bottom+1<height && bottom-floor<course*3 && solid[(bottom+1)*width+x]) bottom++;
+                        bool Column(int i)
+                        {
+                            if ((uint)i>=width || !solid[floor*width+i]) return false;
+                            for (int y=floor+1;y<=bottom;y++) if (!solid[y*width+i]) return false;
+                            return CompanionRouteGrid.Classify(x0+i,y0+floor)==CompanionRouteGrid.Solid;
+                        }
+                        int a=x,b=x;
+                        while (x-a<rx*2 && Column(a-1)) a--;
+                        while (b-x<rx*2 && Column(b+1)) b++;
+                        if (a<b && Column(x))
+                        {
+                            bay=new Rectangle(a+x0,floor+1+y0,b-a+1,bottom-floor);
+                            Retreat=a<width-1-b ? -1 : 1;
+                            return Claim(NextColumn());
+                        }
+                    }
+                }
+                return Claim(best);
+            }
+
+            private int Claim(int slot)
+            {
+                int bin=Bin(slot%width,slot/width);
+                if (!solid[slot]) { passable[bin]--; open--; }
+                pending[bin]--;
+                slots[slot]=-slots[slot];
+                return -slots[slot]-1;
             }
         }
     }

@@ -27,6 +27,7 @@ namespace NativeWorldTextProbe
                 Run(ItemID.SpookyHook, 23, blockRight: true);
                 Run(ItemID.GrapplingHook, 14);
                 Run(ItemID.ThornHook, 23, blockRight: true, closed: true);
+                ConstructionSupportRuns(context,host,input,actor,owner,body,other,dispatch,following,Tick);
             }
             finally
             {

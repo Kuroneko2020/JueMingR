@@ -145,6 +145,8 @@ namespace JueMingR.TerrariaHost.Companions
                 !mobility.Observed.GrappleInFlight && !mobility.Observed.GrappleAttached)
             {
                 var hold=new CompanionMobilityFrame { Status="停留" };
+                if (TaskTravel?.WalkingHand!=null)
+                    hold.Move=HostCompanions.WalkingHandInput(body,mobility,TaskTravel.WalkingHand);
                 if (body.mount.Active && mobility.Observed.UnlimitedMountHover)
                 {
                     if (Math.Abs(body.velocity.X)>body.runSlowdown) hold.Move=-Math.Sign(body.velocity.X);

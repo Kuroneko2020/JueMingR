@@ -538,11 +538,8 @@ namespace JueMingR.TerrariaHost.Companions
                 following = false;
             }
             else ResumeNavigation(feet);
-            if (!tactical && !leavingZone && AirWork && desired.Kind == NavigationGoalKind.FixedStand)
-            {
-                ApproachAirWork(body,native,feetGoal,ref frame);
-                return frame;
-            }
+            if (!tactical && !leavingZone && AirWork && desired.Kind == NavigationGoalKind.FixedStand &&
+                ApproachAirWork(body,native,feetGoal,ref frame)) return frame;
             // A selected entrance borrows the ground navigator for this
             // update only. The travel job and its final acceptance stay put.
             if (!tactical && !committed && TryFacilities(body, native, ref feetGoal, ref desired, ref frame)) return frame;

@@ -19,7 +19,7 @@ namespace NativeWorldTextProbe
         internal static void RunConstruction(object context, bool preparationOnly=false, string family=null)
         {
             var host=Get(context,"Blueprint");var tools=Get(context,"Tools");var input=Get(context,"Input");
-            if(family=="Structure")InitializeStructureNativeMetadata();
+            if(family=="Structure" || family==null && !preparationOnly)InitializeStructureNativeMetadata();
             NativeToolExecutionChecks.Initialize(context,null);
             Require((bool)Get(tools,"Available"),"construction native hooks initialized: "+GetOptional(tools,"SetupError"));
             Framing.Initialize();Main.SetupTileMerge();TorchID.Initialize();

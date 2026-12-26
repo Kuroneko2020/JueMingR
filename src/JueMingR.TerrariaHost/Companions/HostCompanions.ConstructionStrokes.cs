@@ -51,6 +51,9 @@ namespace JueMingR.TerrariaHost.Companions
                 int index = (start+i)%total;
                 int y = top+index/width;
                 int x = Reverse(y) ? right-index%width : left+index%width;
+                // Preserve the next walkable part of this run, including
+                // its lip. Resume the outer cursor after the native swing.
+                if (prior!=null && StopsAtNextSupport(body,order,x,y)) return false;
                 if (!region.Contains(x,y) || !CompanionNativeContact.Loaded(x,y) ||
                     (HostBlueprint.DemolitionLayers(Main.tile[x,y]) & layer) == 0 ||
                     !body.IsInTileInteractionRange(x,y,range,item.tileBoost) ||

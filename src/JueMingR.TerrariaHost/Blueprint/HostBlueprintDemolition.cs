@@ -152,8 +152,20 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (HoikTarget(cell) && hoikBases.TryGetValue(WiringCoordinate(actual.X,actual.Y),out var basis) &&
                 ReferenceEquals(basis.Owner,owner) && basis.OriginX == owner.OriginX && basis.OriginY == owner.OriginY &&
                 ReferenceEquals(basis.Tile,Main.tile[actual.X,actual.Y]) && SameHoikForeground(basis.Expected,actual)) return bits;
-            if (actual.TileType == cell.TileType && (BlueprintStructureSemantics.Special(cell.TileType) ||
-                cell.Payload.EntityItemType > 0 || cell.TileType == BlueprintChristmasTreeMembers.TileType)) return bits;
+            if (actual.TileType == cell.TileType)
+            {
+                if (cell.Payload.EntityItemType > 0 || cell.TileType == BlueprintChristmasTreeMembers.TileType) return bits;
+                if (BlueprintStructureSemantics.Special(cell.TileType))
+                {
+                    // Different rail kinds share a tile ID. A hammer changes
+                    // routes, never the consumed item. Only
+                    // two identified, distinct bodies can lift this protection.
+                    if (cell.TileType != Terraria.ID.TileID.MinecartTrack) return bits;
+                    var wanted = MaterialCatalog?.Tile(cell);
+                    var existing = MaterialCatalog?.Tile(actual);
+                    if (wanted == null || existing == null || wanted.SameConsumption(existing)) return bits;
+                }
+            }
             return (ushort)(bits | TaskTileBody);
         }
 

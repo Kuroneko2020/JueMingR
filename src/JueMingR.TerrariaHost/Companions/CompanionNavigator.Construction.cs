@@ -51,41 +51,87 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool AirWork { private get; set; }
         internal bool BoardForWork { private get; set; }
 
-        internal static CompanionMountChoice WorkMount(Player body,CompanionMobilitySnapshot state)
+        // Reuse the navigator's native capability comparison. Equipping a
+        // hook or changing mount options must reopen a failed approach.
+        internal (int Mode,CompanionMountChoice[] Mounts) ConstructionMode => (capability,observedMounts);
+
+        // A finite source can launch a hand in a clear column. It can
+        // never substitute for a permanent hover when holding or exiting.
+        internal static CompanionMountChoice WorkMount(Player body,CompanionMobilitySnapshot state,float rise=0)
         {
             if (body.mount.Active || state.MountChoices == null || body.noItems || body.cursed) return default;
+            CompanionMountChoice finite=default;
             foreach (var choice in state.MountChoices)
             {
-                if (!choice.Hover || choice.FlightTicks != CompanionMountChoice.UnboundedFlight ||
-                    choice.Type == MountID.Drill || MountID.Sets.DontHoldItems[choice.Type] ||
+                if (choice.Type == MountID.Drill || MountID.Sets.DontHoldItems[choice.Type] ||
                     choice.Type == MountID.Bat && body.dripping || !choice.SourceCurrent(body) ||
                     !CompanionMobilityGeometry.MountFits(body,choice.Type)) continue;
-                using (CompanionCollisionScope.Save()) if (body.mount.CanMount(choice.Type,body)) return choice;
+                bool unlimited=choice.Hover && choice.FlightTicks==CompanionMountChoice.UnboundedFlight;
+                if (!unlimited)
+                {
+                    if (rise<=0 || !choice.CanFly || finite.Valid || !CompanionNativeContact.ObservedSupport(body)) continue;
+                    var data=CompanionMobilityState.MountData(choice.Type);
+                    if (data==null || !CanCoverRise(rise,data.jumpHeight,data.jumpSpeed,
+                        CompanionMobilityState.FlightBudget(body,choice.Type,data))) continue;
+                }
+                using (CompanionCollisionScope.Save()) if (!body.mount.CanMount(choice.Type,body)) continue;
+                if (unlimited) return choice;
+                finite=choice;
             }
-            return default;
+            return finite;
+        }
+
+        // Admit a transit through hand range. This never certifies a safe
+        // stand or escape. Fuel, contacts and extra jumps are read again
+        // during the climb, including after an equipment change.
+        internal static bool WorkLift(Player body,CompanionMobilityState native,float rise)
+        {
+            var state=native.Observed;
+            if (body.mount.Active)
+                return !MountID.Sets.DontHoldItems[body.mount.Type] && (state.UnlimitedMountHover ||
+                    state.MountFly && (state.MountFlightTime>0 || body.jump>0) &&
+                    (state.MountFatigueMax<=0 || state.MountFatigue<state.MountFatigueMax));
+            if (rise<=CompanionRouteGrid.JumpRise(state) || body.jump>0 ||
+                CanFly(body,native) && WingLiftRows(state,state.WingTime,CompanionNativeContact.ObservedSupport(body))*16>=rise)
+                return true;
+            // A dry, open column supplies neither a hook anchor nor a
+            // climbable wall. Those paths belong to ordinary navigation.
+            state.HookRange=0;
+            state.WallGrip=0;
+            return (state.ExtraJumps!=0 || state.RocketAvailable) && ReachableHeight(state,rise);
         }
 
         // A work approach is a clear horizontal leg followed by a short
         // rise. The hand may interrupt a jump as soon as it is usable,
         // but a rider can finish approaching a productive hover point.
-        private void ApproachAirWork(Player body,CompanionMobilityState native,Vector2 goal,ref CompanionMobilityFrame frame)
+        private bool ApproachAirWork(Player body,CompanionMobilityState native,Vector2 goal,ref CompanionMobilityFrame frame)
         {
             var state = native.Observed;
             if (!state.Ready || native.AwaitingEquipmentObservation || state.Controlled || state.Wet ||
-                state.Pulley || state.GrappleAttached || state.GrappleInFlight || body.gravDir != 1) return;
+                state.Pulley || state.GrappleAttached || state.GrappleInFlight || body.gravDir != 1) return false;
             var delta = goal-body.Bottom;
-            var mount = BoardForWork || delta.Y>0 || -delta.Y>CompanionRouteGrid.JumpRise(state) ? WorkMount(body,state) : default;
+            var mount = BoardForWork || delta.Y>0 || -delta.Y>CompanionRouteGrid.JumpRise(state)
+                ? WorkMount(body,state,BoardForWork ? 0 : -delta.Y) : default;
             if (mount.Valid)
             {
-                if (state.HandBusy || native.Result == CompanionMobilityResult.Started) return;
+                if (state.HandBusy || native.Result == CompanionMobilityResult.Started) return true;
                 frame.Activation = CompanionMovementActivation.QuickMount;
                 frame.MountTypePlusOne = mount.Type+1;
                 frame.ItemSlot = mount.ItemSlot;
                 frame.Sequence = transportSequence = ++sequence;
                 frame.ActionId = pendingAction = ++actionId;
-                return;
+                return true;
             }
-            if (BoardForWork) return;
+            // This short leg owns only a proven direct rise or hover.
+            // Equipment may change during the trip. Fall through to ordinary
+            // navigation for ground, wall, hook and finite-flight approaches.
+            if (BoardForWork || !state.UnlimitedMountHover && (delta.Y>0 || !WorkLift(body,native,-delta.Y))) return false;
+            if (body.mount.Active && !state.UnlimitedMountHover)
+            {
+                if (!Ride(body,state,delta,Vector2.Zero,false,ref frame)) return false;
+                GuardBoundary(body,ref frame);
+                return true;
+            }
             var drift = CompanionStepSelector.RestDrift(body.velocity.X,body.runSlowdown);
             if (Math.Abs(delta.X-drift)>1) frame.Move=Math.Sign(delta.X-drift);
             if (Math.Abs(delta.X)<=6)
@@ -102,12 +148,13 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 else if (delta.Y < -1)
                 {
-                    frame.Jump = supported ? state.ReleaseJump :
-                        body.jump > 0 || CanFly(body,native) && state.WingTime > 0;
+                    frame.Jump = supported ? state.ReleaseJump : body.jump>0 ||
+                        CanFly(body,native) && state.WingTime>0 || ContinueAscent(body,state);
                 }
             }
             frame.ActionId = pendingAction = ++actionId;
             GuardBoundary(body,ref frame);
+            return true;
         }
 
         // Clearance planning can use already available lift. Boarding a

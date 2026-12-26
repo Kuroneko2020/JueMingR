@@ -45,6 +45,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal uint StagedAt, NativeAt, RetryAt, NextPickupCheck;
             internal bool Pressed, Submitted, SentToWorld, TileEcho, Cancelled, ContainerGone;
             internal bool InheritedSwing, PlacementReturned;
+            internal float PlacementPace;
             internal Point? SwitchReservation;
         }
 
@@ -360,6 +361,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             HoldTaskHandPosition(execution);
             BindWorldHand(execution,work,current,slot,item,auxiliary,productType);
+            if (construction?.Order?.Frontier!=null && !work.Placement.HasValue && work.Operation=="place_tile")
+                PlanWalkingHand(actor,construction,work);
             if (tail != null)
             {
                 work.Hand.Previous = tail.Previous;
@@ -885,7 +888,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case "place_tile": return kind==79 && packet.Length>=14 && BitConverter.ToInt16(packet,7)==hand.CreatedTile ||
                     edit==1 && packet.Length>=11 && BitConverter.ToInt16(packet,8)==hand.CreatedTile;
                 case "place_wall": return edit==3 && packet.Length>=11 && BitConverter.ToInt16(packet,8)==hand.CreatedWall;
-                case "hammer": return edit==7 || edit==14 || edit==23;
+                case "hammer": return hand.Before.Type==TileID.MinecartTrack ? edit==15 : edit==7 || edit==14 || edit==23;
                 case "place_wire": return edit==5 || edit==10 || edit==12 || edit==16;
                 case "place_actuator": return edit==8;
                 case "actuate": return edit==19;
@@ -1035,6 +1038,15 @@ namespace JueMingR.TerrariaHost.Companions
             else if (hand.Submitted && SingleConstructionPlacement(hand) && !changed && !debit && !hand.SentToWorld &&
                 !hand.Cancelled && FreeHand(actor.Body))
                 outcome = TaskOutcome("failed","这次放置没有生效。",reason:"placement-refused");
+            // A swing can outlive its jump. Retry a missed hammer only
+            // after vanilla releases the hand and the original target is
+            // still known. Never abandon a debit, edit, echo or prediction.
+            else if (construction && hand.Operation=="hammer" && hand.Submitted && known && !changed &&
+                !debit && !hand.SentToWorld && !hand.TileEcho && !hand.BlueprintLocalEffect &&
+                !hand.Cancelled && FreeHand(actor.Body) && !actor.Body.channel &&
+                !actor.Body.IsInTileInteractionRange(hand.Point.X,hand.Point.Y,ActorTileReach(actor.Body),
+                    ConstructionReach(actor.Body,hand.Source,hand.Operation)))
+                outcome=TaskOutcome("failed","挥锤时已离开作业范围。",reason:"missed-swing");
             else if (hand.Submitted && (changed || debit || hand.SentToWorld) && Main.GameUpdateCount - hand.NativeAt >= 150)
                 outcome = TaskOutcome("unconfirmed","原版已提交或有可见变化，未能确认完整结果。");
             else if (!hand.Submitted && !WorldHandCurrent(actor,hand))
@@ -1174,7 +1186,8 @@ namespace JueMingR.TerrariaHost.Companions
                 case "mine":
                 case "axe": return hand.Before.Active && !actual.Active;
                 case "hammer": return actual.Active && actual.Type == hand.Before.Type &&
-                    (actual.Slope != hand.Before.Slope || actual.Half != hand.Before.Half);
+                    (actual.Type == TileID.MinecartTrack ? actual.FrameX != hand.Before.FrameX || actual.FrameY != hand.Before.FrameY :
+                        actual.Slope != hand.Before.Slope || actual.Half != hand.Before.Half);
                 case "remove_wall": return actual.Wall == 0;
                 case "place_tile": return actual.Active && actual.Type == hand.CreatedTile;
                 case "place_wall": return actual.Wall == hand.CreatedWall;

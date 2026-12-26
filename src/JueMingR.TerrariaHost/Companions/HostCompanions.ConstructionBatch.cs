@@ -10,6 +10,54 @@ namespace JueMingR.TerrariaHost.Companions
         private const int StationSampleRadius=8;
         private const int StationSampleLimit=4*StationSampleRadius;
 
+        // A local hand hold lasts only until the next native result. Renew
+        // its walking intent with the actual stack, target and lead on each
+        // handover. A forecast never grants permission to place or spend.
+        private static void PlanWalkingHand(Actor actor,BlueprintWork state,WorldUse work)
+        {
+            var body=actor.Body;
+            var item=work.Selected;
+            var p=work.Point;
+            float lead=p.X*16+8-body.Bottom.X;
+            int dir=Math.Sign(lead);
+            if (dir==0 || item==null || !item.autoReuse || item.createTile<0 ||
+                !Main.tileSolid[item.createTile] || Main.tileSolidTop[item.createTile] ||
+                body.mount.Active || body.gravDir!=1 || Math.Abs(body.Bottom.Y-p.Y*16)>=1 ||
+                state.Order.Frontier.InFill(state,p) || !CompanionNativeContact.Loaded(p.X-dir,p.Y) ||
+                !Main.tile[p.X-dir,p.Y].nactive() || !CompanionNativeContact.Loaded(p.X+dir,p.Y) ||
+                CompanionZones.Current.Has(p.X+dir,p.Y,ZoneKind.Build) ||
+                !state.Order.Frontier.PendingLike(state,work,p.X+dir,p.Y) ||
+                !CompanionNativeContact.ObservedSupport(body)) return;
+
+            // Match one tile per ItemCheck interval. A small correction
+            // absorbs acceleration and neutral-input braking without chasing
+            // the last pixels of interaction range.
+            float adjustment=MathHelper.Clamp(Math.Abs(lead)-3*16,-3,4);
+            work.Hand.PlacementPace=dir*(16+adjustment)/Math.Max(1,(int)(item.useTime*body.tileSpeed));
+            actor.TaskTravel.WalkingHand=work.Hand;
+        }
+
+        internal static int WalkingHandInput(Player body,CompanionMobilityState mobility,TaskWorldHand hand)
+        {
+            var actor=hand.Execution.Actor;
+            var observed=mobility.Observed;
+            int dir=Math.Sign(hand.PlacementPace);
+            if (hand.Cancelled || actor.TaskWorldHand!=hand || actor.TaskWork?.Current!=hand.Execution ||
+                actor.TaskWork.Paused || hand.Source.IsAir || !observed.Ready || mobility.AwaitingEquipmentObservation ||
+                observed.Controlled || observed.Wet || observed.Pulley || observed.DashActive || body.mount.Active ||
+                body.gravDir!=1 || body.velocity.Y!=0 || dir*body.velocity.X>=Math.Abs(hand.PlacementPace) ||
+                dir*(hand.Point.X*16+8-body.Bottom.X)<body.width*.5f) return 0;
+
+            // Brake on known terrain, including the animation tail. In a
+            // guest session never require a just-predicted block to stop.
+            float speed=Math.Max(0,dir*body.velocity.X)+body.runAcceleration;
+            float stop=speed+CompanionStepSelector.RestDrift(speed,body.runSlowdown);
+            if (stop>16) return 0;
+            var at=body.position+new Vector2(dir*Math.Max(body.width*.5f,stop),0);
+            if (Main.netMode==1 && dir*(hand.Point.X*16+8-at.X-body.width*.5f)<8) return 0;
+            return !CompanionZoneMotion.Enters(body,body.position,at) && CompanionNativeContact.Supported(body,at) ? dir : 0;
+        }
+
         // Compare a few working positions once, on a new approach. Count
         // neighbouring tasks on the same row and column, not empty space
         // in the selection. Each real action still goes through the normal
@@ -28,7 +76,7 @@ namespace JueMingR.TerrariaHost.Companions
                 area.Takeoff.HasValue || work.Selected==null ||
                 // A solid multi-row fill already has a retreat order. A
                 // spot inside that volume is not a reusable workstation.
-                (red ? work.Removal==null : order.Frontier==null || order.Frontier.MultiCourseFill ||
+                (red ? work.Removal==null : order.Frontier==null || order.Frontier.InFill(state,work.Point) ||
                     work.Operation!="place_tile" && work.Operation!="place_wall")) return false;
 
             var feet=body.Bottom;
@@ -88,13 +136,14 @@ namespace JueMingR.TerrariaHost.Companions
                     {
                         if (!ClearWorkLane(feet,point,body.width,body.height)) continue;
                     }
-                    else if (!TryFooting(body,mobility,area,new Point(x,y),out point,out _)) continue;
+                    else if (!ProbeFooting(body,mobility,area,new Point(x,y),0,out point,out _)) continue;
                     if (!ConstructionStance(actor,state,work,point,true)) continue;
                     best=score;
                     stand=point;
                 }
             }
             if (best==0) return false;
+            if (!hover) area.Offered.Add(stand);
             SetTaskTravel(actor,new TaskTravel { Feet=stand,Name="作业地点",AirWork=hover,BatchStand=true });
             return true;
         }

@@ -430,7 +430,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (CanCancelProjectionPointer) CancelProjection();
             else MissedProjectionDraw(false, left, true);
         }
-        internal void MissedProjectionDraw(bool pressed, bool left, bool right)
+        internal void MissedProjectionDraw(bool pressed, bool left, bool right, bool presented = false)
         {
             if (!ProjectionEditing) return;
             // Track both levels together. A later certified right hold also
@@ -438,6 +438,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             // No action, neutral transition or coordinate is authorized here.
             projectionLeft = left; projectionRight = right;
             if (pressed) projectionFeedback = candidateProjection?.WindowBudgetBlocked == true ? PreviewTooDense :
+                presented && candidateProjection?.Renderer.PreviewIssue != null ? candidateProjection.Renderer.PreviewIssue :
+                presented && candidateProjection?.WindowPending == true ? "正在读取蓝图，请等预览显示完整后重新点击。" :
                 "本次点击未能确认，请松开后重新点击。";
         }
         private bool AdmitProjection(BlueprintProjectionCommitRequest request)

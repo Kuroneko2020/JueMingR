@@ -718,8 +718,14 @@ function Get-WorkloadLeafChecks {
         $leaves[$path]=@($leaves[$path])+@('native-BlueprintImportedMaterialsCpu')
     }
     $leaves['tests/NativeWorldTextProbe/NativeBlueprintLibraryWait.cs']+=@('native-BlueprintImportedMaterialsCpu')
-    # These native import and capture fixtures reuse the original track metadata initializer.
-    $leaves['tests/NativeWorldTextProbe/NativeLegacyPlacementIdentityChecks.cs']+=@('native-BlueprintImportedMaterialsCpu','native-BlueprintExchangeCpu','native-BlueprintPayloadCpu','native-BlueprintChristmasTreeCpu')
+    # Rail drawing, capture and both construction hands share the original
+    # Minecart metadata initializer. The crew also uses the native track setup.
+    $leaves['tests/NativeWorldTextProbe/NativeLegacyPlacementIdentityChecks.cs']+=@('native-BlueprintImportedMaterialsCpu','native-BlueprintExchangeCpu','native-BlueprintPayloadCpu','native-BlueprintChristmasTreeCpu','native-BlueprintCpu','native-BlueprintInput','native-BlueprintStructureCpu','native-BlueprintConstructionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintStructureChecks.cs']+=@('native-BlueprintConstructionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintTrackChecks.cs']=@('native-BlueprintStructureCpu')
+    foreach($helper in @('ConstructionAccess','ConstructionCourse','ConstructionSupportRun','Hook','Track')){
+        $leaves['tests/NativeWorldTextProbe/NativeCompanion'+$helper+'Checks.cs']=@('native-BlueprintConstructionCpu')
+    }
     foreach($helper in @('Build','Construction','WorldMatch','LibraryWait','HelperImport')){
         $path='tests/NativeWorldTextProbe/NativeBlueprint'+$helper
         if($helper -cne 'LibraryWait'){$path+='Checks'}

@@ -24,25 +24,67 @@ namespace JueMingR.TerrariaHost.Companions
             internal NPC Attacker;
             internal int AttackerGeneration;
             internal ConstructionExit Exit;
+            internal ConstructionApproachTrip Perch;
+            internal uint? LandingSince;
             internal bool TriedSide;
             internal Point? DeferredFooting, FinishingFooting;
             internal uint? MovingAside;
             internal int Side;
             internal BuildFrontier Frontier;
-            // A failed journey covers a hand-sized neighbourhood. Give a
-            // disjoint approach one chance, then work from here until a
-            // confirmed action or another builder changes the site.
-            private Rectangle? failedArea;
-            private bool stationary;
-            internal bool TripFailed(Point target) => stationary || failedArea?.Contains(target) == true;
-            internal void Stall(WorldUse work)
+            // Remember one failed approach, not a forbidden rectangle.
+            // A different height, working pose, capability or real change
+            // remains eligible, including within the previous hand range.
+            private (string Operation,Vector2 From,Vector2 To,int Span,int Left,int Right,
+                (int Mode,CompanionMountChoice[] Mounts) Mobility)? stalled;
+            internal void Stall(Actor actor,WorldUse work)
             {
-                if (Frontier == null || work.Arrival == null) return;
-                stationary = failedArea.HasValue;
-                int rx = work.Arrival.HorizontalRadius, ry = work.Arrival.VerticalRadius;
-                failedArea = new Rectangle(work.Point.X-rx,work.Point.Y-ry,rx*2+1,ry*2+1);
+                if (work.Arrival==null || actor.TaskTravel?.Temporary!=false) return;
+                int column=(int)(actor.TaskTravel.Feet.X/16);
+                stalled=(work.Operation,actor.Body.Bottom,actor.TaskTravel.Feet,Span,column,column,actor.Behavior.Navigator.ConstructionMode);
             }
-            internal void ResumeTravel() { failedArea = null; stationary = false; }
+            internal bool RepeatsApproach(Actor actor,WorldUse work,Vector2 feet)
+            {
+                if (!stalled.HasValue) return false;
+                var route=stalled.Value;
+                var body=actor.Body;
+                if (route.Operation!=work.Operation || route.To.Y!=feet.Y || route.Span!=Span ||
+                    !route.Mobility.Equals(actor.Behavior.Navigator.ConstructionMode) ||
+                    Math.Abs(body.Bottom.X-route.From.X)>body.width ||
+                    Math.Abs(body.Bottom.Y-route.From.Y)>body.height) return false;
+                if (feet==route.To) return true;
+                // On the underside of an unbroken red span, sliding the
+                // destination along that same overhead support does not
+                // create another ascent. Extend only through observed,
+                // adjacent solid contacts. A hole starts a new approach.
+                if (Site.Red==null || work.Operation!="mine" || route.To.Y!=work.Point.Y*16 ||
+                    body.Bottom.Y-feet.Y<=CompanionRouteGrid.JumpRise(actor.Mobility.Observed)+body.height) return false;
+                int x=(int)(feet.X/16);
+                int start=Math.Max(route.Left,Math.Min(route.Right,x));
+                if (Math.Abs(x-start)>StationSampleRadius) return false;
+                for (int i=Math.Min(start,x);i<=Math.Max(start,x);i++)
+                    if (!Site.Red.Contains(i,work.Point.Y) || !CompanionNativeContact.Loaded(i,work.Point.Y) ||
+                        CompanionRouteGrid.Classify(i,work.Point.Y)!=CompanionRouteGrid.Solid) return false;
+                route.Left=Math.Min(route.Left,x);
+                route.Right=Math.Max(route.Right,x);
+                stalled=route;
+                return true;
+            }
+            internal void ResumeTravel() => stalled=null;
+
+            // The proposed work columns share one descent through the
+            // same ceiling. Don't request that transfer again from the
+            // same bank after testing a newly available opening.
+            internal bool DescentFailed(Actor actor,WorldUse work,Point landing)
+            {
+                if (!stalled.HasValue || !Frontier.OnLowerFace(landing.Y)) return false;
+                var trip=stalled.Value;
+                var feet=actor.Body.Bottom;
+                return trip.Operation==work.Operation && trip.To.Y==landing.Y*16 &&
+                    trip.Mobility.Equals(actor.Behavior.Navigator.ConstructionMode) &&
+                    Math.Abs(trip.From.X-feet.X)<=actor.Body.width && Math.Abs(trip.From.Y-feet.Y)<=actor.Body.height &&
+                    feet.Y+actor.Body.height<trip.To.Y &&
+                    Math.Abs((int)(trip.To.X/16)-landing.X)<=work.Arrival.HorizontalRadius;
+            }
             internal Point? Bank;
             internal Point? ConflictingSupport;
             // Only native refusals allocate entries. No history survives
@@ -108,6 +150,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (order.Exit?.Returning == true) { PumpConstructionExit(step,state); return; }
                 ObserveConstructionExit(actor,order);
+                if (WaitForPerch(step,state)) return;
             }
             if (order.MovingAside.HasValue && !site.Completed)
             {
@@ -403,7 +446,9 @@ namespace JueMingR.TerrariaHost.Companions
                 if (step.Actor.TaskTravel?.Temporary == false)
                 {
                     var target = new Vector2(work.Point.X*16+8,work.Point.Y*16+8);
-                    float distance = Vector2.Distance(step.Actor.Body.Center,target);
+                    float distance = work.Arrival?.Descent!=null
+                        ? Vector2.Distance(step.Actor.Body.Bottom,step.Actor.TaskTravel.Feet)
+                        : Vector2.Distance(step.Actor.Body.Center,target);
                     if (distance <= work.Closest-16)
                     {
                         work.Closest = distance;
@@ -411,7 +456,9 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                 }
                 if (Main.GameUpdateCount-(work.AdvancedAt ?? work.Started.Value) < 300) return;
-                state.Order.Stall(work);
+                state.Order.Stall(step.Actor,work);
+                SkipConstructionWork(step,state,ConstructionGap.Route);
+                return;
             }
             var gap = result.Reason == "occupied" ? ConstructionGap.Busy :
                 result.Reason == "body-occupied" ? ConstructionGap.Occupied :
@@ -425,7 +472,6 @@ namespace JueMingR.TerrariaHost.Companions
                 result.Reason == "demolition-tool" ? ConstructionGap.Tool :
                 moving ? ConstructionGap.Reach : result.State == "waiting" ? ConstructionGap.Supplies :
                 result.State == "blocked" ? ConstructionGap.Shape : ConstructionGap.Reach;
-            if (work?.Arrival != null && state.Order.TripFailed(work.Point)) gap = ConstructionGap.Route;
             SkipConstructionWork(step,state,gap);
         }
 
@@ -477,6 +523,7 @@ namespace JueMingR.TerrariaHost.Companions
                 cell.ObjectId = 0;
                 if (!tile.Active && cell.TileType<Main.tileMoss.Length && Main.tileMoss[cell.TileType]) return PrepareMossBase(step,state,point,tile,cell);
                 return PrepareBlueprintWork(step,state,point,tile,"place_tile",null,
+                    facing:cell.TileType == TileID.MinecartTrack ? BlueprintTrackMirror.Facing(cell.FrameX) : 0,
                     material:new HostBlueprint.CompanionMaterial(source,step.Actor.Body,cell));
             }
             bool sameTile = block && tile.Active && source.TaskSameBody(site.Blue,cell,state.Objects,HostBlueprint.TaskTileBody);
@@ -485,6 +532,8 @@ namespace JueMingR.TerrariaHost.Companions
                 UnderFoot(new BlueprintProjectionBounds(x,y,1,1),step.Actor.Body,CompanionNativeContact.Feet(step.Actor.Body)) &&
                 site.ConflictingSupport(cell,state.Objects)) order.ConflictingSupport = point;
             if (block && !sameTile || wall && !sameWall) order.Gaps |= ConstructionGap.Shape;
+            if (sameTile && single && cell.TileType == TileID.MinecartTrack &&
+                PlanTrackShape(step,state,point,tile,cell,out var track)) return track;
             if (sameTile && single && (tile.Slope != cell.Slope || tile.Half != cell.HalfBrick))
             {
                 order.Layer = HostBlueprint.TaskTileBody;
@@ -524,6 +573,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (slot < 0) return TaskOutcome("blocked","缺少合适的拆除工具。",reason:"demolition-tool");
             if (state.Order.Exit?.Landed == true && (!reachable || !ActorTileReachReady(actor.Body)))
                 return TaskOutcome("failed","不在工地出口的操作范围内。");
+            if (target.Region!=null && target.Operation=="mine" && AdvanceAlongSupport(actor,state,new Point(target.X,target.Y)))
+                return TaskOutcome("running","正在移到下一个落脚点。",reason:"local-search");
             if (!reachable && target.Region != null && state.Order.Excluded == 0)
             {
                 if (LocalRemoval(actor,state,target.Layer,slot,null,out var nearby,out bool pending)) target = nearby;

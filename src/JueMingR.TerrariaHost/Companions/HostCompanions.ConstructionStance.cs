@@ -92,7 +92,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var top = CompanionNativeContact.TopLeft(body,feet);
                 ActorTileReach(body).GetRanges(out int rx,out int ry);
                 int boost = ConstructionReach(body,work.Selected,work.Operation);
-                if (CompanionZoneMotion.AtFeet(body,feet) ||
+                if (state.Order.RepeatsApproach(actor,work,feet) || CompanionZoneMotion.AtFeet(body,feet) ||
                     work.Point.X < (int)(top.X/16)-rx-boost || work.Point.X >= Math.Ceiling((top.X+body.width)/16)+rx+boost ||
                     work.Point.Y < (int)(top.Y/16)-ry-boost || work.Point.Y >= Math.Ceiling((top.Y+body.height)/16)+ry+boost)
                     return false;
@@ -122,6 +122,9 @@ namespace JueMingR.TerrariaHost.Companions
                 area.PreferredFooting = order.Bank is Point bank && Math.Abs(bank.X-work.Point.X) <= radius
                     ? bank : new Point(work.Point.X + order.Side*Math.Max(1,radius-1),
                         (int)Math.Round(CompanionNativeContact.Feet(body).Y/16));
+                if (order.Frontier.Below(work.Point))
+                    area.PreferredFooting=new Point(work.Point.X+order.Frontier.Retreat*Math.Max(2,radius-2),
+                        order.Frontier.Level(work.Point,ry+boost));
             }
             else if (order.Exit != null) area.PreferredFooting = order.Exit.Landing.ToTileCoordinates();
             return area;
@@ -135,6 +138,13 @@ namespace JueMingR.TerrariaHost.Companions
             var work = state.Work;
             var body = actor.Body;
             var feet = CompanionNativeContact.Feet(body);
+            if (state.Result.Reason=="missed-swing" && Main.GameUpdateCount-(work.AdvancedAt ?? work.Started.Value)<300)
+            {
+                work.Hand=null;
+                state.Result=null;
+                SetTaskTravel(actor,null);
+                return true;
+            }
             if (state.Result.Reason == "placement-refused")
             {
                 var key = (work.Point,work.Operation);
@@ -193,10 +203,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var body=actor.Body;
             var mobility=actor.Mobility.Observed;
-            int rise=CompanionNavigator.ConstructionRise(body,actor.Mobility);
             if (body.gravDir!=1 || !mobility.Ready || mobility.Controlled || mobility.Wet || mobility.Pulley ||
-                mobility.GrappleAttached || mobility.GrappleInFlight || actor.Mobility.AwaitingEquipmentObservation ||
-                body.mount.Active && !mobility.UnlimitedMountHover) return false;
+                mobility.GrappleAttached || mobility.GrappleInFlight || actor.Mobility.AwaitingEquipmentObservation) return false;
             var feet=body.Bottom;
             // On foot the next jump starts from a real contact. If the
             // preceding press happened in midair, let ordinary navigation
@@ -219,9 +227,9 @@ namespace JueMingR.TerrariaHost.Companions
             int width=body.width,height=body.height;
             if (descend || dy>CompanionRouteGrid.JumpRise(mobility))
             {
-                var mount=CompanionNavigator.WorkMount(body,mobility);
+                var mount=CompanionNavigator.WorkMount(body,mobility,dy);
                 if (mount.Valid) { width=mount.Width; height=mount.Height; }
-                else if (descend && !mobility.UnlimitedMountHover || dy>rise*16) return false;
+                else if (descend && !mobility.UnlimitedMountHover || !CompanionNavigator.WorkLift(body,actor.Mobility,dy)) return false;
             }
             int radius=Math.Max(1,area.HorizontalRadius-1);
             int side=state.Order.Side!=0 ? state.Order.Side : feet.X<(area.X+.5f)*16 ? -1 : 1;
@@ -272,8 +280,26 @@ namespace JueMingR.TerrariaHost.Companions
         private bool ApproachTakeoff(Actor actor,BlueprintWork state,ArrivalSearch area)
         {
             var body=actor.Body;
-            int side=area.X<state.X+state.View.Width/2 ? -1 : 1;
             if (Math.Abs(area.X-body.Bottom.X/16)<=area.HorizontalRadius+2 || body.gravDir!=1) return false;
+            // Approach a real takeoff before spending limited flight.
+            // Red sites have no Blueprint view or projected floor.
+            int side=body.Bottom.X<(area.X+.5f)*16 ? -1 : 1;
+            int floor=(int)Math.Round(body.Bottom.Y/16);
+            int rise=floor-area.Y-area.VerticalRadius+2;
+            if (rise>0 && CompanionNativeContact.ObservedSupport(body) &&
+                (CompanionNavigator.WorkLift(body,actor.Mobility,rise*16) ||
+                 CompanionNavigator.WorkMount(body,actor.Mobility.Observed,rise*16).Valid))
+                for (int n=0;n<3;n++)
+                {
+                    int x=area.X+side*(n==0 ? Math.Max(1,area.HorizontalRadius-2) : n==1 ? 0 : -2);
+                    if (!WorldGen.InWorld(x,floor,5) ||
+                        !ProbeFooting(body,actor.Mobility.Observed,area,new Point(x,floor),0,out var launch,out _) ||
+                        CompanionZoneMotion.AtFeet(body,launch)) continue;
+                    SetTaskTravel(actor,new TaskTravel { Feet=launch,Name="作业地点" });
+                    return true;
+                }
+            if (state.View==null) return false;
+            side=area.X<state.X+state.View.Width/2 ? -1 : 1;
             for (int n=0;n<4;n++)
             {
                 int x=area.X+(n%2==0 ? 0 : side*3);
@@ -288,10 +314,46 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
+        // A solid floor can be reached from either side while leaving
+        // no way down through it. Try one existing opening and an outside
+        // descent only when a direct walk towards the bank is blocked.
+        private bool TryUpperOpening(Actor actor,BlueprintWork state,ArrivalSearch area)
+        {
+            var body=actor.Body;
+            var feet=body.Bottom;
+            var observed=actor.Mobility.Observed;
+            if (area.Takeoff.HasValue || !observed.Ready || observed.Controlled || observed.Wet ||
+                body.gravDir!=1 || feet.Y<=state.Y*16 ||
+                !(area.PreferredFooting is Point floor) || floor.Y*16<=feet.Y+16 ||
+                !state.Order.Frontier.OnLowerFace(floor.Y)) return false;
+            var mount=CompanionNavigator.WorkMount(body,observed);
+            if (!mount.Valid && !observed.UnlimitedMountHover) return false;
+            int width=mount.Valid ? mount.Width : body.width, height=mount.Valid ? mount.Height : body.height;
+            int at=(int)(feet.X/16);
+            int edge=state.Order.Frontier.Retreat<0 ? Math.Max(at-96,state.X-2) :
+                Math.Min(at+96,state.X+state.View.Width+2);
+            var drop=new Vector2(edge*16,floor.Y*16);
+            if (ClearWorkLane(feet,new Vector2(edge*16,feet.Y),width,height)) return false;
+            int top=Math.Max(floor.Y-32,state.Y-1)*16;
+            for(int n=0;n<=48;n++)
+            {
+                int x=at+AlternatingOffset(n);
+                if (Math.Abs(x-edge)>96 || CompanionRouteGrid.Classify(x,top/16+1)==CompanionRouteGrid.Solid) continue;
+                var exit=new Vector2(x*16+8,top);
+                if (!ClearWorkLane(feet,exit,width,height) ||
+                    !CompanionMobilityGeometry.TransportSpace(new Vector2(exit.X-width*.5f-6,top-height),
+                        width+12,height+(int)Math.Ceiling(feet.Y-top)) ||
+                    !ClearWorkLane(exit,drop,width,height)) continue;
+                area.Takeoff=exit;
+                area.Descent=drop;
+                SetTaskTravel(actor,new TaskTravel { Feet=exit,Name="作业地点",AirWork=true });
+                return true;
+            }
+            return false;
+        }
+
         private CompanionTaskOutcome ApproachConstructionWork(Actor actor,BlueprintWork state,WorldUse work)
         {
-            if (state.Order.TripFailed(work.Point))
-                return TaskOutcome("failed","前往此区域的路线受阻。",reason:"route-stalled");
             var area=work.Arrival ?? (work.Arrival=ConstructionApproach(actor,state,work));
             if (actor.TaskTravel is TaskTravel trip && !trip.Temporary)
             {
@@ -301,13 +363,26 @@ namespace JueMingR.TerrariaHost.Companions
                 // counter is being reset by repeated landing attempts.
                 // Use the order's actual approach progress, not that counter.
                 bool hover=actor.Body.mount.Active && actor.Mobility.Observed.UnlimitedMountHover;
-                if ((trip.AirWork || hover) && actor.Body.velocity.LengthSquared()<.01f &&
+                if ((trip.AirWork || hover && state.Order.Frontier?.Below(work.Point)!=true) && actor.Body.velocity.LengthSquared()<.01f &&
                     Main.GameUpdateCount-(work.AdvancedAt ?? work.Started ?? Main.GameUpdateCount)>=48)
-                    return TaskOutcome("failed","已知通路无法抵达原版作业范围。",reason:"stance");
-                if (area.Takeoff==trip.Feet && (trip.Arrived || distance<=(trip.AirWork?6*6:16*16)))
+                {
+                    area.Offered.Add(trip.Feet);
+                    SetTaskTravel(actor,null);
+                }
+                else if (area.Takeoff==trip.Feet && (trip.Arrived || distance<=(trip.AirWork?6*6:16*16)))
                 {
                     SetTaskTravel(actor,null);
-                    area.AirChecked=false;
+                    if (area.Descent is Vector2 drop)
+                    {
+                        if (area.Takeoff!=drop)
+                        {
+                            area.Takeoff=drop;
+                            SetTaskTravel(actor,new TaskTravel { Feet=drop,Name="作业地点",AirWork=true });
+                        }
+                        else area.Descent=null;
+                        work.Closest=float.MaxValue;
+                    }
+                    else area.AirChecked=false;
                 }
                 else if (trip.AirWork && distance<4) SetTaskTravel(actor,null);
             }
@@ -319,14 +394,21 @@ namespace JueMingR.TerrariaHost.Companions
                 if (state.Order.Site.Red!=null && !state.Order.HasRoom(StationSampleLimit))
                     return TaskOutcome("running","正在查看附近的作业位置。");
                 area.AirChecked=true;
-                if (!TryBatchStand(actor,state,work,area)) TryAirWork(actor,state,work,area);
+                if (state.Order.Frontier?.Below(work.Point)==true)
+                {
+                    if (!TryUpperOpening(actor,state,area) && area.PreferredFooting is Point landing &&
+                        state.Order.DescentFailed(actor,work,landing))
+                        return TaskOutcome("failed","前往作业地点的路线受阻。",reason:"route-stalled");
+                }
+                else if (!TryBatchStand(actor,state,work,area) && !TryAirWork(actor,state,work,area))
+                    TryPerchWork(actor,state,work,area);
             }
             if (actor.TaskTravel==null)
             {
                 if (!FindTaskFooting(actor,area,out var feet,out bool exhausted,
-                    landing=>ConstructionStance(actor,state,work,landing,true)))
+                    landing=>ConstructionStance(actor,state,work,landing,true),edgeFootings:state.Order.Frontier!=null))
                 {
-                    if (exhausted && !area.Takeoff.HasValue && state.View!=null && ApproachTakeoff(actor,state,area))
+                    if (exhausted && !area.Takeoff.HasValue && ApproachTakeoff(actor,state,area))
                     {
                         area.Takeoff=actor.TaskTravel.Feet;
                         return TaskTravelProgress(actor,"正在接近原版作业范围。");
@@ -339,8 +421,14 @@ namespace JueMingR.TerrariaHost.Companions
                 // Use the same direct hover control for nearby ordinary
                 // feet. A target on a floor does not mandate dismounting
                 // before the hand can use it.
+                // Placement uses the native pixel hitbox. The fractional
+                // body can overlap the newly built side by less than one
+                // pixel. Start the retreat sweep at that same hitbox.
+                var start=body.Bottom;
+                if (state.Order.Frontier?.Below(work.Point)==true && delta.X<0)
+                    start.X=body.Hitbox.Left+body.width*.5f;
                 bool hover=body.mount.Active && actor.Mobility.Observed.UnlimitedMountHover &&
-                    delta.LengthSquared()<96*96 && ClearWorkLane(body.Bottom,feet,body.width,body.height);
+                    delta.LengthSquared()<96*96 && ClearWorkLane(start,feet,body.width,body.height);
                 SetTaskTravel(actor,new TaskTravel { Feet=feet,Name="作业地点",AirWork=hover });
             }
             return TaskTravelProgress(actor,"正在接近原版作业范围。");

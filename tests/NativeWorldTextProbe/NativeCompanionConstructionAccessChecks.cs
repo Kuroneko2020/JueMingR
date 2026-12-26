@@ -133,6 +133,71 @@ namespace NativeWorldTextProbe
                 Call(host,"ClearProjection");
             }
 
+            // A one-tile recess is not a way around a block in the middle
+            // of a four-high tunnel. In the open control the route back to
+            // the owner must remain usable, without forcing an extra trip.
+            foreach (bool sealedEnd in new[]{true,false})
+            {
+                Scene(94,94);
+                for (int x=42;x<155;x++) NativeToolsChecks.Tile(x,89,TileID.Dirt);
+                if (sealedEnd)
+                    for (int y=90;y<94;y++) NativeToolsChecks.Tile(79,y,TileID.Dirt);
+                Main.tile[88,92].wall=WallID.DirtUnsafe;
+                body.inventory[0].SetDefaults(ItemID.StoneBlock);
+                body.inventory[0].stack=5;
+                Place(context,host,input,Asset(host,new CaptureCell{Layers=CaptureLayer.Tile,TileType=TileID.Stone}),88,92);
+                owner.Bottom=new Vector2((sealedEnd ? 91 : 86)*16,94*16);
+                dispatch();
+                var job=Get(actor,"TaskWork");
+                int steps=0;
+                while (++steps<=900 && GetOptional(actor,"TaskWork")!=null)
+                {
+                    Tick();
+                    if (Main.tile[88,92].active())
+                        Require(sealedEnd ? body.Hitbox.Left>=89*16 : body.Hitbox.Right<=88*16,
+                            "finish on the open side in a four-high tunnel");
+                }
+                Require((string)Get(job,"State")=="succeeded" && following() && Main.tile[88,92].active() &&
+                    body.inventory[0].stack==4,"clearance is measured for the whole body without blocking an open lane");
+                Console.WriteLine($"ACCESS four-high sealedEnd={sealedEnd} steps={steps} feet={body.Bottom}");
+                Call(host,"ClearProjection");
+            }
+
+            // Height in the room does not determine whether the body
+            // can pass the lintel after placing the sill. Keep one case
+            // where a full-height gap remains, and mirror the low hall.
+            foreach (var room in new[]{(side:1,width:7,height:6,hall:0,gap:3),
+                (side:-1,width:10,height:8,hall:2,gap:3),(side:1,width:7,height:6,hall:2,gap:4)})
+            {
+                Scene(94,94);
+                int ceiling=93-room.height;
+                for (int d=0;d<=room.width+room.hall+1;d++)
+                for (int y=ceiling;y<94;y++)
+                    if (y==ceiling || d>room.width+room.hall || d<=room.hall && y<94-room.gap)
+                        NativeToolsChecks.Tile(88-d*room.side,y,TileID.Dirt);
+                body.Bottom=new Vector2((88.5f-2*room.side)*16,94*16);
+                owner.Bottom=new Vector2((88.5f+3*room.side)*16,94*16);
+                body.inventory[0].SetDefaults(ItemID.StoneBlock);
+                body.inventory[0].stack=5;
+                Place(context,host,input,Asset(host,new CaptureCell{Layers=CaptureLayer.Tile,TileType=TileID.Stone}),88,93);
+                dispatch();
+                var job=Get(actor,"TaskWork");
+                bool? outside=null;
+                int steps=0;
+                while (++steps<=900 && GetOptional(actor,"TaskWork")!=null)
+                {
+                    Tick();
+                    if (!outside.HasValue && Main.tile[88,93].active())
+                        outside=room.side>0 ? body.Hitbox.Left>=89*16 : body.Hitbox.Right<=88*16;
+                }
+                for (int i=0;i<120;i++) Tick();
+                Console.WriteLine($"ACCESS lintel={room} outside={outside} steps={steps} feet={body.Bottom}");
+                Require(outside==(room.gap==3) && (string)Get(job,"State")=="succeeded" && following() &&
+                    body.inventory[0].stack==4 && (body.Bottom.X-88.5f*16)*room.side>16,
+                    "leave before closing the only doorway, or use the remaining passage after placing the sill");
+                Call(host,"ClearProjection");
+            }
+
             // Check the shared foreground guard without any active order,
             // including a bystander moving in after a legal candidate search.
             Scene(112,112);

@@ -236,9 +236,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // from a requested key or an estimated number of jumps.
                 if (supported) frame.Jump = body.releaseJump && (state.ExtraJumps > 0 || state.RocketAvailable || state.WallGrip > 0);
                 else if (body.jump > 0) frame.Jump = rise > 0;
-                else if (rise > 0 && state.Sliding) frame.Jump = state.ReleaseJump;
-                else if (rise > 0 && state.ExtraJumps > 0) frame.Jump = state.ReleaseJump && body.velocity.Y >= -1.25f;
-                else if (rise > 0 && state.RocketAvailable) frame.Jump = state.RocketReady;
+                else if (rise > 0) frame.Jump = ContinueAscent(body,state);
                 if (Math.Abs(dx) < 16f || traverse == Traverse.Platform && rise > 0) frame.Move = 0;
             }
             frame.ActionId = pendingAction = ++actionId;
@@ -255,6 +253,12 @@ namespace JueMingR.TerrariaHost.Companions
             landing = new Point(x, y);
             return ClearLane(body, new Vector2(body.position.X, y * 16 - body.height));
         }
+
+        // Called only after the native jump hold ends. The same release
+        // edges govern a route to a ledge and a pass through tool range.
+        private static bool ContinueAscent(Player body,CompanionMobilitySnapshot state) =>
+            state.Sliding ? state.ReleaseJump : state.ExtraJumps>0
+                ? state.ReleaseJump && body.velocity.Y>=-1.25f : state.RocketAvailable && state.RocketReady;
 
         private bool LandingPresent()
         {

@@ -15,6 +15,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal Vector2 Landing;
             internal uint Started;
+            internal ApproachProgress Progress;
             internal bool Returning, Offered, Recovering, Invalid, Landed;
             internal Point StepCell;
             internal Tile Step;
@@ -303,7 +304,13 @@ namespace JueMingR.TerrariaHost.Companions
                     Math.Abs(body.velocity.X) > 1.25f || Math.Abs(body.velocity.Y) > 1.25f ||
                     order.Exit.Landing.Y <= order.Site.Red.Bounds.Top*16 && !SelectedLanding(body,order.Site.Red,order.Exit.Landing)) ||
                 !CompanionNativeContact.ObservedSupport(body)) return;
-            var landing = body.Bottom;
+            // ObservedSupport can see contact on the *next* native step.
+            // Save that contact plane, not a fractional Y still in the air.
+            // Otherwise a removed lip can be mistaken for an outside bank.
+            if (!CompanionNativeContact.TryMove(body,body.position,new Vector2(0,2),
+                CompanionNativeContact.PlatformContact.Native(body,body.controlDown,body.stairFall),false,
+                out var contact) || !contact.Ground) return;
+            var landing = body.Bottom+(contact.Position-body.position);
             if (order.Exit == null && owner != null && owner.active && !owner.dead && owner.gravDir == 1 &&
                 owner.Bottom.Y+16 < landing.Y &&
                 Math.Abs(owner.Bottom.X-landing.X)<=10*16 && CompanionNativeContact.ObservedSupport(owner) &&
@@ -372,6 +379,16 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var exit = state.Order.Exit;
             var body = step.Actor.Body;
+            // A confirmed last break can precede touchdown. Do not let
+            // follow steer a survivable checked fall into the next shaft.
+            // A mount, renewed support or a bounded interruption ends this
+            // wait, and an explicit cancellation never comes through here.
+            if (state.Order.FinishingFooting.HasValue && body.gravDir==1 && !body.mount.Active &&
+                body.velocity.Y>0 && !CompanionNativeContact.ObservedSupport(body))
+            {
+                if (!state.Order.LandingSince.HasValue) state.Order.LandingSince=Main.GameUpdateCount;
+                if (Main.GameUpdateCount-state.Order.LandingSince.Value<180) return true;
+            }
             if (exit == null || exit.Landed || body.gravDir != 1 ||
                 !exit.Offered && SelectedLanding(body,state.Order.Site.Red,exit.Landing) &&
                 LandingGone(body,exit.Landing) ||
@@ -382,6 +399,7 @@ namespace JueMingR.TerrariaHost.Companions
             state.Work = null;
             exit.Returning = true;
             exit.Started = Main.GameUpdateCount;
+            exit.Progress=default;
             SetTaskTravel(step.Actor,new TaskTravel { Feet=exit.Landing, Name="工地出口" });
             return true;
         }
@@ -499,7 +517,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             if (exit.Confirmed && !SameTemporaryStep(exit)) exit.Invalid = true;
-            if (Main.GameUpdateCount-exit.Started > 600)
+            if (exit.Progress.Expired(exit.Started,actor.Body.Bottom,exit.Landing,actor.TaskTravel?.Temporary==true))
             {
                 Finish(exit.Offered ? "未能站稳撤离，临时垫脚未拆。" : "未能返回工地出口。");
                 return;

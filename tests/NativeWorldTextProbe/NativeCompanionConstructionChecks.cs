@@ -157,6 +157,9 @@ namespace NativeWorldTextProbe
                 Click("profile:"+first);
                 Click("construction-stop");
                 Require(Profile().Behavior.Follow,"stopping restores follow even from standby");
+                string stopped=(string)Get(window,"constructionResult");
+                Require(stopped.Contains("已停止施工") && stopped==(string)Call(crew,"ConstructionResult",Profile()),
+                    "the action page retains this worker's outcome after the order releases");
                 Require((Guid)Get(Choice(),"Previous")== (Guid)Get(stop,"Job") &&
                     (string)Get(Control("construction-start"),"Text")=="继续拆除" && Submit(stale)!=null,
                     "stopped red work is only a manual continuation, not a reusable start click");
@@ -654,6 +657,7 @@ namespace NativeWorldTextProbe
                     return Order(actor);
                 }
                 bool Following() => Profile().Behavior.Follow;
+                ConstructionTracks(context,host,input,actor,owner,body,other,StartSite,Following);
                 ConstructionFill(context,host,input,actor,owner,body,other,StartSite,Following);
                 ConstructionHouse(context,host,input,actor,owner,body,other,StartSite,Following);
                 ConstructionNativeHands(context,host,input,actor,owner,body,other,StartSite,Following);

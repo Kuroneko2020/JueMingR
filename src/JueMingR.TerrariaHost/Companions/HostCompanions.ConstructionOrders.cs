@@ -17,8 +17,12 @@ namespace JueMingR.TerrariaHost.Companions
         // One nearby-site preference per profile in this owner's world. A
         // respawn or rejoin may reuse it, never the old activation or hand.
         // A retired region or projection view must not stay alive for this.
-        private readonly Dictionary<Guid,(long Epoch, Guid Job, WeakReference<object> Target, int X, int Y)> lastConstruction =
-            new Dictionary<Guid,(long,Guid,WeakReference<object>,int,int)>();
+        private readonly Dictionary<Guid,(long Epoch, Guid Job, WeakReference<object> Target, int X, int Y, string Result)> lastConstruction =
+            new Dictionary<Guid,(long,Guid,WeakReference<object>,int,int,string)>();
+
+        internal string ConstructionResult(CompanionProfile profile) =>
+            profile!=null && lastConstruction.TryGetValue(profile.Id,out var last) && last.Epoch==profile.DataEpoch
+                ? last.Result : null;
 
         private Guid PreviousConstruction(CompanionTaskIdentity identity, Site site)
         {
@@ -134,7 +138,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Even an explicit continuation is a fresh order. Re-read the
             // current world and supplies instead of replaying pending strokes.
             lastConstruction[choice.Identity.ProfileId] = (choice.Identity.DataEpoch,job.Id,
-                new WeakReference<object>((object)site.Red ?? site.View),site.X,site.Y);
+                new WeakReference<object>((object)site.Red ?? site.View),site.X,site.Y,ConstructionResult(actor.Profile));
             actor.TaskControlId = job.Id;
             actor.AutoTeleport?.ResetObservation();
             actor.Behavior.Navigator.IntentChanged(actor.Mobility);
@@ -158,7 +162,29 @@ namespace JueMingR.TerrariaHost.Companions
             var job = step.Job;
             var actor = step.Actor;
             if (actor.TaskWork != job || job.Current != step) return;
-            if (state == "succeeded") lastConstruction.Remove(job.Identity.ProfileId);
+            // Snapshot the outcome before releasing the hand and travel.
+            // A later follow teleport or a retired projection must not erase
+            // this local message. No job, replay or world objects are retained.
+            if (lastConstruction.TryGetValue(job.Identity.ProfileId,out var last) && last.Job==job.Id &&
+                step.State is BlueprintWork work)
+            {
+                var order=work.Order;
+                var site=order.Site;
+                string stage=state=="succeeded" ? "" : order.Recalling ? " · 召回" :
+                    order.Exit?.Returning==true ? " · 撤离" :
+                    actor.TaskTravel!=null && work.Work?.Hand==null ? " · 赶路" : " · 施工";
+                string progress="";
+                if (site.Current && state!="succeeded" && !work.HasUnconfirmedWork &&
+                    (site.Red!=null || state!="partial"))
+                {
+                    var known=site.Progress();
+                    if (known.Done>=0 && known.Total>0)
+                        progress=(site.Red!=null ? " · 已清空 " : " · 已搭建 ")+known.Done+" / "+known.Total;
+                }
+                last.Result=(site.Red!=null ? "上次拆除" : "上次搭建")+stage+progress+"　"+detail;
+                if (state=="succeeded") last.Job=Guid.Empty;
+                lastConstruction[job.Identity.ProfileId]=last;
+            }
             job.State = state;
             job.Current = null;
             actor.TaskWork = null;

@@ -55,6 +55,7 @@ namespace NativeWorldTextProbe
                     Require(clipped.All(p=>p.A==0),"view fully inside a large bbox does not invent view-border outline edges");
                     Call(host,"ClearProjection");
                     PixelMirror(context,graphics,output);
+                    TrackPixels(host,graphics,output);
                     TrimExtension(context,host,input,library,graphics,output,step);
                     TrimGeometryPixels(host,graphics,output);
                     Call(host,"ClearProjection");long emptyBlocks=library.DebugProjectionStatistics.BlockReads;
@@ -68,6 +69,37 @@ namespace NativeWorldTextProbe
                 Call(host,"ClearProjection");Main.screenPosition=camera;Main.screenWidth=sw;Main.screenHeight=sh;
                 Main.GameViewMatrix.Zoom=zoom;Main.LocalPlayer.gravDir=gravity;Main.UIScale=ui;Call(host,"SetAutoBuild",automatic);
             }
+        }
+        private static void TrackPixels(object host,ProbeGraphics graphics,string output)
+        {
+            typeof(NativeLegacyPlacementIdentityChecks).GetMethod("PrepareTrackMetadata",F).Invoke(null,null);
+            graphics.LoadTexture("Tile","Images/Tiles_314",314);
+            var frames=new short[]{2,1,21,30,1,31,21,1,3};
+            var cells=frames.Select((frame,i)=>new CaptureCell { X=i,Layers=CaptureLayer.Tile,TileType=314,
+                FrameX=frame,FrameY=(short)(i==4?5:-1) }).ToArray();
+            var window=new BlueprintProjectionWindow(new BlueprintProjectionIdentity(Guid.NewGuid(),Guid.NewGuid(),"rail",1,1),
+                1,new CaptureSummary{Width=9,Height=1},new BlueprintProjectionBounds(0,0,9,1),cells,Array.Empty<CaptureObject>());
+            var renderer=Activator.CreateInstance(host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Blueprint.BlueprintProjectionRenderer",true),true);
+            int old=Main.tileFrame[314];
+            try
+            {
+                Call(renderer,"SetWindow",window);Main.screenPosition=new Vector2(40*16-160,40*16-160);
+                Action draw=()=>Call(renderer,"Draw",40,40,9,false);
+                Main.tileFrame[314]=0;
+                var first=graphics.Pixels(draw,Matrix.Identity);
+                for(int i=0;i<9;i++)Require(Enumerable.Range(0,256).Any(j=>first[(160+j/16)*960+160+i*16+j%16].A>0),
+                    "actual visible atlas pixels for rail "+i);
+                Main.tileFrame[314]=4;
+                var last=graphics.Pixels(draw,Matrix.Identity);
+                var mirror=graphics.Pixels(()=>Call(renderer,"Draw",40,40,9,true),Matrix.Identity);
+                Require(!last.SequenceEqual(first) && (long)Get(renderer,"BuildCount")==1 && (bool)Get(renderer,"PreviewComplete"),
+                    "original booster animation changes pixels without rebuilding the preview");
+                for(int y=144;y<192;y++)for(int x=160;x<304;x++)
+                    Require(last[y*960+x]==mirror[y*960+463-x],"nine reflected rails, including decorations and back slot");
+                graphics.Image(Path.Combine(output,"rails.png"),draw,Matrix.Identity);
+                Console.WriteLine("PASS rail XNB all nine bodies visible, booster animation 0/4, back slot and decorated mirror");
+            }
+            finally{Main.tileFrame[314]=old;((IDisposable)renderer).Dispose();}
         }
         private static void PixelMirror(object context,ProbeGraphics graphics,string output)
         {

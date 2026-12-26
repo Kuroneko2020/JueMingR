@@ -59,7 +59,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool wings, ref CompanionMobilityFrame frame)
         {
             var state = native.Observed;
-            if (!supported || committed || wings || state.HookRange <= 0f || body.mount.Active || state.Wet ||
+            if (!supported || committed || state.HookRange <= 0f || body.mount.Active || state.Wet ||
                 state.Pulley || body.gravDir != 1 || state.GrappleAttached || state.GrappleInFlight ||
                 body.noItems || body.cursed || HookPull.At == null ||
                 native.AwaitingEquipmentObservation || state.DashActive || state.RunSlowdown <= 0f ||
@@ -67,10 +67,20 @@ namespace JueMingR.TerrariaHost.Companions
                 Math.Abs(body.velocity.X) > .1f || Math.Abs(dx) > GoalShift ||
                 rise < LiftHeight || rise < CompanionRouteGrid.JumpRise(state) ||
                 rise > state.HookRange + body.height || CompanionZoneMotion.AtFeet(body, lastGoal)) return false;
+            // Equipped wings do not imply enough remaining lift. Retain a
+            // capable flight first, including the ordinary obstacle bypass.
+            if (wings && (state.UnlimitedWings || state.WingTime>0 &&
+                WingLiftRows(state,state.WingTime,grounded:true)*16>=rise)) return false;
 
-            int x = (int)(lastGoal.X / 16f), y = (int)Math.Round(lastGoal.Y / 16f);
-            for (int row = y; row <= y + 1; row++)
+            // A real landing can straddle an edge with its centre over air.
+            // Try the centre first, then only tiles overlapping the same
+            // footprint as the reserved landing. Keep the navigation goal.
+            int middle = (int)(lastGoal.X / 16f), y = (int)Math.Round(lastGoal.Y / 16f);
+            for (int probe=0;probe<6;probe++)
             {
+                int x = middle + (probe%3 == 0 ? 0 : probe%3 == 1 ? -1 : 1);
+                int row = y + probe/3;
+                if (x*16 >= lastGoal.X+body.width*.5f || (x+1)*16 <= lastGoal.X-body.width*.5f) continue;
                 AgilityCells++;
                 if (!CompanionMobilityGeometry.Known(x, row)) return false;
                 var tile = Main.tile[x, row];
