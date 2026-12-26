@@ -28,6 +28,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal HostCompanions.TaskTravel TaskTravel { private get; set; }
         internal Guid TaskControlId { private get; set; }
         internal HostCompanions.TaskCombat TaskCombat { private get; set; }
+        internal FishingThreats ConstructionThreats { private get; set; }
         internal bool? EffectiveFollow { private get; set; }
 
         // A task can retire between movement and the overhead HUD pass.
@@ -106,16 +107,16 @@ namespace JueMingR.TerrariaHost.Companions
             if (!body.wet) { lastAir = body.Center; hasAir = true; }
             bool lava = body.lavaWet && !body.lavaImmune && (!mobility.Observed.Ready || mobility.Observed.LavaTime <= 24);
 
-            var fishingThreats = fishing?.Threats;
+            var activityThreats = fishing?.Threats ?? ConstructionThreats;
             int escape;
             bool jumpClear, threat;
-            if (fishingThreats == null)
+            if (activityThreats == null)
                 threat = CompanionThreatField.Observe(body, seenThreats, NextThreatStamp(), out escape, out jumpClear);
             else
             {
-                threat = fishingThreats.Danger;
-                escape = fishingThreats.Escape;
-                jumpClear = fishingThreats.JumpClear;
+                threat = activityThreats.Danger;
+                escape = activityThreats.Escape;
+                jumpClear = activityThreats.JumpClear;
             }
             bool emergency = needsAir || lava || threat;
             Vector2? temporary = null;
@@ -135,6 +136,25 @@ namespace JueMingR.TerrariaHost.Companions
                 temporarySpacing = closeCombat ? 10f : 4f;
             }
             else if (canAttack || combatTarget == null) openingTarget = null;
+
+            // The idle frames between construction hands still belong to
+            // the worksite. Steering back to the standby anchor here makes
+            // a hovering worker cross the room during its own animation.
+            if (!inside && ConstructionThreats!=null && (TaskTravel==null || TaskTravel.LocalHold) &&
+                !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted &&
+                !mobility.Observed.GrappleInFlight && !mobility.Observed.GrappleAttached)
+            {
+                var hold=new CompanionMobilityFrame { Status="停留" };
+                if (TaskTravel?.WalkingHand!=null)
+                    hold.Move=HostCompanions.WalkingHandInput(body,mobility,TaskTravel.WalkingHand);
+                if (body.mount.Active && mobility.Observed.UnlimitedMountHover)
+                {
+                    if (Math.Abs(body.velocity.X)>body.runSlowdown) hold.Move=-Math.Sign(body.velocity.X);
+                    if (Math.Abs(body.velocity.Y)>CompanionNativeContact.HoverAcceleration(body))
+                        hold.Vertical=-Math.Sign(body.velocity.Y);
+                }
+                return hold;
+            }
 
             // A settled or unavailable bank needs ordinary native physics without
             // navigation's small correction inputs. Dangers still get their
@@ -174,6 +194,9 @@ namespace JueMingR.TerrariaHost.Companions
                 Navigator.ApproachOpening(temporary.Value + footOffset, temporarySpacing);
             else Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
             Navigator.FixedOwnerProjectionAt = TaskTravel?.Destination?.OwnerProjectionAt;
+            Navigator.HoldingPosition = TaskTravel?.LocalHold == true;
+            Navigator.AirWork = TaskTravel?.AirWork == true;
+            Navigator.BoardForWork = TaskTravel?.BoardForWork == true;
             var frame = Navigator.Decide(body, mobility, goal, velocity, new NavigationAcceptance(kind, spacing),
                 emergency, escape, jumpClear, followInAir, targetContactKnown, method,
                 TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, taskFishing || TaskTravel != null,
@@ -256,7 +279,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool LocalOpening(Player body, NPC target, Item weapon, CompanionShotGeometry geometry, Vector2 destination, Vector2 enemy)
         {
             sight.Reset();
-            if (weapon != null && weapon.shoot <= 0 && HostSwingAttack.Handles(weapon))
+            if (weapon != null && CompanionItemRules.ContactSwing(weapon))
                 return Swing.ActorOpening(body, weapon, target, body.position + destination - body.Center, sight) == HostAttackReachability.Reachable;
             if (!geometry.KnownFamily) return HostAttackAim.ActorDirectLine(sight, destination, enemy);
             return geometry.Opening(body, target, sight, destination - body.Center, out _) == HostAttackReachability.Reachable;

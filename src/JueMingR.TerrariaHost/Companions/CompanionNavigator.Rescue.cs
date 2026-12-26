@@ -58,6 +58,11 @@ namespace JueMingR.TerrariaHost.Companions
             var state = native.Observed;
             if (state.GrappleInFlight || state.GrappleAttached)
             {
+                // Ordinary hanging takes no repeated grapple input. A
+                // qualified construction hold gives the hand to ItemCheck;
+                // interruption or loss of proof restores rescue immediately.
+                if (!TemporaryControl && !leavingZone && state.GrappleAttached &&
+                    HostCompanions.HoldConstructionHook(body,native)) return true;
                 Interrupt();
                 hookControl = true;
                 frame.Status = "防摔中";
@@ -67,13 +72,6 @@ namespace JueMingR.TerrariaHost.Companions
                 if (state.GrappleInFlight || native.Result == CompanionMobilityResult.Started ||
                     native.AwaitingEquipmentObservation || !body.releaseJump ||
                     !native.OwnsAttachedHooks(body, out bool directional)) return true;
-
-                // An intentional pull is useful only after the body moves.
-                // Owner changes do not revoke a projectile already in the
-                // air. The normal safe-release check still owns the exit.
-                if (overheadShot != 0 && native.Sequence == overheadShot && native.ReachedHookAnchor(body) &&
-                    now - overheadAt < 60 && lastGoal.Y < body.Top.Y &&
-                    overheadOrigin - body.Center.Y < 36f && body.Center.Y - native.Hook.Center.Y > 32f) return true;
 
                 // A dangerous shaft is not an invitation to let go. Recheck
                 // on section receipt or at a bounded cadence for terrain edits.

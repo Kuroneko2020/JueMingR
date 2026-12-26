@@ -32,6 +32,17 @@ namespace JueMingR.TerrariaHost.Companions
         // observations move the cursor, never the order in which candidates run.
         private const int PreviewSegments = 24;
 
+        // The first step into a stacked platform shaft can be a one-row
+        // Walk followed by Drop. Its diagonal chord penalises the last
+        // horizontal pixels that the trailing foot must clear before Down
+        // can work. Use the same corner for distance and observation, in
+        // either gravity. Keep ordinary slopes and uphill approaches intact.
+        private static bool ClearsLip(Vector2[] points, CompanionRouteMove[] moves, int i) =>
+            moves[i] == CompanionRouteMove.EdgeDrop ||
+            moves[i] == CompanionRouteMove.Walk && i + 1 < moves.Length &&
+            moves[i + 1] == CompanionRouteMove.PlatformDrop &&
+            (points[i+1].Y - points[i].Y) * (points[i+2].Y - points[i+1].Y) > 0;
+
         internal static CompanionRoutePath From(CompanionRouteResult result)
         {
             if (result.Nodes == null || result.Nodes.Length == 0) return null;
@@ -46,7 +57,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (i > 0)
                 {
                     var step = points[i] - points[i - 1];
-                    length += result.Moves[i - 1] == CompanionRouteMove.EdgeDrop
+                    length += ClearsLip(points,result.Moves,i - 1)
                         ? Math.Abs(step.X) + Math.Abs(step.Y) : step.Length();
                 }
                 along[i] = length;
@@ -153,7 +164,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Vector2 a = Points[i], b = Points[i + 1];
                 float origin = along[i];
-                if (Moves[i] == CompanionRouteMove.EdgeDrop)
+                if (ClearsLip(Points,Moves,i))
                 {
                     // 折角与路径线一致。脚没完全迈出，还在上层的横段；
                     // 直接投到斜弦会把最后一点横移当成偏航，诱发原地跳。

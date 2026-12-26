@@ -6,7 +6,7 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class CompanionNavigator
     {
-        // A local continuation of the same Follow command. The ground graph
+        // A local continuation toward the same destination. The ground graph
         // has no node in empty air outside a cliff. After bumping the ceiling
         // (or finding no takeoff room), try a lateral flight to a real shaft.
         // Do not substitute an airborne manoeuvre for a known walking route.
@@ -46,7 +46,7 @@ namespace JueMingR.TerrariaHost.Companions
             CompanionMountChoice source, ref CompanionMobilityFrame frame)
         {
             if (!supported || committed || state.Wet || state.DashActive || state.Pulley ||
-                acceptance.Kind != NavigationGoalKind.Follow || missingContact.HasValue ||
+                !equipmentTravel || missingContact.HasValue ||
                 liftDeck.HasValue || ridge.Side != 0 || airExit.Active || HasLiftAlternative ||
                 delta.Y >= -MountClimbHeight || -delta.Y > ExitRows * 16) return false;
             int type = body.mount.Active ? body.mount.Type : -1;

@@ -66,6 +66,9 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal Vector2 Feet;
             internal bool FollowOwner, Temporary, Arrived, LocalHold;
+            internal bool AirWork, BoardForWork;
+            internal bool BatchStand;
+            internal TaskWorldHand WalkingHand;
             internal string Name;
             internal ArrivalSearch Destination;
             internal Guid Control;
@@ -98,6 +101,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal Point? Awaiting, PreferredFooting, OnlyFooting;
             internal Rectangle? ResourceBounds;
             internal bool PreferredChecked;
+            internal bool AirChecked;
+            internal ConstructionTravel Construction;
+            internal Vector2? Takeoff;
+            internal Vector2? Descent;
             internal readonly Dictionary<Point, Queue<Point>> Deferred = new Dictionary<Point, Queue<Point>>();
             internal readonly HashSet<Vector2> Offered = new HashSet<Vector2>();
             internal Queue<Point> Reopened;
@@ -675,7 +682,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool TaskSearchTurn(Actor actor) => HasTaskSearchGrant(actor);
 
         private bool FindTaskFooting(Actor actor, ArrivalSearch area, out Vector2 feet, out bool exhausted,
-            Func<Vector2, bool> accept = null)
+            Func<Vector2, bool> accept = null, bool edgeFootings = false)
         {
             feet = Vector2.Zero;
             if (!TaskSearchTurn(actor))
@@ -756,7 +763,19 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 candidate = Vector2.Zero;
                 if (!WorldGen.InWorld(point.X, point.Y, 5)) return false;
-                if (TryFooting(actor.Body, actor.Mobility.Observed, area, point, out candidate, out var unknown)) return accept?.Invoke(candidate) ?? true;
+                if (TryFooting(actor.Body, actor.Mobility.Observed, area, point, out candidate, out var unknown) &&
+                    (accept?.Invoke(candidate) ?? true)) return true;
+                // A one-tile support may have a blocked centre but enough
+                // free width on either side. Probe the real body sweep at
+                // each edge, not a horizontal translation of a valid centre.
+                if (edgeFootings && !unknown.HasValue && CompanionNativeContact.Loaded(point.X,point.Y) &&
+                    Main.tile[point.X,point.Y].nactive())
+                    for (int offset=8;offset>=-8;offset-=16)
+                    {
+                        if (ProbeFooting(actor.Body,actor.Mobility.Observed,area,point,offset,out candidate,out var missingEdge) &&
+                            accept(candidate) && area.Offered.Add(candidate)) return true;
+                        unknown=unknown ?? missingEdge;
+                    }
                 if (unknown is Point missing)
                 {
                     var key = TaskFootingSection(missing);
@@ -855,6 +874,12 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool TryFooting(Player body, CompanionMobilitySnapshot mobility, ArrivalSearch area, Point point, out Vector2 feet, out Point? unknown)
+            => ProbeFooting(body,mobility,area,point,0,out feet,out unknown) && area.Offered.Add(feet);
+
+        // Comparing stations must not consume a candidate that was never
+        // sent to navigation. Only the selected pose enters Offered.
+        private static bool ProbeFooting(Player body, CompanionMobilitySnapshot mobility, ArrivalSearch area, Point point,
+            int offset,out Vector2 feet, out Point? unknown)
         {
             feet = Vector2.Zero;
             unknown = null;
@@ -869,7 +894,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool reversed = body.gravDir < 0;
             if (tile?.active() != true || tile.inActive() || !Main.tileSolid[tile.type] ||
                 reversed && Main.tileSolidTop[tile.type]) return false;
-            var baseFeet = new Vector2(point.X * 16 + 8, (point.Y + (reversed ? 1 : 0)) * 16);
+            var baseFeet = new Vector2(point.X * 16 + 8 + offset, (point.Y + (reversed ? 1 : 0)) * 16);
             var shapes = new NavigationFootingShapes(body, mobility);
             while (shapes.TryNext(out var size))
             {
@@ -898,7 +923,7 @@ namespace JueMingR.TerrariaHost.Companions
                     unknown = unknown ?? siteUnknown;
                     continue;
                 }
-                if (!area.Offered.Add(candidate)) continue;
+                if (area.Offered.Contains(candidate)) continue;
                 feet = candidate;
                 return true;
             }
@@ -999,6 +1024,10 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (target.Arrived) previous.Arrived = true;
                 previous.LocalHold = target.LocalHold;
+                previous.AirWork = target.AirWork;
+                previous.BoardForWork = target.BoardForWork;
+                previous.BatchStand = target.BatchStand;
+                previous.WalkingHand = target.WalkingHand;
                 previous.Name = target.Name;
                 ApplyTaskTravelMethod(actor, owner);
                 return;

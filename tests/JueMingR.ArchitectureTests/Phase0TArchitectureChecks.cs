@@ -126,6 +126,7 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Features.Blueprint.BlueprintProjectionReceiptKind", "JueMingR.Features.Blueprint.BlueprintProjectionReceipt",
                 "JueMingR.Features.Blueprint.BlueprintProjectionFailureScope", "JueMingR.Features.Blueprint.BlueprintProjectionFailureStage",
                 "JueMingR.Features.Blueprint.BlueprintTemplateKey", "JueMingR.Features.Blueprint.BlueprintProjectionMask", "JueMingR.Features.Blueprint.BlueprintProjectionPlacement",
+                "JueMingR.Features.Blueprint.RedRegion", "JueMingR.Features.Blueprint.RedRegionMap",
                 "JueMingR.Features.Blueprint.BlueprintSceneRecord", "JueMingR.Features.Blueprint.BlueprintSceneDocument", "JueMingR.Features.Blueprint.BlueprintHoikPending",
                 "JueMingR.Features.Blueprint.BlueprintSceneCodec", "JueMingR.Features.Blueprint.BlueprintSceneHistory",
                 "JueMingR.Features.Blueprint.BlueprintProjectionView", "JueMingR.Features.Blueprint.IBlueprintHorizontalMirrorProfile", "JueMingR.Features.Blueprint.IBlueprintImportProfile", "JueMingR.Features.Blueprint.IBlueprintEntityImportProfile", "JueMingR.Features.Blueprint.IBlueprintCapturePayloadSource",
