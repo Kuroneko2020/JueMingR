@@ -723,7 +723,8 @@ function Get-WorkloadLeafChecks {
     $leaves['tests/NativeWorldTextProbe/NativeLegacyPlacementIdentityChecks.cs']+=@('native-BlueprintImportedMaterialsCpu','native-BlueprintExchangeCpu','native-BlueprintPayloadCpu','native-BlueprintChristmasTreeCpu','native-BlueprintCpu','native-BlueprintInput','native-BlueprintStructureCpu','native-BlueprintConstructionCpu')
     $leaves['tests/NativeWorldTextProbe/NativeBlueprintStructureChecks.cs']+=@('native-BlueprintConstructionCpu')
     $leaves['tests/NativeWorldTextProbe/NativeBlueprintTrackChecks.cs']=@('native-BlueprintStructureCpu')
-    foreach($helper in @('ConstructionAccess','ConstructionCourse','ConstructionSupportRun','Hook','Track')){
+    foreach($helper in @('ConstructionAccess','ConstructionCourse','ConstructionDrop','ConstructionLanding','ConstructionLip',
+                          'ConstructionRoute','ConstructionShortWing','ConstructionSupportRun','ConstructionWand','Hook','Track')){
         $leaves['tests/NativeWorldTextProbe/NativeCompanion'+$helper+'Checks.cs']=@('native-BlueprintConstructionCpu')
     }
     foreach($helper in @('Build','Construction','WorldMatch','LibraryWait','HelperImport')){

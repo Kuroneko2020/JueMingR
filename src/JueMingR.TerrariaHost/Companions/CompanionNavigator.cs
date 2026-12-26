@@ -43,6 +43,18 @@ namespace JueMingR.TerrariaHost.Companions
         private int retreatDirection;
         private long actionId, pendingAction, generation, progressSequence;
         private Vector2 progressFeet;
+        private long routedSequence;
+        private uint routedAt;
+
+        // A graph reply or a change of goal is not a step. Only a supported,
+        // delivered advance observed on the route can be consumed by work.
+        internal bool ReadConstructionStep(Vector2 goal, out Vector2 feet)
+        {
+            feet = progressFeet;
+            return hasGoal && !TemporaryControl && goal == lastGoal && route != null &&
+                routedSequence != 0 && routedSequence == progressSequence &&
+                Main.GameUpdateCount - routedAt <= 1;
+        }
         private bool hasProgressFeet;
         private int ownerSegment, bodyWidth, bodyHeight;
         private bool walkDoors, retiredForecast;
@@ -243,6 +255,11 @@ namespace JueMingR.TerrariaHost.Companions
                 routeLostAt = NoProgressFrames = windowRequests = 0;
                 if (replans < MaxReplans) routeFailed = false;
                 progressSequence++;
+                if (route != null)
+                {
+                    routedSequence = progressSequence;
+                    routedAt = Main.GameUpdateCount;
+                }
                 retreatUsed = false;
                 retreatDirection = 0;
                 routeEnd = null;
@@ -480,7 +497,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!equipmentTravel || leavingZone || emergency || offered.HasValue || body.mount.Active || state.Pulley ||
                 state.Wet || body.gravDir != 1f || native.AwaitingEquipmentObservation)
                 ResetAgility();
-            if (overhead.Active && ContinueOverhead(body, native, now, emergency || offered.HasValue || wings, ref frame))
+            if (overhead.Active && ContinueOverhead(body, native, now, emergency || offered.HasValue ||
+                wings && (overheadShot != 0 || WingsCoverRise(state,(feet.Y-feetGoal.Y)*body.gravDir)), ref frame))
                 return frame;
             if (FollowClimb(body, native, now, ref frame)) return frame;
             if (HandleRescue(body, native, now, ref frame))

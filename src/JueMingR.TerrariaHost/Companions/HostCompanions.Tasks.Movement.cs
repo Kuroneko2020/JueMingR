@@ -102,6 +102,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Rectangle? ResourceBounds;
             internal bool PreferredChecked;
             internal bool AirChecked;
+            internal ConstructionTravel Construction;
             internal Vector2? Takeoff;
             internal Vector2? Descent;
             internal readonly Dictionary<Point, Queue<Point>> Deferred = new Dictionary<Point, Queue<Point>>();

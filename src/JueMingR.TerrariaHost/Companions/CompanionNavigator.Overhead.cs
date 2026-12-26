@@ -51,9 +51,47 @@ namespace JueMingR.TerrariaHost.Companions
             // columns. Opening the outer one can make the same shot viable.
             for (int side = -2; side <= 2; side++)
                 for (int row = tile.Y - 1; row <= tile.Y + 1; row++)
-                    key = unchecked(key * 31 + CompanionRouteGrid.Classify(tile.X + side, row));
+                {
+                    int x=tile.X+side;
+                    int kind=CompanionRouteGrid.Classify(x,row);
+                    if (kind==CompanionRouteGrid.Solid || kind==CompanionRouteGrid.Platform)
+                    {
+                        var cell=Main.tile[x,row];
+                        kind+=4*(cell.slope()+(cell.halfBrick() ? 8 : 0));
+                    }
+                    key=unchecked(key*67+kind);
+                }
             return key;
         }
+
+        // The actor and its support can be wider than the hook. If the
+        // vertical pull would clip a diagonal, try one takeoff on either
+        // side. A real sweep and a supported walk still have to fit.
+        private bool PlanHangingPull(Player body,in CompanionMobilitySnapshot state)
+        {
+            if (CompanionMobilityGeometry.HookAnchor(body,overhead.Anchor,state.HookType,state.HookRange,true))
+                return true;
+            float height=body.Center.Y-overhead.Anchor.Y;
+            float offset=height*Math.Max(4,body.width*.5f-6)/(8+body.height*.5f);
+            for (int i=0;i<3;i++)
+            {
+                var start=new Vector2(overhead.Anchor.X+(i==0 ? 0 : i==1 ? offset : -offset),body.Center.Y);
+                float walk=start.X-body.Center.X;
+                if (Math.Abs(walk)<1 || !DirectApproach(body,walk,32) ||
+                    !ExitStrip(body,body.position,body.position+new Vector2(walk,0),true) ||
+                    !CompanionMobilityGeometry.HookAnchorAt(body,start,overhead.Anchor,state.HookType,state.HookRange,true))
+                    continue;
+                overhead.LaunchX=start.X;
+                return true;
+            }
+            return false;
+        }
+
+        // A sidestep to the launch point can span several grounded frames.
+        // Re-evaluate the same lift on each one: merely wearing short wings
+        // cannot take the approach back from the hook on the next frame.
+        private static bool WingsCoverRise(in CompanionMobilitySnapshot state, float rise) =>
+            state.UnlimitedWings || state.WingTime > 0 && WingLiftRows(state,state.WingTime,grounded:true)*16 >= rise;
 
         private bool TryOverheadHook(Player body, CompanionMobilityState native, float dx, float rise,
             bool wings, ref CompanionMobilityFrame frame)
@@ -67,10 +105,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Math.Abs(body.velocity.X) > .1f || Math.Abs(dx) > GoalShift ||
                 rise < LiftHeight || rise < CompanionRouteGrid.JumpRise(state) ||
                 rise > state.HookRange + body.height || CompanionZoneMotion.AtFeet(body, lastGoal)) return false;
-            // Equipped wings do not imply enough remaining lift. Retain a
-            // capable flight first, including the ordinary obstacle bypass.
-            if (wings && (state.UnlimitedWings || state.WingTime>0 &&
-                WingLiftRows(state,state.WingTime,grounded:true)*16>=rise)) return false;
+            if (wings && WingsCoverRise(state,rise)) return false;
 
             // A real landing can straddle an edge with its centre over air.
             // Try the centre first, then only tiles overlapping the same
@@ -84,7 +119,16 @@ namespace JueMingR.TerrariaHost.Companions
                 AgilityCells++;
                 if (!CompanionMobilityGeometry.Known(x, row)) return false;
                 var tile = Main.tile[x, row];
-                if (!tile.nactive() || !Main.tileSolid[tile.type] || Main.tileSolidTop[tile.type]) continue;
+                if (!tile.nactive() || !Main.tileSolid[tile.type]) continue;
+                // Navigation aims at the usable upper surface, but the
+                // worker has identified its lower face as the first hit.
+                if (probe<3 && HostCompanions.IsConstructionHookTarget(body,x,row+1)) continue;
+                // Vanilla can attach to a platform. Only the exact work
+                // tile may use this direct pull: it is not a solid lip for
+                // the turn-over forecast or an ordinary follow destination.
+                bool platform=Main.tileSolidTop[tile.type];
+                if (platform && (tile.type!=Terraria.ID.TileID.Platforms ||
+                    !HostCompanions.IsConstructionHookTarget(body,x,row))) continue;
                 var anchor = new Vector2(x * 16 + 8, row * 16 + 8);
                 int terrain = LipTerrain(new Point(x, row));
                 if (overhead.Failed && overhead.Type == state.HookType && overhead.Anchor == anchor && overhead.Terrain == terrain &&
@@ -94,7 +138,7 @@ namespace JueMingR.TerrariaHost.Companions
                 overhead = new Overhead { Anchor = anchor, Origin = body.Center, Type = state.HookType,
                     Active = true, Started = Main.GameUpdateCount, Issued = Main.GameUpdateCount, Terrain = terrain };
                 overheadShot = 0;
-                if (CanClimbPlatform(body, state) && !tile.halfBrick() && tile.slope() == 0 && PlanOverhead(body, state))
+                if (!platform && CanClimbPlatform(body, state) && !tile.halfBrick() && tile.slope() == 0 && PlanOverhead(body, state))
                     return ContinueOverhead(body, native, Main.GameUpdateCount, false, ref frame);
 
                 // A closed shaft still permits a direct pull to its lip,
@@ -102,7 +146,8 @@ namespace JueMingR.TerrariaHost.Companions
                 // whose only known return would cost life.
                 overhead.Side = 0;
                 overhead.LaunchX = body.Center.X;
-                if (rise > (25 + body.extraFall) * 16f && !SmartFallCapabilities.FallImmune(body))
+                if (rise > (25 + body.extraFall) * 16f && !SmartFallCapabilities.FallImmune(body) ||
+                    HostCompanions.IsConstructionHookTarget(body,x,row) && !PlanHangingPull(body,state))
                 {
                     overhead.Active = false;
                     overhead.Failed = true;

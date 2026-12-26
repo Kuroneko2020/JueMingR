@@ -660,6 +660,7 @@ namespace NativeWorldTextProbe
                 ConstructionTracks(context,host,input,actor,owner,body,other,StartSite,Following);
                 ConstructionFill(context,host,input,actor,owner,body,other,StartSite,Following);
                 ConstructionHouse(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionWands(context,host,input,actor,owner,body,other,StartSite,Following);
                 ConstructionNativeHands(context,host,input,actor,owner,body,other,StartSite,Following);
                 ConstructionAccess(context,host,input,actor,owner,body,other,StartSite,Following);
                 ConstructionAir(context,host,input,actor,owner,body,other,StartSite,Following);

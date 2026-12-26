@@ -125,6 +125,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (order.Frontier.Below(work.Point))
                     area.PreferredFooting=new Point(work.Point.X+order.Frontier.Retreat*Math.Max(2,radius-2),
                         order.Frontier.Level(work.Point,ry+boost));
+                else if (work.Point.Y>=body.Bottom.Y/16+ry+boost)
+                    PreferPlatformDescent(actor,state,work,area);
             }
             else if (order.Exit != null) area.PreferredFooting = order.Exit.Landing.ToTileCoordinates();
             return area;
@@ -389,6 +391,17 @@ namespace JueMingR.TerrariaHost.Companions
             RotateTaskFooting(actor,area,actor.TaskTravel?.Arrived==true && ActorTileReachReady(actor.Body));
             if (actor.TaskTravel==null && !area.AirChecked)
             {
+                // After losing a support, the current swing can still reach
+                // nearby tiles. Sample a new hook departure or a renewed
+                // wing ascent at contact, not halfway through the fall.
+                if (state.Order.Site.Red!=null && work.Operation=="mine" && actor.Body.gravDir==1 &&
+                    (actor.Mobility.Observed.HookRange>0 ||
+                     actor.Mobility.Observed.WingAbilities && actor.Body.velocity.Y>0) && !actor.Body.mount.Active &&
+                    actor.Body.velocity.Y!=0 && !CompanionNativeContact.ObservedSupport(actor.Body) &&
+                    !actor.Mobility.Observed.Wet && !actor.Mobility.Observed.Pulley &&
+                    !actor.Mobility.Observed.GrappleAttached && !actor.Mobility.Observed.GrappleInFlight &&
+                    Main.GameUpdateCount-work.Started.Value<180)
+                    return TaskOutcome("running","正在等待落地。");
                 // Don't make a thin, budget-truncated sample look like a
                 // lone cell. A fresh turn has the full local allowance.
                 if (state.Order.Site.Red!=null && !state.Order.HasRoom(StationSampleLimit))
@@ -408,7 +421,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!FindTaskFooting(actor,area,out var feet,out bool exhausted,
                     landing=>ConstructionStance(actor,state,work,landing,true),edgeFootings:state.Order.Frontier!=null))
                 {
-                    if (exhausted && !area.Takeoff.HasValue && ApproachTakeoff(actor,state,area))
+                    if (exhausted && !area.Takeoff.HasValue &&
+                        (TrySuspendedTakeoff(actor,state,work,area) || ApproachTakeoff(actor,state,area)))
                     {
                         area.Takeoff=actor.TaskTravel.Feet;
                         return TaskTravelProgress(actor,"正在接近原版作业范围。");

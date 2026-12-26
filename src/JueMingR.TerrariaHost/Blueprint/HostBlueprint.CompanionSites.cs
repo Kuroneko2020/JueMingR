@@ -135,8 +135,20 @@ namespace JueMingR.TerrariaHost.Blueprint
             {
                 result = source;
                 cycle = null;
-                if (item.type != source.UseItemType || item.tileWand > 0) return false;
+                if (item.type != source.UseItemType) return false;
                 var wand = item.GetFlexibleTileWand();
+                if (item.tileWand > 0)
+                {
+                    // A fixed wand places its own tile while vanilla debits
+                    // one separate stack. The worker owns that stack check.
+                    var producer = source.Producer;
+                    return wand == null && !item.consumable && !shape.HasValue &&
+                        source.Kind == BlueprintPlacementKind.Tile && !source.RequiresObject && !source.RequiresSubstrate &&
+                        source.Width == 1 && source.Height == 1 && source.Units == 1 &&
+                        producer?.Kind == BlueprintSpecialProducerKind.TileWand && producer.ConsumesBucket && !producer.ConsumesHeld &&
+                        producer.BucketItemType == item.tileWand && source.ConsumeItemType == item.tileWand &&
+                        item.createTile == source.TileType && item.placeStyle == source.Style;
+                }
                 if (wand != null)
                 {
                     // Books, jars and gnomes are themselves consumed, but a

@@ -37,7 +37,14 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var p = prior.Point;
                 if (p.X >= left && p.X <= right && p.Y >= top && p.Y <= bottom)
-                    start = (p.Y-top)*width + (Reverse(p.Y) ? right-p.X : p.X-left) + 1;
+                {
+                    // A flying approach may have admitted the second tile
+                    // before the first. Re-open the leading edge as the
+                    // moving hand gains reach instead of stranding that lip.
+                    start=(p.Y-top)*width;
+                    if (prior.Operation!="mine" || Math.Abs(body.velocity.X)<.01f)
+                        start+=(Reverse(p.Y) ? right-p.X : p.X-left)+1;
+                }
             }
             for (int i=cursor; i<total; i++)
             {
@@ -61,10 +68,53 @@ namespace JueMingR.TerrariaHost.Companions
                     !state.Owner.DemolitionTool(next,body,item)) continue;
                 var candidate = RemovalWork(actor.TaskWork.Current,state,next,slot);
                 if (!ConstructionPermitted(candidate) || ConstructionOccupied(actor,candidate,state.Owner)) continue;
+                if (prior!=null && order.Excluded==0)
+                {
+                    next=WorkBeforeDrop(actor.TaskWork.Current,state,next,slot,out bool exhausted);
+                    if (exhausted) return false;
+                }
                 target = next;
                 return true;
             }
             return false;
+        }
+
+        // A gap breaks a walking run, not the current tool's reach. Offer
+        // detached work on this level before losing the last support. Only
+        // real tool-admitted alternatives can displace the original target.
+        private HostBlueprint.DemolitionTarget WorkBeforeDrop(TaskExecution step,BlueprintWork state,
+            HostBlueprint.DemolitionTarget target,int slot,out bool exhausted)
+        {
+            exhausted=false;
+            var body=step.Actor.Body;
+            int y=target.Y;
+            if (target.Operation!="mine" || target.Bounds.Width!=1 || target.Bounds.Height!=1 ||
+                body.mount.Active || body.gravDir!=1 ||
+                !UnderFoot(target.Bounds,body,body.Bottom) && !ApproachingLanding(body,target.Bounds) ||
+                RunSupport(target.X-1,y) || RunSupport(target.X+1,y)) return target;
+            var range=ActorTileReach(body);
+            var item=body.inventory[slot];
+            range.GetTileRegion(body,out int left,out _,out int right,out _,item.tileBoost);
+            left=Math.Max(left,target.Region.Bounds.Left);
+            right=Math.Min(right,target.Region.Bounds.RightExclusive-1);
+            // A descending edge can be the only work still reachable
+            // from this last step. Include its two diagonal neighbours
+            // before cutting away the foothold; never mine the landing.
+            bool edge=UnderFoot(target.Bounds,body,body.Bottom) && !RunSupport(target.X,y+1);
+            for (int row=y;row<=y+(edge ? 1 : 0);row++)
+            for (int x=row==y ? left : target.X-1;x<=(row==y ? right : target.X+1);x++)
+            {
+                if (!state.Order.Inspect()) { exhausted=true; break; }
+                if (x==target.X || !target.Region.Contains(x,row) || !CompanionNativeContact.Loaded(x,row) ||
+                    !body.IsInTileInteractionRange(x,row,range,item.tileBoost) ||
+                    !state.Owner.TryCrewDemolition(target.Region,x,row,(ushort)~target.Layer,out var next,body) ||
+                    row!=y && next.Bounds.Left*16<body.position.X+body.width && next.Bounds.Right*16>body.position.X ||
+                    UnderFoot(next.Bounds,body,body.Bottom) || ApproachingLanding(body,next.Bounds) ||
+                    !state.Owner.DemolitionTool(next,body,item)) continue;
+                var work=RemovalWork(step,state,next,slot);
+                if (ConstructionPermitted(work) && !ConstructionOccupied(step.Actor,work,state.Owner)) return next;
+            }
+            return target;
         }
 
         // Called after this ItemCheck's pre-image was closed. Transfer only

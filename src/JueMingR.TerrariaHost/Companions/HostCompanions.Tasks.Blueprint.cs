@@ -321,14 +321,20 @@ namespace JueMingR.TerrariaHost.Companions
             var actor = execution.Actor;
             int itemType = 0;
             int chosen = -1;
+            int wandSlot = -1;
             for (int slot=0;slot<CompanionBehavior.MainInventorySlots;slot++)
             {
                 var item = actor.Body.inventory[slot];
                 if (item == null || item.IsAir || !FitsWorldOperation(item,operation,current,material!=null) ||
                     item.favorited && item.consumable || !SupplyAdmitted(actor,actor.Body.inventory,0,slot,ownsSelected:slot==actor.Body.selectedItem))
                     continue;
-                if (material == null ? predicate(item) : material.Select(item,false)) { chosen = slot; break; }
-                if (chosen < 0 && material?.Select(item,true) == true) chosen = slot;
+                int supply = -1;
+                if (material != null && item.tileWand > 0 && (supply = WandMaterialSlot(actor,item)) < 0) continue;
+                bool exact = material == null ? predicate(item) : material.Select(item,false);
+                if (!exact && (chosen >= 0 || material?.Select(item,true) != true)) continue;
+                chosen = slot;
+                wandSlot = supply;
+                if (exact) break;
             }
             if (chosen >= 0) itemType = actor.Body.inventory[chosen].type;
             if (itemType == 0) return TaskOutcome("waiting","缺少目标格所需材料或工具，补齐后可以继续。",state.Moves);
@@ -346,6 +352,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (state.Order != null)
             {
                 PinConstructionSource(work,actor,chosen);
+                if (wandSlot >= 0) work.WandSupply = SupplySource(actor,actor.Body.inventory,0,wandSlot);
                 work.Material = material;
                 if (material != null && !objectBounds.HasValue)
                     work.ObjectPlaced = () => material.Applied(point.X,point.Y);

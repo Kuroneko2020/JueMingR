@@ -164,6 +164,7 @@ namespace NativeWorldTextProbe
                 Main.tile[x,y].ClearEverything();
             body.miscEquips[3]=new Item();
             body.inventory[12].TurnToAir();
+            ConstructionRoutes(context,host,input,actor,owner,body,other,dispatch,following);
         }
     }
 }

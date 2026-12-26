@@ -52,10 +52,9 @@ namespace JueMingR.TerrariaHost.Companions
                     Math.Abs(body.Bottom.X-route.From.X)>body.width ||
                     Math.Abs(body.Bottom.Y-route.From.Y)>body.height) return false;
                 if (feet==route.To) return true;
-                // On the underside of an unbroken red span, sliding the
-                // destination along that same overhead support does not
-                // create another ascent. Extend only through observed,
-                // adjacent solid contacts. A hole starts a new approach.
+                // Only the flat interior of a solid roof shares a blocked
+                // ascent. Either lip can offer a distinct hook and a shaped
+                // tile may be mined while hanging from its underside.
                 if (Site.Red==null || work.Operation!="mine" || route.To.Y!=work.Point.Y*16 ||
                     body.Bottom.Y-feet.Y<=CompanionRouteGrid.JumpRise(actor.Mobility.Observed)+body.height) return false;
                 int x=(int)(feet.X/16);
@@ -63,7 +62,9 @@ namespace JueMingR.TerrariaHost.Companions
                 if (Math.Abs(x-start)>StationSampleRadius) return false;
                 for (int i=Math.Min(start,x);i<=Math.Max(start,x);i++)
                     if (!Site.Red.Contains(i,work.Point.Y) || !CompanionNativeContact.Loaded(i,work.Point.Y) ||
-                        CompanionRouteGrid.Classify(i,work.Point.Y)!=CompanionRouteGrid.Solid) return false;
+                        CompanionRouteGrid.Classify(i,work.Point.Y)!=CompanionRouteGrid.Solid ||
+                        !RunSupport(i,work.Point.Y) || !RunSupport(i-1,work.Point.Y) ||
+                        !RunSupport(i+1,work.Point.Y)) return false;
                 route.Left=Math.Min(route.Left,x);
                 route.Right=Math.Max(route.Right,x);
                 stalled=route;
@@ -396,7 +397,8 @@ namespace JueMingR.TerrariaHost.Companions
             if ((gaps & ConstructionGap.Shape) != 0) Add("物件状态或施工条件不符");
             if ((gaps & ConstructionGap.Zone) != 0) Add("受到禁区限制");
             if ((gaps & ConstructionGap.Busy) != 0) Add("还有其他人在施工");
-            if ((gaps & ConstructionGap.Occupied) != 0) Add("有人或生物挡住了放置位置");
+            if ((gaps & ConstructionGap.Occupied) != 0)
+                Add(order.Site.Red!=null ? "有人正在经过待拆位置" : "有人或生物挡住了放置位置");
             if ((gaps & ConstructionGap.Stance) != 0) Add("没找到能安全施工的位置");
             if ((gaps & ConstructionGap.Route) != 0) Add("未能抵达施工位置");
             if ((gaps & ConstructionGap.Refused) != 0) Add("部分材料无法放下");
@@ -439,23 +441,9 @@ namespace JueMingR.TerrariaHost.Companions
                 result.Reason == "waiting_for_world" || result.Reason == "temporary_control";
             if (work != null && (result.State == "running" || moving))
             {
-                // A long walk across pages may outlast the local stall
-                // window. Count only new ground towards this work point;
-                // switching stands or pacing in place earns no extension.
-                // AdvanceWorldUse still owns the total trip limit.
-                if (step.Actor.TaskTravel?.Temporary == false)
-                {
-                    var target = new Vector2(work.Point.X*16+8,work.Point.Y*16+8);
-                    float distance = work.Arrival?.Descent!=null
-                        ? Vector2.Distance(step.Actor.Body.Bottom,step.Actor.TaskTravel.Feet)
-                        : Vector2.Distance(step.Actor.Body.Center,target);
-                    if (distance <= work.Closest-16)
-                    {
-                        work.Closest = distance;
-                        work.AdvancedAt = Main.GameUpdateCount;
-                    }
-                }
+                ObserveConstructionTravel(step.Actor,state,work);
                 if (Main.GameUpdateCount-(work.AdvancedAt ?? work.Started.Value) < 300) return;
+                if (ConstructionTravelPending(result.Reason)) return;
                 state.Order.Stall(step.Actor,work);
                 SkipConstructionWork(step,state,ConstructionGap.Route);
                 return;
@@ -472,6 +460,12 @@ namespace JueMingR.TerrariaHost.Companions
                 result.Reason == "demolition-tool" ? ConstructionGap.Tool :
                 moving ? ConstructionGap.Reach : result.State == "waiting" ? ConstructionGap.Supplies :
                 result.State == "blocked" ? ConstructionGap.Shape : ConstructionGap.Reach;
+            // A bystander can enter the landing column after dispatch.
+            // Release this trip, but let the ordinary bounded occupancy
+            // pass recheck it even if this was the last job in the region.
+            if (gap==ConstructionGap.Reach && work?.Removal?.Region!=null &&
+                SharedFooting(step.Actor.Body,work.Removal.Bounds,out bool crossing) && crossing)
+                gap=ConstructionGap.Occupied;
             SkipConstructionWork(step,state,gap);
         }
 
@@ -487,8 +481,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (site.Red != null)
             {
                 if (HostBlueprint.DemolitionLayers(Main.tile[x,y]) == 0) return null;
-                if (source.TryCrewDemolition(site.Red,x,y,order.Excluded,out var removal,step.Actor.Body)) return PlanRemoval(step,state,removal);
-                if (pending == 0 && order.Excluded == 0) order.Gaps |= ConstructionGap.Shape;
+                if (source.PlanCrewDemolition(site.Red,x,y,order.Excluded,out var removal,step.Actor.Body,out bool crossing))
+                    return PlanRemoval(step,state,removal);
+                if (crossing) order.Gaps |= ConstructionGap.Occupied;
+                else if (pending == 0 && order.Excluded == 0) order.Gaps |= ConstructionGap.Shape;
                 return null;
             }
             var raw = state.Cells[state.Index];
@@ -579,6 +575,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (LocalRemoval(actor,state,target.Layer,slot,null,out var nearby,out bool pending)) target = nearby;
                 else if (pending) return TaskOutcome("running","正在查看附近可拆的部分。",reason:"local-search");
+                else target=ExposedWorkEdge(step,state,target,slot);
             }
             state.Order.LocalCursor = 0;
             var work = state.Work = RemovalWork(step,state,target,slot);
@@ -586,6 +583,39 @@ namespace JueMingR.TerrariaHost.Companions
             var result = AdvanceWorldUse(step,work,state.MaterialType,0);
             BindBlueprintHand(step,state);
             return result;
+        }
+
+        // On a two-thick stair the first cell in scan order can be
+        // shielded from the hook by the next row. Aim at the exposed face
+        // itself, so a hanging hand and the original order agree on what
+        // to cut. This is a tool-checked neighbour, never a dig for access
+        // outside the selection. The outer cursor stays with the buried tile.
+        private HostBlueprint.DemolitionTarget ExposedWorkEdge(TaskExecution step,BlueprintWork state,
+            HostBlueprint.DemolitionTarget target,int slot)
+        {
+            var body=step.Actor.Body;
+            int y=target.Y;
+            var mobility=step.Actor.Mobility.Observed;
+            if (target.Operation!="mine" || target.Bounds.Width!=1 || target.Bounds.Height!=1 ||
+                body.gravDir!=1 || body.mount.Active || !mobility.Ready || mobility.HookRange<=0 ||
+                body.Bottom.Y-y*16<=CompanionRouteGrid.JumpRise(mobility) ||
+                CompanionRouteGrid.Classify(target.X,y+1)!=CompanionRouteGrid.Solid) return target;
+            for (int probe=0;probe<3;probe++)
+            {
+                // When both sides end here, the underside directly below
+                // the first tile can shield it from every upward shot.
+                int x=target.X+(probe==0 ? -1 : probe==1 ? 1 : 0);
+                if (probe==2) y++;
+                if (!state.Order.Inspect()) break;
+                if (!target.Region.Contains(x,y) || CompanionRouteGrid.Classify(x,y)!=CompanionRouteGrid.Solid ||
+                    CompanionRouteGrid.Classify(x,y+1)!=CompanionRouteGrid.Air ||
+                    !state.Owner.TryCrewDemolition(target.Region,x,y,(ushort)~target.Layer,out var next,body) ||
+                    next.Bounds.Width!=1 || next.Bounds.Height!=1 || next.Operation!="mine" ||
+                    !state.Owner.DemolitionTool(next,body,body.inventory[slot])) continue;
+                var work=RemovalWork(step,state,next,slot);
+                if (ConstructionPermitted(work) && !ConstructionOccupied(step.Actor,work,state.Owner)) return next;
+            }
+            return target;
         }
 
         private int RemovalSlot(Actor actor,HostBlueprint source,HostBlueprint.DemolitionTarget target,out bool reachable)

@@ -58,6 +58,11 @@ namespace JueMingR.TerrariaHost.Companions
             var state = native.Observed;
             if (state.GrappleInFlight || state.GrappleAttached)
             {
+                // Ordinary hanging takes no repeated grapple input. A
+                // qualified construction hold gives the hand to ItemCheck;
+                // interruption or loss of proof restores rescue immediately.
+                if (!TemporaryControl && !leavingZone && state.GrappleAttached &&
+                    HostCompanions.HoldConstructionHook(body,native)) return true;
                 Interrupt();
                 hookControl = true;
                 frame.Status = "防摔中";

@@ -14,12 +14,13 @@ namespace JueMingR.TerrariaHost.Companions
         {
             private readonly int left, top, width, height, columns;
             private readonly int[] slots;
+            private readonly bool[] suspended;
             private readonly byte[] pending, passable;
             private readonly ConstructionGap[] waiting;
             private readonly bool[] solid;
             private int open;
             private readonly bool backfill;
-            private int occupied = -1, edge = -1, heading;
+            private int occupied = -1, edge = -1, heading, tip = -1;
             private Rectangle bay;
             internal int Retreat { get; private set; }
             internal bool Below(Point p) => bay.Contains(p);
@@ -61,6 +62,44 @@ namespace JueMingR.TerrariaHost.Companions
                 // has no aisle. On a mixed page only the buried parts
                 // need this constraint, not the entire surrounding shell.
                 backfill = open==0 && state.Cells.Length==slots.Length;
+                if (open==0 && !backfill)
+                {
+                    suspended=SuspendedFill();
+                    backfill=suspended!=null;
+                }
+            }
+
+            // A horizontal run can grow from any support below it. Other
+            // runs must hang from a higher one. Finish the load-bearing
+            // courses before descending under an overhang, or the worker
+            // may leave its only reachable stair while the roof is open.
+            // Only a projected order: real attachment is still checked by
+            // PlacementGap. Thin frames retain their normal edge traversal.
+            private bool[] SuspendedFill()
+            {
+                var hanging=new bool[slots.Length];
+                bool mass=false;
+                for (int y=height-2;y>=0;y--)
+                {
+                    for (int x=0;x<width;)
+                    {
+                        int start=x;
+                        bool baseBelow=false;
+                        while (x<width && solid[y*width+x])
+                        {
+                            int below=(y+1)*width+x;
+                            baseBelow |= solid[below] && !hanging[below];
+                            mass |= Buried(x,y);
+                            x++;
+                        }
+                        if (!baseBelow && x>start)
+                        {
+                            for (int i=start;i<x;i++) hanging[y*width+i]=true;
+                        }
+                        x++;
+                    }
+                }
+                return mass ? hanging : null;
             }
 
             private int Bin(int x,int y) => y/8*columns+x/8;
@@ -99,7 +138,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal void Defer(CaptureCell cell,ConstructionGap gap)
             {
                 int offset = (cell.Y-top)*width+cell.X-left;
-                if (gap == ConstructionGap.Support || gap == ConstructionGap.Shape || gap == ConstructionGap.Occupied)
+                if (gap == ConstructionGap.Support || gap == ConstructionGap.Shape || gap == ConstructionGap.Occupied ||
+                    gap == ConstructionGap.Route || gap == ConstructionGap.Stance)
                     waiting[offset] = gap;
                 if (gap == ConstructionGap.Occupied) occupied = offset;
             }
@@ -121,6 +161,16 @@ namespace JueMingR.TerrariaHost.Companions
                 var work = state.Work;
                 var area = work.Placement ?? new Rectangle(work.Point.X,work.Point.Y,1,1);
                 int x0 = state.X+left, y0 = state.Y+top;
+                if (suspended!=null && work.Operation=="place_tile" && !work.Placement.HasValue)
+                {
+                    // A terminal tile with just one neighbour has no other
+                    // approach along this course. Finish it from the current
+                    // jump before extending a roof across the launch lane.
+                    int x=work.Point.X-x0, y=work.Point.Y-y0-1;
+                    int i=y*width+x;
+                    if ((uint)x<width && (uint)y<height && solid[i] && (y==0 || !solid[i-width]) &&
+                        (x==0 || !solid[i-1]) && (x==width-1 || !solid[i+1])) tip=i;
+                }
                 if (!backfill && work.Operation=="place_tile" && !work.Placement.HasValue)
                 {
                     int x=work.Point.X-x0, y=work.Point.Y-y0;
@@ -158,6 +208,12 @@ namespace JueMingR.TerrariaHost.Companions
                 // downward reach. Boarding a mount must not move the seam.
                 int course = Math.Max(1,ry);
                 int side = state.Order.Side, best = -1, bestCost = int.MaxValue;
+                if (tip>=0)
+                {
+                    int i=tip;
+                    tip=-1;
+                    if (slots[i]>0 && i%width>=xmin && i%width<=xmax) return Claim(i);
+                }
 
                 // A filled bay beneath a continuous floor has two working
                 // faces. Finish the downward reach from the existing bank
@@ -184,9 +240,17 @@ namespace JueMingR.TerrariaHost.Companions
                     if (next>=0) return Claim(next);
                     bay=default;
                 }
-                int Cost(int x,int y)
+                int Cost(int x,int y,bool estimate=false)
                 {
                     int deep = side < 0 ? width-1-x : x;
+                    if (!estimate && suspended!=null && suspended[y*width+x])
+                    {
+                        // Descend from the inside towards the closest open
+                        // end. The original bank can now be on the other side
+                        // of a new wall and no longer offers a takeoff.
+                        int edgeDistance=Math.Max(x,width-1-x);
+                        return slots.Length*height + (y/course*width+edgeDistance)*height+y;
+                    }
                     if (backfill) return ((height-1-y)/course*width+deep)*height+height-1-y;
                     int dx = Math.Max(0,Math.Max(xmin-x,x-xmax));
                     int dy = Math.Max(0,Math.Max(ymin-y,y-ymax));
@@ -201,7 +265,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     int x=k%columns*8, y=k/columns*8;
                     int endX=Math.Min(width-1,x+7), endY=Math.Min(height-1,y+7);
-                    if (backfill) return Cost(side<0 ? endX : x,endY);
+                    if (backfill) return Cost(side<0 ? endX : x,endY,true);
                     // Solid structures advance one reachable course at a time.
                     // In a bin spanning courses only the lowest can win.
                     if (open==0) y=Math.Max(y,height-((height-1-endY)/course+1)*course);
@@ -265,7 +329,10 @@ namespace JueMingR.TerrariaHost.Companions
                 Consider(first);
                 for (int k=0;k<pending.Length;k++)
                     if (k!=first && candidates[k]>0 && LowerBound(k)<bestCost) Consider(k);
-                if (!backfill && open==0 && solid[best])
+                // A continuous, already built deck is stronger evidence than
+                // the projected support order on an irregular page. Preserve
+                // its two work faces and the route around the outside.
+                if ((!backfill || suspended!=null) && open==0 && solid[best])
                 {
                     int floor=(int)Math.Round(body.Bottom.Y/16)-y0;
                     int bottom=best/width, x=best%width;

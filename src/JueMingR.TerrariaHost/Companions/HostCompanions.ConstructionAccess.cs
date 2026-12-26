@@ -43,6 +43,21 @@ namespace JueMingR.TerrariaHost.Companions
             if (box.Bottom <= state.Y*16)
                 return OpenBuildLane(actor,box,-1,0,target) || OpenBuildLane(actor,box,1,0,target);
             int left = state.X*16, right = (state.X+state.View.Width)*16;
+            // A hand above the head can finish the underside of an eave
+            // without first travelling across it. Require an unobstructed
+            // horizontal exit below this solid; do not assume we can rise
+            // through the tile we are about to place.
+            if (target.Bottom<=box.Top)
+            {
+                bool UnderEave(int side,int span)
+                {
+                    int distance=Math.Max(0,span);
+                    return distance<=16*16 && CompanionMobilityGeometry.TransportSpace(
+                        new Vector2(box.X-(side<0 ? distance : 0),box.Y),box.Width+distance,box.Height) &&
+                        OpenBuildLane(actor,box,side,distance,target);
+                }
+                if (UnderEave(-1,box.Right-left) || UnderEave(1,right-box.Left)) return true;
+            }
             if (target.Left >= box.Right && OpenBuildLane(actor,box,-1,Math.Max(0,box.Right-left),target) ||
                 target.Right <= box.Left && OpenBuildLane(actor,box,1,Math.Max(0,right-box.Left),target)) return true;
             int rise=box.Bottom-state.Y*16;

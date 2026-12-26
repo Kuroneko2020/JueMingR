@@ -29,6 +29,15 @@ namespace NativeWorldTextProbe
                 Run("strip",Enumerable.Range(57,87).ToArray(),false,1);
                 Run("on-top",Enumerable.Range(64,73).ToArray(),true,0);
                 Run("separated",new[]{67,77,123,133},false,4);
+                Run("mixed-strip",Enumerable.Range(57,87).ToArray(),true,0,mixed:true);
+                Run("hanging-slope",new[]{100},false,1,slope:true);
+                Run("hanging-platform",new[]{100},false,1,platform:true);
+                Run("slope-pair",new[]{99,100},false,2,slope:true);
+                Run("slope-pair-reverse",new[]{99,100},false,2,slope:true,reverse:true);
+                CheckConstructionLandings(crew,body);
+                ConstructionLip(context,host,input,actor,owner,body,other,dispatch,following,tick);
+                ConstructionDropChain(context,host,input,actor,owner,body,other,dispatch,following,tick);
+                ConstructionShortWing(context,host,input,actor,owner,body,other,dispatch,following,tick);
             }
             finally
             {
@@ -36,9 +45,15 @@ namespace NativeWorldTextProbe
                 Main.projHook[hook.shoot]=previous;
             }
 
-            void Run(string name,int[] columns,bool fromAbove,int maxShots)
+            void Run(string name,int[] columns,bool fromAbove,int maxShots,bool mixed=false,
+                bool slope=false,bool platform=false,bool reverse=false)
             {
-                const int floor=110, row=87;
+                const int floor=110;
+                int row=floor-(slope || platform ? 16 : 23);
+                // Each run replaces the test terrain at the same absolute
+                // coordinates. Retire the prior world's projectile and
+                // blacklist once, never during an order.
+                body.RemoveAllGrapplingHooks();
                 Call(host,"ClearProjection");
                 for (int x=42;x<155;x++)
                 for (int y=45;y<119;y++)
@@ -46,7 +61,10 @@ namespace NativeWorldTextProbe
                     Main.tile[x,y]=new Tile();
                     if (y>=floor) NativeToolsChecks.Tile(x,y,TileID.Stone);
                 }
-                foreach (int x in columns) NativeToolsChecks.Tile(x,row,TileID.Stone);
+                foreach (int x in columns)
+                    NativeToolsChecks.Tile(x,row,platform || mixed && x>=99 && x<=101 ? TileID.Platforms : TileID.Stone);
+                if (slope) Main.tile[columns.Last(),row].slope(3);
+                if (mixed) Main.tile[columns.Last(),row].slope(3);
                 foreach (var slot in body.inventory) slot.TurnToAir();
                 body.inventory[0].SetDefaults(ItemID.SolarFlarePickaxe);
                 // The earlier lethal-cliff case deliberately leaves low
@@ -71,19 +89,54 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());
                 for (int i=0;i<3;i++) tick();
                 Call(host,"ToggleRed");
-                Call(host,"AcceptRedPointer",true,false,columns.First(),row,200,160);
+                Call(host,"AcceptRedPointer",true,false,columns.First(),row-(reverse ? 1 : 0),200,160);
                 Call(host,"AcceptRedPointer",false,true,columns.Last(),floor-1,200,160);
                 Call(host,"CommitRed");
                 var order=dispatch();
                 var job=Get(actor,"TaskWork");
                 int ticks=0,shots=0,attached=0,first=0,top=0;
-                bool live=false,held=false;
+                int isolated=0,longest=0;
+                bool live=false,held=false,cutAttached=false,shared=false;
                 int life=body.statLife;
                 while (++ticks<=3600 && GetOptional(actor,"TaskWork")!=null)
                 {
                     var before=body.Bottom;
+                    var anchor=held ? ((Projectile)Get(mobility,"Hook")).Center.ToTileCoordinates() : default;
+                    if (held && slope && !shared)
+                    {
+                        var work=GetOptional(Get(Get(job,"Current"),"State"),"Work");
+                        if (work!=null && GetOptional(work,"Anchor") is Projectile lease)
+                        {
+                            // Probe the hand guard after the approach releases
+                            // its own independent reservation on the destination.
+                            var trip=GetOptional(actor,"TaskTravel");
+                            try
+                            {
+                                Set(actor,"TaskTravel",null);
+                                CheckConstructionSharedAnchor(crew,body,owner,lease);
+                            }
+                            finally { Set(actor,"TaskTravel",trip); }
+                            shared=true;
+                        }
+                    }
                     long read=(long)(GetOptional(order,"Inspected") ?? 0L);
                     tick();
+                    // The original projectile update can retract the hook
+                    // in this very tick. Observe contact before ItemCheck
+                    // and require actual removal, not just a planned strike.
+                    if (held && before.Y>row*16 && anchor.Y==row && !Main.tile[anchor.X,row].active())
+                        cutAttached=true;
+                    if (mixed)
+                    {
+                        // The last step can briefly be alone while the hand
+                        // finishes the lip. It must not survive a trip away.
+                        int single=columns.FirstOrDefault(x=>Main.tile[x,row].active() &&
+                            !Main.tile[x-1,row].active() && !Main.tile[x+1,row].active());
+                        isolated=single>0 ? isolated+1 : 0;
+                        longest=Math.Max(longest,isolated);
+                        Require(single==0 || Math.Abs(body.Bottom.X/16-single)<6 && isolated<120,
+                            $"recover the isolated support before leaving its run x={single} t={ticks} feet={body.Bottom}");
+                    }
                     var projectile=(Projectile)GetOptional(mobility,"Hook");
                     bool active=projectile?.active==true;
                     if (active && !live) shots++;
@@ -97,8 +150,13 @@ namespace NativeWorldTextProbe
                         "bounded red scan and real continuous movement on "+name);
                 }
                 int left=columns.Count(x=>Main.tile[x,row].active());
-                Console.WriteLine($"SUPPORT {name} first={first} ticks={ticks} shots={shots} attached={attached} top={top} left={left} feet={body.Bottom} life={life}/{body.statLife}");
-                Require(first>0 && first<800 && shots<=maxShots && (fromAbove || attached>0) && top>0 &&
+                Console.WriteLine($"SUPPORT {name} first={first} ticks={ticks} shots={shots} attached={attached} top={top} cutAttached={cutAttached} longest={longest} left={left} feet={body.Bottom} life={life}/{body.statLife}");
+                // With a pair, one direction offers a real flat lip and
+                // the other can expose the slope. Both are legal arrivals.
+                bool reached=columns.Length==1 && (slope || platform) ? cutAttached :
+                    top>0 || slope && cutAttached;
+                if (slope && columns.Length==1) Require(shared,"the attached hand checked a shared anchor");
+                Require(first>0 && first<800 && shots<=maxShots && (fromAbove || attached>0) && reached &&
                     left==0 && (string)Get(job,"State")=="succeeded" && body.statLife==life && body.Bottom.Y==floor*16 &&
                     GetOptional(actor,"TaskTravel")==null && GetOptional(actor,"TaskWorldHand")==null && following(),
                     "reach, remove all supports and land before resuming follow on "+name);

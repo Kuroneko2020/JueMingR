@@ -125,6 +125,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Item Selected;
             internal int Chosen, Quantity;
             internal HostBlueprint.CompanionMaterial Material;
+            internal Recovery.RecoverySource WandSupply;
             internal ArrivalSearch Arrival;
             internal TaskWorldHand Hand;
             internal int ExpectedPaint, ExpectedCoating, Facing;
@@ -134,6 +135,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal Func<bool> ObjectReady, ObjectPlaced;
             internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
             internal HostBlueprint.DemolitionTarget Removal;
+            // Non-null only for a red stroke from this exact live grapple.
+            internal Projectile Anchor;
+            internal int AnchorKey;
         }
 
         internal readonly struct TargetTile
@@ -299,7 +303,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!ConstructionPermitted(work)) return TaskOutcome("blocked","当前行动设置不允许在这里操作。",reason:"zone");
                 if (ConstructionOccupied(actor,work,construction.Owner)) return TaskOutcome("blocked","这里有人施工。",reason:"occupied");
-                if (!ConstructionSiteCurrent(construction,work) || !ConstructionSourceCurrent(actor,work,itemType,construction.Owner))
+                if (!ConstructionSiteCurrent(construction,work) || !ConstructionSourceCurrent(actor,work,itemType,construction.Owner) ||
+                    work.WandSupply.Found && (!SourceCurrent(actor,work.WandSupply) || WandMaterialSlot(actor,work.Selected) != work.WandSupply.Slot))
                     return TaskOutcome("failed","施工物品或目标已变化。");
                 if (construction.Order.Refused != null &&
                     construction.Order.Refused.TryGetValue((work.Point,work.Operation),out var prior) &&
@@ -340,6 +345,24 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!WorldActionPermitted(work.Point, work.Operation, work.Placement))
                 return TaskOutcome("blocked","当前行动设置不允许在这里操作。");
+            // A falling hand can enter range several frames before the
+            // feet reach their next support. Recompare same-level work
+            // here, before binding a multi-hit tool to that support. A
+            // new choice must pass ordinary validation on its own turn.
+            if (construction?.Order?.Site.Red!=null && work.Removal?.Region!=null &&
+                work.Anchor==null && construction.Order.Excluded==0)
+            {
+                var next=WorkBeforeDrop(execution,construction,work.Removal,work.Chosen,out bool exhausted);
+                if (exhausted) return TaskOutcome("running","正在查看附近可拆的部分。",reason:"local-search");
+                if (!ReferenceEquals(next,work.Removal))
+                {
+                    construction.Work=RemovalWork(execution,construction,next,work.Chosen);
+                    construction.Work.Started=work.Started;
+                    construction.Work.AdvancedAt=work.AdvancedAt;
+                    SetTaskTravel(actor,null);
+                    return TaskOutcome("running","正在查看附近可拆的部分。",reason:"local-search");
+                }
+            }
             if (construction == null && work.ObjectReady?.Invoke() == false) return TaskOutcome("blocked","整件物体的原版占位、朝向或支撑条件尚未满足。");
             bool switchClick = work.Operation == "switch";
             if (switchClick && (!current.Active || current.Inactive || current.Type != TileID.Switches && current.Type != TileID.Lever))
@@ -347,7 +370,8 @@ namespace JueMingR.TerrariaHost.Companions
             int slot = work.Selected != null ? work.Chosen : switchClick ? -1 : WorldToolSlot(actor,work.Operation,itemType,current,work.Point);
             if (slot < 0 && !switchClick) return TaskOutcome("failed","队友缺少目标适用且可用的物品。");
             var item = slot < 0 ? null : actor.Body.inventory[slot];
-            int auxiliary = WorldAuxiliarySlot(actor,work.Operation,work.ExpectedPaint,work.ExpectedCoating,out _);
+            int auxiliary = work.WandSupply.Found ? work.WandSupply.Slot :
+                WorldAuxiliarySlot(actor,work.Operation,work.ExpectedPaint,work.ExpectedCoating,out _);
             if (auxiliary == -2)
             {
                 if (construction != null && (work.ExpectedPaint > 0 || work.ExpectedCoating > 0))
@@ -452,6 +476,30 @@ namespace JueMingR.TerrariaHost.Companions
                 case "switch": return old.FrameX == current.FrameX && old.FrameY == current.FrameY;
                 default: return old.Slope == current.Slope && old.Half == current.Half;
             }
+        }
+
+        private int WandMaterialSlot(Actor actor, Item wand)
+        {
+            var body = actor.Body;
+            // ItemCheck consumes the first positive stack, even if protected.
+            // Never skip it to promise a later one, or rearrange the inventory.
+            for (int i=0;i<58;i++)
+            {
+                var stock = body.inventory[i];
+                if (stock.type != wand.tileWand || stock.stack <= 0) continue;
+                // The previous placement can return before its animation.
+                // Two wands can share wood: allow the same order to plan
+                // against its own lock. AdvanceWorldUse still waits for a
+                // tool change and rechecks the first stack before binding.
+                var hand = actor.TaskWorldHand;
+                bool own = hand?.Operation == "place_tile" && hand.Execution == actor.TaskWork?.Current &&
+                    hand.Source == body.HeldItem && hand.Source.tileWand == wand.tileWand &&
+                    (hand.Source == wand || hand.PlacementReturned);
+                return !stock.favorited && (i < 50 || i >= 54 && stock.FitsAmmoSlot()) &&
+                    SupplyAdmitted(actor,body.inventory,0,i,ownsSelected:own) &&
+                    (!own || !CompanionProjectileMaterial(body,stock)) ? i : -1;
+            }
+            return -1;
         }
 
         // Vanilla chooses the first matching supply, independently of the
@@ -787,7 +835,8 @@ namespace JueMingR.TerrariaHost.Companions
                 ConstructionReach(actor.Body,(hand.Execution.State as BlueprintWork)?.Work?.Selected,hand.Operation)) &&
             (hand.AuxiliarySlot < 0 || ReferenceEquals(actor.Body.inventory[hand.AuxiliarySlot],hand.Auxiliary) &&
              hand.Auxiliary.stack == hand.AuxiliaryStack &&
-             WorldAuxiliarySlot(actor,hand.Operation,hand.Paint,hand.Coating,out hand.FirstPaintSlot) == hand.AuxiliarySlot) &&
+             (hand.Operation == "place_tile" ? WandMaterialSlot(actor,hand.Source) :
+                WorldAuxiliarySlot(actor,hand.Operation,hand.Paint,hand.Coating,out hand.FirstPaintSlot)) == hand.AuxiliarySlot) &&
             WorldTargetCurrent(hand.Before,new TileFact(Main.tile[hand.Point.X,hand.Point.Y]),hand.Operation) &&
             hand.ObjectReady?.Invoke() != false;
 
@@ -960,6 +1009,13 @@ namespace JueMingR.TerrariaHost.Companions
                 var ingredient = hand.Auxiliary ?? hand.Source;
                 debit = ingredient != null && (ingredient.IsAir || ingredient.stack <
                     (hand.Auxiliary == null ? hand.Stack : hand.AuxiliaryStack));
+                // The last unit is decremented on the original object before
+                // vanilla replaces its slot with Air. A slot swap alone, or a
+                // missing tool, cannot confirm this placement.
+                if (hand.Operation == "place_tile" && hand.Auxiliary != null)
+                    debit = hand.Auxiliary.stack == hand.AuxiliaryStack - 1 &&
+                        hand.Auxiliary.type == hand.Source.tileWand && actor.Body.inventory[hand.Slot] == hand.Source &&
+                        hand.Source.type == hand.Type && hand.Source.stack == hand.Stack;
             }
             if(blueprint!=null)
             {
@@ -1038,15 +1094,16 @@ namespace JueMingR.TerrariaHost.Companions
             else if (hand.Submitted && SingleConstructionPlacement(hand) && !changed && !debit && !hand.SentToWorld &&
                 !hand.Cancelled && FreeHand(actor.Body))
                 outcome = TaskOutcome("failed","这次放置没有生效。",reason:"placement-refused");
-            // A swing can outlive its jump. Retry a missed hammer only
-            // after vanilla releases the hand and the original target is
-            // still known. Never abandon a debit, edit, echo or prediction.
-            else if (construction && hand.Operation=="hammer" && hand.Submitted && known && !changed &&
+            // A jump or a running cut can carry the next aim out of range
+            // before its use frame. Re-approach the same tile only after
+            // vanilla releases the hand, with no debit, edit or prediction.
+            else if (construction && (hand.Operation=="hammer" && hand.Submitted ||
+                hand.InheritedSwing && ContinuousRemoval(hand)) && known && !changed &&
                 !debit && !hand.SentToWorld && !hand.TileEcho && !hand.BlueprintLocalEffect &&
                 !hand.Cancelled && FreeHand(actor.Body) && !actor.Body.channel &&
                 !actor.Body.IsInTileInteractionRange(hand.Point.X,hand.Point.Y,ActorTileReach(actor.Body),
                     ConstructionReach(actor.Body,hand.Source,hand.Operation)))
-                outcome=TaskOutcome("failed","挥锤时已离开作业范围。",reason:"missed-swing");
+                outcome=TaskOutcome("failed","已离开作业范围。",reason:"missed-swing");
             else if (hand.Submitted && (changed || debit || hand.SentToWorld) && Main.GameUpdateCount - hand.NativeAt >= 150)
                 outcome = TaskOutcome("unconfirmed","原版已提交或有可见变化，未能确认完整结果。");
             else if (!hand.Submitted && !WorldHandCurrent(actor,hand))

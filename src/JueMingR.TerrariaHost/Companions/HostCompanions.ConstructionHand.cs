@@ -62,6 +62,7 @@ namespace JueMingR.TerrariaHost.Companions
             var item = work.Selected;
             var body = actor.Body;
             return !body.noBuilding && ReferenceEquals(body.inventory,work.Inventory) &&
+                (work.Anchor==null || CanMineOwnAnchor(actor,work)) &&
                 ReferenceEquals(item,body.inventory[work.Chosen]) && item.type == itemType && !item.IsAir &&
                 item.stack == work.Quantity && (!item.favorited || !item.consumable) &&
                 (work.Operation!="place_wall" || !owner.WallFillPending(work.Point.X,work.Point.Y,item)) &&
