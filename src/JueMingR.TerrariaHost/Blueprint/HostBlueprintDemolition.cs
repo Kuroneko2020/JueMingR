@@ -162,7 +162,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             TryBlueObstruction(placement,cell,DemolitionObject(cell,objects),excludedLayers,out target);
 
         private bool TryBlueObstruction(BlueprintProjectionPlacement placement, CaptureCell cell, CaptureObject? obj,
-            ushort excludedLayers, out DemolitionTarget target)
+            ushort excludedLayers, out DemolitionTarget target, Player worker=null)
         {
             target = null;
             if (!TaskSessionCurrent || !RemoveConflictsEnabled || !projectionScene.Contains(placement) || !placement.Positioned ||
@@ -173,7 +173,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             ushort requested = (ushort)(BlueprintConstructionTargets.Layers(cell) & 3 & ~selection.UnknownBits & ~excludedLayers);
             if (requested == 0 || !DemolitionSource.TryRead(x,y,out var sample)) return false;
             ushort layers = ReplacementLayers(placement,cell,obj,sample,requested);
-            if (!TryDemolitionLayer(x,y,layers,false,out target)) return false;
+            if (!TryDemolitionLayer(x,y,layers,false,out target,worker)) return false;
+            target.Worker = worker;
             target.Placement = placement; target.View = placement.View; target.Cell = cell; target.Object = obj;
             target.OriginX = placement.OriginX; target.OriginY = placement.OriginY; target.Policy = substitutionRevision;
             return true;
@@ -249,7 +250,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             else if (placement != null)
             {
                 if (placement.OriginX != target.OriginX || placement.OriginY != target.OriginY || target.Policy != substitutionRevision ||
-                    !ReferenceEquals(placement.View,target.View) || !TryBlueObstruction(placement,target.Cell,target.Object,other,out now)) return false;
+                    !ReferenceEquals(placement.View,target.View) || !TryBlueObstruction(placement,target.Cell,target.Object,other,out now,target.Worker)) return false;
             }
             else if (!TryCrewDemolition(target.Region,target.X,target.Y,other,out now,target.Worker)) return false;
             return now.Layer == target.Layer && now.Bounds.Equals(target.Bounds) && (target.Before.Difference(now.Before) & target.Layer) == 0;

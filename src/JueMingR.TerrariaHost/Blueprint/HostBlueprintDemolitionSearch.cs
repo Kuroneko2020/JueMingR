@@ -237,11 +237,17 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             ushort skip=(ushort)~point.Layer;
             DemolitionTarget target;
+            // The local operator may still target their own floor. Preserve
+            // that identity for the native recheck, never exempt a bystander.
             if (point.Cell<0)
             {
-                if (!TryRedDemolition(redMap.At(point.X,point.Y),point.X,point.Y,skip,out target)) return false;
+                if (!TryCrewDemolition(redMap.At(point.X,point.Y),point.X,point.Y,skip,out target,p)) return false;
             }
-            else if (!TryBlueDemolition(removalOwner,removalPage.Cells[point.Cell],removalPage.Objects,skip,out target)) return false;
+            else
+            {
+                var cell = removalPage.Cells[point.Cell];
+                if (!TryBlueObstruction(removalOwner,cell,DemolitionObject(cell,removalPage.Objects),skip,out target,p)) return false;
+            }
             target.PlayerJointBoost=point.JointBoost;
             return PrepareRemoval(p,target,held);
         }

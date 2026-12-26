@@ -314,11 +314,10 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
             if (RequiredWorldWorkTrip(execution) is CompanionTaskOutcome trip) return trip;
-            // A construction destination just brings the real body into
-            // range. Its jump or flight can expose a legal use before landing.
-            // Defense still owns temporary movement and the native hand
-            // rechecks the actual position before each use.
-            bool travelling = construction != null && actor.TaskTravel?.Temporary == true;
+            // Preserve a productive stand through the edge of hand range.
+            // An ordinary jump still has to use its brief airborne window.
+            bool travelling = construction != null && actor.TaskTravel is TaskTravel tripToWork &&
+                (tripToWork.Temporary || ApproachingBatch(actor,work,tripToWork));
             if (!WorldWorkTravelReady(execution) || !ActorTileReachReady(actor.Body) ||
                 travelling || !actor.Body.IsInTileInteractionRange(x,y,ActorTileReach(actor.Body),ConstructionReach(actor.Body,work.Selected,work.Operation)) ||
                 construction != null && !ConstructionStance(actor,construction,work,CompanionNativeContact.Feet(actor.Body),false))

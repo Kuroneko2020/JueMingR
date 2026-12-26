@@ -67,6 +67,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Vector2 Feet;
             internal bool FollowOwner, Temporary, Arrived, LocalHold;
             internal bool AirWork, BoardForWork;
+            internal bool BatchStand;
             internal string Name;
             internal ArrivalSearch Destination;
             internal Guid Control;
@@ -1004,6 +1005,7 @@ namespace JueMingR.TerrariaHost.Companions
                 previous.LocalHold = target.LocalHold;
                 previous.AirWork = target.AirWork;
                 previous.BoardForWork = target.BoardForWork;
+                previous.BatchStand = target.BatchStand;
                 previous.Name = target.Name;
                 ApplyTaskTravelMethod(actor, owner);
                 return;

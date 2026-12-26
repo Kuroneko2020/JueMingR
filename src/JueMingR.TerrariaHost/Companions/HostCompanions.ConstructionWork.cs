@@ -25,6 +25,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal int AttackerGeneration;
             internal ConstructionExit Exit;
             internal bool TriedSide;
+            internal Point? DeferredFooting, FinishingFooting;
             internal uint? MovingAside;
             internal int Side;
             internal BuildFrontier Frontier;
@@ -49,6 +50,11 @@ namespace JueMingR.TerrariaHost.Companions
             internal Dictionary<(Point,string),(int Type,Point Feet,bool Exhausted)> Refused;
             internal ConstructionGap Gaps;
             internal int Span, Column;
+            // A local search borrows this same tick's red-cell allowance.
+            // Resume only while the outer cell is still waiting for a tool.
+            internal int LocalCursor;
+            internal Point[] Neighbours;
+            internal bool HasRoom(int count) => scanFrame != Main.GameUpdateCount || scanned + count <= 96;
             private uint scanFrame;
             private int scanned;
             // Native hand completion and the outer planner may run in
@@ -73,6 +79,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             internal void Next(BlueprintWork state)
             {
+                LocalCursor = 0;
                 Excluded = Layer = 0;
                 Waiting = null;
                 state.Awaiting = null;
@@ -272,6 +279,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var result = PlanConstructionCell(step,state,point);
                 if (result != null)
                 {
+                    if (result.Reason == "local-search") return;
                     CheckConstructionStep(step,state,result);
                     // Only one hand or movement decision per turn. Pure
                     // missing-supply skips can share the remaining budget.
@@ -285,6 +293,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var order = state.Order;
             long progress = order.Site.Progress().Done;
+            if (RetryDeferredFooting(step.Actor,state,progress)) return;
             if (order.Exit?.Landed == true && !order.Changed)
             {
                 EndTask(step.Actor,step.Job,"partial",RemainingWork(order,state.HasUnconfirmedWork));
@@ -515,9 +524,12 @@ namespace JueMingR.TerrariaHost.Companions
             if (slot < 0) return TaskOutcome("blocked","缺少合适的拆除工具。",reason:"demolition-tool");
             if (state.Order.Exit?.Landed == true && (!reachable || !ActorTileReachReady(actor.Body)))
                 return TaskOutcome("failed","不在工地出口的操作范围内。");
-            if (!reachable && target.Region != null && state.Order.Excluded == 0 &&
-                LocalRemoval(actor,state,target.Layer,slot,null,out var nearby))
-                target = nearby;
+            if (!reachable && target.Region != null && state.Order.Excluded == 0)
+            {
+                if (LocalRemoval(actor,state,target.Layer,slot,null,out var nearby,out bool pending)) target = nearby;
+                else if (pending) return TaskOutcome("running","正在查看附近可拆的部分。",reason:"local-search");
+            }
+            state.Order.LocalCursor = 0;
             var work = state.Work = RemovalWork(step,state,target,slot);
             state.MaterialType = work.Selected.type;
             var result = AdvanceWorldUse(step,work,state.MaterialType,0);

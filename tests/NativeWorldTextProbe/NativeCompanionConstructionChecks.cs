@@ -646,34 +646,21 @@ namespace NativeWorldTextProbe
                 Escape(79,true,true,true);
                 Escape(79,true,true,true,sameReference:true);
                 Require((bool)Call(host,"RetireRedRegion",map.At(59,73)),"release the isolated sealed-wall region");
-                ConstructionFill(context,host,input,actor,owner,body,other,() =>
+                object StartSite()
                 {
                     Open();
                     Click("construction-start");
                     Call(window,"Close");
                     return Order(actor);
-                },() => Profile().Behavior.Follow);
-                ConstructionHouse(context,host,input,actor,owner,body,other,() =>
-                {
-                    Open();
-                    Click("construction-start");
-                    Call(window,"Close");
-                    return Order(actor);
-                },() => Profile().Behavior.Follow);
-                ConstructionNativeHands(context,host,input,actor,owner,body,other,() =>
-                {
-                    Open();
-                    Click("construction-start");
-                    Call(window,"Close");
-                    return Order(actor);
-                },() => Profile().Behavior.Follow);
-                ConstructionAir(context,host,input,actor,owner,body,other,() =>
-                {
-                    Open();
-                    Click("construction-start");
-                    Call(window,"Close");
-                    return Order(actor);
-                },() => Profile().Behavior.Follow);
+                }
+                bool Following() => Profile().Behavior.Follow;
+                ConstructionFill(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionHouse(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionNativeHands(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionAccess(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionAir(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionStations(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionHook(context,host,input,actor,owner,body,other,StartSite,Following);
             }
             finally
             {

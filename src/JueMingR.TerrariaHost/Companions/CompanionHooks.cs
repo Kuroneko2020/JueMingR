@@ -393,6 +393,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         private static bool PlayerBefore(Player __instance,ref PlayerStep __state)
         {
+            if (__instance.grapCount>0) host?.RememberAttachedHooks(__instance);
             var a=host?.Owned(__instance);if(a==null)return true;
             if(!a.Ready || a.Closing || a.Faulted)return false;
             if(a.LastUpdate==Main.GameUpdateCount)return false;

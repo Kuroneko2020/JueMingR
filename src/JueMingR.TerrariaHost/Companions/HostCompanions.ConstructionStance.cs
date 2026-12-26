@@ -81,50 +81,6 @@ namespace JueMingR.TerrariaHost.Companions
             return new Rectangle((int)top.X,(int)top.Y,body.width,body.height);
         }
 
-        // The proposed solid must stay entirely on the far side of the
-        // reserved lane, including its vertical takeoff. A stand above the
-        // whole structure can leave either way without crossing the new tile.
-        private static bool KeepsBuildExit(Actor actor,BlueprintWork state,WorldUse work,Vector2 feet)
-        {
-            var box = BuildBody(actor.Body,feet);
-            var target = WorkPixels(work);
-            if (box.Intersects(target)) return false;
-            if (Main.tileSolidTop[work.Selected.createTile]) return true;
-            if (box.Bottom <= state.Y*16)
-                return OpenBuildLane(actor,box,-1,0) || OpenBuildLane(actor,box,1,0);
-            int left = state.X*16, right = (state.X+state.View.Width)*16;
-            // The sweep direction is only a preference. Check the lane on
-            // the actual free side of the work, or straight up over the
-            // projection when placing a floor below an open shaft.
-            if (target.Left >= box.Right && OpenBuildLane(actor,box,-1,Math.Max(0,box.Right-left)) ||
-                target.Right <= box.Left && OpenBuildLane(actor,box,1,Math.Max(0,right-box.Left))) return true;
-            int rise=box.Bottom-state.Y*16;
-            return target.Top>=box.Bottom && rise<=16*CompanionNavigator.ConstructionRise(actor.Body,actor.Mobility) &&
-                CompanionMobilityGeometry.TransportSpace(new Vector2(box.X,box.Y-rise),box.Width,box.Height+rise);
-        }
-
-        // Crossing a projection boundary does not prove egress. In a low
-        // tunnel the edge itself can be the only door out of a blind pocket.
-        // Require room to move on past it or rise over the lip. This is a
-        // local clearance probe; equipment use and arrival belong to navigation.
-        private static bool OpenBuildLane(Actor actor,Rectangle box,int side,int toEdge)
-        {
-            var body = actor.Body;
-            int distance = Math.Min(16*16,toEdge+box.Width+box.Height);
-            var origin = new Vector2(box.X,box.Y);
-            var start = origin + new Vector2(side < 0 ? -distance : 0,0);
-            if (CompanionMobilityGeometry.TransportSpace(start,box.Width+distance,box.Height)) return true;
-            if (body.gravDir != 1) return false;
-            int rise = Math.Min(12,CompanionNavigator.ConstructionRise(body,actor.Mobility));
-            for (int y=1;y<=rise;y++)
-            {
-                var up = new Vector2(0,16*y);
-                if (!CompanionMobilityGeometry.TransportSpace(origin-up,box.Width,16)) break;
-                if (CompanionMobilityGeometry.TransportSpace(start-up,box.Width+distance,box.Height)) return true;
-            }
-            return false;
-        }
-
         // A fixed stand's tolerance and a tile's interaction rectangle are
         // different. Filter offered feet using the worker's body and reach,
         // then always use the native range check on the actual arrival.
@@ -358,8 +314,12 @@ namespace JueMingR.TerrariaHost.Companions
             RotateTaskFooting(actor,area,actor.TaskTravel?.Arrived==true && ActorTileReachReady(actor.Body));
             if (actor.TaskTravel==null && !area.AirChecked)
             {
+                // Don't make a thin, budget-truncated sample look like a
+                // lone cell. A fresh turn has the full local allowance.
+                if (state.Order.Site.Red!=null && !state.Order.HasRoom(StationSampleLimit))
+                    return TaskOutcome("running","正在查看附近的作业位置。");
                 area.AirChecked=true;
-                TryAirWork(actor,state,work,area);
+                if (!TryBatchStand(actor,state,work,area)) TryAirWork(actor,state,work,area);
             }
             if (actor.TaskTravel==null)
             {

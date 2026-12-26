@@ -18,6 +18,7 @@ namespace JueMingR.TerrariaHost.Companions
             private readonly bool[] waiting, solid;
             private int open;
             private readonly bool backfill;
+            internal bool MultiCourseFill => backfill && height>1 && width>1;
             private int occupied = -1;
 
             // Keep the 64x64 core / 100x100 halo read budgets. A short
@@ -55,6 +56,22 @@ namespace JueMingR.TerrariaHost.Companions
             }
 
             private int Bin(int x,int y) => y/8*columns+x/8;
+
+            // The page owns the remaining work. A station estimate must
+            // neither wake a rejected slot nor advance the page.
+            internal bool PendingLike(BlueprintWork state,WorldUse work,int x,int y)
+            {
+                int i=x-state.X-left, j=y-state.Y-top;
+                if ((uint)i>=width || (uint)j>=height) return false;
+                int slot=slots[j*width+i];
+                if (slot<=0) return false;
+                ref readonly var cell=ref state.Cells[slot-1];
+                var tile=Main.tile[x,y];
+                if (work.Operation=="place_wall")
+                    return (cell.Layers&CaptureLayer.Wall)!=0 && cell.WallType==work.Selected.createWall && tile.wall==0;
+                return (cell.Layers&CaptureLayer.Tile)!=0 && cell.TileType==work.Selected.createTile &&
+                    (cell.ObjectId==0 || Main.tileSolidTop[cell.TileType]) && !tile.active();
+            }
 
             internal void Defer(CaptureCell cell,ConstructionGap gap)
             {

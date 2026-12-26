@@ -66,8 +66,8 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         // A work approach is a clear horizontal leg followed by a short
-        // rise. The native hand interrupts it as soon as the real body is
-        // usable. Never wait for a fixed stand to materialize in the air.
+        // rise. The hand may interrupt a jump as soon as it is usable,
+        // but a rider can finish approaching a productive hover point.
         private void ApproachAirWork(Player body,CompanionMobilityState native,Vector2 goal,ref CompanionMobilityFrame frame)
         {
             var state = native.Observed;

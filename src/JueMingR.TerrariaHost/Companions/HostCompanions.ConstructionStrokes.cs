@@ -14,10 +14,13 @@ namespace JueMingR.TerrariaHost.Companions
         // wrap once, so a newly open natural wall edge can run backwards.
         // An unfinished local search never consumes the outer span cursor.
         private bool LocalRemoval(Actor actor, BlueprintWork state, ushort layer, int slot, TaskWorldHand prior,
-            out HostBlueprint.DemolitionTarget target)
+            out HostBlueprint.DemolitionTarget target,out bool pending)
         {
             target = null;
+            pending = false;
             var order = state.Order;
+            int cursor = prior == null ? order.LocalCursor : 0;
+            if (prior == null) order.LocalCursor = 0;
             var region = order.Site.Red;
             var body = actor.Body;
             var item = body.inventory[slot];
@@ -36,15 +39,22 @@ namespace JueMingR.TerrariaHost.Companions
                 if (p.X >= left && p.X <= right && p.Y >= top && p.Y <= bottom)
                     start = (p.Y-top)*width + (Reverse(p.Y) ? right-p.X : p.X-left) + 1;
             }
-            for (int i=0; i<total && order.Inspect(); i++)
+            for (int i=cursor; i<total; i++)
             {
+                if (!order.Inspect())
+                {
+                    // A live swing may end here. Only the planner can wait
+                    // across ticks and must recheck its original target.
+                    if (prior == null) { order.LocalCursor = i; pending = true; }
+                    return false;
+                }
                 int index = (start+i)%total;
                 int y = top+index/width;
                 int x = Reverse(y) ? right-index%width : left+index%width;
                 if (!region.Contains(x,y) || !CompanionNativeContact.Loaded(x,y) ||
                     (HostBlueprint.DemolitionLayers(Main.tile[x,y]) & layer) == 0 ||
                     !body.IsInTileInteractionRange(x,y,range,item.tileBoost) ||
-                    !state.Owner.TryRedDemolition(region,x,y,(ushort)~layer,out var next) ||
+                    !state.Owner.TryCrewDemolition(region,x,y,(ushort)~layer,out var next,body) ||
                     !state.Owner.DemolitionTool(next,body,item)) continue;
                 var candidate = RemovalWork(actor.TaskWork.Current,state,next,slot);
                 if (!ConstructionPermitted(candidate) || ConstructionOccupied(actor,candidate,state.Owner)) continue;
@@ -69,10 +79,10 @@ namespace JueMingR.TerrariaHost.Companions
             HostBlueprint.DemolitionTarget next;
             if (stripped)
             {
-                if (!state.Owner.TryRedDemolition(hand.Removal.Region,hand.Point.X,hand.Point.Y,
-                    unchecked((ushort)~HostBlueprint.TaskTileBody),out next)) return false;
+                if (!state.Owner.TryCrewDemolition(hand.Removal.Region,hand.Point.X,hand.Point.Y,
+                    unchecked((ushort)~HostBlueprint.TaskTileBody),out next,actor.Body)) return false;
             }
-            else if (!LocalRemoval(actor,state,hand.Removal.Layer,hand.Slot,hand,out next)) return false;
+            else if (!LocalRemoval(actor,state,hand.Removal.Layer,hand.Slot,hand,out next,out _)) return false;
             var work = RemovalWork(hand.Execution,state,next,hand.Slot);
             if (!ConstructionPermitted(work) || ConstructionOccupied(actor,work,state.Owner) ||
                 !ConstructionSourceCurrent(actor,work,hand.Type,state.Owner)) return false;

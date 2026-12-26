@@ -263,7 +263,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             ClearProgram();
             lastRescue = 0;
-            overheadShot = 0;
+            overhead = default;
             ResetRescue();
             supported = false;
             ResetIntent();
@@ -278,6 +278,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void ResetIntent()
         {
+            if (overhead.Active) overhead = default;
             ResetFacilities();
             ResetAgility();
             ResetTransport();
@@ -342,13 +343,14 @@ namespace JueMingR.TerrariaHost.Companions
 
         // Only check a close shortcut when it would stop movement or retire a
         // detour. A clear first step can still end against the other side of a
-        // wall. Use short native sweeps through the whole gap (at most 96 px).
-        private static bool DirectApproach(Player body, float dx)
+        // wall. Use short native sweeps through the whole gap (normally
+        // 96 px, extended only for the one-time hook departure check).
+        private static bool DirectApproach(Player body, float dx, int steps = 8)
         {
             var position = body.position;
             var contact = CompanionNativeContact.PlatformContact.Native(body, false, body.stairFall);
             float targetX = position.X + dx;
-            for (int i = 0; i < 8 && Math.Abs(targetX - position.X) > 1f; i++)
+            for (int i = 0; i < steps && Math.Abs(targetX - position.X) > 1f; i++)
             {
                 var velocity = new Vector2(MathHelper.Clamp(targetX - position.X, -12f, 12f),
                     Math.Max(.05f, body.gravity) * body.gravDir);
@@ -379,6 +381,7 @@ namespace JueMingR.TerrariaHost.Companions
 #endif
             ExitCells = 0;
             AgilityCells = 0;
+            OverheadSteps = 0;
             TransportCells = 0;
             if (generation != native.Generation)
             {
@@ -477,6 +480,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!equipmentTravel || leavingZone || emergency || offered.HasValue || body.mount.Active || state.Pulley ||
                 state.Wet || body.gravDir != 1f || native.AwaitingEquipmentObservation)
                 ResetAgility();
+            if (overhead.Active && ContinueOverhead(body, native, now, emergency || offered.HasValue || wings, ref frame))
+                return frame;
             if (FollowClimb(body, native, now, ref frame)) return frame;
             if (HandleRescue(body, native, now, ref frame))
             {
