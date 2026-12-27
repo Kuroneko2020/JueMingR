@@ -354,9 +354,14 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool ShiftClear(Player body,float dx)
         {
             var delta=new Vector2(dx,0);
+            // x86 can compare the stored float position with an extended
+            // precision sum (even for the first 0.08px step). Allow only
+            // coordinate rounding; the native motion must remain unclipped.
             return CompanionNativeContact.TryMove(body,body.position,delta,
                 CompanionNativeContact.PlatformContact.Native(body,false,body.stairFall),false,out var slide) &&
-                slide.Position==body.position+delta && !CompanionZoneMotion.Enters(body,body.position,slide.Position) &&
+                !slide.Wall && slide.Velocity==delta && slide.Position.Y==body.position.Y &&
+                Math.Abs(slide.Position.X-(body.position.X+dx))<=.01f &&
+                !CompanionZoneMotion.Enters(body,body.position,slide.Position) &&
                 CompanionNativeContact.Supported(body,slide.Position);
         }
 
