@@ -38,6 +38,7 @@ namespace JueMingR.TerrariaHost.F5
         private IReadOnlyList<RedRegion> redDirectory;
         private bool red;
         private string Heading => red ? "已创建红图" : "已放置列表";
+        private string EmptyMessage => red ? host.RedSceneReady ? "当前没有已创建红图" : host.RedDisabledReason : "当前没有已放置蓝图";
         private bool DirectoryCurrent => red ? ReferenceEquals(redDirectory, host.RedRegions) : ReferenceEquals(directory, host.PlacedInstances);
         private string RemoveReason => red ? host.CanRemoveRed ? null : host.RedDisabledReason : host.PlacedRemoveDisabledReason;
         private readonly Func<string, float, F5Size> measure;
@@ -49,7 +50,7 @@ namespace JueMingR.TerrariaHost.F5
         private Matrix matrix;
         private Vector2 screen;
         private bool ready, leftTail, rightTail, previousLeft = true, previousRight = true;
-        private string shownRemoveReason;
+        private string shownEmptyMessage, shownRemoveReason;
         private string shownRecoveryDisabledReason;
         private long confirmRecoveryRemoval;
         private float previewWidth;
@@ -221,7 +222,11 @@ namespace JueMingR.TerrariaHost.F5
             var player = Main.LocalPlayer;
             int px = player == null ? 0 : (int)Math.Floor(player.Center.X / 16.0), py = player == null ? 0 : (int)Math.Floor(player.Center.Y / 16.0);
             bool moved = px != playerX || py != playerY;
-            if (geometry || moved || shownRemoveReason != RemoveReason || shownRecoveryDisabledReason != host.PlacedRecoveryDisabledReason)
+            // An empty directory can finish restoring without changing identity.
+            // Only the displayed message matters here, not player movement or row actions.
+            bool changed = rows.Count == 0 ? shownEmptyMessage != EmptyMessage :
+                moved || shownRemoveReason != RemoveReason || shownRecoveryDisabledReason != host.PlacedRecoveryDisabledReason;
+            if (geometry || changed)
                 Project(px, py, geometry || moved);
             playerX = px; playerY = py; ready = true;
             hitClip = F5ControlRenderer.LogicalClip(F5ControlRenderer.ContentClip(view, matrix, new Rectangle(0, 0, (int)dimensions.X, (int)dimensions.Y)), matrix);
@@ -303,7 +308,13 @@ namespace JueMingR.TerrariaHost.F5
         private void Project(int px, int py, bool relative)
         {
             visible.Clear(); visible.Add(Text(Heading, 0, 8, back.Element.Rect.X - 8, true)); visible.Add(back);
-            if (rows.Count == 0) { visible.Add(Text(red ? host.RedSceneReady ? "当前没有已创建红图" : host.RedDisabledReason : "当前没有已放置蓝图", 8, headerHeight + 16, view.Width - 16)); firstVisible = lastVisible = -1; return; }
+            if (rows.Count == 0)
+            {
+                shownEmptyMessage = EmptyMessage;
+                visible.Add(Text(shownEmptyMessage, 8, headerHeight + 16, view.Width - 16));
+                firstVisible = lastVisible = -1;
+                return;
+            }
             int lo = 0, hi = rows.Count;
             while (lo < hi) { int mid = lo + (hi - lo) / 2; if (rows[mid].Top + rows[mid].Height < scroll + headerHeight) lo = mid + 1; else hi = mid; }
             firstVisible = Math.Max(0, lo - 1); lastVisible = firstVisible - 1;

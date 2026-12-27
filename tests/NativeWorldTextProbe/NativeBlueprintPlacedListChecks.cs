@@ -304,6 +304,7 @@ namespace NativeWorldTextProbe
                 click(Get(row, "Remove"));
                 Require(((IReadOnlyList<BlueprintMaterialInstance>)Get(host, "MaterialInstances")).Count == 0 && Main.tile[40, 70].wall == 7 && Main.tile[41, 73].wall == 7,
                     "real surviving-row removal preserves original built walls and empties only the committed scene");
+                StableEmpty(list, prepare, "当前没有已放置蓝图");
                 graphics.Image(Path.Combine(output, "blueprint-placed-list-empty.png"), draw, Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
                 LargeNumberVisual(host, shell, graphics, output);
                 Call(shell, "CloseAndSubmitPosition"); long closedRequests = (long)Get(list, "PreviewRequests");
@@ -379,6 +380,21 @@ namespace NativeWorldTextProbe
                 var remove = ButtonPoint(list, Get(row, "Remove"));
                 Frame(remove, false); Prepare(); Frame(remove, true); Frame(remove, false); Prepare();
                 Require(Rows(list).Length == 0 && Main.tile[97, 40].active(), "actual red list release removes only its marker");
+                StableEmpty(list, Prepare, "当前没有已创建红图");
+                // Readiness can change without replacing the empty directory.
+                try
+                {
+                    Set(host, "projectionRestoreComplete", false);
+                    StableEmpty(list, Prepare, "正在恢复图纸");
+                }
+                finally { Set(host, "projectionRestoreComplete", true); }
+                StableEmpty(list, Prepare, "当前没有已创建红图");
+                var map = (RedRegionMap)Get(host, "redMap");
+                map.Replace(((RedRegion)Get(row, "Red")).Spans);
+                Prepare();
+                Require(ReferenceEquals(Get(Rows(list).Single(), "Red"), map.At(97, 40)), "a new marker replaces the empty message");
+                map.Replace(Array.Empty<BlueprintSpan>());
+                StableEmpty(list, Prepare, "当前没有已创建红图");
                 Call(shell, "CloseAndSubmitPosition"); Frame(Vector2.Zero, false); Bar("empty");
             }
             finally
@@ -390,6 +406,19 @@ namespace NativeWorldTextProbe
             }
         }
 
+        private static void StableEmpty(object list, Action prepare, string expected)
+        {
+            prepare();
+            var parts = (IList)Get(list, "visible");
+            object heading = parts[0], message = parts[parts.Count - 1];
+            Require(Rows(list).Length == 0 && (string)Get(Get(message, "Element"), "Text") == expected, "empty list shows " + expected);
+            for (int i = 0; i < 3; i++)
+            {
+                prepare();
+                Require((bool)Get(list, "ready") && ReferenceEquals(heading, parts[0]) && ReferenceEquals(message, parts[parts.Count - 1]),
+                    "stable empty frames reuse the measured heading and message");
+            }
+        }
         private static object[] Rows(object list) { return ((IEnumerable)Get(list, "rows")).Cast<object>().ToArray(); }
         private static Vector2 ButtonPoint(object list, object part)
         {
