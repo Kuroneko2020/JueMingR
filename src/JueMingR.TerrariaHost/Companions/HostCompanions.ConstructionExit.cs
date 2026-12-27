@@ -52,7 +52,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal static bool ReservedConstructionFooting(BlueprintProjectionBounds bounds, Player worker) =>
             CheckReservedFooting(bounds,worker,out _);
 
-        internal static bool CheckReservedFooting(BlueprintProjectionBounds bounds,Player worker,out bool crossing)
+        internal static bool CheckReservedFooting(BlueprintProjectionBounds bounds,Player worker,out ConstructionGap reason)
         {
             // The native player slots also include idle crew and remote
             // players. Their feet matter even if no one is under an order.
@@ -63,9 +63,13 @@ namespace JueMingR.TerrariaHost.Companions
             // may lose its anchor. A second hook on the same tile still wins.
             var own = work?.Anchor != null && work.Removal.Bounds.Equals(bounds) && CanMineOwnAnchor(miner,work)
                 ? work.Anchor : null;
-            if (SharedFooting(worker,bounds,out crossing,own)) return true;
+            if (SharedFooting(worker,bounds,out reason,own)) return true;
             if (host == null) return false;
-            if (host.HeldHookAnchor(bounds,own)) return true;
+            if (host.HeldHookAnchor(bounds,own) is Player holder)
+            {
+                reason=HookGap(holder,worker);
+                return true;
+            }
             foreach (var actor in host.actors.Values)
             {
                 var body = actor.Body;
@@ -74,18 +78,30 @@ namespace JueMingR.TerrariaHost.Companions
                 // rebuild it. The crew's owned hook and real destination
                 // survive that gap, including the outbound part of a pull.
                 var mobility = actor.Mobility;
-                if (actor.Behavior.Navigator.ReservedHook is Point anchor && bounds.Contains(anchor.X,anchor.Y) ||
-                    mobility.LiveHook(body) && mobility.Hook!=own && (mobility.Hook.ai[0]==2 && AnchorIn(bounds,mobility.Hook.Center) ||
-                        mobility.Hook.ai[0]==0 && mobility.Action==CompanionMovementActivation.Hook && AnchorIn(bounds,mobility.Target)) ||
-                    actor.TaskTravel is TaskTravel travel && !travel.LocalHold && UnderFoot(bounds,body,travel.Feet)) return true;
+                if (mobility.LiveHook(body) && mobility.Hook!=own && mobility.Hook.ai[0]==2 && AnchorIn(bounds,mobility.Hook.Center))
+                {
+                    reason=HookGap(body,worker);
+                    return true;
+                }
                 var order = OrderOf(actor);
-                if (order == null) continue;
-                if (order.Exit is ConstructionExit exit &&
+                if (actor.Behavior.Navigator.ReservedHook is Point anchor && bounds.Contains(anchor.X,anchor.Y) ||
+                    mobility.LiveHook(body) && mobility.Hook!=own && mobility.Hook.ai[0]==0 &&
+                        mobility.Action==CompanionMovementActivation.Hook && AnchorIn(bounds,mobility.Target) ||
+                    actor.TaskTravel is TaskTravel travel && !travel.LocalHold && UnderFoot(bounds,body,travel.Feet) ||
+                    order?.Exit is ConstructionExit exit &&
                     (exit.Offered && !exit.Recovering && bounds.Contains(exit.StepCell.X,exit.StepCell.Y) ||
-                     !exit.Landed && body.Bottom.Y > exit.Landing.Y+1 && UnderFoot(bounds,body,exit.Landing))) return true;
-                if (body != worker || !UnderFoot(bounds,body,CompanionNativeContact.Feet(body))) continue;
+                     !exit.Landed && body.Bottom.Y > exit.Landing.Y+1 && UnderFoot(bounds,body,exit.Landing)))
+                {
+                    reason=body==worker ? ConstructionGap.Stance : ConstructionGap.Reserved;
+                    return true;
+                }
+                if (order==null || body != worker || !UnderFoot(bounds,body,CompanionNativeContact.Feet(body))) continue;
                 if (order.Site.Red == null || bounds.Width != 1 || bounds.Height != 1 ||
-                    !CanDropFromWork(body,bounds,order)) return true;
+                    !CanDropFromWork(body,bounds,order))
+                {
+                    reason=ConstructionGap.OwnLanding;
+                    return true;
+                }
             }
             return false;
         }
@@ -106,9 +122,12 @@ namespace JueMingR.TerrariaHost.Companions
         // The shaft starts at the worker's feet, including when suspended
         // below a hook. A disconnected solitary support has no runway to
         // protect; check its actual landing before abandoning this position.
-        private static bool CanLandAfterRemoval(Player body,BlueprintProjectionBounds removed,int start,ConstructionOrder order)
+        private static bool CanLandAfterRemoval(Player body,BlueprintProjectionBounds removed,int start,ConstructionOrder order) =>
+            CanLandFrom(body,body.position,removed,start,order);
+
+        private static bool CanLandFrom(Player body,Vector2 position,BlueprintProjectionBounds removed,int start,ConstructionOrder order)
         {
-            int left=body.Hitbox.Left/16, right=(body.Hitbox.Right-1)/16;
+            int left=(int)position.X/16, right=((int)position.X+body.width-1)/16;
             for (int y=start;y<=start+CompanionFallSafety.UnboundedDrop;y++)
             {
                 bool floor=false,unsafePassage=false;
@@ -133,8 +152,8 @@ namespace JueMingR.TerrariaHost.Companions
                 if (unsafePassage && (!floor || y!=start)) return false;
                 if (floor)
                 {
-                    var landing=new Vector2(body.position.X,y*16-body.height);
-                    if (y>start && CompanionZoneMotion.Enabled && CompanionZoneMotion.Swept(body,body.position,landing))
+                    var landing=new Vector2(position.X,y*16-body.height);
+                    if (y>start && CompanionZoneMotion.Enabled && CompanionZoneMotion.Swept(body,position,landing))
                         return false;
                     if (CompanionFallSafety.LandingLoss(body,landing,Math.Min(body.fallStart,(int)(body.position.Y/16)))>=body.statLife)
                         return false;
@@ -205,25 +224,30 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private bool HeldHookAnchor(BlueprintProjectionBounds bounds,Projectile own)
+        private Player HeldHookAnchor(BlueprintProjectionBounds bounds,Projectile own)
         {
-            if (heldHooks==null || hookFrame!=Main.GameUpdateCount) return false;
+            if (heldHooks==null || hookFrame!=Main.GameUpdateCount) return null;
             foreach (var entry in heldHooks)
             {
                 var hook=Main.projectile[entry.Index];
                 var player=Main.player[entry.Player];
                 if (hook!=own && player.active && !player.dead && (int)hook.key==entry.Key &&
-                    AttachedTo(hook,player,bounds)) return true;
+                    AttachedTo(hook,player,bounds)) return player;
             }
-            return false;
+            return null;
         }
+
+        private static ConstructionGap HookGap(Player holder,Player worker) =>
+            holder==worker ? ConstructionGap.OwnHook : holder==Main.ActivePlayerFileData?.Player ?
+                ConstructionGap.OwnerHook : ConstructionGap.OtherHook;
 
         private static bool AttachedTo(Projectile hook,Player player,BlueprintProjectionBounds bounds) =>
             hook.active && hook.owner==player.whoAmI && hook.aiStyle==7 && hook.ai[0]==2 && AnchorIn(bounds,hook.Center);
 
-        // A standing player is wider than one tile. The two-pixel overhang
-        // on either side of an intact bank is not their last support. Only
-        // exempt a neighbour when the unselected centre is a real flat floor.
+        // Never budget another player's health or drop them onto a lower
+        // ledge. A sloped underside (3/4) can still have a flat upper face.
+        // Probe only the unselected centre so the block about to go cannot
+        // itself satisfy the contact test.
         private static bool NeedsFooting(Player body,BlueprintProjectionBounds bounds)
         {
             var feet = CompanionNativeContact.Feet(body);
@@ -231,28 +255,37 @@ namespace JueMingR.TerrariaHost.Companions
             int x=(int)(feet.X/16), y=(int)((feet.Y+body.gravDir*.5f)/16);
             if (bounds.Contains(x,y) || CompanionRouteGrid.Classify(x,y)!=CompanionRouteGrid.Solid) return true;
             var tile=Main.tile[x,y];
-            return tile.halfBrick() || tile.slope()!=0 || Main.tileSand[tile.type];
+            if (tile.halfBrick() || Main.tileSand[tile.type]) return true;
+            if (tile.slope()==0) return false;
+            if (body.gravDir!=1 || tile.slope()<3 || body.velocity.Y!=0 || Math.Abs(body.velocity.X)>.01f) return true;
+            var probe=new Vector2((int)feet.X,body.position.Y);
+            return !CompanionNativeContact.TryMoveShape(body,1,body.height,probe,new Vector2(0,1),
+                CompanionNativeContact.PlatformContact.Geometry(false),false,out var step) ||
+                !step.Ground || step.Position!=probe;
         }
 
-        private static bool SharedFooting(Player body,BlueprintProjectionBounds bounds,out bool crossing,Projectile own=null)
+        private static bool SharedFooting(Player body,BlueprintProjectionBounds bounds,out ConstructionGap reason,Projectile own=null)
         {
-            crossing=false;
+            reason=ConstructionGap.None;
             foreach (var other in Main.player)
             {
                 if (other == null || !other.active || other.dead) continue;
-                // A moving bystander still owns the entire landing column.
-                // Report a transient denial to the planner without guessing
-                // where lateral momentum might carry them next.
-                if (other != body && NeedsFooting(other,bounds))
+                // An independent hover releases only the feet. The hook
+                // indices and the crew's reserved destinations still apply.
+                bool standing=other!=body && NeedsFooting(other,bounds);
+                if (other!=body && (standing || ApproachingLanding(other,bounds)) &&
+                    (other.controlDown || !CompanionMobilityGeometry.StableHoverNear(other,other.Bottom,followInAir:true)))
                 {
-                    crossing=Math.Abs(other.velocity.X)>.01f;
+                    reason=!standing || Math.Abs(other.velocity.X)>.01f || Math.Abs(other.velocity.Y)>.01f
+                        ? ConstructionGap.Occupied : other==Main.ActivePlayerFileData?.Player ?
+                            ConstructionGap.OwnerFeet : ConstructionGap.OtherFeet;
                     return true;
                 }
-                if (ApproachingLanding(other,bounds) && (other!=body ||
+                if (other==body && ApproachingLanding(other,bounds) && (
                     bounds.Width!=1 || bounds.Height!=1 || Math.Abs(body.velocity.X)>.01f ||
                     !CanLandAfterRemoval(body,bounds,(int)(body.Bottom.Y/16),null)))
                 {
-                    crossing=other!=body && other.velocity.Y>0;
+                    reason=ConstructionGap.OwnLanding;
                     return true;
                 }
                 // Inspect only native attached indices, never the projectile pool.
@@ -260,7 +293,11 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     int index = other.grappling[i];
                     if (index<0 || index>=Main.maxProjectiles) continue;
-                    if (Main.projectile[index]!=own && AttachedTo(Main.projectile[index],other,bounds)) return true;
+                    if (Main.projectile[index]!=own && AttachedTo(Main.projectile[index],other,bounds))
+                    {
+                        reason=HookGap(other,body);
+                        return true;
+                    }
                 }
             }
             return false;
@@ -295,6 +332,9 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool WaitingToLeaveFooting(Actor actor,TaskTravel travel,uint start)
         {
             if (travel==null || Main.GameUpdateCount-start>=180) return false;
+            if (travel.FootingShift!=0)
+                return Main.GameUpdateCount-start<30 && (Math.Abs(actor.Body.velocity.X)>.01f ||
+                    travel.FootingShift*(travel.Feet.X-actor.Body.Bottom.X)>.1f);
             if (travel.Temporary) return true;
             // A mount request is not proof. Only the active ride can
             // replace this foothold, and the hand checks it again.
@@ -306,6 +346,36 @@ namespace JueMingR.TerrariaHost.Companions
                         native.Result==CompanionMobilityResult.Rejected);
             }
             return !travel.Arrived || !StableTaskArrival(travel);
+        }
+
+        // Normal travel accepts a whole body's width on arrival. At an
+        // isolated lip use the existing idle hand hold for a few pixels
+        // instead. Keep both the current support and all braking room.
+        private static bool ShiftClear(Player body,float dx)
+        {
+            var delta=new Vector2(dx,0);
+            return CompanionNativeContact.TryMove(body,body.position,delta,
+                CompanionNativeContact.PlatformContact.Native(body,false,body.stairFall),false,out var slide) &&
+                slide.Position==body.position+delta && !CompanionZoneMotion.Enters(body,body.position,slide.Position) &&
+                CompanionNativeContact.Supported(body,slide.Position);
+        }
+
+        internal static int FootingShiftInput(Player body,CompanionMobilityState mobility,TaskTravel trip)
+        {
+            var actor=trip.Attempt?.Actor;
+            var state=mobility.Observed;
+            int dir=trip.FootingShift;
+            if (actor==null || actor.TaskTravel!=trip || actor.TaskWork?.Current!=trip.Attempt || actor.TaskWork.Paused ||
+                actor.TaskWorldHand!=null || trip.Temporary || !state.Ready || mobility.AwaitingEquipmentObservation ||
+                state.Controlled || state.Wet || state.Pulley || state.DashActive || body.mount.Active ||
+                body.gravDir!=1 || body.Bottom.Y!=trip.Feet.Y || body.velocity.Y!=0 || body.runSlowdown<=0 ||
+                !CompanionNativeContact.ObservedSupport(body)) return 0;
+            float gap=dir*(trip.Feet.X-body.Bottom.X);
+            float speed=dir*body.velocity.X;
+            if (gap>5 || speed<0 || gap<=.1f+CompanionStepSelector.RestDrift(speed,body.runSlowdown)) return 0;
+            speed+=body.runAcceleration;
+            float stop=speed+CompanionStepSelector.RestDrift(speed,body.runSlowdown);
+            return stop<=gap+1 && ShiftClear(body,dir*stop) ? dir : 0;
         }
 
         // Step clear of a selected floor before breaking the approach,
@@ -395,8 +465,27 @@ namespace JueMingR.TerrariaHost.Companions
             // move off the edge merely because a mount was found in a slot.
             var bounds=new BlueprintProjectionBounds(support,row,1,1);
             if (red==null || CanDropFromWork(body,bounds) || SharedFooting(body,bounds,out _) ||
-                CompanionZoneMotion.AtFeet(body,body.Bottom) ||
-                !CompanionNavigator.WorkMount(body,actor.Mobility.Observed).Valid) return false;
+                CompanionZoneMotion.AtFeet(body,body.Bottom)) return false;
+            // Only trim a slight overlap with an outside slope. Keep the
+            // selected tile underfoot throughout. This forecast never grants
+            // the hand permission: rescan from the real stopped position.
+            if (actor.TaskWorldHand==null && body.velocity==Vector2.Zero && body.Bottom.Y==row*16 &&
+                (int)(body.Bottom.X/16)==support && RunSupport(support,row) &&
+                !HasWorkAlong(body,order,support,row,-1) && !HasWorkAlong(body,order,support,row,1))
+            {
+                for (int side=-1;side<=1;side+=2)
+                {
+                    int x=support+side;
+                    if (red.Contains(x,row) || CompanionRouteGrid.Classify(x,row)!=CompanionRouteGrid.Solid ||
+                        Main.tile[x,row].slope()==0) continue;
+                    float dx=support*16+8+side*(8-body.width*.5f-.25f)-body.Bottom.X;
+                    if (side*dx>=0 || Math.Abs(dx)>5 || !ShiftClear(body,dx) ||
+                        !CanLandFrom(body,body.position+new Vector2(dx,0),bounds,row,null)) continue;
+                    return Start(new TaskTravel { Feet=body.Bottom+new Vector2(dx,0),Name="工地侧面",
+                        LocalHold=true,FootingShift=-side });
+                }
+            }
+            if (!CompanionNavigator.WorkMount(body,actor.Mobility.Observed).Valid) return false;
             return Start(new TaskTravel { Feet=body.Bottom,Name="作业地点",AirWork=true,BoardForWork=true });
         }
 

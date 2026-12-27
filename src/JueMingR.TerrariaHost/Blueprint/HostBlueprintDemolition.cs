@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using JueMingR.Features.Blueprint;
 using JueMingR.TerrariaHost.Companions;
+using ConstructionGap = JueMingR.TerrariaHost.Companions.HostCompanions.ConstructionGap;
 using JueMingR.TerrariaHost.Tools;
 using Terraria;
 using Terraria.ID;
@@ -68,18 +69,18 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal bool TryCrewDemolition(RedRegion region, int x, int y, ushort excludedLayers, out DemolitionTarget target,Player worker) =>
             PlanCrewDemolition(region,x,y,excludedLayers,out target,worker,out _);
 
-        // The outer pass needs to distinguish a passing player from a
-        // permanent refusal. Speculative candidates and the native hand
-        // still require an unconditionally admitted target.
+        // Report why a foreground removal was denied to the outer pass.
+        // The native hand and speculative candidates still need permission
+        // on every attempt, even if an earlier check admitted the target.
         internal bool PlanCrewDemolition(RedRegion region,int x,int y,ushort excludedLayers,
-            out DemolitionTarget target,Player worker,out bool crossing)
+            out DemolitionTarget target,Player worker,out ConstructionGap reason)
         {
-            crossing = false;
+            reason = ConstructionGap.None;
             target = null;
             if (!IsRedCurrent(region) || !region.Contains(x,y) || !TerrainKnown(x,y) || BlueProtects(x,y)) return false;
             var layers = DemolitionLayers(Main.tile[x,y]);
             ushort allowed = (ushort)((layers & 3 | CutterLayer(layers)) & ~excludedLayers);
-            if (!TryDemolitionLayer(x,y,allowed,true,out target,out crossing,worker)) return false;
+            if (!TryDemolitionLayer(x,y,allowed,true,out target,out reason,worker)) return false;
             target.Region = region;
             target.Worker = worker;
             return true;
@@ -200,9 +201,9 @@ namespace JueMingR.TerrariaHost.Blueprint
             return true;
         }
 
-        private bool TryDemolitionLayer(int x, int y, ushort layers, bool red, out DemolitionTarget target,out bool crossing,Player worker=null)
+        private bool TryDemolitionLayer(int x, int y, ushort layers, bool red, out DemolitionTarget target,out ConstructionGap reason,Player worker=null)
         {
-            crossing = false;
+            reason = ConstructionGap.None;
             target = null;
             if (layers == 0 || !WorldGen.InWorld(x,y,3)) return false;
             // An open native pre-image belongs to the current ItemCheck. It
@@ -217,7 +218,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (layers == 0) return false;
             var bounds = new BlueprintProjectionBounds(x,y,1,1);
             ushort layer = 0;
-            if ((layers & TaskTileBody) != 0 && CanRemoveForeground(x,y,red,out var occupied,out crossing,worker))
+            if ((layers & TaskTileBody) != 0 && CanRemoveForeground(x,y,red,out var occupied,out reason,worker))
             { bounds = occupied; layer = TaskTileBody; }
             else if ((layers & TaskWallBody) != 0 && CanRemoveWall(x,y)) layer = TaskWallBody;
             else layer = CutterLayer(layers);
@@ -234,9 +235,9 @@ namespace JueMingR.TerrariaHost.Blueprint
 
         private static bool CanRemoveWall(int x, int y) => NeighboursKnown(x,y) && Player.CanPlayerSmashWall(x,y);
 
-        private bool CanRemoveForeground(int x, int y, bool red, out BlueprintProjectionBounds bounds,out bool crossing,Player worker=null)
+        private bool CanRemoveForeground(int x, int y, bool red, out BlueprintProjectionBounds bounds,out ConstructionGap reason,Player worker=null)
         {
-            crossing = false;
+            reason = ConstructionGap.None;
             bounds = new BlueprintProjectionBounds(x,y,1,1);
             if (!NeighboursKnown(x,y) || !DemolitionSource.TryRead(x,y,out var sample) || sample.ObjectUnknown) return false;
             var actual = sample.Object;
@@ -254,7 +255,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!tile.active() || tile.type >= Main.tileContainer.Length) return false;
             if (Main.tileContainer[tile.type] && (tile.type == 21 || tile.type == 467 || tile.type == 88) &&
                 (actual == null || Chest.FindChest(bounds.Left,bounds.Top) < 0 || !Chest.CanDestroyChest(bounds.Left,bounds.Top))) return false;
-            return !HostCompanions.CheckReservedFooting(bounds,worker,out crossing) &&
+            return !HostCompanions.CheckReservedFooting(bounds,worker,out reason) &&
                 WorldGen.CanKillTile(x,y) && WorldGen.CheckTileBreakability(x,y)==0 &&
                 !Terraria.GameContent.FixExploitManEaters.SpotProtected(x,y);
         }

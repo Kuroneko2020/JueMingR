@@ -175,7 +175,7 @@ namespace JueMingR.TerrariaHost.Companions
                     ? PlacementGap(body,state,work) : ConstructionGap.None;
                 SkipConstructionLayer(state,gap);
             }
-            else SkipConstructionLayer(state,ConstructionGap.Reach);
+            else SkipConstructionLayer(state,RemovalGap(body,work));
             return false;
         }
 

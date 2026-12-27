@@ -12,8 +12,13 @@ namespace JueMingR.TerrariaHost.Companions
     internal sealed partial class HostCompanions
     {
         [Flags]
-        private enum ConstructionGap { None=0, Supplies=1, Tool=2, Reach=4, Shape=8, Zone=16, Unknown=32, Busy=64,
-            Occupied=128, Stance=256, Refused=512, Route=1024, Unresolved=2048, Paint=4096, MossStone=8192, Support=16384 }
+        internal enum ConstructionGap { None=0, Supplies=1, Tool=2, Reach=4, Shape=8, Zone=16, Unknown=32, Busy=64,
+            Occupied=128, Stance=256, Refused=512, Route=1024, Unresolved=2048, Paint=4096, MossStone=8192, Support=16384,
+            OwnerFeet=1<<15, OtherFeet=1<<16, OwnerHook=1<<17, OtherHook=1<<18, Reserved=1<<19,
+            OwnLanding=1<<20, OwnHook=1<<21 }
+
+        private const ConstructionGap SharedSupport = ConstructionGap.OwnerFeet | ConstructionGap.OtherFeet |
+            ConstructionGap.OwnerHook | ConstructionGap.OtherHook | ConstructionGap.Reserved;
 
         private sealed class ConstructionOrder
         {
@@ -26,7 +31,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal ConstructionExit Exit;
             internal ConstructionApproachTrip Perch;
             internal uint? LandingSince;
-            internal bool TriedSide;
+            internal bool TriedSide, WarnedAboutSupport;
             internal Point? DeferredFooting, FinishingFooting;
             internal uint? MovingAside;
             internal int Side;
@@ -157,6 +162,16 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var travel = actor.TaskTravel;
                 if (WaitingToLeaveFooting(actor,travel,order.MovingAside.Value)) return;
+                // Re-anchor only the same selected workstation after the
+                // actual step. Otherwise the old pixel on the outside slope
+                // looks like an intact exit and draws us back up the shaft.
+                var body=actor.Body;
+                if (travel!=null && travel.FootingShift!=0 && !travel.Temporary && body.velocity==Vector2.Zero &&
+                    order.Exit is ConstructionExit exit && !exit.Offered && !exit.Landed &&
+                    exit.Landing.Y==body.Bottom.Y && exit.Landing.ToTileCoordinates()==body.Bottom.ToTileCoordinates() &&
+                    order.Site.Red.Contains((int)(body.Bottom.X/16),(int)(body.Bottom.Y/16)) &&
+                    CompanionNativeContact.ObservedSupport(body))
+                    exit.Landing=body.Bottom;
                 order.MovingAside = null;
                 SetTaskTravel(actor,null);
             }
@@ -338,7 +353,8 @@ namespace JueMingR.TerrariaHost.Companions
             var order = state.Order;
             long progress = order.Site.Progress().Done;
             if (RetryDeferredFooting(step.Actor,state,progress)) return;
-            if (order.Exit?.Landed == true && !order.Changed)
+            bool occupied = (order.Gaps & (SharedSupport | ConstructionGap.Occupied)) != 0;
+            if (order.Exit?.Landed == true && !order.Changed && !occupied)
             {
                 EndTask(step.Actor,step.Job,"partial",RemainingWork(order,state.HasUnconfirmedWork));
                 return;
@@ -354,7 +370,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // Someone hitting the last chair, a falling block or a
                 // delayed proof does not mean this region is clear.
                 if (!order.Verifying.HasValue) order.Verifying = Main.GameUpdateCount;
-                bool busy = (order.Gaps & (ConstructionGap.Busy | ConstructionGap.Occupied)) != 0;
+                bool busy = occupied || (order.Gaps & ConstructionGap.Busy) != 0;
                 bool verifying = state.HasUnconfirmedWork || order.Gaps == ConstructionGap.None;
                 if ((!busy && !verifying) || Main.GameUpdateCount - order.Verifying.Value >= (busy ? 420u : 180u))
                 {
@@ -364,10 +380,20 @@ namespace JueMingR.TerrariaHost.Companions
                         order.Verifying = null;
                         return;
                     }
-                    if (TryLeaveFooting(step.Actor,state)) return;
+                    if (order.Exit?.Landed != true && TryLeaveFooting(step.Actor,state)) return;
                     if (BeginConstructionExit(step,state)) return;
                     EndTask(step.Actor,step.Job,"partial",RemainingWork(order,state.HasUnconfirmedWork));
                     return;
+                }
+                // Only a pass without progress asks the owner to move.
+                // Whole-region rescans share this single local notice.
+                if (!order.WarnedAboutSupport && (order.Gaps & SharedSupport)!=0)
+                {
+                    order.WarnedAboutSupport=true;
+                    string prompt=(order.Gaps & ConstructionGap.OwnerFeet)!=0 ? "请先离开脚下的待拆方块，我会等一会儿。" :
+                        (order.Gaps & ConstructionGap.OwnerHook)!=0 ? "请先松开待拆方块上的抓钩，我会等一会儿。" :
+                        "还有人需要这处落脚点或抓点，我会等一会儿。";
+                    Main.NewText(step.Actor.Body.name + " · " + prompt);
                 }
                 step.Job.NextTick = Main.GameUpdateCount + 15;
             }
@@ -399,6 +425,13 @@ namespace JueMingR.TerrariaHost.Companions
             if ((gaps & ConstructionGap.Busy) != 0) Add("还有其他人在施工");
             if ((gaps & ConstructionGap.Occupied) != 0)
                 Add(order.Site.Red!=null ? "有人正在经过待拆位置" : "有人或生物挡住了放置位置");
+            if ((gaps & ConstructionGap.OwnerFeet) != 0) Add("你正站在需要拆除的方块上，请先让开");
+            if ((gaps & ConstructionGap.OtherFeet) != 0) Add("其他玩家或队友正站在需要拆除的方块上");
+            if ((gaps & ConstructionGap.OwnerHook) != 0) Add("你的抓钩正挂在需要拆除的方块上");
+            if ((gaps & ConstructionGap.OtherHook) != 0) Add("其他玩家或队友的抓钩正挂在需要拆除的方块上");
+            if ((gaps & ConstructionGap.Reserved) != 0) Add("队友需要保留落脚点或抓点");
+            if ((gaps & ConstructionGap.OwnLanding) != 0) Add("无法确认拆除后的安全落点");
+            if ((gaps & ConstructionGap.OwnHook) != 0) Add("施工队友还需使用这个抓点");
             if ((gaps & ConstructionGap.Stance) != 0) Add("没找到能安全施工的位置");
             if ((gaps & ConstructionGap.Route) != 0) Add("未能抵达施工位置");
             if ((gaps & ConstructionGap.Refused) != 0) Add("部分材料无法放下");
@@ -463,11 +496,13 @@ namespace JueMingR.TerrariaHost.Companions
             // A bystander can enter the landing column after dispatch.
             // Release this trip, but let the ordinary bounded occupancy
             // pass recheck it even if this was the last job in the region.
-            if (gap==ConstructionGap.Reach && work?.Removal?.Region!=null &&
-                SharedFooting(step.Actor.Body,work.Removal.Bounds,out bool crossing) && crossing)
-                gap=ConstructionGap.Occupied;
+            if (gap==ConstructionGap.Reach) gap=RemovalGap(step.Actor.Body,work);
             SkipConstructionWork(step,state,gap);
         }
+
+        private static ConstructionGap RemovalGap(Player body,WorldUse work) =>
+            work?.Removal?.Region!=null && work.Operation=="mine" &&
+            CheckReservedFooting(work.Removal.Bounds,body,out var reason) ? reason : ConstructionGap.Reach;
 
         private CompanionTaskOutcome PlanConstructionCell(TaskExecution step, BlueprintWork state, Point point)
         {
@@ -481,9 +516,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (site.Red != null)
             {
                 if (HostBlueprint.DemolitionLayers(Main.tile[x,y]) == 0) return null;
-                if (source.PlanCrewDemolition(site.Red,x,y,order.Excluded,out var removal,step.Actor.Body,out bool crossing))
+                if (source.PlanCrewDemolition(site.Red,x,y,order.Excluded,out var removal,step.Actor.Body,out var reason))
                     return PlanRemoval(step,state,removal);
-                if (crossing) order.Gaps |= ConstructionGap.Occupied;
+                if (reason!=ConstructionGap.None) order.Gaps |= reason;
                 else if (pending == 0 && order.Excluded == 0) order.Gaps |= ConstructionGap.Shape;
                 return null;
             }

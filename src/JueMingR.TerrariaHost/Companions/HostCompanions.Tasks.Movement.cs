@@ -69,6 +69,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool AirWork, BoardForWork;
             internal bool BatchStand;
             internal TaskWorldHand WalkingHand;
+            internal int FootingShift;
             internal string Name;
             internal ArrivalSearch Destination;
             internal Guid Control;
@@ -1028,6 +1029,7 @@ namespace JueMingR.TerrariaHost.Companions
                 previous.BoardForWork = target.BoardForWork;
                 previous.BatchStand = target.BatchStand;
                 previous.WalkingHand = target.WalkingHand;
+                previous.FootingShift = target.FootingShift;
                 previous.Name = target.Name;
                 ApplyTaskTravelMethod(actor, owner);
                 return;
