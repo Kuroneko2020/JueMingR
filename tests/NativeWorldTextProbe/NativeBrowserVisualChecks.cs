@@ -56,6 +56,16 @@ namespace NativeWorldTextProbe
                 draw(960, 760, 1, "browser-loading.png");
                 for (int i = 0; i < 1800; i++) { catalogMapping++;Call(host, "Step", true); }
                 Require((bool)Get(Get(host, "Native"), "Ready"), "visual native catalog ready");
+                // Use a current type that is visible in the first catalog row.
+                // Check both the catalog and the smaller detail icon on the same frame.
+                Call(state, "Navigate", 2, false);
+                draw(960, 760, 1, "browser-current-item.png");
+                var pixels = graphics.Pixels(() => Call(page, "Draw"), Matrix.Identity, 960, 760);
+                var cards = ((IEnumerable)Get(page, "Parts")).Cast<object>().Where(p => (int)Get(p, "Command") == 19).ToArray();
+                Require(cards.Count(p => (int)Get(p, "Type") == 2) >= 2 && cards.Any(p => (int)Get(p, "Type") != 2),
+                    "current item appears in both panes alongside other candidates");
+                foreach (var card in cards)
+                    NativePageCompositionPickerInputChecks.CandidateMark(pixels, 960, Get(Get(card, "Element"), "Rect"), 1, (int)Get(card, "Type") == 2);
                 Call(state, "Navigate", 4956, false);
                 CheckRecipePin(graphics, output, assembly, host, shell, input, renderer, page, draw);
                 Call(state, "Navigate", 172, false);

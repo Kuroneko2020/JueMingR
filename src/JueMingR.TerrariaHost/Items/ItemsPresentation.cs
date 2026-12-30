@@ -293,7 +293,8 @@ namespace JueMingR.TerrariaHost.Items
                     {
                         renderer.ItemButton(c.Rect, c.Enabled, hover);
                         renderer.Item(c.Type, ItemsLayout.IconBounds(c.Rect, c.Command == ItemUiCommand.Select));
-                        if (c.Selected) renderer.Selection(c.Rect);
+                        // A draft selection is independent of whether this list is enabled or can accept more entries.
+                        if (c.Command == ItemUiCommand.Select && c.Selected) renderer.ItemUnderline(c.Rect);
                         if (c.Command == ItemUiCommand.Replace && hover)
                             renderer.Cross(new F5Rect(c.Rect.Right - ItemsLayout.CrossSize, c.Rect.Y, ItemsLayout.CrossSize, ItemsLayout.CrossSize), c.Enabled);
                     }

@@ -124,6 +124,26 @@ namespace NativeWorldTextProbe
                 };
                 Reveal(panel,state,"FavoriteOn");draw(960,760,1,"quick-items-controls.png");
                 Reveal(panel,state,"Edit");draw(1280,720,1.5f,"quick-items-long-list-150.png");
+                prepare(960,760,1);
+                object Shortcut(string command) => Controls(page).First(c=>Get(c,"Command").ToString()=="Quick" &&
+                    GetPart(panel,c,"Command")==command && GetPart(panel,c,"Id")==entries[1].Id);
+                var corner=Get(Shortcut("Delete"),"Rect");
+                var point=new Vector2((float)Get(corner,"X")+8,(float)Get(corner,"Y")+8);
+                Call(page,"ProcessInput",true,new KeyboardState(),point,true,true,false);
+                draw(960,760,1,"quick-items-remove-hover.png");
+                var hovered=graphics.Pixels(()=>Call(page,"Draw",new object[]{null}),Matrix.Identity,960,760);
+                NativePageCompositionPickerInputChecks.RemovalCross(hovered,960,corner);
+                NativePageCompositionPickerInputChecks.CandidateMark(hovered,960,Get(Shortcut("Edit"),"Rect"),1,false);
+                ClickControl(page,Shortcut("Edit"));prepare(960,760,1);
+                Require((bool)Get(panel,"Editing") && (int)Get(panel,"target")==5358,"the icon body edits the selected phone without removing it");
+                Reveal(panel,state,"Cancel");draw(1280,720,1.5f,"quick-items-selected-150.png");
+                var editing=graphics.Pixels(()=>Call(page,"Draw",new object[]{null}),Matrix.CreateScale(1.5f),1280,720);
+                foreach(int type in new[]{50,5358})
+                {
+                    var option=((IEnumerable)Get(panel,"visible")).Cast<object>().Single(p=>Get(p,"Command").ToString()=="Pick" && (int)Get(p,"Type")==type);
+                    NativePageCompositionPickerInputChecks.CandidateMark(editing,1280,Get(Get(option,"Element"),"Rect"),1.5f,type==5358);
+                }
+                Call(page,"CancelSelection");prepare(960,760,1);
                 Reveal(panel,state,"Add");prepare(960,760,1);Click(page,"Quick","添加");prepare(960,760,1);
                 Reveal(panel,state,"Cancel");draw(960,760,1,"quick-items-chooser.png");draw(960,440,1,"quick-items-small-viewport.png");
             }

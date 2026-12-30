@@ -229,7 +229,9 @@ namespace JueMingR.TerrariaHost.F5
             var view = popup.View;
             smartFallSurface.Panel(popup.Panel);
             smartFallSurface.Label(popup.Title);
-            smartFallSurface.Cross(popup.CloseRect, true);
+            int hover = popup.Hovered;
+            bool closeHovered = hover == SmartFallConfigurationPopup.CloseTarget;
+            smartFallSurface.CloseButton(popup.CloseRect, closeHovered, closeHovered && popup.Pressed == hover);
             if (popup.Maximum > 0)
             {
                 int rows = (popup.EndCell - popup.FirstCell + popup.Columns - 1) / popup.Columns;
@@ -238,16 +240,15 @@ namespace JueMingR.TerrariaHost.F5
                 Decoration(batch, new F5Rect(view.Right + 2, view.Y + (view.Height - thumb) * popup.Scroll / popup.Maximum,
                     4, thumb), Color.White * .75f);
             }
-            int hover = popup.Hovered;
             bool enabled = popup.Enabled;
             for (int index = popup.FirstCell; index < popup.EndCell; index++)
             {
-                // The virtual grid uses Capture's measured button and corner
-                // check, without the ordinary F5 selected underline.
-                F5ControlRenderer.Button(batch, pixel, button, font, popup.Cell(index), hover == index, enabled, null,
+                // Keep permission separate from editability. The cell and its
+                // underline use the same scrolled origin as the hit target.
+                F5ControlRenderer.Button(batch, pixel, button, font, popup.Cell(index), hover == index, enabled,
+                    popup.IsAllowed(index) ? Color.LightGreen : Color.IndianRed,
                     view.X, popup.CellOffsetY, subduedWhenDisabled: true, pressed: popup.Pressed == index && hover == index,
                     transform: popup.Transform);
-                if (popup.IsAllowed(index)) smartFallSurface.Selection(popup.CellRect(index));
             }
         }
         private void PopupRule(SpriteBatch batch, float x, float y, float width)

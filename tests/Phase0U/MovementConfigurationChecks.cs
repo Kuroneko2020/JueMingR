@@ -48,11 +48,13 @@ namespace Terraria
             {
                 var rect = popup.CellRect(i);
                 var label = F5Layout.ButtonLabel(cells[i], scaled.M22).Offset(popup.View.X, popup.CellOffsetY);
+                var line = F5Layout.ButtonUnderline(cells[i], scaled, popup.View.X, popup.CellOffsetY);
                 Require(cells[i].Kind == F5ElementKind.Button && cells[i].Text == Labels[i] && cells[i].Command == F5Command.None && cells[i].TextScale == .70f,
                     "one full readable labeled cell per capability, in storage order");
                 Require(rect.X >= popup.View.X && rect.Right <= popup.View.Right && rect.Y >= popup.View.Y && rect.Bottom <= popup.View.Bottom &&
-                    label.X >= rect.X + 18 && label.Right <= rect.Right - 17 && label.Y >= rect.Y && label.Bottom <= rect.Bottom,
-                    "the measured outlined label fits, with independent space for the upper corner check");
+                    label.X >= rect.X + 18 && label.Right <= rect.Right - 17 && label.Y >= rect.Y &&
+                    line.Y >= label.Bottom + .49f && line.Bottom <= rect.Bottom - 1.99f && line.Width > 0,
+                    "the measured outlined label and permission underline fit the same projected hit cell");
                 if (i % 2 == 1) Require(rect.Y == popup.CellRect(i - 1).Y && rect.X > popup.CellRect(i - 1).Right, "each paired row has two disjoint cells");
                 if (i >= 2) Require(rect.X == popup.CellRect(i - 2).X && rect.Y > popup.CellRect(i - 2).Bottom, "rows align without overlapping");
 

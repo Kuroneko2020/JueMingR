@@ -228,7 +228,8 @@ namespace JueMingR.TerrariaHost.QuickItems
                 {
                     renderer.ItemButton(e.Rect,part.Enabled,hover);Texture2D icon;
                     if(icons.TryGetValue(part.Type,out icon))renderer.PreparedItem(part.Type,icon,ItemsLayout.IconBounds(e.Rect,part.Command==Command.Pick));
-                    if(part.Selected)renderer.Selection(e.Rect);
+                    // Only the current picker target is marked. A saved shortcut owns the hover-only removal cross.
+                    if(part.Command==Command.Pick && part.Selected)renderer.ItemUnderline(e.Rect);
                     if(part.Command==Command.Edit && hover)renderer.Cross(new F5Rect(e.Rect.Right-ItemsLayout.CrossSize,e.Rect.Y,ItemsLayout.CrossSize,ItemsLayout.CrossSize),part.Enabled);
                 }
                 else if(e.Kind==F5ElementKind.Button)

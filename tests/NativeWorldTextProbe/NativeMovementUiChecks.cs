@@ -265,7 +265,7 @@ namespace NativeWorldTextProbe
                 Require((string)Get(cell, "Text") == permissionLabels[i] && Get(cell, "Kind").ToString() == "Button" &&
                     Coord(rect, "Width") - Coord(Get(cell, "TextSize"), "Width") >= 35.99f &&
                     Coord(rect, "Y") >= Coord(view, "Y") && Coord(rect, "Bottom") <= Coord(view, "Bottom"),
-                    "one complete measured label with corner clearance per visible option");
+                    "one complete measured label with side clearance per visible option");
                 if (i % 2 == 1)
                 {
                     var previous = Call(popup, "CellRect", i - 1);
@@ -382,24 +382,25 @@ namespace NativeWorldTextProbe
                 try { Call(shell, "DrawLayer"); }
                 finally { Main.spriteBatch.End(); device.SetRenderTargets(old); }
                 Require(!(bool)Get(shell, "Failed"), "production movement renderer stays healthy");
-                if (cell != null) CheckCornerMark(target, cell, marked);
+                if (cell != null) CheckPermissionLine(target, cell, marked);
                 if (path != null) using (var file = File.Create(path)) target.SaveAsPng(file, target.Width, target.Height);
             }
         }
-        private static void CheckCornerMark(RenderTarget2D target, object cell, bool marked)
+        private static void CheckPermissionLine(RenderTarget2D target, object cell, bool allowed)
         {
             var pixels = new Color[target.Width * target.Height]; target.GetData(pixels);
             float scale = Main.UIScale, x = Coord(cell, "X"), y = Coord(cell, "Y"), right = Coord(cell, "Right"), bottom = Coord(cell, "Bottom");
-            int green = 0;
+            Color expected = allowed ? Color.LightGreen : Color.IndianRed;
+            int first = int.MaxValue, last = -1, ink = 0;
             for (int py = (int)Math.Ceiling(y * scale); py < (int)Math.Floor(bottom * scale); py++)
                 for (int px = (int)Math.Ceiling(x * scale); px < (int)Math.Floor(right * scale); px++)
                 {
                     Color pixel = pixels[py * target.Width + px];
-                    if (pixel.G < 225 || pixel.G - pixel.R < 65 || pixel.G - pixel.B < 65) continue;
-                    Require(px >= (right - 16) * scale && py < (y + 13) * scale, "green selection ink stays in the upper right corner, never underneath the text");
-                    green++;
+                    if (pixel != Color.LightGreen && pixel != Color.IndianRed) continue;
+                    Require(pixel == expected && py >= (bottom - 6) * scale, "only the stored permission color appears below the scrolled label");
+                    first = Math.Min(first, py); last = Math.Max(last, py); ink++;
                 }
-            Require(marked ? green > 0 : green == 0, "selected cells render a green corner mark and unselected cells have none");
+            Require(last - first == 1 && ink > 20, "permission produces a two-device-pixel green or red underline");
         }
         private sealed class Frames
         {

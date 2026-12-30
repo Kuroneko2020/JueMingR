@@ -8,7 +8,8 @@ namespace JueMingR.TerrariaHost.F5
         private const string TitleText = "智能防摔设置";
         private const float TextScale = .70f, TitleScale = .75f;
         private const float Inset = 8, ColumnGap = 8, RowGap = 4, ScrollGutter = 6, CloseSize = 30;
-        private const int NoTarget = -1, CloseTarget = -2;
+        private const int NoTarget = -1;
+        internal const int CloseTarget = -2;
         private readonly MovementControls controls;
         private readonly Func<string, float, F5Size> measure;
         private readonly F5Size[] sizes = new F5Size[MovementControls.CapabilityNames.Length];
@@ -82,8 +83,8 @@ namespace JueMingR.TerrariaHost.F5
                     longest = Math.Max(longest, size.Width);
                     tallest = Math.Max(tallest, size.Height);
                 }
-                // The same symmetric corner clearance as CaptureWindow, based
-                // on the outlined label. The check must not cover the text.
+                // Preserve the two-column hit targets. The extra height fits
+                // the outlined text and the two device rows at minimum scale.
                 cellWidth = (float)Math.Ceiling(Math.Max(30, longest + 36));
                 cellHeight = (float)Math.Ceiling(Math.Max(30, tallest + 12));
             }

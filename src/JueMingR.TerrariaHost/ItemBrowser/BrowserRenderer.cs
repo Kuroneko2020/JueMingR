@@ -39,7 +39,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 {
                     if (page.Choosing && n == page.ChoiceStart) surface.Panel(page.ChoicePanel);
                     var part = page.Parts[n];
-                    if (part.Command == 19) { surface.ItemButton(part.Element.Rect, part.Enabled, part == page.Hovered); if (part.Selected) surface.Selection(part.Element.Rect); }
+                    if (part.Command == 19) surface.ItemButton(part.Element.Rect, part.Enabled, part == page.Hovered);
                     else if (part.Command != 0) surface.Button(part.Element, part.Selected, part.Enabled, false, part == page.Hovered);
                     else
                     {
@@ -51,6 +51,8 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                     {
                         var rect = part.Element.Rect; if (part.Command == 27) rect = new F5Rect(rect.X + 2, rect.Y + 2, rect.Height - 4, rect.Height - 4);
                         surface.PreparedItem(part.Type, icons.Get(part.Type), rect);
+                        // A tall sprite can reach the underline, especially in the compact current-item row.
+                        if (part.Command == 19 && part.Selected) surface.ItemUnderline(rect);
                     }
                 }
                 if (page.Editor != null && page.EditRect.Width > 0)
