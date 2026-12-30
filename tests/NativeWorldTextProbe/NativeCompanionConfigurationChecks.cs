@@ -307,6 +307,7 @@ namespace NativeWorldTextProbe
                 scrollTo("zone-None/开始/");
                 image("companion-config-action-world");
                 NativeCompanionZoneUiChecks.FromConfiguration(context, window, graphics, output, click, rest);
+                CheckTintEdits(context, window, id, other, click, rest, scrollTo, image, prepare, graphics);
                 click("configuration-general/");
                 click("profile:" + other + "/");
                 var renameInput = Get(Get(window, "rename"), "Input");
@@ -496,14 +497,7 @@ namespace NativeWorldTextProbe
                 image("companion-config-narrow-action");
                 CheckZoneColumns(window, scrollTo);
                 image("companion-config-narrow-zones");
-                click("zone-Move/配置/"); rest();
-                Require(Get(window, "tintEditor").ToString() == "Move" &&
-                    (bool)Get(Control(window, "zone-slider-0/"), "Enabled"), "the last narrow row opens its sliders");
-                scrollTo("zone-discard/");
-                image("companion-config-narrow-zone-tint");
-                click("zone-discard/"); rest();
-                Require(Get(window, "tintEditor").ToString() == "None" && (int)Get(window, "bodyOffset") <= (int)Get(window, "bodyMaximum"),
-                    "closing the bottom tint editor clamps the narrow scroll position");
+                CheckNarrowTint(window, input, click, rest, image, matrix, screen);
                 click("configuration-general/");
                 scrollTo("config-Buff/配置/");click("config-Buff/配置/");prepare();
                 var narrowPanel=Get(window,"panel");

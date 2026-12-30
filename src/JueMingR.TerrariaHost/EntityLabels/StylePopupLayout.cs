@@ -12,7 +12,8 @@ namespace JueMingR.TerrariaHost.EntityLabels
         internal readonly List<F5Element> Text = new List<F5Element>();
         internal readonly List<F5Element> Buttons = new List<F5Element>();
         internal readonly List<StylePopupCommand> Commands = new List<StylePopupCommand>();
-        internal readonly F5Rect[] Sliders = new F5Rect[3];
+        internal F5Rect[] Sliders { get; private set; } = new F5Rect[3];
+        private static readonly string[] SliderLabels = { "色相 H", "饱和度 S", "亮度 L", "不透明度" };
         internal F5Rect Panel { get; private set; }
         internal F5Rect HexField { get; private set; }
         internal F5Rect Preview { get; private set; }
@@ -25,6 +26,7 @@ namespace JueMingR.TerrariaHost.EntityLabels
         private int skin, editorRevision = -1, nameSize;
         private string target;
         private string error;
+        internal string Message { get { return error; } }
         private object font;
         private F5Rect anchor;
         private Func<string, float, F5Size> measure;
@@ -39,13 +41,16 @@ namespace JueMingR.TerrariaHost.EntityLabels
             int currentSkin, F5Rect currentAnchor, string titleText, bool goldNote, StyleEditor editor, int size, string message)
         {
             bool sameGeometryInputs = Matches(w, h, uiScale, currentFont, currentSkin, currentAnchor);
-            if (sameGeometryInputs && target == titleText && editorRevision == editor.Revision && nameSize == size && error == message) return;
+            int sliderCount = editor.HasOpacity ? 4 : 3;
+            if (sameGeometryInputs && target == titleText && editorRevision == editor.Revision && nameSize == size && error == message && Sliders.Length == sliderCount) return;
+            if (Sliders.Length != sliderCount) Sliders = new F5Rect[sliderCount];
             this.measure = measure ?? throw new ArgumentNullException(nameof(measure));
             F5Rect oldPanel = Panel; string oldError = error;
             Text.Clear(); Buttons.Clear(); Commands.Clear();
             F5Size title = Size(titleText + " · 显示设置", .75f), close = Size("X", .7f);
             float buttonHeight = Math.Max(32, close.Height + 10), closeWidth = Math.Max(32, close.Width + 18);
             float labelWidth = Math.Max(Size("饱和度 S", .7f).Width, Size("亮度 L", .7f).Width);
+            if (editor.HasOpacity) labelWidth = Math.Max(labelWidth, Size(SliderLabels[3], .7f).Width);
             float numberWidth = Math.Max(Size("360", .7f).Width, Size("100%", .7f).Width);
             float resetWidth = Size("恢复默认", .7f).Width + 20, valueWidth = Size("1.80", .7f).Width;
             float needed = Math.Max(title.Width + closeWidth + 38, Math.Max(labelWidth + 140 + numberWidth + 48,
@@ -65,15 +70,15 @@ namespace JueMingR.TerrariaHost.EntityLabels
             CaretX = HexField.X + 8 + PrefixWidth(editor.Hex, editor.Caret);
             Selection = new F5Rect(HexField.X + 8 + before, HexField.Y + 5, selected, HexField.Height - 10);
             y += rowHeight + 8;
-            string[] labels = { "色相 H", "饱和度 S", "亮度 L" };
-            double[] values = { editor.Hue, editor.Saturation, editor.Lightness };
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < Sliders.Length; i++)
             {
-                float lineHeight = Math.Max(34, Size(labels[i], .7f).Height + 12);
-                AddText(labels[i], 12, y + (lineHeight - Size(labels[i], .7f).Height) / 2, .7f);
+                F5Size label = Size(SliderLabels[i], .7f);
+                float lineHeight = Math.Max(34, label.Height + 12);
+                AddText(SliderLabels[i], 12, y + (lineHeight - label.Height) / 2, .7f);
                 float x = 12 + labelWidth + 10;
                 Sliders[i] = new F5Rect(x, y, panelWidth - 24 - labelWidth - numberWidth - 24, lineHeight);
-                string number = Math.Round(values[i], MidpointRounding.AwayFromZero).ToString(CultureInfo.InvariantCulture) + (i == 0 ? "" : "%");
+                double channel = i == 0 ? editor.Hue : i == 1 ? editor.Saturation : i == 2 ? editor.Lightness : editor.Opacity;
+                string number = Math.Round(channel, MidpointRounding.AwayFromZero).ToString(CultureInfo.InvariantCulture) + (i == 1 || i == 2 ? "%" : "");
                 F5Size numberSize = Size(number, .7f);
                 AddText(number, panelWidth - 12 - numberSize.Width, y + (lineHeight - numberSize.Height) / 2, .7f);
                 y += lineHeight + 2;

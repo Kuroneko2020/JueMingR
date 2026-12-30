@@ -884,7 +884,7 @@ function Get-WorkloadNativeScopes {
         'CompanionNavigationCpu'=@('companion-host','shared-host');
         'CompanionResourceBarsVisual'=@('companion-host','shared-host');
         'CompanionCreationInputVisual'=@('companion-host','shared-host');
-        'CompanionConfigVisual'=@('companion-host','shared-host');
+        'CompanionConfigVisual'=@('companion-host','style-host','shared-host');
         'CompanionOrdinaryColdCpu'=@('llm-host','companion-host','shared-host');
         'CompanionLocalFishingCpu'=@('companion-host','fishing-host','items','recovery-host','shared-host');
         'CompanionFishingEchoCpu'=@('companion-host','fishing-host','shared-host');
