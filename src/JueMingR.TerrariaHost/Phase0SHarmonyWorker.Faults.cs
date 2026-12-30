@@ -61,6 +61,7 @@ namespace JueMingR.TerrariaHost
                     case "zones": name = "禁区显示"; break;
                     case "guidance": name = "方向提示"; break;
                     case "combat-markers": name = "战斗标记"; break;
+                    case "explosion-range": name = "爆炸范围显示"; break;
                     case "grapple-range": name = "抓钩射程预览"; break;
                     case "mining": name = "采矿标记"; break;
                     case "chest-locator": name = "箱子定位显示"; break;
@@ -137,6 +138,7 @@ namespace JueMingR.TerrariaHost
                     case "mining": return Tools?.Mining.DisplaySuspended == false;
                     case "guidance": return Guidance?.World.DisplaySuspended == false;
                     case "combat-markers": return CombatObservation?.World.Failed == false;
+                    case "explosion-range": return CombatObservation?.Explosions.Failed == false;
                     case "labels": return Labels?.World.Failure == null;
                     case "world-targets": return WorldTargets?.World.Failure == null;
                     case "world-objects": return WorldObjects?.World.Failure == null;
@@ -291,6 +293,7 @@ namespace JueMingR.TerrariaHost
                 Optional("information", "prepare", c => c.Information?.PrepareHud(), (c, e) => c.Information?.DisplayFailed(e), Information);
                 Optional("guidance", "prepare", c => c.Guidance?.World.Prepare(), (c, e) => c.Guidance?.World.DisplayFailed(), Guidance);
                 Optional("combat-markers", "prepare", c => c.CombatObservation?.World.Prepare(), (c, e) => c.CombatObservation?.World.DisplayFailed(), CombatObservation);
+                Optional("explosion-range", "prepare", c => c.CombatObservation?.Explosions.Prepare(), (c, e) => c.CombatObservation?.Explosions.DisplayFailed(), CombatObservation);
             }
 
             internal void DrawInformation()
@@ -316,6 +319,7 @@ namespace JueMingR.TerrariaHost
                 Shell?.InvalidateZonePass();
                 if (entityLayerStatus != Rendering.WorldLayerStatus.Ready) return;
                 Optional("grapple-range", "draw", c => c.Movement?.DrawGrappleRange(), feature: Movement);
+                Optional("explosion-range", "draw", c => c.CombatObservation?.Explosions.Draw(), (c, e) => c.CombatObservation?.Explosions.DisplayFailed(), CombatObservation);
                 Optional("mining", "draw", c => c.Tools?.Mining.Draw(), (c, e) => c.Tools?.Mining.DisplayFailed(), Tools);
                 Optional("chest-locator", "draw", c => c.Browser?.Locator.Draw(), (c, e) => c.Browser?.Locator.SuspendDisplay());
                 // These overlays borrow the native batch without replacing its

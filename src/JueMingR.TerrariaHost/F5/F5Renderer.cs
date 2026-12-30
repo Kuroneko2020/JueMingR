@@ -28,6 +28,7 @@ namespace JueMingR.TerrariaHost.F5
         internal void DrawStylePopup(EntityLabels.StylePopup popup)
         { styleRenderer.Draw(popup, Main.spriteBatch, font, background, pixel); }
         internal GrappleRangePopup GrappleRangePopup { get; set; }
+        internal ExplosionRangePopup ExplosionRangePopup { get; set; }
         internal void DrawGrappleRangePopup()
         {
             if (GrappleRangePopup?.Visible == true)
@@ -501,7 +502,7 @@ namespace JueMingR.TerrariaHost.F5
             if (BlueprintReplacementPopup?.Visible == true)
                 return state.Visible && BlueprintReplacementPopup.CanHint && !blocked ? BlueprintReplacementPopup.Hint(state.PointerX, state.PointerY, out target) : null;
             var pointer = new Vector2(state.PointerX, state.PointerY);
-            if (GrappleRangePopup?.Contains(pointer) == true) return null;
+            if (GrappleRangePopup?.Contains(pointer) == true || ExplosionRangePopup?.Contains(pointer) == true) return null;
             if (SmartFallPopup?.Contains(pointer) == true)
                 return state.Visible && !blocked ? SmartFallPopup.Hint(pointer, out target) : null;
             if(CaptureUi!=null && CaptureUi.Visible && CaptureUi.Contains(state.PointerX,state.PointerY))
@@ -731,6 +732,7 @@ namespace JueMingR.TerrariaHost.F5
             if (clipped != null) { clipped.Dispose(); clipped = null; }
             if (roundCap != null) { roundCap.Dispose(); roundCap = null; }
             smartFallSurface.Dispose();
+            ExplosionRangePopup?.Dispose();
             icons.Dispose();
             sponsorImages.Dispose();
         }

@@ -41,6 +41,7 @@ namespace JueMingR.TerrariaHost.F5
         CombatReportOn, CombatReportOff, CombatGoblinOn, CombatGoblinOff, CombatWhipAutoSwitchOn, CombatWhipAutoSwitchOff, CombatInterval, CombatWhipTagSlots,
         ObservationPolicy,ObservationCenter,ObservationDummy,ObservationCritters,ObservationRadius,
         ObservationCollisionOn,ObservationCollisionOff,ObservationPathOn,ObservationPathOff,ObservationMarker,ObservationAimOn,ObservationAimOff,ObservationAimLock,
+        ObservationExplosionConfigure, ObservationExplosionOn, ObservationExplosionOff,
         EnableViewUnlock, DisableViewUnlock, ViewZoomMinus, ViewZoomTrack, ViewZoomPlus, ViewZoomValue,
         MovementJumpOn, MovementJumpOff, MovementDashOn, MovementDashOff, MovementTeleportOn, MovementTeleportOff, MovementDashMode,
         MovementFallOn, MovementFallOff, MovementFallConfigure,

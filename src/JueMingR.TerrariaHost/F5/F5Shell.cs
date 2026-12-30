@@ -41,6 +41,7 @@ namespace JueMingR.TerrariaHost.F5
 
         private IMovementControls movement;
         private SmartFallConfigurationPopup smartFallPopup;
+        private ExplosionRangePopup blastRangePopup;
         internal GrappleRangePopup GrappleRangePopup { get; private set; }
         private IAnchoredConfigurationPopup configuration;
         private long configurationSession;
@@ -327,6 +328,7 @@ namespace JueMingR.TerrariaHost.F5
         internal void AttachCombatObservation(Combat.HostCombatObservation owner)
         {
             combatObservation=owner;renderer.CombatObservationControls=new CombatObservationControls(owner);
+            blastRangePopup = renderer.ExplosionRangePopup = new ExplosionRangePopup(renderer.CombatObservationControls, renderer.SmartFallMeasure);
             CombatRadius=new CombatRadiusDrag(owner,State);renderer.CombatRadius=CombatRadius;
             var prior=State.BeforeLeave;State.BeforeLeave=page=>{if(prior!=null && !prior(page))return false;CombatRadius.Cancel();return true;};
         }
@@ -1211,8 +1213,11 @@ namespace JueMingR.TerrariaHost.F5
                 // since entry. Keep the final action on the same surviving
                 // edge; the early pulse is not an independent permission.
                 f5 &= inputState.Hotkeys.IsNew((int)Keys.F5);
-                CombatInterval?.Process(inputActive && !higherPointer,inputState.SampleFocused,PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed,inputState.Hotkeys.IsNew(256),f5 || cancelGesture,pointer.X,pointer.Y,matrix,renderer.FontIdentity,renderer.SkinGeneration);
-                CombatRadius?.Process(inputActive && !higherPointer,inputState.SampleFocused,PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed,inputState.Hotkeys.IsNew(256),f5 || cancelGesture,pointer.X,pointer.Y,matrix,renderer.FontIdentity,renderer.SkinGeneration);
+                // A press over the anchored popup or an outside dismissal must
+                // never begin a combat slider drag underneath it.
+                bool combatDragActive = inputActive && !higherPointer && blastRangePopup?.Visible != true && blastRangePopup?.Captured != true;
+                CombatInterval?.Process(combatDragActive,inputState.SampleFocused,PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed,inputState.Hotkeys.IsNew(256),f5 || cancelGesture,pointer.X,pointer.Y,matrix,renderer.FontIdentity,renderer.SkinGeneration);
+                CombatRadius?.Process(combatDragActive,inputState.SampleFocused,PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed,inputState.Hotkeys.IsNew(256),f5 || cancelGesture,pointer.X,pointer.Y,matrix,renderer.FontIdentity,renderer.SkinGeneration);
                 ViewZoom?.Process(inputActive && !higherPointer && !inputState.HotkeyCapture && !inputState.HotkeyPointerOwned,
                     inputState.SampleFocused, PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed, inputState.Hotkeys.IsNew(256),
                     f5 || cancelGesture, pointer.X, pointer.Y, matrix, renderer.FontIdentity, renderer.SkinGeneration);
@@ -1381,6 +1386,8 @@ namespace JueMingR.TerrariaHost.F5
                     renderer.CombatControls?.Execute(State.Command);
                     renderer.CombatExperimentControls?.Execute(State.Command);
                     renderer.CombatObservationControls?.Execute(State.Command);
+                    if (State.Command == F5Command.ObservationExplosionConfigure)
+                        ShowConfiguration(blastRangePopup, screen);
                     renderer.BlueprintControls?.Execute(State.Command);
                     if (State.Command == F5Command.AboutRevealHidden)
                     {
@@ -1717,6 +1724,7 @@ namespace JueMingR.TerrariaHost.F5
                         renderer.Draw(State, matrix, biome.FeatureEnabled, !biome.CanObserveLocalPlayer || biome.FeatureFailed || !preferences.BiomeLoaded);
                         renderer.DrawSmartFallPopup();
                         renderer.DrawGrappleRangePopup();
+                        blastRangePopup?.Draw();
                         if(Available(Part.Notes))
                             try { notes.DrawCards(); }
                             catch(Exception error) { ClosePart(Part.Notes,"draw",error);return true; }
@@ -1907,7 +1915,8 @@ namespace JueMingR.TerrariaHost.F5
             if(StylePopup?.HasCapture==true || DeathPopup?.Pressed>=0 || MapPopup?.Pressed>=0 || FootprintPopup?.Pressed>=0 || CaptureUi?.Captured==true || RecoveryUi?.PotionPopup.Captured==true || CombatInterval?.Captured==true || CombatRadius?.Captured==true || ViewZoom?.Captured==true || BlueprintMaterialsUi?.Captured==true)return null;
             var entry=State.HitButton(pointer.X-State.X,pointer.Y-State.Y); if(entry==null)return null;
             var command=entry.Command;
-            bool configurationEntry = command == F5Command.MovementFallConfigure || command == F5Command.MovementGrappleConfigure;
+            bool configurationEntry = command == F5Command.MovementFallConfigure || command == F5Command.MovementGrappleConfigure ||
+                command == F5Command.ObservationExplosionConfigure;
             if (configuration?.Visible == true) return configurationEntry ? entry : null;
             bool legal=configurationEntry || entry.HotkeyTarget!=null || command==F5Command.MarkerManage || command==F5Command.ExplorationDetails || command==F5Command.DeathDetails || command==F5Command.DeathConfigure || command==F5Command.FootprintConfigure || command==F5Command.BlueprintMaterials || command==F5Command.BlueprintSubstitutionConfigure || EntityLabelControls.IsStyle(command) || WorldTargetControls.IsStyle(command) || WorldObjectControls.IsStyle(command) || Information.InformationControls.IsStyle(command) || GuidanceControls.IsStyle(command);
             return legal?entry:null;

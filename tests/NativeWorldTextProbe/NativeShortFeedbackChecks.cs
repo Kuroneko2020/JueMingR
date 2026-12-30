@@ -36,7 +36,7 @@ namespace NativeWorldTextProbe
             "processing.bags", "processing.extraction", "processing.reforge", "tools.capture", "tools.herbs", "tools.mining",
             "fishing.auto-fish.toggle", "fishing.auto-loadout.toggle", "fishing.auto-equipment.toggle", "fishing.auto-store.toggle", "fishing.cut-rod.toggle", "fishing.angler-continuous.toggle","fishing.chum.toggle",
             "combat.auto-click", "combat.flail", "combat.goblin", "combat.magic-string", "combat.quick-switch", "combat.report", "combat.revolver", "combat.facing",
-            "combat.collision-display", "combat.npc-path", "combat.aim", "combat.whip-auto-switch",
+            "combat.collision-display", "combat.npc-path", "combat.aim", "combat.explosion-range", "combat.whip-auto-switch",
             "companions.zones.forbid-build", "companions.zones.show-build", "companions.zones.show-interact", "companions.zones.show-move"
         };
         internal static object[] Entries(object display) { return ((IEnumerable)Get(display,"entries")).Cast<object>().ToArray(); }
@@ -74,16 +74,16 @@ namespace NativeWorldTextProbe
             var expected=ImmediateSwitchIds.Concat(CommittedSwitchIds).ToArray();
             Console.WriteLine("FEEDBACK REGISTRY switches="+actions.Length+" immediate="+ImmediateSwitchIds.Length+" committed="+CommittedSwitchIds.Length+
                 " qualification=locked ids="+string.Join(",",actions.Select(a=>a.Id).OrderBy(id=>id,StringComparer.Ordinal))+" once="+string.Join(",",once.Where(id=>registry.Find(id)!=null)));
-            Require(ImmediateSwitchIds.Length==41 && CommittedSwitchIds.Length==38 && expected.Distinct(StringComparer.Ordinal).Count()==79 &&
-                actions.Length==79 && actions.Select(a=>a.Id).Distinct(StringComparer.Ordinal).Count()==79 &&
+            Require(ImmediateSwitchIds.Length==41 && CommittedSwitchIds.Length==39 && expected.Distinct(StringComparer.Ordinal).Count()==80 &&
+                actions.Length==80 && actions.Select(a=>a.Id).Distinct(StringComparer.Ordinal).Count()==80 &&
                 actions.Select(a=>a.Id).OrderBy(id=>id,StringComparer.Ordinal).SequenceEqual(expected.OrderBy(id=>id,StringComparer.Ordinal)) &&
                 once.Length==16 && once.Distinct(StringComparer.Ordinal).Count()==16 && once.All(id=>registry.Find(id)!=null),
-                "79 unique registered switches match the independent 41 Immediate/38 Committed identities; sixteen distinct once-actions remain registered");
+                "80 unique registered switches match the independent 41 Immediate/39 Committed identities; sixteen distinct once-actions remain registered");
             CheckZoneReservation(context, registry);
             Require(ImmediateSwitchIds.Count(id=>id=="blueprint.substitution")==1 && !CommittedSwitchIds.Contains("blueprint.substitution") &&
                 !once.Contains("blueprint.substitution") && actions.Count(a=>a.Id=="blueprint.substitution")==1,
                 "the new substitution action is one actual synchronous switch and participates in the complete bidirectional feedback loop");
-            Require(new[]{"combat.collision-display","combat.npc-path","combat.aim"}.All(id=>CommittedSwitchIds.Contains(id) && actions.Count(a=>a.Id==id)==1),
+            Require(new[]{"combat.collision-display","combat.npc-path","combat.aim","combat.explosion-range"}.All(id=>CommittedSwitchIds.Contains(id) && actions.Count(a=>a.Id==id)==1),
                 "all observation switches registered in the locked composition participate in actual committed feedback checks");
             string[] fishing={"fishing.auto-fish.toggle","fishing.auto-loadout.toggle","fishing.auto-equipment.toggle","fishing.auto-store.toggle","fishing.cut-rod.toggle","fishing.angler-continuous.toggle","fishing.chum.toggle","information.full-fish.toggle","information.filtered-fish.toggle"};
             Require(fishing.All(id=>actions.Count(a=>a.Id==id)==1) && registry.Find("fishing.filter.toggle")==null,"nine distinct fishing switches are exercised; filter mode has no binding");
@@ -173,7 +173,7 @@ namespace NativeWorldTextProbe
             Require((int)Get(display,"Count")==0 && (int)Get(feedback,"PendingCount")==0,"session end releases all requests synchronously");
             Call(context,"UpdateRuntime");
             MapFailure(context,registry,display);
-            Console.WriteLine("PASS: 79 registered switch consumers (41 Immediate/38 Committed), sixteen once-actions classified separately in the ordinary locked composition, real bidirectional substitution and landmark state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
+            Console.WriteLine("PASS: 80 registered switch consumers (41 Immediate/39 Committed), sixteen once-actions classified separately in the ordinary locked composition, real bidirectional substitution and landmark state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
         }
         private static void CheckZoneReservation(object context, HotkeyRegistry registry)
         {
