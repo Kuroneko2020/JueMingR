@@ -150,10 +150,16 @@ namespace NativeWorldTextProbe
                 "actual Items feature order and no migrated rows: "+string.Join(" > ",labels));
             var quick=Get(page,"QuickPanel");var logical=((IEnumerable)Get(quick,"logical")).Cast<object>().ToArray();
             var backgrounds=logical.Where(p=>Get(Get(p,"Element"),"Kind").ToString()=="Panel").ToArray();
-            var first=Get(Get(backgrounds[0],"Element"),"Rect");var last=Get(Get(backgrounds[1],"Element"),"Rect");
+            Require(backgrounds.Length==3,"quick items, inventory favorites and chest favorites each own a background");
+            var first=Get(Get(backgrounds[0],"Element"),"Rect");var favorite=Get(Get(backgrounds[1],"Element"),"Rect");
+            var chest=Get(Get(backgrounds[2],"Element"),"Rect");
             var rowStarts=(float[])Get(Get(page,"layout"),"RowY");
-            Require(backgrounds.Length==2 && (float)Get(first,"Bottom")+6==rowStarts[0] && (float)Get(last,"Y")>(float)Get(first,"Bottom") &&
-                (float)Get(quick,"Height")== (float)Get(last,"Bottom")+6,"complete page keeps quick group sealed before stack and both independent favorite controls in the footer");
+            var processing=(IEnumerable[])Get(Get(page,"ProcessingPanel"),"rows");
+            var last=processing.Last().Cast<object>().Single(e=>Get(e,"Kind").ToString()=="Panel");
+            Require((float)Get(first,"Bottom")+6==rowStarts[0] && (float)Get(favorite,"Y")>(float)Get(first,"Bottom") &&
+                (float)Get(Get(last,"Rect"),"Bottom")+6==(float)Get(favorite,"Y") &&
+                (float)Get(favorite,"Bottom")+6==(float)Get(chest,"Y") && (float)Get(chest,"Bottom")+6==(float)Get(quick,"Height"),
+                "quick ends before stack and each independent favorite row follows the preceding panel with its six-pixel gap");
         }
     }
 }
