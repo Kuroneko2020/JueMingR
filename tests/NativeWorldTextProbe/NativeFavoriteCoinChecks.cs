@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Threading;
 using JueMingR.Features.CoinDeposit;
 using Terraria;
 using Terraria.UI;
@@ -31,6 +32,7 @@ namespace NativeWorldTextProbe
                     bank[0].IsAir && bank[37].IsAir && bank[38].IsAir, "fresh first stack uses matching remembered slot ahead of earlier ordinary blanks");
                 Item favored = p.inventory[52] = Coin(74, 1); favored.favorited = true;
                 p.inventory[50] = Coin(73, 5); p.inventory[51] = Coin(72, 4);
+                DuringPlayerSave(host, p);
                 Require(NativeCoinSeedChecks.Execute(host) == "Completed" && ReferenceEquals(bank[39], source) &&
                     source.stack == 7 && bank[38].type == 72 && bank[38].stack == 4 && bank[37].IsAir &&
                     ReferenceEquals(p.inventory[52], favored) && favored.stack == 1 && Total(bank, 40) == 70400,
@@ -77,6 +79,34 @@ namespace NativeWorldTextProbe
                 NativeCoinMatrix.Reset(p, host);
             }
             Console.WriteLine("PASS: reserved coin identities, legal change, fresh seed, withdrawal intent, blocked retry and world hopper capacity.");
+        }
+
+        private static void DuringPlayerSave(object host, Player player)
+        {
+            var gate = typeof(Player).GetField("IOLock", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            var wallet = player.inventory[50];
+            var bank = player.bank.item[39];
+            // Hold only the native serialization gate, never write a save.
+            // The upper wait bound also catches an accidental blocking lock.
+            using (var held = new ManualResetEventSlim())
+            using (var release = new ManualResetEventSlim())
+            {
+                var worker = new Thread(() =>
+                {
+                    lock (gate) { held.Set(); release.Wait(10000); }
+                });
+                worker.Start();
+                try
+                {
+                    Require(held.Wait(5000), "native save gate held by another thread");
+                    Require(NativeCoinSeedChecks.Execute(host) == "Cancelled" &&
+                        ReferenceEquals(player.inventory[50], wallet) && wallet.stack == 5 &&
+                        ReferenceEquals(player.bank.item[39], bank) && bank.stack == 2 &&
+                        Total(player.bank.item, 40) == 20000 && player.inventory[51].stack == 4,
+                        "busy player serialization defers both endpoints and leaves the same coins retryable");
+                }
+                finally { release.Set(); worker.Join(); }
+            }
         }
 
         private static void WorldCoins(object context, Player player)

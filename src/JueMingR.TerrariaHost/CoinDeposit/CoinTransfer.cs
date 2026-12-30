@@ -65,8 +65,13 @@ namespace JueMingR.TerrariaHost.CoinDeposit
 #if DEBUG
                 NativeCalls++;
 #endif
+                long deferrals = FavoriteCoinHooks.SaveDeferrals;
                 long nativeResult = ChestUI.MoveCoins(player.inventory, entrance.Bank);
                 if (host.Runtime.Generation != nativeRuntime || host.Session != nativeSession || !ReferenceEquals(host.Player, player) || !before.NativeEnvelope()) return Unknown(player);
+                // A skipped protected transfer is temporary, not evidence of
+                // full capacity. Let the usual throttle retry unchanged coins.
+                if (nativeResult == 0 && deferrals != FavoriteCoinHooks.SaveDeferrals)
+                    return Outcome = before.Unchanged() ? CoinOutcome.Cancelled : Unknown(player);
                 long afterWallet = CoinSnapshot.Total(player.inventory, 58), afterBank = CoinSnapshot.Total(entrance.Bank.item, entrance.Bank.maxItems);
                 Amount = CoinRules.Conserved(before.WalletTotal, afterWallet, before.TargetTotal, afterBank);
                 if (Amount < 0) return Unknown(player);

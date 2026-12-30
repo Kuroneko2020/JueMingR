@@ -1,4 +1,6 @@
 using System;
+using System.Reflection;
+using System.Threading;
 using HarmonyLib;
 using Terraria;
 using Terraria.Audio;
@@ -8,8 +10,13 @@ namespace JueMingR.TerrariaHost.ChestFavorites
 {
     internal static class FavoriteCoinHooks
     {
+        private static readonly object playerSave = typeof(Player)
+            .GetField("IOLock", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
+        internal static long SaveDeferrals { get; private set; }
+
         internal static void Install(Harmony harmony)
         {
+            if (playerSave == null) throw new MissingFieldException("Player", "IOLock");
             // Run after ownership checks and transfer observation. A rejected
             // vanilla operation must never turn into a protected deposit.
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ChestUI), "MoveCoins", new[] { typeof(Item[]), typeof(Item[]), typeof(int) }),
@@ -35,7 +42,18 @@ namespace JueMingR.TerrariaHost.ChestFavorites
                 var plan = FavoriteCoinSlots.Prepare(__0, __1, layout, null);
                 SlotLayout current = FavoriteSlots.For(__1);
                 if (plan == null || !current.Ready || !current.HasMarks || current.Revision != layout.Revision) return false;
-                plan.Apply();
+                // Player.Serialize reads the wallet before the piggy bank and
+                // the void vault afterwards. A save must see both sides of
+                // this transfer together. Keep planning, audio and sync out
+                // of the lock and never wait behind file I/O on the game thread.
+                bool enter = ReferenceEquals(__1, Main.LocalPlayer.bank?.item) && !Monitor.IsEntered(playerSave);
+                if (enter && !Monitor.TryEnter(playerSave))
+                {
+                    SaveDeferrals++;
+                    return false;
+                }
+                try { plan.Apply(); }
+                finally { if (enter) Monitor.Exit(playerSave); }
                 __result = plan.Moved;
                 // Preserve the ordinary open-world-chest slot messages. A
                 // personal bank never sends changes as the open world chest.
