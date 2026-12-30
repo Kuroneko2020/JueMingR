@@ -980,6 +980,7 @@ namespace JueMingR.TerrariaHost
                         QuickItems = new QuickItems.HostQuickItems(gameDirectory,runtime.SharedRuntime,items,Input);
                         KeepFavorited = new KeepFavorited.HostKeepFavorited(QuickItems);
                         runtime.SharedRuntime.AddFeature(KeepFavorited);
+                        runtime.SharedRuntime.AddFeature(new ChestFavorites.HostChestFavorites(gameDirectory, Input));
                     }
                     if(PackageId.StartsWith("continuous-processing-",StringComparison.Ordinal))
                     {Processing=new Processing.HostProcessing(gameDirectory,runtime.SharedRuntime,items,Input);runtime.SharedRuntime.AddFeature(Processing);}

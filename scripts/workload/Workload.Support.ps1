@@ -162,6 +162,7 @@ function Get-WorkloadRoute {
             # Consuming shared input/storage does not make a feature-local edit
             # a change to those providers. Keep reverse dependencies below.
             '^src/[^/]+/(About|Onboarding)/|^tests/(About|Onboarding)/|^tests/Phase0U/AboutChecks\.cs$|^tests/JueMingR.ArchitectureTests/Onboarding|^tests/NativeWorldTextProbe/NativeAbout' { [void]$groups.Add('about-host'); continue }
+            '^src/[^/]+/ChestFavorites/' { [void]$groups.Add('shared-host'); [void]$groups.Add('coin-deposit-host'); [void]$groups.Add('companion-host'); continue }
             '^src/[^/]+/CoinDeposit/|^tests/JueMingR.ArchitectureTests/CoinDeposit/|^tests/CoinDeposit/|^tests/NativeWorldTextProbe/NativeCoin' { [void]$groups.Add('coin-deposit-host'); continue }
             # The exact shared composition fixture belongs to the existing
             # shared/storage rule below; other Quick/Favorite leaves stay local.

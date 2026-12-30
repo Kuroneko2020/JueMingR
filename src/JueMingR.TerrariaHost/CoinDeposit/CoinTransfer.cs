@@ -2,6 +2,7 @@ using System;
 using JueMingR.TerrariaHost.Items;
 using System.Runtime.CompilerServices;
 using JueMingR.Features.CoinDeposit;
+using JueMingR.TerrariaHost.ChestFavorites;
 using Terraria;
 using Terraria.UI;
 
@@ -58,6 +59,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             long nativeRuntime = host.Runtime.Generation, nativeSession = host.Session, nativeLease = token;
             try
             {
+                if (!before.Unchanged()) return Outcome = CoinOutcome.Cancelled;
                 // Call the real inventory, not a sliced array or temporarily
                 // favored mask. This path has no bank RPC / fictional ACK.
 #if DEBUG
@@ -108,7 +110,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                 if (fresh.TargetTotal != 0 || !fresh.Unchanged() || sources != fresh.SourceMask) return Outcome = CoinOutcome.Cancelled;
                 for (int i = 0; i < 58; i++)
                     if ((sources & (1UL << i)) != 0 && (source < 0 || fresh.WalletRefs[i].type > fresh.WalletRefs[source].type)) source = i;
-                for (int i = 0; i < 40; i++) if (fresh.TargetRefs[i].IsAir) { target = i; break; }
+                if (source >= 0) target = FavoriteCoinSlots.SeedTarget(fresh.TargetRefs, fresh.WalletRefs[source].type, fresh.Layout);
                 if (source < 0 || target < 0) return Outcome = CoinOutcome.None;
                 empty = new Item(); // Prepared before changing either endpoint.
             }
@@ -126,6 +128,9 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             Exception failure = null, cleanup = null;
             try
             {
+                // Acquiring the new lease did not reserve a layout revision.
+                // Recheck both the position preference and all original items.
+                if (!fresh.Unchanged()) return Outcome = CoinOutcome.Cancelled;
 #if DEBUG
                 SeedCalls++;
 #endif

@@ -811,6 +811,10 @@ function Get-WorkloadLeafChecks {
     # inventory fixture. The sale and retry bodies still run only in inventory.
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.cs']=@('native-InventoryStackingCpu','native-CompanionSharedRosterCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Mining.cs']=@('native-InventoryStackingCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Favorites.cs']=@('native-InventoryStackingCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeChestFavoriteChecks.cs']=@('native-InventoryStackingCpu','native-CoinDepositCpu','native-CompanionItemsCpu','native-CompanionFishingLineCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeChestFavoriteInputChecks.cs']=@('native-InventoryStackingCpu','native-CompanionItemsCpu','native-CompanionFishingLineCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeFavoriteCoinChecks.cs']=@('native-CoinDepositCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Retry.cs']=@('native-InventoryStackingCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Sale.cs']=@('native-InventoryStackingCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.ReturnedFish.cs']=@('native-CompanionSharedRosterCpu')

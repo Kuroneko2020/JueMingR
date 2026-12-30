@@ -250,7 +250,8 @@ namespace JueMingR.TerrariaHost.Items
                 target = F5HintLayout.Intersect(control.Rect, visible);
                 if (control.Command == ItemUiCommand.Hotkey || control.Command == ItemUiCommand.QuickHotkey)
                     return control.Command == ItemUiCommand.Hotkey || control.Element.HotkeyTarget == QuickItems.HostQuickItems.ToggleAction ||
-                        control.Element.HotkeyTarget == QuickItems.HostQuickItems.FavoriteAction ? F5HotkeyHints.Toggle : F5HotkeyHints.ItemUse(control.Element.Text);
+                        control.Element.HotkeyTarget == QuickItems.HostQuickItems.FavoriteAction ||
+                        control.Element.HotkeyTarget == ChestFavorites.FavoriteSlots.ActionId ? F5HotkeyHints.Toggle : F5HotkeyHints.ItemUse(control.Element.Text);
                 // Preserve projection order: the remove cross precedes its card
                 // body, so hint identity agrees with the one-gesture hit owner.
                 if (control.Command == ItemUiCommand.Remove) return Lang.GetItemNameValue(control.Type) + "·点击移除";

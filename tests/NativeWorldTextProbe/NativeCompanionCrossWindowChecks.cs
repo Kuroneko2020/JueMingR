@@ -11,7 +11,8 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeCompanionItemGestureChecks
     {
-        private static void CrossWindow(object host, Guid id, object actor, Player human, Player ai, bool network, object window = null)
+        private static void CrossWindow(object host, Guid id, object actor, Player human, Player ai, bool network,
+            object window = null, object context = null)
         {
             var inv = CompanionInventoryArea.Inventory;
             var native = Main.mouseItem;
@@ -85,6 +86,16 @@ namespace NativeWorldTextProbe
                 Call(host, "CancelItemGesture");
                 Require(chest.item[3].stack == 9999 && ai.inventory[18].stack == 50,
                     "cancel keeps both real partial placements");
+                NativeChestFavoriteInputChecks.SetMarks(context, chest, true, 54);
+                try
+                {
+                    Require(Take(18), "carry the remaining real stock to a protected blank");
+                    ItemSlot.Handle(chest.item, 3, 54);
+                    Require(chest.item[54].type == ItemID.Wood && chest.item[54].stack == 50 &&
+                        ai.inventory[18].IsAir && !(bool)Get(host, "HasItemGesture"),
+                        "the human's deliberate AI handoff still fills an empty protected slot");
+                }
+                finally { NativeChestFavoriteInputChecks.SetMarks(context, chest, false, 54); }
                 Put(ai.inventory, 18, ItemID.Wood, 100);
                 Put(human.inventory, 23, ItemID.Wood, 9996);
                 Require((bool)Call(host, "RepeatItemPickup", id, false, inv, 18, 8), "eight-unit split");
