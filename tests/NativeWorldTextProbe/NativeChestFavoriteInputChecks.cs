@@ -52,6 +52,7 @@ namespace NativeWorldTextProbe
             bool open = Main.playerInventory;
             var claim = GetOptional(input, "ClaimsReadOnlyGesture");
             var demand = GetOptional(input, "ReadOnlyGestureDemand");
+            var focus = Get(input, "foregroundWindow");
             List<string> Sample(bool down, params Keys[] keys)
             {
                 Main.keyState = new KeyboardState(keys);
@@ -89,17 +90,40 @@ namespace NativeWorldTextProbe
                 Require(tail.Count == 0 && !Mark(191) && ReferenceEquals(wood, chest.item[191]) && Main.mouseItem.IsAir,
                     "the same physical hold cannot leak to a second slot");
                 Main.FavoriteKey = Keys.RightAlt;
-                Press(chest.item, 3, 191, Keys.RightAlt);
-                Require(Mark(191) && !wood.favorited && wood.stack == 17 && Main.mouseItem.IsAir,
-                    "rebound native favorite key leaves the held Item untouched");
+                // Frame skip: no ItemSlot.Handle or native release update
+                // between the two real input mappings of the physical hold.
+                Sample(false); Sample(true, Keys.RightAlt); Sample(true, Keys.RightAlt);
+                Require(!(bool)Call(Get(input, "Hotkeys"), "IsNew", 256) && Main.mouseLeft && Main.mouseLeftRelease,
+                    "the hotkey edge has expired while native Draw still awaits the first press");
+                ItemSlot.Handle(chest.item, 3, 191);
+                Require(Mark(191) && !wood.favorited && wood.stack == 17 && Main.mouseItem.IsAir &&
+                    ReferenceEquals(wood, chest.item[191]), "a skipped Draw still marks the occupied cell without taking it");
+                Require(Sample(true, Keys.RightAlt).Count == 0, "a delayed mark owns the rest of its physical hold");
+                ItemSlot.Handle(chest.item, 3, 190);
+                Require(Mark(190), "dragging a delayed mark over a second cell never toggles twice");
                 Background(assembly, chest);
                 Set(input, "ReadOnlyGestureDemand", (Func<bool>)(() => true));
                 Set(input, "ClaimsReadOnlyGesture", (Func<int,int,int>)((held, pressed) => pressed & 1));
-                Sample(false); Sample(true, Keys.LeftShift, Keys.RightAlt);
+                Sample(false); Sample(true, Keys.LeftShift, Keys.RightAlt); Sample(true, Keys.LeftShift, Keys.RightAlt);
                 ItemSlot.Handle(chest.item, 3, 191);
                 Require(((int)Get(input, "ReadOnlyMouseMask") & 1) != 0 && Mark(191) && Main.mouseItem.IsAir,
                     "an earlier read-only gesture owns this press");
                 Set(input, "ClaimsReadOnlyGesture", claim); Set(input, "ReadOnlyGestureDemand", demand);
+                Sample(false); Sample(true, Keys.RightAlt);
+                player.chest = -2; Sample(true, Keys.RightAlt);
+                player.chest = chest.index; Sample(true, Keys.RightAlt);
+                ItemSlot.Handle(chest.item, 3, 191);
+                Require(Mark(191) && Main.mouseItem.IsAir && ReferenceEquals(wood, chest.item[191]),
+                    "leaving and returning to the same chest cancels instead of replaying a press");
+                Sample(false); Sample(true, Keys.RightAlt);
+                Set(input, "foregroundWindow", (Func<IntPtr>)(() => IntPtr.Zero));
+                Sample(true, Keys.RightAlt);
+                Set(input, "foregroundWindow", focus);
+                Sample(true, Keys.RightAlt);
+                ItemSlot.Handle(chest.item, 3, 191);
+                Require(Mark(191) && Main.mouseItem.IsAir && ReferenceEquals(wood, chest.item[191]),
+                    "reactivation with a held mouse cannot take or toggle the old target");
+                Sample(false);
                 Press(chest.item, 3, 191, Keys.RightAlt);
                 Press(chest.item, 3, 190, Keys.RightAlt);
                 Require(!Mark(191) && !Mark(190), "fresh presses clear both marks");
@@ -126,6 +150,7 @@ namespace NativeWorldTextProbe
             }
             finally
             {
+                Set(input, "foregroundWindow", focus);
                 Set(input, "ClaimsReadOnlyGesture", claim); Set(input, "ReadOnlyGestureDemand", demand);
                 Sample(false);
                 player.bank.item[0] = oldBank;

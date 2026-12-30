@@ -16,10 +16,17 @@ namespace JueMingR.TerrariaHost.ChestFavorites
     internal static class FavoriteInputHooks
     {
         private static HostInputState input;
+        private static Player pressedBy;
+        private static Chest pressedChest;
+        private static Item[] pressedItems;
+        private static long pressedMapping, pressedFocus;
+        private static int pressedRow;
+        private static bool cancelled;
 
         internal static void Install(Harmony harmony, HostInputState state)
         {
             input = state;
+            input.NativeLeftSample = ObserveLeft;
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ItemSlot), "Handle",
                     new[] { typeof(Item[]), typeof(int), typeof(int), typeof(bool) }),
                 prefix: new HarmonyMethod(typeof(FavoriteInputHooks), nameof(BeforeSlot)) { priority = Priority.First },
@@ -33,7 +40,64 @@ namespace JueMingR.TerrariaHost.ChestFavorites
                 transpiler: new HarmonyMethod(typeof(FavoriteInputHooks), nameof(SlotDraw)));
         }
 
-        internal static void Uninstall() => input = null;
+        internal static void Uninstall()
+        {
+            if (input != null) input.NativeLeftSample = null;
+            input = null;
+            ForgetPress();
+        }
+
+        private static void ForgetPress()
+        {
+            pressedBy = null;
+            pressedChest = null;
+            pressedItems = null;
+            cancelled = false;
+        }
+
+        private static bool MayMark() => FavoriteSlots.Enabled && input.CanStartActions &&
+            !input.HotkeyPointerOwned && input.NativeLeftAvailable && input.RawMouseLeft &&
+            !Main.gameMenu && Main.playerInventory && Main.keyState.IsKeyDown(Main.FavoriteKey) &&
+            Main.mouseItem?.IsAir == true && CompanionHooks.CurrentActor == null &&
+            CompanionHooks.ConstructionHost?.HasItemGesture != true &&
+            !Main.blockInput && !Main.drawingPlayerChat && !Main.editChest && !Main.editSign &&
+            !PlayerInput.WritingText && Main.CurrentInputTextTakerOverride == null && !PlayerInput.IgnoreMouseInterface;
+
+        private static Chest Container(Player player)
+        {
+            int id = player.chest;
+            return id == -2 ? player.bank : (uint)id < (uint)Main.chest.Length ? Main.chest[id] : null;
+        }
+
+        private static bool SamePress() => input.FocusGeneration == pressedFocus &&
+            ReferenceEquals(Main.LocalPlayer, pressedBy) && ReferenceEquals(Container(pressedBy), pressedChest) &&
+            ReferenceEquals(pressedChest.item, pressedItems) && ChestUI.StartingRowForDrawing == pressedRow;
+
+        // Frame skip can produce multiple trusted input mappings before one
+        // chest Draw. Preserve the initiating chord, not a synthetic new edge.
+        // Recheck its ownership after other consumers ran, and latch a veto
+        // across a container/focus change until a genuine release.
+        private static void ObserveLeft(bool priorEdge)
+        {
+            if (input.SampleFocused && !input.Hotkeys.IsDown(256)) { ForgetPress(); return; }
+            if (input.Hotkeys.IsNew(256))
+            {
+                ForgetPress();
+                if (!MayMark()) return;
+                var player = Main.LocalPlayer;
+                var chest = player == null ? null : Container(player);
+                if (chest?.item == null) return;
+                pressedBy = player;
+                pressedChest = chest;
+                pressedItems = chest.item;
+                pressedMapping = input.Mapping;
+                pressedFocus = input.FocusGeneration;
+                pressedRow = ChestUI.StartingRowForDrawing;
+                return;
+            }
+            if (pressedBy == null || cancelled) return;
+            if (input.Mapping == pressedMapping + 1 && !priorEdge || !MayMark() || !SamePress()) cancelled = true;
+        }
 
         private static bool Current(Item[] inv, int context, int slot)
         {
@@ -55,19 +119,19 @@ namespace JueMingR.TerrariaHost.ChestFavorites
             __state = default;
             if (!allowInteract || !Main.mouseLeft && !Main.mouseRight || !Current(inv, context, slot)) return;
             if (context == 4 && FavoriteSlots.IsMarked(inv, slot)) __state = new Placement(inv[slot]);
-            if (!Main.mouseLeft || !Main.mouseLeftRelease || !Main.keyState.IsKeyDown(Main.FavoriteKey) ||
-                Main.mouseItem?.IsAir != true || CompanionHooks.ConstructionHost?.HasItemGesture == true ||
-                input == null || !input.CanStartActions || input.HotkeyPointerOwned || !input.Hotkeys.IsNew(256) ||
-                ((input.ReadOnlyMouseMask | input.OwnedMouseMask) & 1) != 0 || !Main.playerInventory ||
-                Main.blockInput || Main.drawingPlayerChat || Main.editChest || Main.editSign || PlayerInput.WritingText ||
-                Main.CurrentInputTextTakerOverride != null || PlayerInput.IgnoreMouseInterface) return;
+            if (!Main.mouseLeft || !Main.mouseLeftRelease || pressedBy == null || !input.NativeLeftAvailable ||
+                Main.mouseItem?.IsAir != true || CompanionHooks.ConstructionHost?.HasItemGesture == true) return;
+            bool mark = !cancelled && MayMark() && SamePress() &&
+                (input.Mapping != pressedMapping || input.Hotkeys.IsNew(256));
+            ForgetPress();
 
             // A rejected change (e.g. a loading layout) is still a mark
             // gesture. Do not let the same hold pick up a stack instead.
-            input.ClaimUiMousePress(256);
+            if (input.Hotkeys.IsNew(256)) input.ClaimUiMousePress(256);
+            else input.RetainFailedMousePress(256);
             Main.mouseLeft = Main.mouseLeftRelease = false;
             allowInteract = false;
-            FavoriteSlots.TryToggle(inv, slot);
+            if (mark) FavoriteSlots.TryToggle(inv, slot);
         }
 
         private readonly struct Placement

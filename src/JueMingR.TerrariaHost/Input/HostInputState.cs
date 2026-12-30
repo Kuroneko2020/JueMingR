@@ -137,6 +137,11 @@ namespace JueMingR.TerrariaHost.Input
         // Armed only by a pending/claimed gesture. These receivers just retire
         // its state, even when runtime dispatch and owner cleanup have stopped.
         internal Action ProcessingLeftRelease, ProcessingRightRelease;
+        // Native slots run in Draw. A second Update may replace the edge
+        // before then. The observer may remember an unclaimed physical
+        // press, but never obtains the right to replay it as a hotkey.
+        internal Action<bool> NativeLeftSample;
+        internal bool NativeLeftAvailable => ((uiMouseTail | ReadOnlyMouseMask | OwnedMouseMask) & 1) == 0;
         internal int OwnedMouseMask { get; private set; }
         internal bool MapPointerOwned { get { return OwnedMouseMask != 0 || mapWheelOwned; } }
         private int mouseTail, previousMouse;
@@ -470,6 +475,8 @@ namespace JueMingR.TerrariaHost.Input
             // Keep the final release frame owned even though Update retires its
             // held bit. Independent UI consumers also read physical MouseInfo.
             hotkeyTailSample = SuppressedPointer;
+            bool priorLeftEdge = Hotkeys.IsNew(256);
+            bool observeLeft = physical[256] || Hotkeys.IsDown(256);
             Hotkeys.Update(physical, SampleFocused);
             // Only the focused native refresh can release a text-owned key.
             // An empty cache, a skipped mapping and an unfocused sample do not
@@ -480,6 +487,7 @@ namespace JueMingR.TerrariaHost.Input
                 importNameEscapeHeld &= KeyboardSample.IsKeyDown(Keys.Escape);
             }
             FilterOwnedKeyboard();
+            if (observeLeft) NativeLeftSample?.Invoke(priorLeftEdge);
             if (UseGesture.HasTail) UseGesture.AfterSample(physical, SampleFocused,
                 CanUseInput && !HotkeyPointerOwned && (ClaimsHotkeyPointer == null || !ClaimsHotkeyPointer()));
             if (HotkeyCapture) ConsumeHotkeyActions();
