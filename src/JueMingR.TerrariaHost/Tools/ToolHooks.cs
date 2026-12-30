@@ -101,21 +101,23 @@ namespace JueMingR.TerrariaHost.Tools
         {
             var code=instructions.ToList();var native=AccessTools.Method(typeof(Player),"TryUpdateChannel",new[]{typeof(Projectile)});
             var bridge=AccessTools.Method(typeof(ToolHooks),nameof(NativeChannelAndBirth));int matches=0;
-            foreach(var instruction in code)if(instruction.Calls(native))
+            for(int i=0;i<code.Count;i++)if(code[i].Calls(native))
             {
-                // Identical stack shape: the actual Player and newly finalized
-                // Projectile are already on the stack. Labels/exception blocks
-                // remain attached; no pool lookup, adoption or second birth.
-                instruction.opcode=OpCodes.Call;instruction.operand=bridge;matches++;
+                // Keep labels on the first instruction. Forward the factory
+                // source alongside its actual Player and finalized Projectile
+                // so a harp observer cannot adopt another producer's note.
+                code[i].opcode=OpCodes.Ldarg_0;code[i].operand=null;
+                code.Insert(++i,new CodeInstruction(OpCodes.Call,bridge));matches++;
             }
             if(matches!=1)throw new InvalidOperationException("tools-abi:NewProjectile channel outlet must be unique");
             return code;
         }
-        private static void NativeChannelAndBirth(Player player,Projectile projectile)
+        private static void NativeChannelAndBirth(Player player,Projectile projectile,IEntitySource source)
         {
             // Keep native channel-cache effects and exceptions first. The
             // original factory's Owner==myPlayer branch alone reaches here.
             player.TryUpdateChannel(projectile);Companions.CompanionHooks.ProjectileBorn(player,projectile);ProjectileCreated(player,projectile);
+            if(projectile.type>=76 && projectile.type<=78)Instruments.InstrumentHooks.Born(player,projectile,source);
         }
         internal static Exception FoxsparksSetupError {get;private set;}
         private static void InstallFoxsparks()
@@ -336,6 +338,7 @@ namespace JueMingR.TerrariaHost.Tools
         // stopped or another one began. A value receipt adds no idle allocation;
         // the out scope is published before Combat borrows any input.
         private struct ProjectileLease {internal long Token;internal ToolUse Tool;internal Combat.CombatUse Combat;internal Combat.CombatInputScope Scope;internal Combat.CombatCursorScope Attack;internal Combat.HostAttackControl.ShotReceipt Derived;internal AfkMode.HostAfkMode Afk;internal AfkMode.HostAfkMode.Scope AfkScope;
+            internal bool FirstNoteAI;
 #if JMR_AIM_LIGHT
             internal bool Prism;
 #endif
@@ -347,6 +350,7 @@ namespace JueMingR.TerrariaHost.Tools
             __state.Prism=Combat.Prediction.AimLightTrace.PrismToolBefore(current?.Combat,__instance);
 #endif
             if(current==null)return;
+            __state.FirstNoteAI=__instance.aiStyle==21 && __instance.soundDelay==0 && __instance.type>=76 && __instance.type<=78;
             __state.Afk=current.Afk;__state.AfkScope=__state.Afk?.BeginProjectile(__instance);
             __state.Combat=current.Combat?.Use;
             __state.Combat?.BeginProjectile(__instance,out __state.Scope);
@@ -369,6 +373,7 @@ namespace JueMingR.TerrariaHost.Tools
             // Consume before dispatch: Postfix plus a later failing postfix's
             // Finalizer must not notify/return twice or touch a successor.
             var receipt=state;state=default(ProjectileLease);
+            if(receipt.FirstNoteAI)Instruments.InstrumentHooks.AfterAI(shot,error);
             receipt.Attack?.End();
             receipt.Derived?.Owner.EndShot(receipt.Derived);
             try{receipt.Afk?.AfterProjectile(shot);}finally{receipt.AfkScope?.End(error);}

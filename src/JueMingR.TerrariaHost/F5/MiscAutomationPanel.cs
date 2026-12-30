@@ -18,6 +18,11 @@ namespace JueMingR.TerrariaHost.F5
         internal Tools.ToolsPanel ToolsPanel {get;private set;}
         internal CoinDeposit.CoinPanel CoinPanel {get;private set;}
         internal AfkModeRow AfkRow {get;private set;}
+        internal Instruments.HostInstrumentGuide Guide {get;private set;}
+        private static readonly F5RowDescription guideDescription=new F5RowDescription(Instruments.HostInstrumentGuide.ActionId,
+            "手持乐器时显示音区和鼠标所在的音调、和弦或鼓声");
+        private readonly List<F5Element> guideRows=new List<F5Element>();
+        private ItemUiControl guideOn,guideOff;
         internal Action<string,F5Rect> HotkeyClicked;
         private Action<F5Rect> companionOpen;
         private static readonly F5RowDescription companionDescription=new F5RowDescription("companions.manage","创建和管理自己的队友，查看背包、装备与行为设置");
@@ -44,6 +49,7 @@ namespace JueMingR.TerrariaHost.F5
         internal void AttachTools(Tools.HostTools host,Action<F5Rect> configure){ToolsPanel=new Tools.ToolsPanel(host){Configure=configure};dirty=true;}
         internal void AttachCoins(CoinDeposit.HostCoinDeposit host){CoinPanel=new CoinDeposit.CoinPanel(host);dirty=true;}
         internal void AttachAfk(AfkMode.HostAfkMode host){AfkRow=new AfkModeRow(host,shell);dirty=true;}
+        internal void AttachInstrumentGuide(Instruments.HostInstrumentGuide guide){Guide=guide;dirty=true;}
         internal void BeforeInput(bool active){AfkRow?.TextInput.BeforeSample(active && shell.Visible && shell.Page==1);}
         internal void Prepare(bool active,Matrix transform,float bottom)
         {
@@ -64,7 +70,10 @@ namespace JueMingR.TerrariaHost.F5
                 CoinPanel?.Build(y,view.Width,shell.Layout.TextSize);
                 y=CoinPanel==null?y:CoinPanel.Height;
                 AfkRow?.Build(y,view.Width,shell.Layout.TextSize);
-                y=AfkRow==null?y:AfkRow.Height;companionRows.Clear();
+                y=AfkRow==null?y:AfkRow.Height;guideRows.Clear();
+                if(Guide!=null)new F5RowLayout(guideRows,shell.Layout.TextSize).Row(ref y,0,view.Width,
+                    Instruments.HostInstrumentGuide.Name,new[]{"开启","关闭","键"},description:guideDescription);
+                companionRows.Clear();
                 if(companionOpen!=null)new F5RowLayout(companionRows,shell.Layout.TextSize).Row(ref y,0,view.Width,"AI 队友",new[]{"管理","键"},description:companionDescription);
                 Height=y;dirty=false;LayoutBuildCount++;
             }
@@ -74,6 +83,7 @@ namespace JueMingR.TerrariaHost.F5
                 ToolsPanel?.Project(view,shell.Scroll,controls,elements);
                 CoinPanel?.Project(view,shell.Scroll,controls,elements);
                 AfkRow?.Project(view,shell.Scroll,controls,elements);
+                ProjectGuide();
                 companionControl=null;
                 foreach(var e in companionRows)
                 {
@@ -85,8 +95,32 @@ namespace JueMingR.TerrariaHost.F5
                     else elements.Add(projected);
                 }
             }
+            // The hotkey changes only the switch. Keep the existing layout
+            // and unrelated pointer captures when the preference changes.
+            if(guideOn!=null && guideOff!=null)
+            {
+                guideOn.Enabled=guideOff.Enabled=Guide.ControlsEnabled;
+                guideOn.Selected=Guide.DisplayEnabled;guideOff.Selected=!guideOn.Selected;
+            }
             AfkRow?.PrepareEdit(shell.Layout.DynamicTextSize);
             start=bottom;scroll=shell.Scroll;generation=shell.Layout.Generation;skin=renderer.Generation;
+        }
+        private void ProjectGuide()
+        {
+            guideOn=guideOff=null;
+            foreach(var e in guideRows)
+            {
+                var rect=e.Rect.Offset(view.X,view.Y-shell.Scroll);
+                bool key=e.Kind==F5ElementKind.Hotkey;
+                var projected=new F5Element(e.Kind,rect,e.Text,e.TextSize,e.TextScale,e.Command,
+                    key?Instruments.HostInstrumentGuide.ActionId:e.HotkeyTarget,e.Description,e.HintRect.Offset(view.X,view.Y-shell.Scroll));
+                if(!key && e.Kind!=F5ElementKind.Button){elements.Add(projected);continue;}
+                var control=new ItemUiControl{Rect=rect,Element=projected,Enabled=true};
+                if(key)control.Command=ItemUiCommand.Hotkey;
+                else if(e.Text=="开启"){control.Command=ItemUiCommand.Enable;guideOn=control;}
+                else {control.Command=ItemUiCommand.Disable;guideOff=control;}
+                controls.Add(control);
+            }
         }
         internal bool SecondaryOnly;
         internal bool SecondaryEntryAt(Vector2 point)
@@ -113,6 +147,7 @@ namespace JueMingR.TerrariaHost.F5
             if(!left && previousLeft && armed!=null && ReferenceEquals(hit,armed))
             {
                 if(ReferenceEquals(hit,companionControl))companionOpen?.Invoke(hit.Rect);
+                else if(ReferenceEquals(hit,guideOn) || ReferenceEquals(hit,guideOff))Guide.SetEnabled(ReferenceEquals(hit,guideOn));
                 else if(hit.Command==ItemUiCommand.Hotkey)HotkeyClicked?.Invoke(hit.Element.HotkeyTarget,hit.Rect);
                 else if(hit.Command==ItemUiCommand.Afk || hit.Command==ItemUiCommand.AfkGap)AfkRow?.Click(hit,matrix,generation,skin);
                 else {if(hit.Command==ItemUiCommand.Tools)ToolsPanel?.Execute(hit);else if(hit.Command==ItemUiCommand.Coin)CoinPanel?.Execute(hit);dirty=true;}
@@ -133,6 +168,7 @@ namespace JueMingR.TerrariaHost.F5
             rect=default(F5Rect);
             if(!ready || NeedsBuild || generation!=shell.Layout.Generation || scroll!=shell.Scroll || !view.Contains(x,y) || clip.HasValue && !clip.Value.Contains(x,y))return null;
             foreach(var e in elements)if(ReferenceEquals(e.Description,companionDescription) && e.HintRect.Contains(x,y)){rect=e.HintRect;return companionDescription.Text;}
+            foreach(var e in elements)if(ReferenceEquals(e.Description,guideDescription) && e.HintRect.Contains(x,y)){rect=e.HintRect;return Guide.StatusMessage??guideDescription.Text;}
             foreach(var c in controls)if(c.Command==ItemUiCommand.Hotkey && c.Rect.Contains(x,y)){rect=clip.HasValue?F5HintLayout.Intersect(c.Rect,clip.Value):c.Rect;
                 return c.Element.HotkeyTarget==CompanionWindow.ActionId?"双击设置打开或关闭 AI 队友管理窗的快捷键":c.Element.HotkeyTarget==Tools.HostTools.SelectAction?F5HotkeyHints.MiningSelection:F5HotkeyHints.Toggle;}
             string hint=ToolsPanel?.Hint(x,y,out rect);

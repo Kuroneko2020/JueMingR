@@ -77,6 +77,7 @@ namespace NativeWorldTextProbe
             var controls=NativeToolsUiChecks.Controls(misc);
             var expectedBindings=new System.Collections.Generic.List<string>{"tools.capture","tools.herbs","items.coin-deposit.toggle"};
             if(GetOptional(misc,"AfkRow")!=null)expectedBindings.Add("afk.toggle");
+            expectedBindings.Add("instruments.guide");
             if(GetOptional(shell,"Companions")!=null)expectedBindings.Add("companions.manage");
             Require(controls.Where(c=>Get(c,"Command").ToString()=="Hotkey").Select(c=>(string)Get(Get(c,"Element"),"HotkeyTarget"))
                 .OrderBy(x=>x).SequenceEqual(expectedBindings.OrderBy(x=>x)),"migrated bindings retain exact original identities and the attached AFK action");
@@ -125,6 +126,7 @@ namespace NativeWorldTextProbe
                 .Select(e=>(string)Get(e,"Text")).ToArray();
             var expected=new System.Collections.Generic.List<string>{"自动重铸","自动挖矿","自动捕捉","自动收获","自动存钱"};
             if(GetOptional(Get(shell,"MiscUi"),"AfkRow")!=null)expected.Add("挂机模式");
+            if(GetOptional(Get(shell,"MiscUi"),"Guide")!=null)expected.Add("乐器音区");
             if(GetOptional(shell,"Companions")!=null)expected.Add("AI 队友");
             expected.Add("自动收税");
             Require(labels.SequenceEqual(expected),

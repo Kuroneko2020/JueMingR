@@ -28,7 +28,7 @@ namespace NativeWorldTextProbe
             "rare-direction.toggle", "merchant-direction.toggle", "equipment-warning.toggle", "treasure-direction.toggle",
             "view-unlock.toggle", "death-markers.toggle", "spelunker.toggle", "map-markers.toggle", "map-landmarks.toggle", "map-search.toggle", "footprints.toggle", "announcement.toggle",
             "movement.simulated-jump", "movement.continuous-dash", "movement.teleport-correction", "movement.smart-fall-protection", "movement.grapple-range",
-            "blueprint.toolbar", "blueprint.autobuild", "blueprint.substitution", "afk.toggle"
+            "blueprint.toolbar", "blueprint.autobuild", "blueprint.substitution", "afk.toggle", "instruments.guide"
         };
         private static readonly string[] CommittedSwitchIds = {
             "items.keep-favorited.toggle", "items.quick-items.toggle", "items.coin-deposit.toggle",
@@ -74,11 +74,11 @@ namespace NativeWorldTextProbe
             var expected=ImmediateSwitchIds.Concat(CommittedSwitchIds).ToArray();
             Console.WriteLine("FEEDBACK REGISTRY switches="+actions.Length+" immediate="+ImmediateSwitchIds.Length+" committed="+CommittedSwitchIds.Length+
                 " qualification=locked ids="+string.Join(",",actions.Select(a=>a.Id).OrderBy(id=>id,StringComparer.Ordinal))+" once="+string.Join(",",once.Where(id=>registry.Find(id)!=null)));
-            Require(ImmediateSwitchIds.Length==41 && CommittedSwitchIds.Length==39 && expected.Distinct(StringComparer.Ordinal).Count()==80 &&
-                actions.Length==80 && actions.Select(a=>a.Id).Distinct(StringComparer.Ordinal).Count()==80 &&
+            Require(ImmediateSwitchIds.Length==42 && CommittedSwitchIds.Length==39 && expected.Distinct(StringComparer.Ordinal).Count()==81 &&
+                actions.Length==81 && actions.Select(a=>a.Id).Distinct(StringComparer.Ordinal).Count()==81 &&
                 actions.Select(a=>a.Id).OrderBy(id=>id,StringComparer.Ordinal).SequenceEqual(expected.OrderBy(id=>id,StringComparer.Ordinal)) &&
                 once.Length==16 && once.Distinct(StringComparer.Ordinal).Count()==16 && once.All(id=>registry.Find(id)!=null),
-                "80 unique registered switches match the independent 41 Immediate/39 Committed identities; sixteen distinct once-actions remain registered");
+                "81 unique registered switches match the independent 42 Immediate/39 Committed identities; sixteen distinct once-actions remain registered");
             CheckZoneReservation(context, registry);
             Require(ImmediateSwitchIds.Count(id=>id=="blueprint.substitution")==1 && !CommittedSwitchIds.Contains("blueprint.substitution") &&
                 !once.Contains("blueprint.substitution") && actions.Count(a=>a.Id=="blueprint.substitution")==1,
@@ -173,7 +173,7 @@ namespace NativeWorldTextProbe
             Require((int)Get(display,"Count")==0 && (int)Get(feedback,"PendingCount")==0,"session end releases all requests synchronously");
             Call(context,"UpdateRuntime");
             MapFailure(context,registry,display);
-            Console.WriteLine("PASS: 80 registered switch consumers (41 Immediate/39 Committed), sixteen once-actions classified separately in the ordinary locked composition, real bidirectional substitution and landmark state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
+            Console.WriteLine("PASS: 81 registered switch consumers (42 Immediate/39 Committed), sixteen once-actions classified separately in the ordinary locked composition, real bidirectional substitution and landmark state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
         }
         private static void CheckZoneReservation(object context, HotkeyRegistry registry)
         {

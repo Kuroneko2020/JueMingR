@@ -823,6 +823,9 @@ function Get-WorkloadLeafChecks {
     $leaves['tests/NativeWorldTextProbe/NativeCoinContinuationChecks.cs']=@('native-CoinContinuationCpu','native-CoinDepositCpu')
     $leaves['tests/NativeWorldTextProbe/NativeAfkOuterBackgroundChecks.cs']=@('native-AfkOuterBackground')
     $leaves['tests/NativeWorldTextProbe/NativeAfkUiChecks.cs']=@('native-AfkModeVisual')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentPitchChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentGuideChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentGuideVisualChecks.cs']=@('native-AfkModeVisual')
     # Actual shared native cadence helpers and composition remain inputs to
     # the new leaf; sibling assertion bodies do not become AFK obligations.
     # Reset/Sample and Tile/Frame already reach these consumers via tools-host.

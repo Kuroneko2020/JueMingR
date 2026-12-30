@@ -407,7 +407,14 @@ namespace NativeWorldTextProbe
             {
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 NativeQuickItemChecks.Run(context=>{
-                    if(scope=="AfkModeVisual")using(var graphics=new ProbeGraphics(content))NativeAfkUiChecks.Run(context,graphics,output);
+                    if(scope=="AfkModeCpu" || scope=="AfkModeCompletionCpu") NativeInstrumentPitchChecks.Run(context);
+                    if(scope=="AfkModeVisual")
+                    {
+                        using(var graphics=new ProbeGraphics(content))
+                        {
+                            NativeAfkUiChecks.Run(context,graphics,output);
+                        }
+                    }
                     else NativeAfkModeChecks.Run(context,scope=="AfkModeBackgroundCpu"?"background":scope=="AfkModeBorrowCpu"?"borrow":scope=="AfkModeCompletionCpu"?"completion":"all");
                     NativeScopeDispatch.Enter(scope=="AfkModeBackgroundCpu"?"afk-background":scope=="AfkModeVisual"?"afk-ui":scope=="AfkModeBorrowCpu"?"afk-borrow":scope=="AfkModeCompletionCpu"?"afk-completion":"afk-mode");
                 },processing:true,shortFeedback:true,candidateAssembly:Environment.GetEnvironmentVariable("JUEMINGR_COMBAT_GEOMETRY_CANDIDATE"));return 0;

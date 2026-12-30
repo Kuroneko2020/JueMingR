@@ -520,6 +520,8 @@ namespace JueMingR.TerrariaHost.F5
             items?.AttachQuick(owner);
         }
         internal void AttachCoinDeposit(CoinDeposit.HostCoinDeposit owner) { coinDeposit = owner; EnsureMiscUi().AttachCoins(owner); }
+        internal void AttachInstrumentGuide(Instruments.HostInstrumentGuide guide)
+        { EnsureMiscUi().AttachInstrumentGuide(guide); }
         internal void AttachAfk(AfkMode.HostAfkMode owner)
         {
             EnsureMiscUi().AttachAfk(owner);

@@ -21,7 +21,8 @@ namespace JueMingR.TerrariaHost.Hotkeys
         internal readonly CompanionHotkeys CompanionSettings;
         internal void PollHiddenRegistration() { journey?.Refresh(); experiments?.RefreshHiddenRegistration(); }
         internal HostHotkeys(string gameDirectory, Phase0TBiomeRuntime biome, HostPreferences preferences, HostItems items, EntityLabels.HostEntityLabels labels = null, WorldTargets.HostWorldTargets targets = null, WorldObjectText.HostWorldObjectText worldObjects = null,
-            Information.HostInformation information = null, Func<bool> canAdjustInformation = null, Action adjustInformation = null, Guidance.HostGuidance guidance = null, F5.IDeathControls deaths = null, F5.IMapControls maps = null, F5.IFootprintControls footprints = null, Func<bool> canAnnounce = null, Action<HotkeyChord> announce = null, F5.IAnnouncementControls announcements = null, QuickItems.HostQuickItems quickItems = null, CoinDeposit.HostCoinDeposit coinDeposit = null, Recovery.HostRecovery recovery = null, Processing.HostProcessing processing = null, Feedback.LocalShortFeedback display = null, Tools.HostTools tools = null, Fishing.HostFishing fishing = null, Combat.HostCombat combat = null, Combat.HostCombatObservation combatObservation=null, F5.IJourneyControls journey = null, Features.HiddenFeatures.HiddenFeatureAccess hiddenAccess = null, Action journeyToggle = null, F5.IMovementControls movement = null, Blueprint.HostBlueprint blueprint = null, F5.IViewControls view = null, Combat.HostCombatExperiments experiments = null, AfkMode.HostAfkMode afk = null, Func<bool> canToggleCompanions = null, Action<HotkeyChord> toggleCompanions = null)
+            Information.HostInformation information = null, Func<bool> canAdjustInformation = null, Action adjustInformation = null, Guidance.HostGuidance guidance = null, F5.IDeathControls deaths = null, F5.IMapControls maps = null, F5.IFootprintControls footprints = null, Func<bool> canAnnounce = null, Action<HotkeyChord> announce = null, F5.IAnnouncementControls announcements = null, QuickItems.HostQuickItems quickItems = null, CoinDeposit.HostCoinDeposit coinDeposit = null, Recovery.HostRecovery recovery = null, Processing.HostProcessing processing = null, Feedback.LocalShortFeedback display = null, Tools.HostTools tools = null, Fishing.HostFishing fishing = null, Combat.HostCombat combat = null, Combat.HostCombatObservation combatObservation=null, F5.IJourneyControls journey = null, Features.HiddenFeatures.HiddenFeatureAccess hiddenAccess = null, Action journeyToggle = null, F5.IMovementControls movement = null, Blueprint.HostBlueprint blueprint = null, F5.IViewControls view = null, Combat.HostCombatExperiments experiments = null, AfkMode.HostAfkMode afk = null, Func<bool> canToggleCompanions = null, Action<HotkeyChord> toggleCompanions = null,
+            Instruments.HostInstrumentGuide instrumentGuide = null)
         {
             if (display != null) Feedback = new HotkeyStateFeedback(display);
             RegisterSwitch(HotkeyActionIds.Biome, "群系显示",
@@ -150,6 +151,7 @@ namespace JueMingR.TerrariaHost.Hotkeys
             fishing?.Register(Registry, Feedback);
             combat?.Register(Registry, Feedback);
             afk?.Register(Registry, Feedback);
+            instrumentGuide?.Register(Registry, Feedback);
             this.experiments=experiments;
             experiments?.Register(Registry, Feedback);
             combatObservation?.Register(Registry, Feedback);

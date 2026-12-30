@@ -47,6 +47,8 @@ namespace JueMingR.TerrariaHost
                     case "HostFishing": name = "钓鱼辅助"; break;
                     case "HostCombat": name = "战斗辅助"; break;
                     case "HostAfkMode": name = "挂机模式"; break;
+                    case "HostInstrumentGuide":
+                    case "instrument-guide": name = "乐器音区"; break;
                     case "HostCompanions": name = "AI 队友"; break;
                     case "HostCombatObservation": name = "战斗观测"; break;
                     case "MovementSession": name = "移动辅助"; break;
@@ -207,6 +209,7 @@ namespace JueMingR.TerrariaHost
                 SetupFailure(Fishing, Fishing?.SetupError);
                 SetupFailure(Combat, Combat?.SetupError);
                 SetupFailure(Afk, Afk?.SetupError);
+                Report.Report("instrument-guide", "setup", Guide?.Strikes.Failure, "strike-unavailable");
                 SetupFailure(View, View?.SetupError);
                 SetupFailure(Companions, Companions?.SetupError);
                 SetupFailure(Movement, Movement?.SetupError);
@@ -245,6 +248,7 @@ namespace JueMingR.TerrariaHost
                 Optional("fishing-settings", "poll", c => c.Fishing?.Poll(), feature: Fishing);
                 FeatureCall(Combat, "poll", f => f.Poll());
                 FeatureCall(Afk, "poll", f => f.Poll());
+                FeatureCall(Guide, "poll", f => f.Poll());
                 FeatureCall(CombatObservation, "poll", f => f.Poll());
                 Optional("combat-experiments", "poll", c => c.CombatExperiments?.Poll(), feature: CombatExperiments);
                 Optional("labels-settings", "poll", c => c.Labels?.PollPreferences(), feature: Labels);
@@ -318,6 +322,8 @@ namespace JueMingR.TerrariaHost
                 Optional("combat-markers", "draw", c => c.CombatObservation?.World.Draw(), (c, e) => c.CombatObservation?.World.DisplayFailed(), CombatObservation);
                 Shell?.InvalidateZonePass();
                 if (entityLayerStatus != Rendering.WorldLayerStatus.Ready) return;
+                Optional("instrument-guide", "draw", c => c.Guide?.World.Draw(c.Guide),
+                    (c, e) => c.Guide?.SuspendDisplay(), Guide);
                 Optional("grapple-range", "draw", c => c.Movement?.DrawGrappleRange(), feature: Movement);
                 Optional("explosion-range", "draw", c => c.CombatObservation?.Explosions.Draw(), (c, e) => c.CombatObservation?.Explosions.DisplayFailed(), CombatObservation);
                 Optional("mining", "draw", c => c.Tools?.Mining.Draw(), (c, e) => c.Tools?.Mining.DisplayFailed(), Tools);
