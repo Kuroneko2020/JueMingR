@@ -53,6 +53,20 @@ namespace NativeWorldTextProbe
                     return library.Snapshot.Page != null && library.Snapshot.Page.TotalCount == 6 && !library.Snapshot.Busy && (int)Get(ui, "PreviewCount") >= Math.Min(4, library.Snapshot.Page.Entries.Count);
                 });
                 string suffix = scale.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var parts = ((IEnumerable)Get(ui, "parts")).Cast<object>().ToList();
+                var commands = new[] { "OpenFolder", "Refresh", "Import", "Previous", "Next", "Back" };
+                var labels = new[] { "打开蓝图文件夹", "刷新", "导入", "上一页", "下一页", "返回" };
+                var buttons = parts.Where(part => commands.Contains(Get(part, "Command").ToString())).ToList();
+                Require(buttons.Count == commands.Length && parts.Any(p => (string)Get(Get(p, "Element"), "Text") == "共保存 6 个蓝图"),
+                    "real library exposes count and six commands at " + suffix);
+                for (int i = 0; i < buttons.Count; i++)
+                {
+                    var element = Get(buttons[i], "Element"); var rect = Get(element, "Rect");
+                    float x = (float)Get(rect, "X"), y = (float)Get(rect, "Y"), w = (float)Get(rect, "Width"), h = (float)Get(rect, "Height");
+                    Require(Get(buttons[i], "Command").ToString() == commands[i] && (string)Get(element, "Text") == labels[i] &&
+                        ReferenceEquals(Call(ui, "Hit", x + w / 2, y + h / 2 - (float)Get(state, "Scroll")), buttons[i]),
+                        "measured " + labels[i] + " uses its complete caption and drawing rectangle for hit testing at " + suffix);
+                }
                 Action draw = () => { Call(renderer, "Draw", state, Main.UIScaleMatrix, false, false); Call(ui, "Draw"); };
                 var pixels = graphics.Pixels(draw, Main.UIScaleMatrix, 1280, 900);
                 Require(pixels.Any(c => c.A > 0 && c.R > 100 && c.G > 100), "library actual native resource draw produces visible pixels at UI " + suffix);

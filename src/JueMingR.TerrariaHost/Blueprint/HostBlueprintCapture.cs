@@ -118,6 +118,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         private void ApplyReceipt(LibraryReceipt receipt)
         {
             Shell?.BlueprintPlacedUi?.AcceptPreviewReceipt(receipt);
+            if (receipt.Refreshed) ApplyRefreshedTemplates(receipt);
             ApplyProjectionMutation(receipt);
             if (receipt.OperationId != Flow.Token.OperationId) return;
             // The sealed capture summary is fixed. Filtered preview summaries
@@ -153,7 +154,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                     Flow.SelectedAssetId = receipt.AssetId;
                     if (HasSession && State.Active && generation == receipt.Token.SessionGeneration && State.ModeGeneration == receipt.Token.ModeGeneration && State.Selection.Revision == receipt.Token.SelectionRevision)
                     { State.Selection.Clear(); State.Interrupt(); Pointer.Cancel(); }
-                    SetFlow(BlueprintCaptureStatus.Saved, "蓝图已保存。"); Shell?.BlueprintUi?.ShowSaved(receipt.AssetId);
+                    SetFlow(BlueprintCaptureStatus.Saved, receipt.Error ?? "蓝图已保存。"); Shell?.BlueprintUi?.ShowSaved(receipt.AssetId);
                 }
                 else if (receipt.Status == LibraryStatus.CommitUnconfirmed || receipt.Status == LibraryStatus.Protected)
                     SetFlow(BlueprintCaptureStatus.CommitUnconfirmed, "无法确认是否保存成功，相关文件已保留。");

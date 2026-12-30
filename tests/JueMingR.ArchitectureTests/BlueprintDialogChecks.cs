@@ -14,7 +14,7 @@ namespace JueMingR.ArchitectureTests
         private const BindingFlags F = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
         internal static void Check(IList<string> failures)
         {
-            try { Names(); Tickets(); Abi(); }
+            try { Names(); Tickets(); Abi(); MultiSelect(); ExportBoundary(); }
             catch (Exception error) { failures.Add("BlueprintDialog: " + error); }
         }
         internal static void NativeSmoke(IList<string> failures)
@@ -113,8 +113,57 @@ namespace JueMingR.ArchitectureTests
             Require(dialog.GUID == new Guid("42f85136-db7e-439c-85f1-e4075d135fc8") && methods.Length == expected.Length, "official base IID and full flattened vtable length");
             for (int i = 0; i < expected.Length; i++) Require(methods[i].Name == expected[i], "SDK slot " + i + " is " + expected[i]);
             Require((methods[0].MethodImplementationFlags & MethodImplAttributes.PreserveSig) != 0 && methods[0].ReturnType == typeof(int), "Show preserves HRESULT cancellation");
+            var open = assembly.GetType("JueMingR.Infrastructure.Blueprint.WindowsBlueprintDialogInterop+IFileOpenDialog", true);
+            var slots = open.GetMethods(); Array.Sort(slots, (a, b) => a.MetadataToken.CompareTo(b.MetadataToken));
+            Require(open.GUID == new Guid("d57c7288-d4ad-4768-be02-9d969532d960") && slots.Length == expected.Length + 2 &&
+                slots[24].Name == "GetResults" && slots[25].Name == "GetSelectedItems", "SDK Open vtable includes both derived slots");
+            for (int i = 0; i < expected.Length; i++) Require(slots[i].ToString() == methods[i].ToString(), "Open inherits the complete SDK slot " + i);
+            var items = slots[24].GetParameters()[0].ParameterType.GetElementType();
+            var array = items.GetMethods(); Array.Sort(array, (a, b) => a.MetadataToken.CompareTo(b.MetadataToken));
+            Require(items.GUID == new Guid("b63ea76d-1f85-456f-a19c-48159efa858b") && array.Length == 7 &&
+                array[4].Name == "GetCount" && array[5].Name == "GetItemAt", "SDK IShellItemArray count and item slots");
             var adapter = new WindowsBlueprintFileDialog(); adapter.BeginStop();
             Require(!adapter.TryShow(new BlueprintFileDialogRequest(Guid.NewGuid(), BlueprintFileDialogKind.Import, new IntPtr(1), 1, default(DateTime), 0, null)), "stop refuses new windows without allocating a thread");
+        }
+        private static void MultiSelect()
+        {
+            var dialog = new WindowsBlueprintFileDialog();
+            Require(((uint)Call(dialog, "DialogOptions", 0u, BlueprintFileDialogKind.Import) & 0x200u) != 0 &&
+                ((uint)Call(dialog, "DialogOptions", 0x200u, BlueprintFileDialogKind.Export) & 0x200u) == 0,
+                "only blueprint imports admit a multi-selection");
+            var id = Guid.NewGuid();
+            string[] paths = { Path.Combine(Path.GetTempPath(), "屋.JMBP"), null, Path.Combine(Path.GetTempPath(), "错.txt"), Path.Combine(Path.GetTempPath(), "旧.json") };
+            var type = dialog.GetType().GetNestedType("Selection", F);
+            using (var selection = (IBlueprintImportSelection)Activator.CreateInstance(type, F, null, new object[] { id, paths }, null))
+            {
+                Require(selection.Count == 4, "selection preserves every ordinal");
+                string leaf;
+                using (var ticket = selection.TakeNext(out leaf))
+                    Require(leaf == "屋.JMBP" && ticket.RequestId == id && paths[0] == null && paths[3] != null, "only one path transferred without opening any source");
+                Require(selection.TakeNext(out leaf) == null && leaf == null && selection.TakeNext(out leaf) == null && leaf == "错.txt", "vanished items and non-blueprint files are separate failures");
+                using (var ticket = selection.TakeNext(out leaf))
+                    Require(leaf == "旧.json" && ticket.RequestId == id, "valid later helper file retains the same request");
+            }
+        }
+        private static void ExportBoundary()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "JMR-target-" + Guid.NewGuid().ToString("N"));
+            string templates = Path.Combine(root, "templates"), store = Path.Combine(root, ".templates-store");
+            string child = Path.Combine(store, "backup"), external = Path.Combine(root, "templates-out");
+            Directory.CreateDirectory(templates); Directory.CreateDirectory(child); Directory.CreateDirectory(external);
+            try
+            {
+                var io = new FileBlueprintExchange(templates);
+                Call(io, "GuardExportDirectory", external);
+                foreach (string dir in new[] { templates, store, child })
+                {
+                    bool rejected = false;
+                    try { Call(io, "GuardExportDirectory", dir); }
+                    catch (TargetInvocationException e) { rejected = e.InnerException?.Message == "blueprint-exchange-library-protected"; }
+                    Require(rejected, "native save consent cannot replace an internal template, private index or backup");
+                }
+            }
+            finally { Directory.Delete(external); Directory.Delete(child); Directory.Delete(store); Directory.Delete(templates); Directory.Delete(root); }
         }
         [StructLayout(LayoutKind.Sequential)]
         private struct NativeMessage
