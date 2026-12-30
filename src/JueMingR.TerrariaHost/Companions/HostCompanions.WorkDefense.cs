@@ -57,17 +57,51 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 order.LastThreat = null;
                 order.Attacker = null;
-                if (state.Work != null && state.Work.Hand == null)
-                    state.Work = null; // Re-read target and actual supplies at the same cursor.
+                // Defence may change the selected slot or the world.
+                // Re-read them before keeping an unissued trip. Giving a
+                // still valid approach a fresh deadline on every return
+                // from danger can starve the remainder of the same order.
+                if (state.Work is WorldUse work && work.Hand==null &&
+                    (work.Removal?.Region==null || work.Arrival==null || work.Anchor!=null || work.Scaffold ||
+                     actor.TaskWorldHand!=null || !(actor.TaskTravel is TaskTravel trip) || trip.LocalHold ||
+                     trip.Attempt!=step || trip.Control!=step.Job.Id || actor.TaskControlId!=step.Job.Id ||
+                     !ConstructionSiteCurrent(state,work) || !CompanionNativeContact.Loaded(work.Point.X,work.Point.Y) ||
+                     !WorldTargetCurrent(work.Before,new TileFact(Main.tile[work.Point.X,work.Point.Y]),work.Operation) ||
+                     !ConstructionSourceCurrent(actor,work,state.MaterialType,state.Owner)))
+                    state.Work=null;
                 if (order.Exit?.Returning != true && !order.MovingAside.HasValue && state.Work == null)
                     SetTaskTravel(actor,null);
                 return false;
             }
+            PausePlanning(state,actor.TaskTravel);
+            return true;
+        }
+
+        private static void PausePlanning(BlueprintWork state,TaskTravel travel)
+        {
+            var order=state.Order;
+            order.Journey.Pause(travel);
+            // A walk along the edge or back to a platform can have no
+            // hand yet. It spends the perch start, not a WorldUse clock.
+            if (state.Work==null && travel!=null && order.Perch?.Travel==travel)
+                order.Perch.Started++;
             order.MovingAside++;
             order.Waiting++;
             order.Verifying++;
-            if (order.Exit?.Returning == true) order.Exit.Started++;
-            return true;
+            order.SupportNotice++;
+            order.LandingSince++;
+            if (order.Exit?.Returning==true && !order.Exit.Recovering)
+            {
+                order.Exit.Started++;
+                order.Exit.AlternateStarted++;
+            }
+            if (order.Scaffold is ScaffoldPlan plan && state.Work?.Hand==null && !plan.Using)
+                plan.Started++;
+            if (state.Work!=null && state.Work.Hand==null)
+            {
+                state.Work.Started++;
+                state.Work.AdvancedAt++;
+            }
         }
     }
 }

@@ -169,6 +169,7 @@ namespace JueMingR.TerrariaHost.Companions
                 step.State is BlueprintWork work)
             {
                 var order=work.Order;
+                detail += ScaffoldResult(order.Scaffold,ref state,actor.Body);
                 var site=order.Site;
                 string stage=state=="succeeded" ? "" : order.Recalling ? " · 召回" :
                     order.Exit?.Returning==true ? " · 撤离" :

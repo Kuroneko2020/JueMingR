@@ -11,12 +11,24 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions
     {
-        private sealed class ConstructionExit
+        private sealed class ConstructionExit : TemporaryStep
         {
             internal Vector2 Landing;
+            internal Vector2? OtherBank;
+            internal Vector2? ReturnLip;
+            internal Point? ReturnStep;
             internal uint Started;
-            internal ApproachProgress Progress;
-            internal bool Returning, Offered, Recovering, Invalid, Landed;
+            internal uint? AlternateStarted;
+            internal bool Returning, Offered, Recovering, Landed;
+            internal bool SideExit;
+            internal Queue<TaskTravel> Crest;
+        }
+
+        // One identity per actual placement. Exit-only permissions (including
+        // the dirt-wall exception) never apply to worksite scaffold cells.
+        private class TemporaryStep
+        {
+            internal bool Invalid;
             internal Point StepCell;
             internal Tile Step;
             internal ushort Backdrop;
@@ -52,7 +64,12 @@ namespace JueMingR.TerrariaHost.Companions
         internal static bool ReservedConstructionFooting(BlueprintProjectionBounds bounds, Player worker) =>
             CheckReservedFooting(bounds,worker,out _);
 
-        internal static bool CheckReservedFooting(BlueprintProjectionBounds bounds,Player worker,out ConstructionGap reason)
+        internal static bool CheckReservedFooting(BlueprintProjectionBounds bounds,Player worker,out ConstructionGap reason,
+            Func<bool> temporaryRemoval=null,Player placingStep=null) =>
+            CheckWorkFooting(bounds,worker,out reason,temporaryRemoval,placingStep,null);
+
+        internal static bool CheckWorkFooting(BlueprintProjectionBounds bounds,Player worker,out ConstructionGap reason,
+            Func<bool> temporaryRemoval, Player placingStep, CompanionHookReceipt.Binding contact)
         {
             // The native player slots also include idle crew and remote
             // players. Their feet matter even if no one is under an order.
@@ -61,8 +78,16 @@ namespace JueMingR.TerrariaHost.Companions
             var work = (miner?.TaskWork?.Current?.State as BlueprintWork)?.Work;
             // Only this worker's positively identified attached projectile
             // may lose its anchor. A second hook on the same tile still wins.
-            var own = work?.Anchor != null && work.Removal.Bounds.Equals(bounds) && CanMineOwnAnchor(miner,work)
+            var own = work?.Anchor != null && work.Operation=="mine" && work.AnchorTile==work.Point &&
+                work.Removal.Bounds.Equals(bounds) && CanWorkFromHook(miner,work)
                 ? work.Anchor : null;
+            // During selection alone an existing, still bound shot can
+            // offer its one tile to a new pick. No other attachment or
+            // reservation is exempt. Native use has no such parameter.
+            if (contact!=null && miner!=null && bounds.Width==1 && bounds.Height==1 &&
+                contact.Current(worker,miner.Mobility) && AnchorIn(bounds,miner.Mobility.Hook.Center) &&
+                CanLandAfterRemoval(worker,bounds,(int)(worker.Bottom.Y/16),null))
+                own=miner.Mobility.Hook;
             if (SharedFooting(worker,bounds,out reason,own)) return true;
             if (host == null) return false;
             if (host.HeldHookAnchor(bounds,own) is Player holder)
@@ -84,10 +109,26 @@ namespace JueMingR.TerrariaHost.Companions
                     return true;
                 }
                 var order = OrderOf(actor);
+                if (order?.Exit is ConstructionExit bank && bank.ReturnStep is Point step &&
+                    !bank.Landed && bounds.Contains(step.X,step.Y) && RunSupport(step.X,step.Y))
+                {
+                    // The last selected ledge stays until its worker is
+                    // safely ashore. A different job cannot spend it either.
+                    reason=body==worker ? ConstructionGap.Stance : ConstructionGap.Reserved;
+                    return true;
+                }
+                if (body!=placingStep && order?.Scaffold is ScaffoldPlan plan && plan.Protects(bounds,temporaryRemoval))
+                {
+                    // The owning crew's ordinary scan must also leave this
+                    // cell alone, without a fictitious bystander timeout.
+                    reason=body==worker ? ConstructionGap.None : ConstructionGap.Reserved;
+                    return true;
+                }
                 if (actor.Behavior.Navigator.ReservedHook is Point anchor && bounds.Contains(anchor.X,anchor.Y) ||
                     mobility.LiveHook(body) && mobility.Hook!=own && mobility.Hook.ai[0]==0 &&
                         mobility.Action==CompanionMovementActivation.Hook && AnchorIn(bounds,mobility.Target) ||
-                    actor.TaskTravel is TaskTravel travel && !travel.LocalHold && UnderFoot(bounds,body,travel.Feet) ||
+                    actor.TaskTravel is TaskTravel travel && !travel.LocalHold &&
+                        (travel.HookFace is Point face ? bounds.Contains(face.X,face.Y) : UnderFoot(bounds,body,travel.Feet)) ||
                     order?.Exit is ConstructionExit exit &&
                     (exit.Offered && !exit.Recovering && bounds.Contains(exit.StepCell.X,exit.StepCell.Y) ||
                      !exit.Landed && body.Bottom.Y > exit.Landing.Y+1 && UnderFoot(bounds,body,exit.Landing)))
@@ -96,8 +137,11 @@ namespace JueMingR.TerrariaHost.Companions
                     return true;
                 }
                 if (order==null || body != worker || !UnderFoot(bounds,body,CompanionNativeContact.Feet(body))) continue;
-                if (order.Site.Red == null || bounds.Width != 1 || bounds.Height != 1 ||
-                    !CanDropFromWork(body,bounds,order))
+                // A scaffold recovery checks the fall against the current
+                // world too. It has no row of formal red work to reserve.
+                bool ownStep=temporaryRemoval!=null && ReferenceEquals(order.Scaffold?.Removing,temporaryRemoval);
+                if (order.Site.Red == null && !ownStep || bounds.Width != 1 || bounds.Height != 1 ||
+                    !CanDropFromWork(body,bounds,ownStep ? null : order))
                 {
                     reason=ConstructionGap.OwnLanding;
                     return true;
@@ -125,7 +169,17 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool CanLandAfterRemoval(Player body,BlueprintProjectionBounds removed,int start,ConstructionOrder order) =>
             CanLandFrom(body,body.position,removed,start,order);
 
-        private static bool CanLandFrom(Player body,Vector2 position,BlueprintProjectionBounds removed,int start,ConstructionOrder order)
+        // Check the shaft the settled body would actually occupy.
+        // Its current launch ledge may end a few pixels to one side.
+        // Only the live arrival can confirm the pose and braking.
+        private static bool CanSettleUnderHook(Player body,Point face,BlueprintProjectionBounds removed)
+        {
+            var position=new Vector2(face.X*16+8-body.width*.5f,face.Y*16+16);
+            return CanLandFrom(body,position,removed,(int)(position.Y+body.height)/16,null,true);
+        }
+
+        private static bool CanLandFrom(Player body,Vector2 position,BlueprintProjectionBounds removed,int start,
+            ConstructionOrder order,bool settledHook=false)
         {
             int left=(int)position.X/16, right=((int)position.X+body.width-1)/16;
             for (int y=start;y<=start+CompanionFallSafety.UnboundedDrop;y++)
@@ -145,7 +199,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (hazard) return false;
                     if (kind==CompanionRouteGrid.Air) continue;
                     if (tile.halfBrick() || tile.slope()!=0 || Main.tileSand[tile.type]) return false;
-                    if (kind==CompanionRouteGrid.Platform && (body.Bottom.Y>y*16+.5f ||
+                    if (kind==CompanionRouteGrid.Platform && (position.Y+body.height>y*16+.5f ||
                         CompanionNativeContact.PlatformContact.Native(body,body.controlDown,body.stairFall).IgnorePlatforms)) continue;
                     floor=true;
                 }
@@ -155,7 +209,8 @@ namespace JueMingR.TerrariaHost.Companions
                     var landing=new Vector2(position.X,y*16-body.height);
                     if (y>start && CompanionZoneMotion.Enabled && CompanionZoneMotion.Swept(body,position,landing))
                         return false;
-                    if (CompanionFallSafety.LandingLoss(body,landing,Math.Min(body.fallStart,(int)(body.position.Y/16)))>=body.statLife)
+                    int fallStart=settledHook ? (int)(position.Y/16) : Math.Min(body.fallStart,(int)(body.position.Y/16));
+                    if (CompanionFallSafety.LandingLoss(body,landing,fallStart)>=body.statLife)
                         return false;
                     if (y>removed.Top+1 && order!=null && order.FinishingFooting!=new Point(removed.Left,removed.Top) &&
                         (HasWorkAlong(body,order,removed.Left,removed.Top,-1) ||
@@ -166,7 +221,7 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     // A moving worker can coast off a one-tile landing.
                     // Wait for braking before authorising a real drop.
-                    return y<=start+1 || Math.Abs(body.velocity.X)<=.01f;
+                    return settledHook || y<=start+1 || Math.Abs(body.velocity.X)<=.01f;
                 }
             }
             return false;
@@ -490,7 +545,7 @@ namespace JueMingR.TerrariaHost.Companions
                         LocalHold=true,FootingShift=-side });
                 }
             }
-            if (!CompanionNavigator.WorkMount(body,actor.Mobility.Observed).Valid) return false;
+            if (!CompanionMotionProbe.TransitMount(body,actor.Mobility.Observed).Valid) return false;
             return Start(new TaskTravel { Feet=body.Bottom,Name="作业地点",AirWork=true,BoardForWork=true });
         }
 
@@ -499,6 +554,17 @@ namespace JueMingR.TerrariaHost.Companions
         private void ObserveConstructionExit(Actor actor, ConstructionOrder order)
         {
             var body = actor.Body;
+            var red=order.Site.Red;
+            // A tall cut can have banks at entirely different elevations.
+            // A lower outer lip actually visited by this worker can still
+            // be an exit. The floor beneath the excavation never is.
+            if (order.Exit is ConstructionExit bank && !bank.Offered && !bank.Landed &&
+                body.Bottom.Y>bank.Landing.Y+16 && body.Bottom.Y<red.Bounds.BottomExclusive*16 &&
+                (body.Hitbox.Right<=red.Bounds.Left*16 || body.Hitbox.Left>=red.Bounds.RightExclusive*16) &&
+                body.Bottom.Y%16==0 && body.gravDir==1 && body.velocity.Y==0 &&
+                actor.TaskTravel?.Temporary!=true && !body.mount.Active &&
+                bank.OtherBank!=body.Bottom && ValidAlternateBank(body,red,body.Bottom))
+                bank.OtherBank=body.Bottom;
             // A mined ledge is no longer a return destination. A worker
             // already standing on an outside bank within one step of the
             // lip has also arrived, per BeginConstructionExit below.
@@ -521,16 +587,116 @@ namespace JueMingR.TerrariaHost.Companions
             // A workstation on the structure being demolished cannot
             // replace an already observed bank outside the excavation.
             // Keep the original escape even if we climbed several storeys.
-            if (order.Exit!=null && !SelectedLanding(body,order.Site.Red,order.Exit.Landing) &&
-                SelectedLanding(body,order.Site.Red,landing)) return;
+            if (order.Exit!=null && SelectedLanding(body,order.Site.Red,landing))
+            {
+                if (!SelectedLanding(body,order.Site.Red,order.Exit.Landing)) return;
+                // Passing over the edge of a stair is sufficient for a
+                // native step, but a poor replacement for a known bank.
+                // Before replacing the known exit with another selected
+                // ledge, require stable contact throughout the footprint.
+                // A narrow first support is still recorded when alone.
+                int left=(int)Math.Floor((landing.X-body.width*.5f)/16);
+                int right=(int)Math.Ceiling((landing.X+body.width*.5f)/16);
+                for (int x=left;x<right;x++)
+                    if (!RunSupport(x,(int)(landing.Y/16))) return;
+            }
             if (order.Exit == null && owner != null && owner.active && !owner.dead && owner.gravDir == 1 &&
                 owner.Bottom.Y+16 < landing.Y &&
                 Math.Abs(owner.Bottom.X-landing.X)<=10*16 && CompanionNativeContact.ObservedSupport(owner) &&
                 !CompanionZoneMotion.AtFeet(body,owner.Bottom) &&
+                !CompanionFallSafety.TouchHazard(body,CompanionNativeContact.TopLeft(body,owner.Bottom)) &&
                 (owner.Bottom.Y >= landing.Y-12*16 || actor.Behavior.Navigator.DirectBankFlight(body,actor.Mobility,owner.Bottom)))
                 landing = owner.Bottom;
-            order.Exit = new ConstructionExit { Landing=landing };
+            // Starting upstairs inside a building gives us a workstation,
+            // not a permanent exit. If the owner is standing just outside
+            // at ground level, use that observed bank instead of reserving
+            // a piece of the roof after its entire approach has been cut.
+            bool sideExit=order.Exit==null && SelectedLanding(body,red,landing) &&
+                OwnerAtBank(red) && owner.Bottom.Y==red.Bounds.BottomExclusive*16 &&
+                ValidAlternateBank(body,red,owner.Bottom);
+            order.Exit = new ConstructionExit { Landing=sideExit ? owner.Bottom : landing, SideExit=sideExit };
             PreferOutsideBank(actor,order);
+            KeepReturnStep(actor,order);
+        }
+
+        // Only a supported owner still alongside the job can identify an
+        // unvisited bank. The worker's own clearance is checked separately.
+        private bool OwnerAtBank(RedRegion red) =>
+            owner!=null && owner.active && !owner.dead && owner.gravDir==1 && owner.velocity.Y==0 &&
+            owner.Bottom.Y>=red.Bounds.Top*16 && owner.Bottom.Y<=red.Bounds.BottomExclusive*16 &&
+            (owner.Hitbox.Right<=red.Bounds.Left*16 && owner.Hitbox.Right>=(red.Bounds.Left-3)*16 ||
+             owner.Hitbox.Left>=red.Bounds.RightExclusive*16 && owner.Hitbox.Left<=(red.Bounds.RightExclusive+3)*16) &&
+            CompanionNativeContact.ObservedSupport(owner);
+
+        // A nearby owner may be in a separate cave. Before trying an
+        // unvisited alternative require a body-wide opening from this
+        // edge to the owner. Actual travel and arrival remain mandatory.
+        private Vector2? OwnerExit(Player worker,RedRegion red,bool stepOff)
+        {
+            if (!OwnerAtBank(red) || owner.Bottom.Y>=red.Bounds.BottomExclusive*16) return null;
+            float x=owner.Bottom.X;
+            // Leave the last work surface only for an adjacent landing
+            // within one body height. The outside clearance strip starts
+            // at the seam so it excludes the very ledge we stand on.
+            if (stepOff && (Math.Abs(x-worker.Bottom.X)>3*16 || owner.Bottom.Y<worker.Bottom.Y ||
+                owner.Bottom.Y-worker.Bottom.Y>worker.height)) return null;
+            float half=stepOff ? worker.width*.5f : 0;
+            float edge=x<red.Bounds.Left*16 ? red.Bounds.Left*16-half : red.Bounds.RightExclusive*16+half;
+            var start=CompanionNativeContact.TopLeft(worker,new Vector2(Math.Min(x,edge),owner.Bottom.Y));
+            int width=worker.width+(int)Math.Ceiling(Math.Abs(edge-x));
+            return CompanionMobilityGeometry.TransportSpace(start,width,worker.height) ? owner.Bottom : (Vector2?)null;
+        }
+
+        // For a shallow excavation an existing tile can divide the return
+        // into two normal jumps. Reserve only a ledge the actual pick can
+        // then remove from the bank. Never infer permission to cut it here.
+        private void KeepReturnStep(Actor actor,ConstructionOrder order)
+        {
+            var exit=order.Exit;
+            var red=order.Site.Red;
+            var body=actor.Body;
+            var motion=actor.Mobility.Observed;
+            if (!motion.Ready || body.mount.Active || !ActorTileReachReady(body) ||
+                SelectedLanding(body,red,exit.Landing)) return;
+            float bank=exit.Landing.Y/16,depth=red.Bounds.BottomExclusive-bank;
+            float jump=CompanionRouteGrid.JumpRise(motion)/16;
+            if (depth<=jump || depth>jump*2 || CompanionMotionProbe.TransitLift(body,actor.Mobility,depth*16)) return;
+            int y=(int)Math.Round(bank+depth*.5f);
+            int x=(int)(exit.Landing.X/16);
+            int side=x<=red.Bounds.Left ? 1 : -1;
+            ActorTileReach(body).GetRanges(out int rx,out int ry);
+            bool Keep(int column,int row,float from)
+            {
+                if (!red.Contains(column,row) || !order.Inspect() || !RunSupport(column,row) ||
+                    !order.Site.Source.TryCrewDemolition(red,column,row,unchecked((ushort)~HostBlueprint.TaskTileBody),
+                        out var tile,body) || tile.Bounds.Width!=1 || tile.Bounds.Height!=1 || tile.Operation!="mine") return false;
+                int slot=RemovalSlot(actor,order.Site.Source,tile,out _);
+                // Vanilla's last reachable row starts from the final
+                // occupied body tile, one above an integral foot plane.
+                if (slot<0 || row>=Math.Ceiling(from)+ry+body.inventory[slot].tileBoost) return false;
+                exit.ReturnStep=new Point(column,row);
+                return true;
+            }
+            if (y-bank<=jump && red.Bounds.BottomExclusive-y<=jump)
+                for (int d=1;d<=rx;d++)
+                    if (Keep(x+d*side,y,bank)) return;
+
+            // The takeoff can finish with a native step up the face of
+            // a solid ledge. Work backwards from the permanent lip: the
+            // worker must also be able to mine that ledge from above.
+            int edge=side>0 ? red.Bounds.Left-1 : red.Bounds.RightExclusive;
+            if (Math.Abs(edge-x)>rx || side*(edge-x)<0 || body.width>=32) return;
+            for (int rim=(int)Math.Floor(bank);rim<=bank+jump && rim<red.Bounds.BottomExclusive;rim++)
+            {
+                if (!order.Inspect()) return;
+                if (!RunSupport(edge,rim)) continue;
+                int step=Math.Max(rim+1,red.Bounds.BottomExclusive-(int)jump-1);
+                var lip=new Vector2(edge*16+8+side*(body.width*.5f-8),rim*16);
+                if (step-rim<=jump && red.Bounds.BottomExclusive-rim>jump &&
+                    SafeBankContact(body,lip) && Keep(edge+side,step,rim))
+                    exit.ReturnLip=lip;
+                return;
+            }
         }
 
         // A remembered ledge is terrain, not current body contact. A grapple,
@@ -551,6 +717,26 @@ namespace JueMingR.TerrariaHost.Companions
             int end = (int)Math.Ceiling((feet.X+body.width*.5f)/16);
             for (int x=left;x<end;x++) if (red.Contains(x,y)) return true;
             return false;
+        }
+
+        private static bool ValidAlternateBank(Player body,RedRegion red,Vector2 feet) =>
+            !SelectedLanding(body,red,feet) && SafeBankContact(body,feet);
+
+        private static bool SafeBankContact(Player body,Vector2 feet)
+        {
+            if (CompanionZoneMotion.AtFeet(body,feet)) return false;
+            var position=CompanionNativeContact.TopLeft(body,feet);
+            int column=(int)(feet.X/16),y=(int)(feet.Y/16);
+            // A stationary bank can be a half block at its true contact
+            // plane. It still cannot serve as a flat running surface.
+            bool half=feet.Y==y*16+8 && CompanionRouteGrid.Classify(column,y)==CompanionRouteGrid.Solid &&
+                Main.tile[column,y].halfBrick() && !Main.tileSand[Main.tile[column,y].type];
+            if (!half && !RunSupport(column,y) ||
+                !CompanionMobilityGeometry.TransportSpace(position,body.width,body.height)) return false;
+            for (int x=(int)position.X/16;x<=(int)(position.X+body.width-1)/16;x++)
+            for (int row=(int)position.Y/16;row<=y;row++)
+                if (!CompanionNativeContact.Loaded(x,row) || Main.tile[x,row].liquid>0) return false;
+            return !CompanionFallSafety.TouchHazard(body,position) && CompanionNativeContact.Supported(body,position);
         }
 
         // Do not reserve a column in the excavation if the same upper
@@ -591,6 +777,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var exit = state.Order.Exit;
             var body = step.Actor.Body;
+            if (state.Order.Site.Blue!=null) return TryCrestExit(step,state);
             // A confirmed last break can precede touchdown. Do not let
             // follow steer a survivable checked fall into the next shaft.
             // A mount, renewed support or a bounded interruption ends this
@@ -603,17 +790,84 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (exit == null || exit.Landed || body.gravDir != 1 ||
                 !exit.Offered && SelectedLanding(body,state.Order.Site.Red,exit.Landing) &&
-                LandingGone(body,exit.Landing) ||
-                OnOutsideBank(body,state.Order.Site.Red,exit.Landing)) return false;
-            if (body.Bottom.Y <= exit.Landing.Y+16 && Vector2.DistanceSquared(body.Bottom,exit.Landing) <= 16*16 &&
+                LandingGone(body,exit.Landing)) return false;
+            // A ground-level bank shares its elevation with the new floor.
+            // Landing on that floor inside the site is not a return. Check
+            // the nearer end on the same plane before walking back across
+            // the entire site; the observed bank remains our fallback.
+            if (exit.SideExit && !exit.Offered && body.Bottom.Y==exit.Landing.Y)
+            {
+                var bounds=state.Order.Site.Red.Bounds;
+                bool left=exit.Landing.X<bounds.Left*16;
+                // Leave enough room for the navigator's normal stopping
+                // tolerance. Keep the observed bank on a narrow shelf.
+                float margin=body.width*.5f+CompanionNavigator.TaskArrivedHorizontal;
+                var clear=new Vector2(left ? bounds.Left*16-margin : bounds.RightExclusive*16+margin,exit.Landing.Y);
+                if ((left ? clear.X<exit.Landing.X : clear.X>exit.Landing.X) &&
+                    ValidAlternateBank(body,state.Order.Site.Red,clear)) exit.Landing=clear;
+                float other=left ? bounds.RightExclusive*16+24 : bounds.Left*16-24;
+                var feet=new Vector2(other,exit.Landing.Y);
+                if (Math.Abs(body.Bottom.X-other)<Math.Abs(body.Bottom.X-exit.Landing.X) &&
+                    ValidAlternateBank(body,state.Order.Site.Red,feet))
+                {
+                    exit.OtherBank=exit.Landing;
+                    exit.Landing=feet;
+                }
+            }
+            if (!exit.SideExit && OnOutsideBank(body,state.Order.Site.Red,exit.Landing))
+            {
+                // A shallow cut may finish entirely from the original
+                // bank. Its reserved ledge still deserves the same local
+                // pass as a ledge we actually used to climb back out.
+                if (!exit.ReturnStep.HasValue || exit.Offered || state.Order.Site.Completed ||
+                    !state.Order.Site.Current) return false;
+                ResumeOnBank(step.Actor,state);
+                return true;
+            }
+            // A full tile of slack can still put a worker inside the
+            // site when the owner stands exactly against its boundary.
+            float tolerance=exit.SideExit ? CompanionNavigator.TaskArrivedHorizontal : 16;
+            if (Vector2.DistanceSquared(body.Bottom,exit.Landing)<=tolerance*tolerance &&
                 CompanionNativeContact.ObservedSupport(body)) return false;
             if (state.Work?.Hand != null) CancelWorldUse(step);
             state.Work = null;
+            if (!exit.Offered && SelectedLanding(body,state.Order.Site.Red,exit.Landing))
+                AlignExitSupport(step.Actor,state.Order,exit);
+            // The centre tile is outside this red region. The worker's
+            // inner foot may have overlapped the very edge while it was
+            // still solid, so check the cleared geometry again now.
+            if (!exit.Offered && exit.ReturnLip is Vector2 lip && SafeBankContact(body,lip))
+                exit.Landing=lip;
+            if (!exit.Offered && (!exit.ReturnStep.HasValue || !CanStepAlong(body,exit.ReturnStep.Value.X,exit.ReturnStep.Value.Y)) &&
+                state.Order.Site.Current && TryExitScaffold(step,state,exit.Landing)) return true;
             exit.Returning = true;
             exit.Started = Main.GameUpdateCount;
-            exit.Progress=default;
             SetTaskTravel(step.Actor,new TaskTravel { Feet=exit.Landing, Name="工地出口" });
             return true;
+        }
+
+        // A return ledge can shrink to a few pixels of overlap after
+        // neighbouring red blocks are taken. Aim over the surviving tile
+        // rather than at the old air column. A temporary step retains its
+        // exact recovery plan. Never reserve a different shelf or elevation.
+        private static void AlignExitSupport(Actor actor,ConstructionOrder order,ConstructionExit exit)
+        {
+            var body=actor.Body;
+            var landing=exit.Landing;
+            int y=(int)Math.Round(landing.Y/16), center=(int)(landing.X/16);
+            if (body.mount.Active || landing.Y!=y*16 || body.Bottom.Y<=landing.Y ||
+                CompanionRouteGrid.Classify(center,y)!=CompanionRouteGrid.Air) return;
+            int left=(int)Math.Floor((landing.X-body.width*.5f)/16);
+            int right=(int)Math.Ceiling((landing.X+body.width*.5f)/16)-1;
+            for (int x=left;x<=right;x++)
+            {
+                if (x==center || !order.Site.Red.Contains(x,y) || !order.Inspect() ||
+                    CompanionRouteGrid.Classify(x,y)!=CompanionRouteGrid.Solid && !RunSupport(x,y)) continue;
+                if (!ProbeFooting(body,actor.Mobility.Observed,new ArrivalSearch(),new Point(x,y),0,
+                    out var feet,out _) || feet.Y!=landing.Y || CompanionZoneMotion.AtFeet(body,feet)) continue;
+                exit.Landing=feet;
+                return;
+            }
         }
 
         private bool CanRecoverStep(Actor actor)
@@ -639,8 +893,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (!actor.Behavior.Navigator.ReturningFromSite) return !Constructing(actor);
             var order = OrderOf(actor);
             return order?.Exit?.Returning == true && !order.Exit.Recovering && !order.Recalling &&
-                (order.Site.Current || order.Site.Completed) && order.Site.Source.TaskSessionCurrent &&
-                !order.Site.Source.BlueProtects(cell.X,cell.Y) && order.Site.Source.PendingTaskBuildLayers(cell.X,cell.Y)==0 &&
+                // The existing one-step exit may outlive natural red
+                // verification. It still belongs to exactly those cells.
+                order.Site.Red!=null && order.Site.Source.ScaffoldSiteAllowed(order.Site,cell.X,cell.Y,true) &&
                 (!order.Exit.Offered || order.Exit.StepCell == cell && actor.Mobility.Started == Main.GameUpdateCount);
         }
 
@@ -656,9 +911,14 @@ namespace JueMingR.TerrariaHost.Companions
                 state.Started!=Main.GameUpdateCount || exit.StepCell!=state.Target.ToTileCoordinates()) return;
             var cell = exit.StepCell;
             var tile = Main.tile[cell.X,cell.Y];
-            if (exit.Watch!=null || !order.Site.Source.TaskSessionCurrent || tile?.nactive()!=true ||
-                tile.type!=state.ConstructionTile) { exit.Invalid=true; return; }
-            exit.Watch = new HostBlueprint.TemporaryStepWatch(order.Site.Source,cell.X,cell.Y);
+            CaptureStep(exit,order.Site.Source,tile,state.ConstructionTile,prediction);
+        }
+
+        private static void CaptureStep(TemporaryStep exit, HostBlueprint owner, Tile tile, int type, byte[] prediction)
+        {
+            if (exit.Watch!=null || !owner.TaskSessionCurrent || tile?.nactive()!=true ||
+                tile.type!=type) { exit.Invalid=true; return; }
+            exit.Watch = new HostBlueprint.TemporaryStepWatch(owner,exit.StepCell.X,exit.StepCell.Y);
             exit.Step = tile;
             exit.Placed = new TileFact(tile);
             exit.Prediction = prediction;
@@ -674,18 +934,37 @@ namespace JueMingR.TerrariaHost.Companions
             if (!SameTemporaryStep(exit)) exit.Invalid=true;
         }
 
-        private bool SameTemporaryStep(ConstructionExit exit)
+        private bool SameTemporaryStep(TemporaryStep exit)
         {
             int x = exit.StepCell.X, y = exit.StepCell.Y;
             var tile = exit.Step;
             return exit.Confirmed && !exit.Invalid && exit.Watch?.Current==true && tile != null &&
                 CompanionNativeContact.Loaded(x,y) && ReferenceEquals(Main.tile[x,y],tile) &&
                 tile.nactive() && tile.type == exit.Placed.Type && (!Main.tileFrameImportant[tile.type] ||
+                    tile.type == TileID.Platforms && tile.frameY == exit.Placed.FrameY ||
+                    tile.type == TileID.Rope ||
                     tile.frameX == exit.Placed.FrameX && tile.frameY == exit.Placed.FrameY) &&
                 tile.wall == exit.Backdrop && tile.wallColor() == 0 && !tile.invisibleWall() && !tile.fullbrightWall() &&
                 tile.liquid == 0 && tile.slope() == 0 && !tile.halfBrick() && tile.color() == 0 &&
                 !tile.invisibleBlock() && !tile.fullbrightBlock() && !tile.actuator() && !tile.wire() && !tile.wire2() &&
                 !tile.wire3() && !tile.wire4();
+        }
+
+        private void ResumeOnBank(Actor actor,BlueprintWork state)
+        {
+            var order=state.Order;
+            var exit=order.Exit;
+            // One local pass after landing. Former support is now
+            // ordinary red terrain. Never descend again to chase it.
+            exit.Returning = exit.Recovering = false;
+            exit.Landed = true;
+            order.Span = order.Column = order.Layer = order.Excluded = 0;
+            order.Changed = false;
+            order.Verifying = null;
+            state.Work = null;
+            state.Result = null;
+            state.PendingHandReleased = false;
+            SetTaskTravel(actor,null);
         }
 
         private void PumpConstructionExit(TaskExecution step, BlueprintWork state)
@@ -699,17 +978,7 @@ namespace JueMingR.TerrariaHost.Companions
                 bool done = order.Site.Completed;
                 if (reason == null && !done)
                 {
-                    // One local pass after landing. Former support is now
-                    // ordinary red terrain. Never descend again to chase it.
-                    exit.Returning = exit.Recovering = false;
-                    exit.Landed = true;
-                    order.Span = order.Column = order.Layer = order.Excluded = 0;
-                    order.Changed = false;
-                    order.Verifying = null;
-                    state.Work = null;
-                    state.Result = null;
-                    state.PendingHandReleased = false;
-                    SetTaskTravel(actor,null);
+                    ResumeOnBank(actor,state);
                     return;
                 }
                 string result = done ? "整片红图已拆除。" : RemainingWork(order,state.HasUnconfirmedWork);
@@ -729,15 +998,46 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             if (exit.Confirmed && !SameTemporaryStep(exit)) exit.Invalid = true;
-            if (exit.Progress.Expired(exit.Started,actor.Body.Bottom,exit.Landing,actor.TaskTravel?.Temporary==true))
+            // A failed walk may still enable the legal return step.
+            // Only the navigator knows whether that offer is in progress.
+            // A return has 600 steps without progress, at most 3600
+            // in all. Recovery above starts its own native-use clock.
+            var travel=actor.TaskTravel;
+            bool landed=travel?.Arrived==true && !travel.Temporary && StableTaskArrival(travel);
+            // One alternate per return, within the original deadline.
+            // A reserved step or a committed action still owns its goal.
+            bool TryAlternate(bool stepOff)
             {
+                if (exit.Offered || exit.ReturnStep.HasValue || exit.AlternateStarted.HasValue ||
+                    Main.GameUpdateCount-exit.Started>=3600 || actor.Body.gravDir!=1 ||
+                    actor.Behavior.Navigator.RequiresReceiver || actor.Behavior.Navigator.ActionCommitted) return false;
+                var bank=stepOff ? null : exit.OtherBank;
+                if (!((bank ?? OwnerExit(actor.Body,order.Site.Red,stepOff)) is Vector2 alternative) ||
+                    alternative==exit.Landing || !ValidAlternateBank(actor.Body,order.Site.Red,alternative)) return false;
+                exit.OtherBank=null;
+                exit.Landing=alternative;
+                exit.AlternateStarted=Main.GameUpdateCount;
+                SetTaskTravel(actor,new TaskTravel { Feet=alternative,Name="工地出口" });
+                return true;
+            }
+            if (Main.GameUpdateCount-exit.Started>=3600 ||
+                !landed && TravelFailed(actor,order,exit.AlternateStarted ?? exit.Started,600))
+            {
+                if (!landed && TryAlternate(false)) return;
                 Finish(exit.Offered ? "未能站稳撤离，临时垫脚未拆。" : "未能返回工地出口。");
                 return;
             }
-            var travel = actor.TaskTravel;
-            if (travel?.Arrived != true || travel.Temporary || !StableTaskArrival(travel) ||
-                actor.Mobility.PreviousSelection >= 0 || !FreeHand(actor.Body)) return;
-            if (!exit.Offered) { Finish(); return; }
+            if (!landed || actor.Mobility.PreviousSelection >= 0 || !FreeHand(actor.Body)) return;
+            if (!exit.Offered)
+            {
+                // Reaching the last selected block can still leave a pit
+                // below. Walk to a nearby permanent bank before the final
+                // local pass is allowed to remove that support.
+                if (order.Site.Current && !order.Site.Completed &&
+                    SelectedLanding(actor.Body,order.Site.Red,exit.Landing) && TryAlternate(true)) return;
+                Finish();
+                return;
+            }
             exit.Recovering = true;
             exit.Started = Main.GameUpdateCount;
             bool Owned()

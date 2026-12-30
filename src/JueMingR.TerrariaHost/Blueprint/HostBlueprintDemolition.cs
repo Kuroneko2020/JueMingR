@@ -24,7 +24,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             internal ushort Layer;
             internal BlueprintProjectionBounds Bounds;
             internal RedRegion Region;
-            // Only the worker's own red order can release its support.
+            // Only the worker's red order or an exact temporary receipt can release its support.
             // Carry that identity to the final native/authority recheck.
             internal Player Worker;
             internal Func<bool> TemporaryOwned;
@@ -53,7 +53,8 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
 
         private static bool TerrainKnown(int x, int y) => Main.tile != null && x >= 0 && y >= 0 &&
-            x < Main.maxTilesX && y < Main.maxTilesY && (Main.netMode != 1 || Main.sectionManager?.TileLoaded(x,y) == true) && Main.tile[x,y] != null;
+            x < Main.maxTilesX && y < Main.maxTilesY && (Main.netMode != 1 || Main.sectionManager?.TileLoaded(x,y) == true) &&
+            Main.tile[x,y] != null && !CompanionPendingSteps.Contains(x,y);
 
         internal static ushort DemolitionLayers(Tile t) => (ushort)((t.active() ? 1 : 0) | (t.wall != 0 ? 2 : 0) |
             (t.actuator() ? 8 : 0) | (t.wire() ? 16 : 0) | (t.wire2() ? 32 : 0) | (t.wire3() ? 64 : 0) | (t.wire4() ? 128 : 0));
@@ -73,14 +74,15 @@ namespace JueMingR.TerrariaHost.Blueprint
         // The native hand and speculative candidates still need permission
         // on every attempt, even if an earlier check admitted the target.
         internal bool PlanCrewDemolition(RedRegion region,int x,int y,ushort excludedLayers,
-            out DemolitionTarget target,Player worker,out ConstructionGap reason)
+            out DemolitionTarget target,Player worker,out ConstructionGap reason,
+            CompanionHookReceipt.Binding contact=null)
         {
             reason = ConstructionGap.None;
             target = null;
             if (!IsRedCurrent(region) || !region.Contains(x,y) || !TerrainKnown(x,y) || BlueProtects(x,y)) return false;
             var layers = DemolitionLayers(Main.tile[x,y]);
             ushort allowed = (ushort)((layers & 3 | CutterLayer(layers)) & ~excludedLayers);
-            if (!TryDemolitionLayer(x,y,allowed,true,out target,out reason,worker)) return false;
+            if (!TryDemolitionLayer(x,y,allowed,true,out target,out reason,worker,contact:contact)) return false;
             target.Region = region;
             target.Worker = worker;
             return true;
@@ -89,13 +91,14 @@ namespace JueMingR.TerrariaHost.Blueprint
         // A companion can outlive the work region while withdrawing. Its
         // own placement receipt and current exit state are the authority
         // for this one support only, including at the final native recheck.
-        internal bool TryTemporaryRemoval(int x,int y,Func<bool> stillOwned,out DemolitionTarget target)
+        internal bool TryTemporaryRemoval(int x,int y,Func<bool> stillOwned,out DemolitionTarget target, Player worker=null)
         {
             target=null;
             if (!TaskSessionCurrent || !TerrainKnown(x,y) || BlueProtects(x,y) || stillOwned?.Invoke()!=true ||
-                !TryDemolitionLayer(x,y,TaskTileBody,false,out var step,out _) ||
+                !TryDemolitionLayer(x,y,TaskTileBody,false,out var step,out _,worker,temporaryRemoval:stillOwned) ||
                 step.Bounds.Width!=1 || step.Bounds.Height!=1) return false;
             step.TemporaryOwned=stillOwned;
+            step.Worker=worker;
             target=step;
             return true;
         }
@@ -201,7 +204,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             return true;
         }
 
-        private bool TryDemolitionLayer(int x, int y, ushort layers, bool red, out DemolitionTarget target,out ConstructionGap reason,Player worker=null)
+        private bool TryDemolitionLayer(int x, int y, ushort layers, bool red, out DemolitionTarget target,out ConstructionGap reason,
+            Player worker=null, Func<bool> temporaryRemoval=null, CompanionHookReceipt.Binding contact=null)
         {
             reason = ConstructionGap.None;
             target = null;
@@ -218,7 +222,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (layers == 0) return false;
             var bounds = new BlueprintProjectionBounds(x,y,1,1);
             ushort layer = 0;
-            if ((layers & TaskTileBody) != 0 && CanRemoveForeground(x,y,red,out var occupied,out reason,worker))
+            if ((layers & TaskTileBody) != 0 && CanRemoveForeground(x,y,red,out var occupied,out reason,worker,temporaryRemoval,contact))
             { bounds = occupied; layer = TaskTileBody; }
             else if ((layers & TaskWallBody) != 0 && CanRemoveWall(x,y)) layer = TaskWallBody;
             else layer = CutterLayer(layers);
@@ -233,9 +237,11 @@ namespace JueMingR.TerrariaHost.Blueprint
             return true;
         }
 
-        private static bool CanRemoveWall(int x, int y) => NeighboursKnown(x,y) && Player.CanPlayerSmashWall(x,y);
+        private static bool CanRemoveWall(int x, int y) => NeighboursKnown(x,y) && Player.CanPlayerSmashWall(x,y) &&
+            !HostCompanions.ProtectsScaffoldWall(x,y);
 
-        private bool CanRemoveForeground(int x, int y, bool red, out BlueprintProjectionBounds bounds,out ConstructionGap reason,Player worker=null)
+        private bool CanRemoveForeground(int x, int y, bool red, out BlueprintProjectionBounds bounds,out ConstructionGap reason,
+            Player worker=null, Func<bool> temporaryRemoval=null, CompanionHookReceipt.Binding contact=null)
         {
             reason = ConstructionGap.None;
             bounds = new BlueprintProjectionBounds(x,y,1,1);
@@ -255,32 +261,53 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!tile.active() || tile.type >= Main.tileContainer.Length) return false;
             if (Main.tileContainer[tile.type] && (tile.type == 21 || tile.type == 467 || tile.type == 88) &&
                 (actual == null || Chest.FindChest(bounds.Left,bounds.Top) < 0 || !Chest.CanDestroyChest(bounds.Left,bounds.Top))) return false;
-            return !HostCompanions.CheckReservedFooting(bounds,worker,out reason) &&
+            return !HostCompanions.CheckWorkFooting(bounds,worker,out reason,temporaryRemoval,null,contact) &&
                 WorldGen.CanKillTile(x,y) && WorldGen.CheckTileBreakability(x,y)==0 &&
                 !Terraria.GameContent.FixExploitManEaters.SpotProtected(x,y);
         }
 
-        internal bool DemolitionCurrent(DemolitionTarget target)
+        internal bool DemolitionCurrent(DemolitionTarget target) => DemolitionCurrent(target,out _);
+
+        internal bool DemolitionCurrent(DemolitionTarget target,out ConstructionGap reason)
         {
+            reason=ConstructionGap.None;
             if (target == null || !TaskSessionCurrent) return false;
             DemolitionTarget now;
             var placement = target.Placement;
             ushort other = (ushort)~target.Layer;
             if (target.TemporaryOwned!=null)
             {
-                if (!TryTemporaryRemoval(target.X,target.Y,target.TemporaryOwned,out now)) return false;
+                if (!TryTemporaryRemoval(target.X,target.Y,target.TemporaryOwned,out now,target.Worker)) return false;
             }
             else if (placement != null)
             {
                 if (placement.OriginX != target.OriginX || placement.OriginY != target.OriginY || target.Policy != substitutionRevision ||
                     !ReferenceEquals(placement.View,target.View) || !TryBlueObstruction(placement,target.Cell,target.Object,other,out now,target.Worker)) return false;
             }
-            else if (!TryCrewDemolition(target.Region,target.X,target.Y,other,out now,target.Worker)) return false;
+            else if (!PlanCrewDemolition(target.Region,target.X,target.Y,other,out now,target.Worker,out var denied))
+            {
+                // A moving bystander can deny the operation without changing
+                // its original identity. Still return false to every hand.
+                if(denied==ConstructionGap.Occupied &&
+                    (target.Before.Difference(TaskBuildValue.Read(target.X,target.Y)) & target.Layer)==0 &&
+                    DemolitionSource.TryRead(target.X,target.Y,out var sample) && !sample.ObjectUnknown)
+                {
+                    var o=sample.Object;
+                    var bounds=o==null?new BlueprintProjectionBounds(target.X,target.Y,1,1):
+                        new BlueprintProjectionBounds(o.WorldX,o.WorldY,o.Width,o.Height);
+                    if(target.Bounds.Equals(bounds))reason=denied;
+                }
+                return false;
+            }
             return now.Layer == target.Layer && now.Bounds.Equals(target.Bounds) && (target.Before.Difference(now.Before) & target.Layer) == 0;
         }
 
-        internal bool DemolitionTool(DemolitionTarget target, Player p, Item item)
+        internal bool DemolitionTool(DemolitionTarget target, Player p, Item item) =>
+            CheckDemolitionTool(target,p,item,out _);
+
+        internal bool CheckDemolitionTool(DemolitionTarget target, Player p, Item item, out bool blocked)
         {
+            blocked=false;
             if (p == null || p.noBuilding || item == null || item.IsAir || item.consumable ||
                 target == null || !TerrainKnown(target.X,target.Y)) return false;
             var tile = Main.tile[target.X,target.Y];
@@ -290,8 +317,10 @@ namespace JueMingR.TerrariaHost.Blueprint
                 // hammer must not start pounding behind a red solid that its
                 // pick cannot reach. Blue walls can be independent conflicts
                 // behind a correct body; the exact hammer leaf stays vetoed.
-                return item.hammer > 0 && (!tile.active() || item.pick == 0 && !Main.tileHammer[tile.type] &&
-                    (item.axe == 0 || !Main.tileAxe[tile.type]) && (target.Region == null || !PoundableBody(tile)));
+                if (item.hammer <= 0) return false;
+                blocked=tile.active() && (item.pick!=0 || Main.tileHammer[tile.type] ||
+                    item.axe!=0 && Main.tileAxe[tile.type] || target.Region!=null && PoundableBody(tile));
+                return !blocked;
             }
             if (target.Layer != TaskTileBody) return item.type == ItemID.WireCutter;
             if (!tile.active()) return false;

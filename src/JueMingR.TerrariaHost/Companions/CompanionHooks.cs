@@ -523,9 +523,10 @@ namespace JueMingR.TerrariaHost.Companions
         }
         private static void PlaceAfter(Player __instance, bool __runOriginal)
         {
-            if (__runOriginal && current!=null && Main.netMode==0 && ReferenceEquals(current.Actor.Body,__instance) &&
-                current.Actor.Mobility.Action == CompanionMovementActivation.PlaceStep)
+            if (!__runOriginal || current==null || Main.netMode!=0 || !ReferenceEquals(current.Actor.Body,__instance)) return;
+            if (current.Actor.Mobility.Action == CompanionMovementActivation.PlaceStep)
                 HostCompanions.CaptureTemporaryStep(current.Actor,null);
+            HostCompanions.CaptureScaffold(current.Actor,null);
         }
         private static bool PreviewBefore(Player __instance)
         {

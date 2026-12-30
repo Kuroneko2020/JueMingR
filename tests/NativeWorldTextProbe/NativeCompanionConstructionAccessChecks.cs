@@ -209,7 +209,8 @@ namespace NativeWorldTextProbe
             var region=((RedRegionMap)Get(host,"redMap")).At(89,94);
             var candidate=new object[]{region,89,94,(ushort)0,null,body};
             Require((bool)Call(host,"TryCrewDemolition",candidate),"unoccupied floor is available");
-            bool Allowed() => (bool)Call(host,"DemolitionCurrent",candidate[4]);
+            var current=AccessTools.Method(host.GetType(),"DemolitionCurrent",new[]{candidate[4].GetType()});
+            bool Allowed() => (bool)current.Invoke(host,new[]{candidate[4]});
             Require(Allowed(),"same foreground still available");
             owner.Bottom=new Vector2(89.5f*16,94*16);
             Require(!Allowed(),"sole local player footing");

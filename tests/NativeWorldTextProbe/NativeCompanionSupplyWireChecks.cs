@@ -418,9 +418,9 @@ namespace NativeWorldTextProbe
                 if (!(bool)Call(host, "HasTaskSearchGrant", actor))
                     throw new InvalidOperationException("Terrain footing fixture did not receive the tested actor's search grant.");
             }
-            // Reflection needs both optional arguments. Supply travel uses
-            // ordinary centred feet, without construction's edge probes.
-            var inputs = new[] { actor, cursor, (object)Vector2.Zero, false, null, false };
+            // Supply uses centred feet. Pass every optional argument because reflection
+            // cannot omit the construction edge, survey or half-step options.
+            var inputs = new[] { actor, cursor, (object)Vector2.Zero, false, null, false, null, false };
             bool found = (bool)host.GetType().GetMethod("FindTaskFooting", Flags).Invoke(host, inputs);
             feet = (Vector2)inputs[2];
             exhausted = (bool)inputs[3];

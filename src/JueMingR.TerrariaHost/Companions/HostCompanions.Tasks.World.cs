@@ -117,6 +117,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private sealed class WorldUse
         {
+            internal bool Scaffold { get; set; }
             internal Point Point;
             internal Rectangle? Placement;
             internal TileFact Before;
@@ -124,6 +125,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal Item[] Inventory;
             internal Item Selected;
             internal int Chosen, Quantity;
+            // Per work item, not per swing. A prior hit or an expired damage
+            // record must not reopen this approach over and over.
+            internal int RemovalProgress;
+            internal bool CheckLocalRemoval;
             internal HostBlueprint.CompanionMaterial Material;
             internal Recovery.RecoverySource WandSupply;
             internal ArrivalSearch Arrival;
@@ -131,13 +136,14 @@ namespace JueMingR.TerrariaHost.Companions
             internal int ExpectedPaint, ExpectedCoating, Facing;
             internal uint? Started;
             internal uint? AdvancedAt;
-            internal float Closest = float.MaxValue;
             internal Func<bool> ObjectReady, ObjectPlaced;
             internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
             internal HostBlueprint.DemolitionTarget Removal;
             // Non-null only for a red stroke from this exact live grapple.
             internal Projectile Anchor;
             internal int AnchorKey;
+            internal Point AnchorTile;
+            internal CompanionHookReceipt.Binding AnchorBinding;
         }
 
         internal readonly struct TargetTile
@@ -303,9 +309,35 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!ConstructionPermitted(work)) return TaskOutcome("blocked","当前行动设置不允许在这里操作。",reason:"zone");
                 if (ConstructionOccupied(actor,work,construction.Owner)) return TaskOutcome("blocked","这里有人施工。",reason:"occupied");
-                if (!ConstructionSiteCurrent(construction,work) || !ConstructionSourceCurrent(actor,work,itemType,construction.Owner) ||
+                ConstructionGap denied=ConstructionGap.None;
+                // A pickup can grow the selected stack en route. Refresh only an
+                // unissued, ordinary placement after rechecking the same source
+                // and output. A live hand (including a previous swing's tail)
+                // and the eventual debit always use the exact pinned quantity.
+                var stock = work.Selected;
+                if (tail == null && stock.stack > work.Quantity && stock.stack <= stock.maxStack &&
+                    !work.Scaffold && work.Material != null && work.Material.Cycle == null &&
+                    !work.WandSupply.Found && stock.tileWand <= 0 && stock.consumable &&
+                    FitsWorldOperation(stock,work.Operation,current,true) &&
+                    ConstructionSourceCurrent(actor,work,itemType,construction.Owner,out _,checkingDemand:true))
+                    work.Quantity = stock.stack;
+                if (!ConstructionSiteCurrent(construction,work) ||
+                    !ConstructionSourceCurrent(actor,work,itemType,construction.Owner,out denied) ||
                     work.WandSupply.Found && (!SourceCurrent(actor,work.WandSupply) || WandMaterialSlot(actor,work.Selected) != work.WandSupply.Slot))
+                {
+                    // No use or retarget is authorized here. A transiently
+                    // occupied support can defer work on the existing trip.
+                    // Re-enter every normal check next turn. This branch
+                    // cannot create a trip, reset its budget, or bind a hand.
+                    bool approach=denied==ConstructionGap.Occupied && tail==null &&
+                        work.Removal!=null && work.Removal.Worker==actor.Body && !work.WandSupply.Found &&
+                        actor.TaskTravel is TaskTravel currentTrip && currentTrip.Attempt==execution &&
+                        currentTrip.Control==execution.Job.Id && actor.TaskControlId==execution.Job.Id &&
+                        !currentTrip.Arrived && !currentTrip.LocalHold && !currentTrip.FollowOwner &&
+                        currentTrip.WalkingHand==null && construction.Owner.DemolitionTool(work.Removal,actor.Body,work.Selected);
+                    if (approach) return TaskTravelProgress(actor, "正在接近原版作业范围。");
                     return TaskOutcome("failed","施工物品或目标已变化。");
+                }
                 if (construction.Order.Refused != null &&
                     construction.Order.Refused.TryGetValue((work.Point,work.Operation),out var prior) &&
                     prior.Type == itemType && prior.Exhausted)
@@ -322,6 +354,11 @@ namespace JueMingR.TerrariaHost.Companions
             if (RequiredWorldWorkTrip(execution) is CompanionTaskOutcome trip) return trip;
             // Preserve a productive stand through the edge of hand range.
             // An ordinary jump still has to use its brief airborne window.
+            // Claiming a local hold would change the active destination.
+            // Honour physical steering before making that request. Actual
+            // hanging work first obtains its own native anchor binding.
+            if (actor.TaskTravel != null && actor.Behavior.Navigator.RequiresReceiver)
+                return TaskTravelProgress(actor, "正在接近原版作业范围。");
             bool travelling = construction != null && actor.TaskTravel is TaskTravel tripToWork &&
                 (tripToWork.Temporary || ApproachingBatch(actor,work,tripToWork));
             if (!WorldWorkTravelReady(execution) || !ActorTileReachReady(actor.Body) ||
@@ -412,7 +449,18 @@ namespace JueMingR.TerrariaHost.Companions
                 BlueprintPrediction = work.BlueprintPrediction, Removal = work.Removal, NeedsDebit = item?.consumable==true || auxiliary>=0,
                 ProductType = productType, ProductBefore = productType > 0 ? CountTaskInventory(actor,productType) : 0
             };
+            if (ContinuousRemoval(work.Hand))
+                work.RemovalProgress=Math.Max(work.RemovalProgress,RemovalDamage(actor.Body,work.Hand));
             actor.TaskWorldHand = work.Hand;
+        }
+
+        // A crack belongs to this player's native hit buffer and this exact
+        // layer. It never certifies a world edit or authorizes another hit.
+        private static int RemovalDamage(Player body,TaskWorldHand hand)
+        {
+            int slot=body.hitTile.TryFinding(hand.Point.X,hand.Point.Y,
+                hand.Removal.Layer==HostBlueprint.TaskWallBody ? 2 : 1);
+            return slot<0 ? 0 : body.hitTile.data[slot].damage;
         }
 
         private void HoldTaskHandPosition(TaskExecution execution)
@@ -579,7 +627,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case "hammer": return tile.Active && item.hammer > 0 && !item.channel;
                 case "remove_wall": return !tile.Active && tile.Wall > 0 && item.hammer > 0 && !item.channel;
                 case "place_tile": return item.createTile >= 0 && (!tile.Active ||
-                    construction && tile.Type == TileID.Stone && !tile.Inactive && Main.tileMoss[item.createTile]);
+                    construction && !tile.Inactive && HostBlueprint.CompanionMaterial.Converts(item,tile.Type));
                 case "place_wall": return tile.Wall == 0 && item.createWall > 0;
                 case "coat_tile":
                 case "paint_tile": return tile.Active && (item.type == ItemID.Paintbrush || item.type == ItemID.SpectrePaintbrush);
@@ -890,7 +938,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var hand = actor.TaskWorldHand;
                 if (hand?.Submitted == true && hand.Operation != "switch" && hand.Point.X == x && hand.Point.Y == y && hand.SentToWorld)
-                    hand.TileEcho = true;
+                    if (!(hand.Execution.State is BlueprintWork state) || state.Work?.Scaffold!=true) hand.TileEcho = true;
             }
         }
 
@@ -918,7 +966,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (packet.Length>=offset+4 && BitConverter.ToInt16(packet,offset) == hand.Point.X &&
                 BitConverter.ToInt16(packet,offset+2) == hand.Point.Y &&
-                (hand.BlueprintPrediction==null || BlueprintWorldSend(hand,packet))) hand.SentToWorld = true;
+                (hand.BlueprintPrediction==null && (!(hand.Execution.State is BlueprintWork state) || state.Work?.Scaffold!=true) ||
+                    BlueprintWorldSend(hand,packet))) hand.SentToWorld = true;
         }
 
         private static bool BlueprintWorldSend(TaskWorldHand hand,byte[] packet)
@@ -1004,6 +1053,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool construction = hand.Execution?.State is BlueprintWork work && work.Order != null;
             if (construction && hand.NeedsDebit)
             {
+                RecordScaffoldDebit(actor,hand);
                 // A different item in the same slot cannot stand in for a
                 // debit on the actual ingredient held at ItemCheck.
                 var ingredient = hand.Auxiliary ?? hand.Source;
@@ -1094,11 +1144,11 @@ namespace JueMingR.TerrariaHost.Companions
             else if (hand.Submitted && SingleConstructionPlacement(hand) && !changed && !debit && !hand.SentToWorld &&
                 !hand.Cancelled && FreeHand(actor.Body))
                 outcome = TaskOutcome("failed","这次放置没有生效。",reason:"placement-refused");
-            // A jump or a running cut can carry the next aim out of range
-            // before its use frame. Re-approach the same tile only after
-            // vanilla releases the hand, with no debit, edit or prediction.
+            // A jump may deliver only part of a cut or carry an inherited
+            // swing out of range. Return the released hand to construction
+            // for a progress check only with no debit, edit or pending send.
             else if (construction && (hand.Operation=="hammer" && hand.Submitted ||
-                hand.InheritedSwing && ContinuousRemoval(hand)) && known && !changed &&
+                (hand.InheritedSwing || hand.Submitted) && ContinuousRemoval(hand)) && known && !changed &&
                 !debit && !hand.SentToWorld && !hand.TileEcho && !hand.BlueprintLocalEffect &&
                 !hand.Cancelled && FreeHand(actor.Body) && !actor.Body.channel &&
                 !actor.Body.IsInTileInteractionRange(hand.Point.X,hand.Point.Y,ActorTileReach(actor.Body),

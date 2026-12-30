@@ -81,6 +81,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal static void ObserveStepPrediction(Actor actor, byte[] packet)
         {
+            CaptureScaffold(actor,packet);
             var state = actor.Mobility;
             if (state.Started == Main.GameUpdateCount && StepMessage(state, packet, 2, packet.Length - 2))
             {
@@ -103,6 +104,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var state = actor.Mobility;
                 bool matches = state.ConstructionSent && StepMessage(state, packet, start, length);
                 OrderOf(actor)?.Exit?.ObserveEdit(packet,start,length,matches && !state.ConstructionEcho);
+                OrderOf(actor)?.Scaffold?.ObserveEdit(actor.TaskWorldHand,packet,start,length);
                 if (matches) state.ConstructionEcho = true;
             }
         }

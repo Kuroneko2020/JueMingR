@@ -6,6 +6,123 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions
     {
+        // A failed destination can lie behind the same intact site
+        // boundary as many other stands. Before any body can get fully
+        // inside, it has to clear the final edge with its full width or
+        // height. Check only the one-tile outer rim, never trace a path.
+        // Unknown cells, possible transfers and breakable mechanisms
+        // cannot certify a sealed side. Tool reach is independent of this.
+        private sealed class WorkBoundary
+        {
+            private const int MaxRim=96;
+            private readonly Rectangle inside;
+            private int index, free, width, height, stamp;
+            private uint at;
+            private bool closed;
+            internal bool Pending { get; private set; }
+
+            internal WorkBoundary(Rectangle area) { inside=area; }
+
+            private bool Changed(Actor actor)
+            {
+                var memory=CompanionHooks.ConstructionHost?.SharedWorldMemory;
+                var b=inside;
+                return width!=actor.Body.width || height!=actor.Body.height ||
+                    Main.GameUpdateCount-at>=300 || memory!=null && memory.SiteTerrainStamp!=stamp &&
+                    (memory.SiteTerrainChanged(new Rectangle(b.X,b.Y-1,b.Width,1),stamp) ||
+                     memory.SiteTerrainChanged(new Rectangle(b.X,b.Bottom,b.Width,1),stamp) ||
+                     memory.SiteTerrainChanged(new Rectangle(b.X-1,b.Y,1,b.Height),stamp) ||
+                     memory.SiteTerrainChanged(new Rectangle(b.Right,b.Y,1,b.Height),stamp));
+            }
+
+            private static bool CanTransfer(Actor actor)
+            {
+                ref var state=ref actor.Mobility.Observed;
+                if (!state.Ready || actor.Body.gravDir!=1 || actor.Body.mount.Active ||
+                    state.Track || state.CanUseRod && state.RodSlot>=0 ||
+                    CompanionMobilityGeometry.HasActivePortal || Main.PylonSystem?.Pylons?.Count>0) return true;
+                if (state.MountChoices!=null)
+                    foreach (var mount in state.MountChoices)
+                        if (mount.Valid && (mount.Width<actor.Body.width || mount.Height<actor.Body.height)) return true;
+                return false;
+            }
+
+            private bool Inside(Vector2 feet,int w,int h) =>
+                feet.X-w*.5f>=inside.Left*16 && feet.X+w*.5f<=inside.Right*16 &&
+                feet.Y-h>=inside.Top*16 && feet.Y<=inside.Bottom*16;
+
+            private bool Crosses(Actor actor,Vector2 feet) =>
+                Inside(actor.Body.Bottom,width,height)!=Inside(feet,width,height);
+
+            internal bool Blocks(Actor actor,Vector2 feet) =>
+                closed && Crosses(actor,feet) && !CanTransfer(actor) && !Changed(actor);
+
+            internal void Begin(Actor actor,Vector2 feet)
+            {
+                if (inside.Width<=0 || inside.Height<=0 || inside.Width+inside.Height>MaxRim/2 ||
+                    width!=0 && !Changed(actor) || CanTransfer(actor)) return;
+                int w=actor.Body.width,h=actor.Body.height;
+                if (Inside(actor.Body.Bottom,w,h)==Inside(feet,w,h)) return;
+                Start(actor);
+            }
+
+            // An expired proof must be re-read before offering a new
+            // stand. Expiry alone is not a reason to take a real trip
+            // across the same intact obstacle every few seconds.
+            internal bool NeedsRead(Actor actor)
+            {
+                if (closed && Changed(actor))
+                {
+                    if (CanTransfer(actor)) { closed=false; width=0; }
+                    else Start(actor);
+                }
+                return Pending;
+            }
+
+            private void Start(Actor actor)
+            {
+                width=actor.Body.width;
+                height=actor.Body.height;
+                index=free=0;
+                stamp=CompanionHooks.ConstructionHost?.SharedWorldMemory?.SiteTerrainStamp ?? 0;
+                at=Main.GameUpdateCount;
+                closed=false;
+                Pending=true;
+            }
+
+            // Consume a prefix under the normal site grant. Planning a
+            // boundary never steals a live arrival, swing or receipt.
+            internal void Read(ConstructionOrder order,Actor actor)
+            {
+                if (Changed(actor) || CanTransfer(actor)) { Pending=false; width=0; return; }
+                int w=inside.Width,h=inside.Height;
+                for (int n=0;n<(order.Site.Red==null ? 16 : MaxRim);n++)
+                {
+                    if (!order.Inspect()) return;
+                    bool horizontal=index<2*w;
+                    int run=horizontal ? index : index-2*w;
+                    int span=horizontal ? w : h;
+                    int offset=run%span;
+                    if (offset==0) free=0;
+                    int x=horizontal ? inside.X+offset : run<span ? inside.Left-1 : inside.Right;
+                    int y=horizontal ? run<span ? inside.Top-1 : inside.Bottom : inside.Y+offset;
+                    byte kind=CompanionRouteGrid.Classify(x,y);
+                    if (kind==CompanionRouteGrid.Unknown) { Pending=false; width=0; return; }
+                    var t=Main.tile[x,y];
+                    // A powered transfer across the rim would need a
+                    // wire. Never assume a movable door or an actuator
+                    // supplies a permanent solid barrier.
+                    if (t.actuator() || t.wire() || t.wire2() || t.wire3() || t.wire4())
+                    { Pending=false; return; }
+                    bool solid=kind==CompanionRouteGrid.Solid && t.slope()==0 && !t.halfBrick() &&
+                        t.type<Main.tileFrameImportant.Length && !Main.tileFrameImportant[t.type];
+                    free=solid ? 0 : free+16;
+                    if (free>=(horizontal ? width : height)) { Pending=false; return; }
+                    if (++index==2*(w+h)) { Pending=false; closed=true; return; }
+                }
+            }
+        }
+
         // Never trade a usable perch for a survivable fall while the ordinary
         // pass can still make progress. Reuse its cursor and budget. Only a
         // dry pass gets one cleanup attempt on that exact tile. Progress
@@ -36,10 +153,12 @@ namespace JueMingR.TerrariaHost.Companions
         // whole structure can leave either way without crossing the new tile.
         private bool KeepsBuildExit(Actor actor,BlueprintWork state,WorldUse work,Vector2 feet)
         {
-            var box = BuildBody(actor.Body,feet);
+            var body=actor.Body;
+            var box = BuildBody(body,feet);
             var target = WorkPixels(work);
             if (box.Intersects(target)) return false;
             if (Main.tileSolidTop[work.Selected.createTile]) return true;
+            if (ContactWithPlacement(actor.Body,feet,target)) return false;
             if (box.Bottom <= state.Y*16)
                 return OpenBuildLane(actor,box,-1,0,target) || OpenBuildLane(actor,box,1,0,target);
             int left = state.X*16, right = (state.X+state.View.Width)*16;
@@ -57,12 +176,48 @@ namespace JueMingR.TerrariaHost.Companions
                         OpenBuildLane(actor,box,side,distance,target);
                 }
                 if (UnderEave(-1,box.Right-left) || UnderEave(1,right-box.Left)) return true;
+                if (target.Top==state.Y*16 && feet==body.Bottom &&
+                    CanExitAbove(actor,box,target)) return true;
             }
             if (target.Left >= box.Right && OpenBuildLane(actor,box,-1,Math.Max(0,box.Right-left),target) ||
                 target.Right <= box.Left && OpenBuildLane(actor,box,1,Math.Max(0,right-box.Left),target)) return true;
             int rise=box.Bottom-state.Y*16;
             return target.Top>=box.Bottom && rise<=16*CompanionNavigator.ConstructionRise(actor.Body,actor.Mobility) &&
                 CompanionMobilityGeometry.TransportSpace(new Vector2(box.X,box.Y-rise),box.Width,box.Height+rise);
+        }
+
+        // A short opening beside an unfinished roof may lead back
+        // onto it. Require a real takeoff within two steps down before
+        // counting grounded lift. Check the full body under the proposed
+        // eave, up the adjacent shaft, then over a pre-existing roof lip.
+        // Neither an unsupported run nor the new block pays for the lift.
+        private static bool CanExitAbove(Actor actor,Rectangle box,Rectangle target)
+        {
+            var body=actor.Body;
+            if (target.Width!=16 || target.Height!=16 || body.gravDir!=1 || body.mount.Active ||
+                body.wet || body.pulley || !actor.Mobility.Observed.Ready ||
+                !CompanionNativeContact.ObservedSupport(body) || SealsOpening(target,box)) return false;
+            int top=target.Top-box.Height;
+            for (int side=-1;side<=1;side+=2)
+            {
+                int x=target.X/16-side;
+                int shaft=side<0 ? target.Left-box.Width : target.Right;
+                int distance=Math.Abs(shaft-box.Left);
+                if (distance>2*16 || !RunSupport(x,target.Y/16)) continue;
+                int floor=(box.Bottom+15)/16;
+                int column=(shaft+box.Width/2)/16;
+                int row=floor;
+                while (row<=floor+2 && !RunSupport(column,row)) row++;
+                if (row>floor+2 || row*16-target.Top>12*16 ||
+                    !CompanionMotionProbe.TransitLift(body,actor.Mobility,row*16-target.Top+16)) continue;
+                int landing=x*16+8-box.Width/2;
+                if (CompanionMobilityGeometry.TransportSpace(
+                    new Vector2(Math.Min(shaft,box.Left),box.Top),box.Width+distance,box.Height) &&
+                    CompanionMobilityGeometry.TransportSpace(new Vector2(shaft,top),box.Width,row*16-top) &&
+                    CompanionMobilityGeometry.TransportSpace(new Vector2(Math.Min(shaft,landing),top),
+                        box.Width+Math.Abs(shaft-landing),box.Height)) return true;
+            }
+            return false;
         }
 
         // Crossing a projection boundary does not prove egress. A low tunnel

@@ -32,8 +32,9 @@ namespace JueMingR.TerrariaHost.Blueprint
                 Source == other.Source && session == other.session && scope == other.scope &&
                 Blue == other.Blue && Red == other.Red && X == other.X && Y == other.Y && View == other.View;
 
-            internal bool Current => Source != null && Source.TaskSessionCurrent && session == Source.generation &&
-                scope == Source.projectionBoundScope && (Red != null ? Source.IsRedCurrent(Red) :
+            internal bool SessionCurrent => Source != null && Source.TaskSessionCurrent && session == Source.generation &&
+                scope == Source.projectionBoundScope;
+            internal bool Current => SessionCurrent && (Red != null ? Source.IsRedCurrent(Red) :
                     Blue.OriginX == X && Blue.OriginY == Y && Blue.View == View && Source.projectionScene.Contains(Blue));
 
             internal CaptureCell Actionable(CaptureCell cell, IReadOnlyList<CaptureObject> objects, ushort exclude,
@@ -116,7 +117,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             {
                 if (nominal == null) return false;
                 if (!alternative) return Accept(item,nominal);
-                if (nominal.Kind == BlueprintPlacementKind.Tile && Main.tileMoss[requested.TileType]) return false;
+                if (nominal.Kind == BlueprintPlacementKind.Tile && (nominal.RequiresSubstrate || Main.tileMoss[requested.TileType])) return false;
                 foreach (var variant in catalog.Substitution.CandidatesForItem(nominal,item.type,owner.substitutionPolicy))
                     if (Accept(item,variant)) return true;
                 return false;
@@ -126,6 +127,22 @@ namespace JueMingR.TerrariaHost.Blueprint
             // yield a different tile and must not satisfy this recipe.
             internal static bool MossBase(CaptureCell target,Tile tile) =>
                 tile.nactive() && MossSubstrate(target,tile.type);
+
+            // Use exactly the catalogued single-cell recipe. A seed icon
+            // alone is not a recognised producer, and a display-only or
+            // ambiguous object must never cause a base to be placed.
+            internal static bool SeedRecipe(HostBlueprint owner,CaptureCell target,out BlueprintSubstrateRecipe recipe)
+            {
+                recipe=null;
+                return (target.Layers&CaptureLayer.Tile)!=0 &&
+                    BlueprintSubstrateRecipe.TryGet(target.TileType,out recipe) &&
+                    owner.MaterialCatalog?.Substrate(target)!=null;
+            }
+
+            internal static bool Converts(Item item,int basis) =>
+                item.createTile>=0 && (Main.tileMoss[item.createTile] && basis==Terraria.ID.TileID.Stone ||
+                    BlueprintSubstrateRecipe.TryGet(item.createTile,out var recipe) && item.consumable &&
+                    item.type==recipe.ConversionItem && recipe.BaseTile==basis);
 
             internal static int MossItem(HostBlueprint owner,CaptureCell target) =>
                 owner.MaterialCatalog?.Tile(target)?.UseItemType ?? 0;

@@ -12,6 +12,9 @@ namespace NativeWorldTextProbe
         {
             const int x = 58, y = 60;
             var hook = new Item(ItemID.SpookyHook);
+            // A previous journey may have used a wider world. Finish its
+            // retirement before saving or painting this world's zone map.
+            EnsureNavigationWorld(host);
             var zones = NavigationType(host.GetType().Assembly, "CompanionZones").GetField("current", ReflectionMembers);
             var previous = zones.GetValue(null);
             bool enabled = Main.projHook[hook.shoot];
@@ -79,6 +82,7 @@ namespace NativeWorldTextProbe
                 {
                     // Avoid the marked roof, leaving the full doorway free.
                     PublishZone(host, x + 10, y + 15, x + 19, y + 20, "Move");
+                    var published = zones.GetValue(null);
                     var body = run.Body;
                     var nav = Navigator(run.Actor);
                     var mobility = Get(run.Actor, "Mobility");
@@ -95,6 +99,7 @@ namespace NativeWorldTextProbe
                     for (; tick < 900 && stable < 24; tick++)
                     {
                         run.Step();
+                        Require(ReferenceEquals(published, zones.GetValue(null)), "the dense roof restriction must remain published throughout the trip");
                         AdvanceFollowHook(mobility, body);
                         var feet = body.Bottom;
                         if (body.mount.Active && mounted < 0) mounted = tick;

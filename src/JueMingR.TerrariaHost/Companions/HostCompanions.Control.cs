@@ -136,7 +136,9 @@ namespace JueMingR.TerrariaHost.Companions
             a.Behavior.TaskTravel = fishingTail ? null : a.TaskTravel;
             a.Behavior.TaskControlId = a.TaskControlId;
             var withdrawal = OrderOf(a)?.Exit;
-            a.Behavior.Navigator.ReturningFromSite = withdrawal?.Returning == true && !withdrawal.Recovering;
+            // Only a red excavation may offer an exit step. Reaching an
+            // existing crest after building never authorizes a new edit.
+            a.Behavior.Navigator.ReturningFromSite = withdrawal?.Returning == true && !withdrawal.Recovering && withdrawal.Crest == null;
             a.Behavior.Navigator.TemporaryStepSpent = withdrawal?.Offered == true;
             a.Behavior.TaskCombat = a.TaskCombat;
             a.Behavior.EffectiveFollow = FishingFollowsOwner(a);

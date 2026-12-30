@@ -561,7 +561,7 @@ namespace NativeWorldTextProbe
                 }
                 // The same eight-tile bank is a normal jump under the
                 // fixture's low gravity. Below the space band it takes a step.
-                void Escape(int floor, bool needsStep, bool soil=false, bool replace=false, bool weak=false, bool sameReference=false)
+                void Escape(int floor, bool needsStep, bool soil=false, bool replace=false, bool weak=false, bool sameReference=false, bool prolonged=false, bool pause=false, bool outside=false)
                 {
                     // The preceding real recovery drops an ordinary
                     // platform. It must not augment this trial's stack.
@@ -585,10 +585,14 @@ namespace NativeWorldTextProbe
                     body.Bottom = new Vector2(56*16+8,floor*16);
                     owner.Bottom = other.Bottom = new Vector2(61*16+8,top*16);
                     owner.velocity = body.velocity = other.velocity = Vector2.Zero;
-                    RedOrder(59,top+2,59,top+2);
+                    // Include the intended exit cell. With the narrow
+                    // selection the exact same placement is forbidden.
+                    RedOrder(59,top+2,59,top+(outside ? 2 : 4));
                     var returning = Order(actor);
                     int firstStep=-1, topAt=-1, recovered=-1, peak=0;
-                    bool mountedStep=false, unbrokenHit=false;
+                    bool mountedStep=false, unbrokenHit=false, aged=false, freshRecovery=false;
+                    bool ReturnFailed(uint elapsed) => (bool)AccessTools.Method(crew.GetType(),"TravelFailed").Invoke(
+                        null,new object[]{actor,returning,unchecked(Main.GameUpdateCount-elapsed),600u});
                     var nav=Get(Get(actor,"Behavior"),"Navigator");
                     var mob=Get(actor,"Mobility");
                     for (int n=0;n<900 && GetOptional(actor,"TaskWork")!=null;n++)
@@ -599,7 +603,8 @@ namespace NativeWorldTextProbe
                             !(bool)Get(withdrawal,"Recovering"))
                             Require(GetOptional(actor,"TaskTravel") is object travel &&
                                 (Vector2)Get(travel,"Feet") == (Vector2)Get(withdrawal,"Landing") &&
-                                !(bool)Get(travel,"FollowOwner"), "an airborne withdrawal retains its own landing");
+                                !(bool)Get(travel,"FollowOwner") && !(bool)Get(travel,"AirWork") &&
+                                !(bool)Get(travel,"BoardForWork"), "an airborne withdrawal retains its own landing, outside hand range travel");
                         peak=Math.Max(peak,(int)Get(nav,"ConstructionCells"));
                         var placed = Main.tile[59,top+4];
                         if (placed.active() && placed.type==(weak ? TileID.Stone : TileID.Platforms) && firstStep<0)
@@ -619,17 +624,47 @@ namespace NativeWorldTextProbe
                             h.type==1 && h.damage>0 && h.damage<100)) unbrokenHit=true;
                         if (firstStep>=0 && Math.Abs(body.Bottom.Y-(top+4)*16)<.01f && Math.Abs(body.velocity.Y)<.01f)
                             mountedStep = true;
+                        // Exercise the return clock at a real, still
+                        // advancing step. Age only its start, never the
+                        // navigation receipt, flight or world clock.
+                        if (prolonged && GetOptional(returning,"Exit") is object progress)
+                        {
+                            if (!aged && mountedStep && (bool)Get(progress,"Returning") &&
+                                !(bool)Get(progress,"Recovering") && GetOptional(actor,"TaskTravel") is object journey &&
+                                (long)Get(Get(returning,"Journey"),"sequence")>0 &&
+                                ReferenceEquals(GetOptional(Get(returning,"Journey"),"current"),journey))
+                            {
+                                Require(!ReturnFailed(3599) && ReturnFailed(3600),
+                                    "even real progress cannot extend the total return deadline");
+                                var state=Get(Get(Get(actor,"TaskWork"),"Current"),"State");
+                                uint beforePause=(uint)Get(Get(returning,"Journey"),"advanced");
+                                uint started=(uint)Get(progress,"Started");
+                                AccessTools.Method(crew.GetType(),"PausePlanning").Invoke(null,new[]{state,journey});
+                                Require((uint)Get(progress,"Started")==unchecked(started+1) &&
+                                    (uint)Get(Get(returning,"Journey"),"advanced")==unchecked(beforePause+1),
+                                    "pause the active return budget and its own progress clock");
+                                if (pause) n+=PauseConstructionTravel(crew,actor,returning,progress,Tick);
+                                Set(progress,"Started",unchecked(Main.GameUpdateCount-601u));
+                                aged=true;
+                            }
+                            if ((bool)Get(progress,"Recovering") && Main.GameUpdateCount-(uint)Get(progress,"Started")<600)
+                                freshRecovery=true;
+                        }
                         if (topAt<0 && body.Bottom.Y<=top*16+1 && body.Bottom.X>60*16 && Math.Abs(body.velocity.Y)<.01f) topAt=n;
                         if (firstStep>=0 && !placed.active() && recovered<0) recovered=n;
                         Require(firstStep<0 || !Main.tile[59,top+2].active(),"temporary exit follows the final removal");
                         Require(recovered<0 || topAt>=0 && n>topAt,"never dismantle a needed escape step");
                         if ((int)Get(nav,"routeJobId")>=0) System.Threading.Thread.Sleep(1);
                     }
+                    if (prolonged) Require(aged && freshRecovery,
+                        "a progressing return beyond 600 frames still lands and starts independent step recovery");
                     var exit = Get(returning,"Exit");
                     Console.WriteLine($"COMPANION exit floor={floor} soil={soil} replaced={replace} reused={sameReference} weakHit={unbrokenHit} placed={firstStep} landing={topAt} removed={recovered} feet={body.Bottom} " +
                         $"stack={body.inventory[8].stack} nav={Get(nav,"QueryStatus")} peak={peak} offered={Get(exit,"Offered")} " +
                         $"invalid={Get(exit,"Invalid")} action={Get(mob,"Action")} result={Get(mob,"Result")}");
                     Finish("step recovery");
+                    if (prolonged) Require(GetOptional(actor,"TaskTravel")==null &&
+                        !ReturnFailed(599) && ReturnFailed(600),"a missing journey cannot claim past return progress");
                     body.armor[3] = grip;
                     if (needsStep) Require(!((IDictionary)Get(Get(host,"projectionChanges"),"watches")).Contains(
                         Get(Get(exit,"Watch"),"id")),"order end retires the one-cell watch");
@@ -637,13 +672,16 @@ namespace NativeWorldTextProbe
                     if (soil) Require(Main.tile[59,top+4].wall==WallID.DirtUnsafe && Main.tile[59,top+2].wall==WallID.DirtUnsafe,
                         "a temporary foothold leaves the sealed natural backdrop intact");
                     Require((map.At(59,top+2)!=null)==soil,"only the unsmashable wall keeps the red order available");
-                    Require(topAt>=0 && Main.tile[59,top+4].active()==replace && Main.tile[60,top+4].active() &&
+                    Require((outside ? topAt<0 : topAt>=0) && Main.tile[59,top+4].active()==replace && Main.tile[60,top+4].active() &&
                         !Main.tile[59,top+2].active() && peak<=5+4*11*18 && (needsStep ?
                         firstStep>=0 && mountedStep && topAt>firstStep && (replace ? recovered<0 && (bool)Get(exit,"Invalid") : recovered>topAt) :
                         firstStep<0 && body.inventory[8].stack==4),"natural escape first, otherwise one temporary exit and own step recovered");
                 }
                 Escape(60,false);
+                Escape(79,false,outside:true);
                 Escape(79,true);
+                Escape(79,true,prolonged:true);
+                Escape(79,true,prolonged:true,pause:true);
                 Escape(79,true,weak:true);
                 Escape(79,true,true);
                 Escape(79,true,true,true);
@@ -664,8 +702,23 @@ namespace NativeWorldTextProbe
                 ConstructionNativeHands(context,host,input,actor,owner,body,other,StartSite,Following);
                 ConstructionAccess(context,host,input,actor,owner,body,other,StartSite,Following);
                 ConstructionAir(context,host,input,actor,owner,body,other,StartSite,Following);
+                void StopOrder()
+                {
+                    Open();
+                    Require((bool)Get(Control("construction-stop"),"Enabled"),"live construction order can be stopped");
+                    Click("construction-stop");
+                    Call(window,"Close");
+                }
+                ConstructionTool(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionLift(context,host,input,actor,owner,body,other,StartSite,Following,StopOrder);
+                ConstructionPassage(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionReturn(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionOrder(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionScaffold(context,host,input,actor,owner,body,other,StartSite,Following,StopOrder);
                 ConstructionStations(context,host,input,actor,owner,body,other,StartSite,Following);
-                ConstructionHook(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionHook(context,host,input,actor,owner,body,other,StartSite,Following,StopOrder);
+                ConstructionEdge(context,host,input,actor,owner,body,other,StartSite,Following);
+                ConstructionFrontier(context,host,input,actor,owner,body,other,StartSite,Following);
             }
             finally
             {

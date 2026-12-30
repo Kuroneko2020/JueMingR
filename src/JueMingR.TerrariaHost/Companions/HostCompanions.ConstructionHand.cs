@@ -39,6 +39,7 @@ namespace JueMingR.TerrariaHost.Companions
             hand.Submitted && !hand.Cancelled && !hand.SentToWorld && hand.NativeAt == Main.GameUpdateCount &&
             ReferenceEquals(hand.Execution.Job.Current,hand.Execution) &&
             !CompanionZones.Current.ForbidBuild && WorldActionPermitted(hand.Point,hand.Operation,hand.Placement) &&
+            ScaffoldPressCurrent(hand) &&
             (hand.Operation != "place_wall" || WallFillPermitted(hand.Point,hand.Source) &&
                 hand.BlueprintPrediction?.Owner.WallFillPending(hand.Point.X,hand.Point.Y,hand.Source)!=true);
 
@@ -49,6 +50,36 @@ namespace JueMingR.TerrariaHost.Companions
             item == null ? 0 : item.tileBoost +
                 (operation == "mine" || operation == "remove_wall" || operation == "hammer" ? 0 : player.blockRange);
 
+        // Only the current approach may offer an in-flight handoff. The
+        // rectangle is a planning hint for a body sweep, never permission to
+        // use the tool. The real hand rechecks range, stance and ownership.
+        internal static Rectangle WorkReach(TaskTravel travel, Player body, bool singleTile = false) =>
+            WorkReach(travel, body, out _, singleTile);
+
+        internal static Rectangle WorkReach(TaskTravel travel, Player body, out Rectangle solid, bool singleTile = false)
+        {
+            solid = default;
+            var host = CompanionHooks.ConstructionHost;
+            if (travel.LocalHold || travel.Temporary || travel.WalkingHand != null ||
+                !(travel.Attempt?.State is BlueprintWork state) || state.Order == null ||
+                state.Order.Exit?.Returning == true || !(state.Work is WorldUse work) ||
+                work.Scaffold || work.Anchor != null || work.Selected == null ||
+                singleTile && (work.Operation != "place_tile" || state.Order.Site.Red != null || work.Arrival == null ||
+                    work.Placement.HasValue && (work.Placement.Value.Width != 1 || work.Placement.Value.Height != 1)) ||
+                travel.Attempt.Actor?.Body != body || host == null || !host.ActorTileReachReady(body)) return default;
+            // Only the placement that would obstruct our remaining jump
+            // needs a swept body check. Walls and platforms stay passable.
+            int type = work.Selected.createTile;
+            if (work.Operation == "place_tile" && (uint)type < Main.tileSolid.Length &&
+                Main.tileSolid[type] && !Main.tileSolidTop[type] && !ClingsInPassage(type))
+                solid = WorkPixels(work);
+            host.ActorTileReach(body).GetRanges(out int x, out int y);
+            int boost = ConstructionReach(body, work.Selected, work.Operation);
+            var target = new Rectangle(work.Point.X * 16, work.Point.Y * 16, 16, 16);
+            target.Inflate((x + boost) * 16, (y + boost) * 16);
+            return target;
+        }
+
         private static void PinConstructionSource(WorldUse work, Actor actor, int slot)
         {
             work.Inventory = actor.Body.inventory;
@@ -57,18 +88,23 @@ namespace JueMingR.TerrariaHost.Companions
             work.Quantity = work.Selected.stack;
         }
 
-        private bool ConstructionSourceCurrent(Actor actor, WorldUse work, int itemType, HostBlueprint owner)
+        private bool ConstructionSourceCurrent(Actor actor, WorldUse work, int itemType, HostBlueprint owner) =>
+            ConstructionSourceCurrent(actor,work,itemType,owner,out _);
+
+        private bool ConstructionSourceCurrent(Actor actor, WorldUse work, int itemType, HostBlueprint owner,out ConstructionGap reason,
+            bool checkingDemand=false)
         {
+            reason=ConstructionGap.None;
             var item = work.Selected;
             var body = actor.Body;
             return !body.noBuilding && ReferenceEquals(body.inventory,work.Inventory) &&
-                (work.Anchor==null || CanMineOwnAnchor(actor,work)) &&
+                (work.Anchor==null || CanWorkFromHook(actor,work)) &&
                 ReferenceEquals(item,body.inventory[work.Chosen]) && item.type == itemType && !item.IsAir &&
-                item.stack == work.Quantity && (!item.favorited || !item.consumable) &&
+                (checkingDemand || item.stack == work.Quantity) && (!item.favorited || !item.consumable) &&
                 (work.Operation!="place_wall" || !owner.WallFillPending(work.Point.X,work.Point.Y,item)) &&
                 SupplyAdmitted(actor,body.inventory,0,work.Chosen,ownsSelected:body.selectedItem==work.Chosen) &&
                 (work.Removal == null ? work.Material?.Current(item) != false :
-                    owner.DemolitionCurrent(work.Removal) && owner.DemolitionTool(work.Removal,body,item));
+                    owner.DemolitionCurrent(work.Removal,out reason) && owner.DemolitionTool(work.Removal,body,item));
         }
 
         private bool ConstructionOccupied(Actor actor, WorldUse work, HostBlueprint source)
@@ -106,7 +142,9 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool ConstructionSiteCurrent(BlueprintWork state, WorldUse work) => state.Order.Site.Current ||
-            work.Removal?.TemporaryOwned != null && state.Order.Exit?.Returning == true && state.Order.Site.Completed;
+            work.Removal?.TemporaryOwned != null && state.Order.Site.SessionCurrent && state.Order.Site.Completed &&
+            (state.Order.Exit?.Returning == true || state.Order.Scaffold?.State==ScaffoldPhase.Return &&
+                ReferenceEquals(work.Removal.TemporaryOwned,state.Order.Scaffold.Removing));
 
         private static bool SingleConstructionPlacement(TaskWorldHand hand) =>
             (hand.Operation == "place_tile" || hand.Operation == "place_wall") &&

@@ -257,7 +257,7 @@ namespace JueMingR.TerrariaHost.Companions
                     // from that cursor so a different attachment cannot confirm it.
                     state.Aim = state.Target;
                     if (hook == null || !(frame.ClimbWall
-                        ? CompanionNavigator.WallHookAim(p, state.Target, hook.shoot, SmartFallGrapple.Range(hook.shoot), out state.Aim)
+                        ? CompanionMotionProbe.WallHookAim(p, state.Target, hook.shoot, SmartFallGrapple.Range(hook.shoot), out state.Aim)
                         : CompanionMobilityGeometry.HookAnchor(p, state.Target, hook.shoot, SmartFallGrapple.Range(hook.shoot), swept: true)) ||
                         !BindMobilitySource(actor, hook, -1)) return RejectMobility(state);
                     break;

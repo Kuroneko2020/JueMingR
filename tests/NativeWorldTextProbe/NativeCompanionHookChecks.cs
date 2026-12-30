@@ -1,4 +1,5 @@
 using System;
+using JueMingR.Features.Blueprint;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
@@ -10,8 +11,10 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeBlueprintBuildChecks
     {
+        private enum HookMark { None, Remote, DuringPull, Blocked }
+
         private static void ConstructionHook(object context, object host, object input, object actor,
-            Player owner, Player body, Player other, Func<object> dispatch, Func<bool> following)
+            Player owner, Player body, Player other, Func<object> dispatch, Func<bool> following, Action stop)
         {
             var crew = Get(context, "Companions");
             var profile = (CompanionProfile)Get(actor, "Profile");
@@ -27,7 +30,19 @@ namespace NativeWorldTextProbe
                 Run(ItemID.SpookyHook, 23, blockRight: true);
                 Run(ItemID.GrapplingHook, 14);
                 Run(ItemID.ThornHook, 23, blockRight: true, closed: true);
+                Terraria.Initializers.WingStatsInitializer.Load();
+                Run(ItemID.ThornHook, 23, work: true, wings: true);
+                Run(ItemID.ThornHook, 23, work: true, wings: true, mark: HookMark.Remote);
+                Run(ItemID.ThornHook, 23, work: true, wings: true, mark: HookMark.DuringPull);
+                Run(ItemID.ThornHook, 23, wings: true, mark: HookMark.Blocked);
+                foreach (var phase in new[] { StopHook.Launch, StopHook.Pull, StopHook.Coast })
+                    Run(ItemID.ThornHook, 23, work: true, wings: true, cancel: phase);
+                body.armor[3].TurnToAir();
                 ConstructionSupportRuns(context,host,input,actor,owner,body,other,dispatch,following,Tick);
+                ConstructionGrip(context,host,input,actor,owner,body,other,dispatch,following,Tick);
+                ConstructionRoof(context,host,input,actor,owner,body,other,dispatch,following,Tick);
+                ConstructionLane(context,host,input,actor,owner,body,other,dispatch,following);
+                ConstructionJumpPlacement(context,host,input,actor,owner,body,other,dispatch,following);
             }
             finally
             {
@@ -36,7 +51,8 @@ namespace NativeWorldTextProbe
                 Call(crew, "SetBehavior", profile.Id, original);
             }
 
-            void Run(int item, int height, bool work = false, bool blockRight = false, bool closed = false)
+            void Run(int item, int height, bool work = false, bool blockRight = false, bool closed = false,
+                bool wings = false, StopHook? cancel = null, HookMark mark = HookMark.None)
             {
                 int row = floor - height;
                 if (body.mount.Active) body.mount.Dismount(body);
@@ -52,10 +68,22 @@ namespace NativeWorldTextProbe
                 const int target = column + 3;
                 foreach (var slot in body.inventory) slot.TurnToAir();
                 foreach (var slot in body.armor) slot.TurnToAir();
+                if (wings) body.armor[3].SetDefaults(ItemID.CreativeWings);
                 body.miscEquips[3] = new Item();
                 var tool = body.miscEquips[4] = new Item(item);
                 bool oldHook = Main.projHook[tool.shoot];
                 Main.projHook[tool.shoot] = true;
+                var zones = HarmonyLib.AccessTools.Field(crew.GetType().Assembly.GetType(
+                    "JueMingR.TerrariaHost.Companions.CompanionZones", true), "current");
+                var originalZone = zones.GetValue(null);
+                object published = null;
+                void Mark(bool blocked)
+                {
+                    bool forbid = (bool)Get(originalZone, "ForbidBuild");
+                    if (blocked) NativeCompanionVerticalFollowChecks.PublishZone(crew, 43, 99, 154, 99, "Move", forbid);
+                    else NativeCompanionVerticalFollowChecks.PublishZone(crew, 50, 55, 51, 56, "Move", forbid);
+                    published = zones.GetValue(null);
+                }
                 try
                 {
                     Call(host, "ClearProjection");
@@ -78,6 +106,8 @@ namespace NativeWorldTextProbe
                     Call(mobility, "Reset", Get(actor, "Generation"));
                     NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
                     for (int i = 0; i < 3; i++) Tick();
+                    if (wings) Require(body.wingTimeMax == 25 && body.wingTime == 25, "full fledgling wings before dispatch");
+                    if (mark == HookMark.Remote || mark == HookMark.Blocked) Mark(mark == HookMark.Blocked);
                     Vector2 goal = owner.Bottom = new Vector2(column * 16 + 8, row * 16);
                     owner.fallStart = owner.fallStart2 = (int)(owner.position.Y / 16);
                     object job = null;
@@ -92,12 +122,29 @@ namespace NativeWorldTextProbe
                         Require(!(bool)Get(dispatch(), "Recalling"), "no recall during local dispatch");
                         job = Get(actor, "TaskWork");
                     }
+                    if (cancel.HasValue)
+                    {
+                        CancelClimb(actor, body, job, goal, floor, new Point(target, row), cancel.Value, Tick, stop, following);
+                        // A stopped job deliberately keeps its red selection for manual continuation.
+                        var region = ((RedRegionMap)Get(host, "redMap")).At(target, row);
+                        Require(region != null && (bool)Call(host, "RetireRedRegion", region), "retire the cancelled trial");
+                        return;
+                    }
 
                     int shots = 0, steady = 0, previews = 0, peak = 0;
                     bool attached = false, released = false, live = false;
                     float launchX = 0;
                     for (int tick = 0; tick < (closed ? 620 : 360); tick++)
                     {
+                        if (mark == HookMark.DuringPull && attached && live && published == null)
+                            Mark(false);
+                        // The actual pull must not cross the barrier. Reopen
+                        // without a reset, then require the same one-shot climb.
+                        if (mark == HookMark.Blocked && tick == 60)
+                        {
+                            Require(shots == 0 && !live, "no hook launched into the forbidden approach");
+                            Mark(false);
+                        }
                         if (closed && tick == 360)
                         {
                             Require(shots == 1 && attached && released && !live && GetOptional(nav, "ReservedHook") == null &&
@@ -111,6 +158,10 @@ namespace NativeWorldTextProbe
                         }
                         var before = body.Bottom;
                         Tick();
+                        if (published != null)
+                            Require(ReferenceEquals(published, zones.GetValue(null)), "the movement mark remains active");
+                        if (mark == HookMark.Blocked && tick < 60)
+                            Require(body.Top.Y >= 100 * 16, "stay on the approach side while the landing is out of bounds");
                         var hook = (Projectile)GetOptional(mobility, "Hook");
                         bool alive = hook?.active == true;
                         if (alive && !live) { shots++; launchX = before.X; }
@@ -126,8 +177,9 @@ namespace NativeWorldTextProbe
                         steady = body.velocity == Vector2.Zero && body.Bottom.Y == goal.Y &&
                             Math.Abs(body.Bottom.X - goal.X) < 18 ? steady + 1 : 0;
                     }
-                    Console.WriteLine($"COMPANION hook item={item} rise={height} work={work} reopened={closed} launch={launchX} shots={shots} " +
-                        $"attached={attached} released={released} feet={body.Bottom} steady={steady} previews={previews} peak={peak}");
+                    Console.WriteLine($"COMPANION hook item={item} rise={height} work={work} wings={wings} reopened={closed} launch={launchX} shots={shots} " +
+                        $"attached={attached} released={released} feet={body.Bottom} steady={steady} previews={previews} peak={peak} mark={mark}");
+                    if (mark != HookMark.None) Require(published != null, "the mark was introduced at the required phase");
                     Require(shots == 1 && attached && released && !live && GetOptional(nav, "ReservedHook") == null &&
                         peak <= 512 && previews <= 2, "one owned pull and release, bounded preview at departure and detachment only");
                     Require(steady >= 50 && previews == 2 && (!blockRight || launchX < goal.X),
@@ -138,6 +190,7 @@ namespace NativeWorldTextProbe
                 }
                 finally
                 {
+                    if (published != null) zones.SetValue(null, originalZone);
                     body.RemoveAllGrapplingHooks();
                     Main.projHook[tool.shoot] = oldHook;
                 }

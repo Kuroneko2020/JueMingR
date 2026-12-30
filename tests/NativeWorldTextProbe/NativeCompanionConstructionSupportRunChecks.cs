@@ -27,13 +27,19 @@ namespace NativeWorldTextProbe
             {
                 Run("single",new[]{100},false,1);
                 Run("strip",Enumerable.Range(57,87).ToArray(),false,1);
+                Run("paused-platform",Enumerable.Range(99,21).ToArray(),true,0,platform:true);
                 Run("on-top",Enumerable.Range(64,73).ToArray(),true,0);
                 Run("separated",new[]{67,77,123,133},false,4);
                 Run("mixed-strip",Enumerable.Range(57,87).ToArray(),true,0,mixed:true);
-                Run("hanging-slope",new[]{100},false,1,slope:true);
-                Run("hanging-platform",new[]{100},false,1,platform:true);
-                Run("slope-pair",new[]{99,100},false,2,slope:true);
-                Run("slope-pair-reverse",new[]{99,100},false,2,slope:true,reverse:true);
+                // At 16 tiles the long pick reaches by jumping. Keep
+                // that geometry and also force the hanging path above it.
+                foreach (bool direct in new[]{true,false})
+                {
+                    Run("hanging-slope",new[]{100},false,1,slope:true,direct:direct);
+                    Run("hanging-platform",new[]{100},false,1,platform:true,direct:direct);
+                    Run("slope-pair",new[]{99,100},false,2,slope:true,direct:direct);
+                    Run("slope-pair-reverse",new[]{99,100},false,2,slope:true,reverse:true,direct:direct);
+                }
                 CheckConstructionLandings(crew,body);
                 ConstructionLip(context,host,input,actor,owner,body,other,dispatch,following,tick);
                 ConstructionDropChain(context,host,input,actor,owner,body,other,dispatch,following,tick);
@@ -46,10 +52,10 @@ namespace NativeWorldTextProbe
             }
 
             void Run(string name,int[] columns,bool fromAbove,int maxShots,bool mixed=false,
-                bool slope=false,bool platform=false,bool reverse=false)
+                bool slope=false,bool platform=false,bool reverse=false,bool direct=false)
             {
                 const int floor=110;
-                int row=floor-(slope || platform ? 16 : 23);
+                int row=floor-(direct ? 16 : slope || platform ? 18 : 23);
                 // Each run replaces the test terrain at the same absolute
                 // coordinates. Retire the prior world's projectile and
                 // blacklist once, never during an order.
@@ -97,11 +103,35 @@ namespace NativeWorldTextProbe
                 int ticks=0,shots=0,attached=0,first=0,top=0;
                 int isolated=0,longest=0;
                 bool live=false,held=false,cutAttached=false,shared=false;
+                bool checkedReceipt=false,checkedBinding=false,paused=false;
                 int life=body.statLife;
                 while (++ticks<=3600 && GetOptional(actor,"TaskWork")!=null)
                 {
+                    if (name=="paused-platform" && !paused && GetOptional(order,"Perch") is object edge &&
+                        GetOptional(edge,"Edge")!=null && GetOptional(edge,"Travel") is object edgeTrip &&
+                        ReferenceEquals(GetOptional(Get(order,"Journey"),"current"),edgeTrip) &&
+                        (long)Get(Get(order,"Journey"),"sequence")>0)
+                    {
+                        ticks+=PauseConstructionTravel(crew,actor,order,edge,tick);
+                        paused=true;
+                    }
                     var before=body.Bottom;
                     var anchor=held ? ((Projectile)Get(mobility,"Hook")).Center.ToTileCoordinates() : default;
+                    if (held && columns.Length==1 && (slope || platform) && !checkedBinding)
+                    {
+                        var work=GetOptional(Get(Get(job,"Current"),"State"),"Work");
+                        var receipt=Get(nav,"hookReceipt");
+                        if (!checkedReceipt && !(bool)Get(receipt,"Bound") && (bool)Call(receipt,"Matches",body,mobility))
+                        {
+                            RejectWrongShot(body,mobility,receipt,null);
+                            checkedReceipt=true;
+                        }
+                        if (work!=null && GetOptional(work,"AnchorBinding") is object binding)
+                        {
+                            RejectWrongShot(body,mobility,receipt,binding);
+                            checkedBinding=true;
+                        }
+                    }
                     if (held && slope && !shared)
                     {
                         var work=GetOptional(Get(Get(job,"Current"),"State"),"Work");
@@ -149,14 +179,18 @@ namespace NativeWorldTextProbe
                         Vector2.Distance(before,body.Bottom)<24 && !body.dead && !(bool)Get(actor,"Faulted"),
                         "bounded red scan and real continuous movement on "+name);
                 }
+                if (name=="paused-platform") Require(paused,"an actual platform edge journey was suspended");
                 int left=columns.Count(x=>Main.tile[x,row].active());
                 Console.WriteLine($"SUPPORT {name} first={first} ticks={ticks} shots={shots} attached={attached} top={top} cutAttached={cutAttached} longest={longest} left={left} feet={body.Bottom} life={life}/{body.statLife}");
                 // With a pair, one direction offers a real flat lip and
                 // the other can expose the slope. Both are legal arrivals.
-                bool reached=columns.Length==1 && (slope || platform) ? cutAttached :
+                bool reached=direct ? shots==0 && attached==0 && top==0 :
+                    columns.Length==1 && (slope || platform) ? cutAttached :
                     top>0 || slope && cutAttached;
-                if (slope && columns.Length==1) Require(shared,"the attached hand checked a shared anchor");
-                Require(first>0 && first<800 && shots<=maxShots && (fromAbove || attached>0) && reached &&
+                if (!direct && slope && columns.Length==1) Require(shared,"the attached hand checked a shared anchor");
+                if (!direct && columns.Length==1 && (slope || platform))
+                    Require(checkedReceipt && checkedBinding,"a hanging worker needs the same delivered shot before and after binding");
+                Require(first>0 && first<800 && shots<=maxShots && (direct || fromAbove || attached>0) && reached &&
                     left==0 && (string)Get(job,"State")=="succeeded" && body.statLife==life && body.Bottom.Y==floor*16 &&
                     GetOptional(actor,"TaskTravel")==null && GetOptional(actor,"TaskWorldHand")==null && following(),
                     "reach, remove all supports and land before resuming follow on "+name);

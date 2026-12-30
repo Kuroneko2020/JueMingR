@@ -99,12 +99,24 @@ namespace NativeWorldTextProbe
                     (!wall || body.inventory[0].stack==500-length),"finish "+label+" with native material use");
                 Require(sparse || trips>0 && trips*2<length && longest>=4,"continuous work after moving "+label);
             }
-            Run("ground");
-            Run("hover",hover:true);
-            Run("column",hover:true,column:true);
-            Run("sparse",hover:true,sparse:true);
-            Run("boundary",hover:true,sparse:true,boundary:true);
-            Run("wall",wall:true);
+            // Retain every native drop and pickup during the station runs.
+            // Their excavated dirt must not supply the next fixture's map.
+            var drops=Main.item;
+            try
+            {
+                Main.item=Enumerable.Range(0,drops.Length).Select(i=>new WorldItem{whoAmI=i}).ToArray();
+                Run("ground");
+                Run("hover",hover:true);
+                Run("column",hover:true,column:true);
+                Run("sparse",hover:true,sparse:true);
+                Run("boundary",hover:true,sparse:true,boundary:true);
+                Run("wall",wall:true);
+                ConstructionStock(context,host,input,actor,owner,body,other,dispatch,following);
+            }
+            finally
+            {
+                Main.item=drops;
+            }
             Call(host,"ClearProjection");
         }
     }

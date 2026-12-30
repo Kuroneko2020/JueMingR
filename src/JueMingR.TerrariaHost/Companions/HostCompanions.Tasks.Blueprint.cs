@@ -300,6 +300,32 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool IsBrush(Item item) => item.type == ItemID.Paintbrush || item.type == ItemID.SpectrePaintbrush;
         private static bool IsRoller(Item item) => item.type == ItemID.PaintRoller || item.type == ItemID.SpectrePaintRoller;
 
+        // A seed cannot be used in empty air. Admit only a real bill
+        // for this exact target, preserving both items through travel.
+        // Place one base via ItemCheck and read its receipt before the
+        // ordinary planner can select a separate conversion use.
+        private CompanionTaskOutcome PrepareSeedBase(TaskExecution execution, BlueprintWork state, Point point,
+            TileFact current,CaptureCell target,BlueprintSubstrateRecipe recipe)
+        {
+            var actor=execution.Actor;
+            bool SeedReady()
+            {
+                if (!HostBlueprint.CompanionMaterial.SeedRecipe(state.Owner,target,out var fresh) ||
+                    fresh!=recipe) return false;
+                int slot=WorldToolSlot(actor,"place_tile",recipe.ConversionItem,current,point);
+                if (slot<0) return false;
+                var seed=actor.Body.inventory[slot];
+                return seed.consumable && seed.createTile==target.TileType && seed.placeStyle==0;
+            }
+            if (!SeedReady())
+                return TaskOutcome("waiting","缺少目标格所需材料或工具，补齐后可以继续。",state.Moves);
+            if (WorldToolSlot(actor,"place_tile",recipe.BaseItem,current,point)<0)
+                return TaskOutcome("waiting","缺少播种所需的基底方块。",state.Moves,reason:"seed-base");
+            return PrepareBlueprintWork(execution,state,point,current,"place_tile",
+                item=>item.type==recipe.BaseItem && item.consumable && item.createTile==recipe.BaseTile,
+                objectReady:SeedReady);
+        }
+
         private CompanionTaskOutcome PrepareMossBase(TaskExecution execution, BlueprintWork state, Point point,
             TileFact current,CaptureCell target)
         {
@@ -380,7 +406,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void BindBlueprintHand(TaskExecution execution, BlueprintWork state)
         {
-            var hand = state.Work.Hand;
+            var hand = state.Work?.Hand;
             if (hand == null || hand.Completed != null) return;
             hand.ContinueBlueprint = () =>
             {
@@ -476,6 +502,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (execution.State is BlueprintWork state)
             {
                 state.Order?.Exit?.Watch?.Dispose();
+                state.Order?.Scaffold?.Release(state.Owner);
                 state.Owner.ReleaseTaskProjectionRead(state.Read);
             }
             CancelWorldUse(execution);

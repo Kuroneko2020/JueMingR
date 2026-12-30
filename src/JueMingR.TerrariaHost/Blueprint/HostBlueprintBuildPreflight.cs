@@ -239,7 +239,8 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             if (wall) return HasBuildSupport(x,y,-1,false,true);
             var raw = Main.tile[x,y];
-            if (Main.tileMoss[item.createTile]) return raw.nactive() && raw.type == TileID.Stone;
+            if (Main.tileMoss[item.createTile] || BlueprintSubstrateRecipe.TryGet(item.createTile,out _))
+                return raw.nactive() && CompanionMaterial.Converts(item,raw.type);
             // Wall/side attachment can pass PlaceTile and still lose the
             // entire block on the first frame. Include the server's actual
             // fall test (which reads two tiles down), even as a guest.

@@ -105,7 +105,7 @@ namespace JueMingR.TerrariaHost.Companions
                     TaskTravel.Destination?.StandAnchor?.TravelSpacing(body, TaskTravel.Feet) ?? body.width) : 0f;
             bool needsAir = body.wet && body.breath < body.breathMax / 3 && !body.gills && !mobility.Observed.BreathProtected;
             if (!body.wet) { lastAir = body.Center; hasAir = true; }
-            bool lava = body.lavaWet && !body.lavaImmune && (!mobility.Observed.Ready || mobility.Observed.LavaTime <= 24);
+            bool lava = CompanionMotionProbe.InLavaDanger(body, mobility.Observed);
 
             var activityThreats = fishing?.Threats ?? ConstructionThreats;
             int escape;
@@ -137,34 +137,11 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (canAttack || combatTarget == null) openingTarget = null;
 
-            // The idle frames between construction hands still belong to
-            // the worksite. Steering back to the standby anchor here makes
-            // a hovering worker cross the room during its own animation.
-            if (!inside && ConstructionThreats!=null && (TaskTravel==null || TaskTravel.LocalHold) &&
-                !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted &&
-                !mobility.Observed.GrappleInFlight && !mobility.Observed.GrappleAttached)
-            {
-                var hold=new CompanionMobilityFrame { Status="停留" };
-                if (TaskTravel?.WalkingHand!=null)
-                    hold.Move=HostCompanions.WalkingHandInput(body,mobility,TaskTravel.WalkingHand);
-                else if (TaskTravel!=null && TaskTravel.FootingShift!=0)
-                    hold.Move=HostCompanions.FootingShiftInput(body,mobility,TaskTravel);
-                if (body.mount.Active && mobility.Observed.UnlimitedMountHover)
-                {
-                    if (Math.Abs(body.velocity.X)>body.runSlowdown) hold.Move=-Math.Sign(body.velocity.X);
-                    if (Math.Abs(body.velocity.Y)>CompanionNativeContact.HoverAcceleration(body))
-                        hold.Vertical=-Math.Sign(body.velocity.Y);
-                }
-                return hold;
-            }
-
-            // A settled or unavailable bank needs ordinary native physics without
-            // navigation's small correction inputs. Dangers still get their
-            // usual temporary goal, and the fixed anchor remains intact.
-            if (!inside && fishing != null && (fishing.Hold || fishing.WaitingForStand) &&
-                !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted &&
-                !mobility.Observed.GrappleInFlight && !mobility.Observed.GrappleAttached)
-                return new CompanionMobilityFrame { Status = "停留" };
+            // Holding the current position is a request. Navigation still
+            // observes an airborne body or an outstanding native operation.
+            bool holdWork = ConstructionThreats != null && (TaskTravel == null || TaskTravel.LocalHold);
+            bool holdBank = fishing != null && (fishing.Hold || fishing.WaitingForStand);
+            bool requestHold = !inside && !temporary.HasValue && (holdWork || holdBank);
 
             Vector2 footOffset = new Vector2(0, body.height * .5f * body.gravDir);
             Vector2 goal = center + footOffset;
@@ -197,12 +174,15 @@ namespace JueMingR.TerrariaHost.Companions
             else Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
             Navigator.FixedOwnerProjectionAt = TaskTravel?.Destination?.OwnerProjectionAt;
             Navigator.HoldingPosition = TaskTravel?.LocalHold == true;
-            Navigator.AirWork = TaskTravel?.AirWork == true;
-            Navigator.BoardForWork = TaskTravel?.BoardForWork == true;
+            Navigator.HoldingConstruction = requestHold && holdWork;
+            var work = ConstructionThreats != null && kind == NavigationGoalKind.FixedStand ? TaskTravel : null;
+            Navigator.Receiver = work?.HookFace != null ? CompanionNavigator.Landing.Hook :
+                TaskTravel?.BoardForWork == true ? CompanionNavigator.Landing.Hover :
+                TaskTravel?.AirWork == true ? CompanionNavigator.Landing.Transit : CompanionNavigator.Landing.Surface;
             var frame = Navigator.Decide(body, mobility, goal, velocity, new NavigationAcceptance(kind, spacing),
                 emergency, escape, jumpClear, followInAir, targetContactKnown, method,
                 TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, taskFishing || TaskTravel != null,
-                targetContactKnown ? null : pose.MissingSupportCell);
+                targetContactKnown ? null : pose.MissingSupportCell, requestHold, work);
             frame.TemporaryGoal = Navigator.TemporaryControl;
             return frame;
         }
