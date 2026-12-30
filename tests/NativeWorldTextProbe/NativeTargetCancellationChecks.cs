@@ -66,6 +66,7 @@ namespace NativeWorldTextProbe
                     bind(action, null);
                 }
                 CheckF5Handoff(context, replay, bind);
+                CheckPickBinding(context, replay, bind, bindings.Get("item-browser.pick"));
                 Console.WriteLine("PASS Targets cancellation: legal Mouse2 announcement and page pick, actual Targets then Shell, F5/W handoff and real release; cold transitions use controlled CPU observer callbacks, not rendered Draw proof.");
             }
             finally
@@ -84,7 +85,7 @@ namespace NativeWorldTextProbe
         // Keyboard.GetState refresh. Never replenish that cache before mapping:
         // BeginUpdate and suppression are allowed to consume it. Only the final
         // refresh receives the immutable physical sample, including held keys.
-        private sealed class InputReplay
+        internal sealed class InputReplay
         {
             private readonly object input, hotkeys;
             internal InputReplay(object input) { this.input = input; hotkeys = Get(input, "Hotkeys"); }
@@ -105,6 +106,7 @@ namespace NativeWorldTextProbe
                 // cache source and owned mouse-token filtering. No device runs.
                 bool cachedW = Array.IndexOf(Main.keyState.GetPressedKeys(), Keys.W) >= 0;
                 PlayerInput.Triggers.Reset(); PlayerInput.Triggers.Current.Up = cachedW;
+                PlayerInput.Triggers.Current.MouseLeft = mouseKeys.Contains("Mouse1");
                 PlayerInput.Triggers.Current.MouseRight = mouseKeys.Contains("Mouse2"); PlayerInput.Triggers.Update();
                 Call(input, "AfterMapping");
                 Main.keyState = physical;
@@ -113,6 +115,53 @@ namespace NativeWorldTextProbe
                 foreach (Keys key in new[] { Keys.W, Keys.F5, Keys.Escape })
                     Require(frozen.IsKeyDown(key) == physical.IsKeyDown(key) && (bool)Call(hotkeys, "IsDown", (int)key) == physical.IsKeyDown(key),
                         "trusted final sample preserves physical " + key + " independently of consumed mapping cache");
+            }
+        }
+
+        private static void CheckPickBinding(object context, InputReplay replay, Action<string,HotkeyChord> bind, HotkeyChord old)
+        {
+            var targets=Get(Get(context,"Browser"),"Targets"); var input=Get(context,"Input");
+            var shell=Get(context,"Shell"); var state=Get(shell,"State"); var guidance=Get(context,"Guidance");
+            object layer=Get(guidance,"World"), status=Get(guidance,"LayerStatus");
+            var camera=Main.screenPosition; var position=Main.LocalPlayer.position;
+            Action<bool,bool> frame=(left,right)=>
+            {
+                replay.Left=left; replay.Sample(right);
+                Call(targets,"ProcessInput"); Call(shell,"ProcessInput");
+            };
+            try
+            {
+                Require(HotkeyChord.TryParse("Mouse1",out var mouse,out _),"pick mouse binding parses");
+                Call(shell,"CloseAndSubmitPosition"); Set(state,"Ready",true);
+                Set(guidance,"LayerStatus",Enum.Parse(status.GetType(),"Ready"));
+                bind("item-browser.pick",mouse);
+                frame(false,false); frame(false,false);
+                frame(true,false);
+                Require((bool)Get(targets,"Picking") && (int)Get(targets,"pending")==0 &&
+                    !PlayerInput.Triggers.Current.MouseLeft && ((int)Get(input,"ReadOnlyMouseMask")&1)!=0 &&
+                    !(bool)Get(state,"Visible"),"a mouse-bound pick enters directly and owns the native press");
+                frame(true,false); Call(targets,"Update",(long)Get(targets,"tick")+720);
+                Require((bool)Get(targets,"Picking") && (int)Get(targets,"pending")==0,"no automatic click or idle timeout after 720 updates");
+                Main.screenPosition=Microsoft.Xna.Framework.Vector2.Zero;
+                Main.LocalPlayer.position=new Microsoft.Xna.Framework.Vector2(300,300);
+                Call(layer,"Prepare"); var text=Get(layer,"PickText"); int layouts=(int)Get(text,"Layouts");
+                var first=(Microsoft.Xna.Framework.Vector2)Get(layer,"pickLabel");
+                Require((bool)Get(layer,"pickVisible") && ((string[])Get(text,"lines"))[0]=="左键点击需要查询的物品，Esc/右键 取消",
+                    "local pick prompt retains both cancellation gestures");
+                Main.LocalPlayer.position.X+=32; Call(layer,"Prepare");
+                Require(((Microsoft.Xna.Framework.Vector2)Get(layer,"pickLabel")).X>first.X && (int)Get(text,"Layouts")==layouts,
+                    "moving the player reprojects the same line without a new text layout");
+                frame(false,false); frame(false,false); frame(true,false);
+                Require((int)Get(targets,"pending")==1 && !PlayerInput.Triggers.Current.MouseLeft,"fresh click after release requests one frozen target");
+                frame(false,true); Call(layer,"Prepare");
+                Require(!(bool)Get(targets,"Busy") && !(bool)Get(state,"Visible") && !(bool)Get(layer,"pickVisible") &&
+                    !PlayerInput.Triggers.Current.MouseRight,"right-click during proof consumes cancellation and returns to gameplay");
+                frame(false,false); frame(false,false);
+            }
+            finally
+            {
+                replay.Left=false; Call(targets,"Cancel",(object)null); bind("item-browser.pick",old);
+                Main.screenPosition=camera; Main.LocalPlayer.position=position; Set(guidance,"LayerStatus",status);
             }
         }
 
@@ -138,7 +187,7 @@ namespace NativeWorldTextProbe
             try
             {
                 Set(state, "Ready", true);
-                foreach (string scenario in new[] { "pick-held-Escape", "query-same-Escape", "pick-same-Mouse2", "cold-query-same-Escape", "cold-announcement-held-Escape" })
+                foreach (string scenario in new[] { "pick-held-Escape", "query-same-Escape", "pick-same-Mouse2", "cold-query-same-Escape", "cold-query-same-Mouse2", "cold-announcement-held-Escape" })
                 {
                     Call(targets, "Cancel", (object)null); Call(shell, "CloseAndSubmitPosition");
                     frame(false, Array.Empty<Keys>()); frame(false, Array.Empty<Keys>());

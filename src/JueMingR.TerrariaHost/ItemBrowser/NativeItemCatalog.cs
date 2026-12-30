@@ -14,7 +14,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
     // A language event includes same-culture resource hot reloads.
     internal sealed partial class NativeItemCatalog : IDisposable
     {
-        private readonly List<CatalogItem> items = new List<CatalogItem>();
+        private readonly BrowserCatalog.Builder items = new BrowserCatalog.Builder();
         private readonly List<ItemRelation> recipes = new List<ItemRelation>();
         private readonly Dictionary<long, int> stations = new Dictionary<long, int>();
         private readonly Dictionary<int, int> walls = new Dictionary<int, int>();
@@ -59,6 +59,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal Exception CaptureFailure;
 #endif
         internal NativeItemCatalog() { LanguageManager.Instance.OnLanguageChanged += LanguageChanged; }
+        internal void InvalidateSession() { dirty = true; }
         private void LanguageChanged(LanguageManager manager) { dirty = true; }
         internal void ObserveContext()
         {
@@ -99,7 +100,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
 #endif
                     }
                     Status = "准备物品 " + (itemCursor - 1) + "/" + (ItemID.Count - 1);
-                    if (itemCursor == ItemID.Count) { Catalog = new BrowserCatalog(items.ToArray()); Revision++; }
+                    if (itemCursor == ItemID.Count) { Catalog = items.Build(); Revision++; }
                     return;
                 }
                 int last = Math.Min(Recipe.numRecipes, recipeCursor + 32);
@@ -131,7 +132,8 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         { dirty = false; itemCursor = placementCursor = 1; recipeCursor = failures = ExcludedIdentities = 0; items.Clear(); recipes.Clear(); stations.Clear(); walls.Clear(); placementNames.Clear(); ClearMaterialPlacement(); Catalog = null; Recipes = null; Revision++; PlacementGeneration++; }
         // A cold world gesture needs only canonical placement metadata. It does
         // not materialize descriptions, recipes, drops, shops, or the directory.
-        // The gesture owns the demand and cancellation; no background warm-up.
+        // Only this placement request ends on cancellation. The independent
+        // world preload shares the capture allowance and any completed keys.
         internal void StepPlacement()
         {
             ObserveContext(); if (dirty) Reset();

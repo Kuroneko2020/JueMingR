@@ -611,7 +611,12 @@ namespace JueMingR.TerrariaHost.F5
             Func<int, bool> prior = State.BeforeLeave;
             State.BeforeLeave = page => { long intent=++secondaryNavigation, session=maps?.Session??0; int from=State.Page, layout=State.Layout.Generation; long focus=this.inputState.FocusGeneration; if (MapPopup != null && !MapPopup.TryLeave(() => { if(intent!=secondaryNavigation || failed || !State.Visible || State.Page!=from || State.Layout.Generation!=layout || (maps?.Session??0)!=session || focus!=this.inputState.FocusGeneration || !CanResumeSecondaryNavigation)return; if (page < 0) State.Close(); else State.Navigate(page); })) return false; if (prior != null && !prior(page)) return false; if (Browser != null && !Browser.RequestFinish()) return false; Browser?.Suspend(); HotkeyPopup?.Close(); StylePopup?.Close(); DeathPopup?.Close(); FootprintPopup?.Close(); State.Layout.About.Leave(); return true; };
         }
-        internal void AttachBrowser(IBrowserPage page) { if (Browser != null) throw new InvalidOperationException("Browser already attached."); Browser = page; }
+        internal void AttachBrowser(IBrowserPage page)
+        {
+            if (Browser != null) throw new InvalidOperationException("Browser already attached.");
+            Browser = page;
+            page.AttachBindings(OpenHotkey, drawKeyboard);
+        }
         internal F5Rect BlueprintMaterialsAnchor()
         {
             if (!renderer.RefreshResources()) return State.Layout.Viewport.Offset(State.X, State.Y);
@@ -1438,6 +1443,7 @@ namespace JueMingR.TerrariaHost.F5
                 dispatchBlueprint = !choosing && !uiWheelOwner && CanDispatchBlueprintEdit(inputActive, materialsWasVisible, popupPointer);
                 dispatchJourneyClose = journeyClose;
                 dispatchTarget = targetHotkey; dispatchMap = mapHotkey;
+                dispatchBrowser = hotkeyContext && !f5 && !uiWheelOwner && !popupPointer;
                 dispatchCompanion = inputActive && CanToggleCompanionsFromHotkey;
                 // A single compiled-match pass owns every primary. In particular,
                 // a bound Mouse1 cannot both confirm a preview and start a drag.
@@ -1482,6 +1488,8 @@ namespace JueMingR.TerrariaHost.F5
         private bool AdmitHotkey(HotkeyAction action, HotkeyChord chord)
         {
             if (EditingZones) return false;
+            if (Browser?.HandlesHotkey(action.Id) == true)
+                return dispatchBrowser && CanBrowseInput && (chord.MainKey < 256 || !TargetPointerOwned);
             if (QuickItems != null && action.Id.StartsWith("items.quick-use.", StringComparison.Ordinal))
                 return (chord.MainKey < 256 ? dispatchGameplay || dispatchQuick :
                     dispatchGameplay && !inputState.NativeSlotAtPointer()) && CanHoverUse;

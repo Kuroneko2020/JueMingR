@@ -46,7 +46,7 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Features.QuickItems.QuickItemCandidate", "JueMingR.Features.QuickItems.QuickItemChoice",
                 "JueMingR.Features.QuickItems.QuickItemRules", "JueMingR.Features.QuickItems.QuickItemDocument",
                 "JueMingR.Features.QuickItems.QuickItemSettings",
-                "JueMingR.Features.ItemBrowser.BrowserCatalog", "JueMingR.Features.ItemBrowser.RelationIndex", "JueMingR.Features.ItemBrowser.BrowserWorkspace",
+                "JueMingR.Features.ItemBrowser.BrowserCatalog", "JueMingR.Features.ItemBrowser.BrowserCatalog+Builder", "JueMingR.Features.ItemBrowser.RelationIndex", "JueMingR.Features.ItemBrowser.BrowserWorkspace",
                 "JueMingR.Features.ChestLocator.ChestKnowledge",
                 "JueMingR.Features.Announcements.AnnouncementCooldown", "JueMingR.Features.Announcements.AnnouncementSettings",
                 "JueMingR.Features.Announcements.AnnouncementCodec", "JueMingR.Features.Announcements.SafeChatText",

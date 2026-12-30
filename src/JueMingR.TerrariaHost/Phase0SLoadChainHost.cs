@@ -1039,6 +1039,7 @@ namespace JueMingR.TerrariaHost
                 MapFeatures?.LandmarkLayer.Attach(Footprints?.Layer, () => Shell.BlocksMapInput || MapFeatures.Layer.OwnsPointer);
                 notes = new Notes.HostNotes(gameDirectory);
                 if (PackageId.StartsWith("item-browser-", StringComparison.Ordinal) || quickPackage) Browser = new ItemBrowser.HostItemBrowser(gameDirectory, worldTiles, Input);
+                if (Guidance != null && Browser != null) Guidance.World.BrowserPicking = () => Browser.Targets.Picking;
                 if (Companions != null)
                 {
                     Companions.ChatKnowledge = Browser?.Knowledge;
@@ -1079,7 +1080,7 @@ namespace JueMingR.TerrariaHost
                     RecordBiomeFailure("COMBAT_FOXSPARKS_ABI", foxsparksError);
                 var hotkeys = hotkeyPackage ? new Hotkeys.HostHotkeys(gameDirectory, runtime, preferences, items, Labels, WorldTargets, WorldObjects,
                     informationPackage ? Information : null, () => Shell != null && Shell.CanAdjustInformation, () => Shell?.RequestInformationAdjustment(), Guidance, DeathRecords, MapFeatures, Footprints, Browser == null ? (Func<bool>)null : Browser.CanAnnounce, Browser == null ? (Action<HotkeyChord>)null : Browser.Announce, Browser?.Announcements, QuickItems, CoinDeposit, Recovery, Processing, ShortFeedback, Tools, Fishing, Combat, CombatObservation, Journey, hiddenAccess, () => Shell?.ToggleJourneyFromHotkey(), Movement, Blueprint, View, CombatExperiments, Afk, Companions == null ? (Func<bool>)null : () => Shell != null && Shell.CanToggleCompanionsFromHotkey, Companions == null ? (Action<HotkeyChord>)null : chord => Shell?.ToggleCompanionsFromHotkey(chord),
-                    instrumentGuide: Guide) : null;
+                    instrumentGuide: Guide, browser: Browser) : null;
                 hotkeyFeedback = hotkeys?.Feedback;
                 Shell = new F5Shell(runtime, preferences, notes, items, Input, hotkeys, Labels, WorldTargets, WorldObjects, Information, Guidance, DeathRecords, MapFeatures, Footprints, Browser?.Announcements, hiddenAccess, showCompanionAiPages: false)
                 { LayersReady = f5LayersReady, FailureReport = Report };

@@ -60,7 +60,7 @@ namespace NativeWorldTextProbe
             {
                 Main.rand = new UnifiedRandom(789); var reference = new UnifiedRandom(789);
                 for (int i = 0; i < 100; i++) Call(subject, "Step", false);
-                Require(subject.GetType().GetProperty("Catalog", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(subject) == null && (long)Get(subject, "ItemReads") == 0, "closed browser does no cold catalog work");
+                Require(subject.GetType().GetProperty("Catalog", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(subject) == null && (long)Get(subject, "ItemReads") == 0, "a bare catalog without any demand does no work");
                 int steps = 0;
                 while (!(bool)Get(subject, "Ready") && steps++ < 400)
                 {
@@ -100,6 +100,7 @@ namespace NativeWorldTextProbe
                 var lunar = ((System.Collections.IEnumerable)Call(Get(sources, "Shimmer"), "Find", 3461, true, -1)).Cast<object>().Select(r => (int)Get(r, "Output")).ToArray();
                 Require(lunar.SequenceEqual(new[] { 5408, 5401, 5403, 5402, 5406, 5407, 5405, 5404 }), "actual moon index order");
                 Console.WriteLine("PASS: actual .8 drop reports and shimmer declarations; globals once; no random operations.");
+                CheckPreload(assembly);
                 CheckShops(assembly);
                 NativeTargetMotionInputChecks.CameraPredicate(assembly, subject);
                 NativeTargetGestureChecks.Run(assembly, subject);
@@ -109,6 +110,44 @@ namespace NativeWorldTextProbe
                 NativeBrowserCompositionChecks.Run(assembly);
             }
             finally { ((IDisposable)subject).Dispose(); }
+        }
+        private static void CheckPreload(Assembly assembly)
+        {
+            long mapping = 0;
+            Func<long> clock = () => mapping;
+            var owner = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge", true),
+                BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { clock }, null);
+            try
+            {
+                var native = Get(owner,"Native"); var sources = Get(owner,"Sources"); var shops = Get(owner,"Shops");
+                Call(native,"BindPlacementClock",clock);
+                Func<long> reads = () => (long)Get(native,"ItemReads") + (long)Get(native,"PlacementReads") +
+                    (long)Get(native,"RecipeReads") + (long)Get(sources,"NpcReads") + (long)Get(sources,"ShimmerReads");
+                Call(owner,"StepWorld"); Require(reads()==0,"no world preparation before the first mapping");
+                mapping++; Call(owner,"StepWorld"); long start=reads();
+                Require(start>0 && start<=64,"world entry begins bounded capture without an open page");
+                Call(owner,"StepWorld"); Call(native,"StepPlacement"); Call(owner,"Step",true);
+                Require(reads()==start,"page, placement and repeated outer update share one opportunity");
+                Call(owner,"Step",false); mapping++; Call(owner,"StepWorld");
+                Require(reads()==start,"idle world capture skips real mappings");
+                Call(owner,"Step",true); long resumed=reads();
+                Require(resumed>start && resumed-start<=64,"opening early advances the existing cursor");
+                Call(owner,"Step",false);
+                for(int i=0;i<5000 && !(bool)Get(sources,"Done");i++)
+                { mapping++; Call(owner,"StepWorld"); }
+                Require((bool)Get(native,"Ready") && (bool)Get(sources,"Done") && (bool)Call(sources,"IsCurrent",native) &&
+                    GetOptional(sources,"Drops")!=null && GetOptional(sources,"Shimmer")!=null,"closing mid-load lets all shared families finish");
+                var catalog=Get(native,"Catalog"); long revision=(long)Get(owner,"Revision"), total=reads();
+                for(int i=0;i<120;i++)
+                { mapping++; Call(owner,"StepWorld"); Call(owner,"Step",i%2==0); }
+                Require(ReferenceEquals(catalog,Get(native,"Catalog")) && (long)Get(owner,"Revision")==revision && reads()==total &&
+                    (long)Get(shops,"ShopReads")==0,"completed world survives reopen without rescans or shop reads");
+                Call(owner,"NewSession"); Call(owner,"StepWorld");
+                Require(!(bool)Get(native,"CatalogCurrent") && reads()==total,"reconnect revokes old data without minting an opportunity");
+                for(int i=0;i<3;i++){ mapping++; Call(owner,"StepWorld"); }
+                Require(reads()>total && reads()-total<=64,"new session restarts bounded preparation");
+            }
+            finally { ((IDisposable)owner).Dispose(); }
         }
         private static void CheckShops(Assembly assembly)
         {

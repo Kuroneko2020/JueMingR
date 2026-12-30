@@ -67,7 +67,7 @@ namespace NativeWorldTextProbe
             // Its two exact action messages are checked in CombatIntegrationCpu.
             string[] once={"combat.aim-lock","information-window.adjust","announcement.send","tools.mining.select","companions.manage","companions.zones.edit",
                 "blueprint.placed-list","blueprint.capture","blueprint.save","blueprint.library","blueprint.move","blueprint.remove",
-                "blueprint.mirror","blueprint.trim","blueprint.trim.confirm","blueprint.materials"};
+                "blueprint.mirror","blueprint.trim","blueprint.trim.confirm","blueprint.materials","item-browser.search","item-browser.pick"};
             Require(!(bool)Get(Get(context,"hiddenAccess"),"IsUnlocked") && registry.Find("combat.npc-path")!=null,
                 "ordinary isolated composition remains locked; path action is public");
             var actions=registry.Actions.Where(a=>!once.Contains(a.Id) && !a.Id.StartsWith("items.quick-use.",StringComparison.Ordinal)).ToArray();
@@ -77,8 +77,8 @@ namespace NativeWorldTextProbe
             Require(ImmediateSwitchIds.Length==42 && CommittedSwitchIds.Length==39 && expected.Distinct(StringComparer.Ordinal).Count()==81 &&
                 actions.Length==81 && actions.Select(a=>a.Id).Distinct(StringComparer.Ordinal).Count()==81 &&
                 actions.Select(a=>a.Id).OrderBy(id=>id,StringComparer.Ordinal).SequenceEqual(expected.OrderBy(id=>id,StringComparer.Ordinal)) &&
-                once.Length==16 && once.Distinct(StringComparer.Ordinal).Count()==16 && once.All(id=>registry.Find(id)!=null),
-                "81 unique registered switches match the independent 42 Immediate/39 Committed identities; sixteen distinct once-actions remain registered");
+                once.Length==18 && once.Distinct(StringComparer.Ordinal).Count()==18 && once.All(id=>registry.Find(id)!=null),
+                "81 unique registered switches match the independent 42 Immediate/39 Committed identities; eighteen distinct once-actions remain registered");
             CheckZoneReservation(context, registry);
             Require(ImmediateSwitchIds.Count(id=>id=="blueprint.substitution")==1 && !CommittedSwitchIds.Contains("blueprint.substitution") &&
                 !once.Contains("blueprint.substitution") && actions.Count(a=>a.Id=="blueprint.substitution")==1,
@@ -173,7 +173,7 @@ namespace NativeWorldTextProbe
             Require((int)Get(display,"Count")==0 && (int)Get(feedback,"PendingCount")==0,"session end releases all requests synchronously");
             Call(context,"UpdateRuntime");
             MapFailure(context,registry,display);
-            Console.WriteLine("PASS: 81 registered switch consumers (42 Immediate/39 Committed), sixteen once-actions classified separately in the ordinary locked composition, real bidirectional substitution and landmark state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
+            Console.WriteLine("PASS: 81 registered switch consumers (42 Immediate/39 Committed), eighteen once-actions classified separately in the ordinary locked composition, real bidirectional substitution and landmark state/feedback, runtime/commit separation, modes, owner tokens, bounded replacement, native ownership, fallback, no network and idle/session cleanup.");
         }
         private static void CheckZoneReservation(object context, HotkeyRegistry registry)
         {
