@@ -44,6 +44,7 @@ namespace JueMingR.TerrariaHost.F5
         EnableViewUnlock, DisableViewUnlock, ViewZoomMinus, ViewZoomTrack, ViewZoomPlus, ViewZoomValue,
         MovementJumpOn, MovementJumpOff, MovementDashOn, MovementDashOff, MovementTeleportOn, MovementTeleportOff, MovementDashMode,
         MovementFallOn, MovementFallOff, MovementFallConfigure,
+        MovementGrappleOn, MovementGrappleOff, MovementGrappleConfigure,
         BlueprintCapture, BlueprintSave, BlueprintToolbarOn, BlueprintToolbarOff, BlueprintLibrary, BlueprintMove, BlueprintRemove,
         BlueprintMirror, BlueprintTrim, BlueprintConfirmTrim, BlueprintAutoBuildOn, BlueprintAutoBuildOff, BlueprintMaterials,
         BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintConfigureBuild, BlueprintCreateRed, BlueprintConfirmRed,

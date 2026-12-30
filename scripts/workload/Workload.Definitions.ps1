@@ -362,6 +362,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeSmartFallCobwebChecks.cs'=@('native-MovementSmartFallCpu')
         'tests/NativeWorldTextProbe/NativeSmartFallBorrowChecks.cs'=@('native-MovementSmartFallCpu')
         'tests/NativeWorldTextProbe/NativeSmartFallScopeChecks.cs'=@('native-MovementSmartFallCpu')
+        'tests/NativeWorldTextProbe/NativeMovementGrappleRangeChecks.cs'=@('native-MovementSmartFallCpu')
         'tests/Phase0U/MovementConfigurationChecks.cs'=@('fixture-movement-layout')
         'tests/NativeWorldTextProbe/NativeMovementJumpWireChecks.cs'=@('native-MovementJumpCpu')
         'tests/NativeWorldTextProbe/NativeMovementDashChecks.cs'=@('native-MovementDashCpu')

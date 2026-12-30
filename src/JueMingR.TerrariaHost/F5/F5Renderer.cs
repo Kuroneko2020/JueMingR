@@ -27,6 +27,12 @@ namespace JueMingR.TerrariaHost.F5
         private readonly Func<string, float, F5Size> hintMeasure;
         internal void DrawStylePopup(EntityLabels.StylePopup popup)
         { styleRenderer.Draw(popup, Main.spriteBatch, font, background, pixel); }
+        internal GrappleRangePopup GrappleRangePopup { get; set; }
+        internal void DrawGrappleRangePopup()
+        {
+            if (GrappleRangePopup?.Visible == true)
+                GrappleRangePopup.Draw(Main.spriteBatch, pixel, background, button, font, this);
+        }
         internal int SkinGeneration { get; private set; }
         internal object FontIdentity { get { return font; } }
         internal EntityLabelControls EntityControls { get; set; }
@@ -495,6 +501,7 @@ namespace JueMingR.TerrariaHost.F5
             if (BlueprintReplacementPopup?.Visible == true)
                 return state.Visible && BlueprintReplacementPopup.CanHint && !blocked ? BlueprintReplacementPopup.Hint(state.PointerX, state.PointerY, out target) : null;
             var pointer = new Vector2(state.PointerX, state.PointerY);
+            if (GrappleRangePopup?.Contains(pointer) == true) return null;
             if (SmartFallPopup?.Contains(pointer) == true)
                 return state.Visible && !blocked ? SmartFallPopup.Hint(pointer, out target) : null;
             if(CaptureUi!=null && CaptureUi.Visible && CaptureUi.Contains(state.PointerX,state.PointerY))

@@ -46,8 +46,13 @@ namespace JueMingR.TerrariaHost.EntityLabels
         }
         internal void ResetTint(Color defaults)
         {
+            Opacity = defaults.A;
+            ResetRgb(RgbOf(defaults));
+        }
+        internal void ResetRgb(int defaults)
+        {
             hslPreviewCurrent = false;
-            SetRgb(RgbOf(defaults)); Opacity = defaults.A;
+            SetRgb(defaults);
             Hex = Format(Rgb); caret = selection = Hex.Length; Error = null; Revision++;
             Commit();
         }

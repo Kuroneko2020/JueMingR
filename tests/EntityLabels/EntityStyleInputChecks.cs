@@ -148,6 +148,13 @@ namespace Terraria
                 Check(popup.Editor == null && !popup.Visible && !popup.HasCapture && retired.Revision == retiredRevision,
                     "closed popup retires its draft once and repeated Close leaves it untouched");
                 TintInput(popup, clipboard, prepare, frame, () => measurements);
+                var originalAnchor = anchor;
+                foreach (int height in new[] { 252, 220 })
+                {
+                    anchor = new F5Rect(80, 120, 352, height);
+                    ColorPage(popup, anchor, prepare, frame);
+                }
+                anchor = originalAnchor;
                 popup.Click(EntityLabelKind.Enemy, anchor, 9); prepare();
                 Check(popup.NameSize == 90 && popup.Layout.Sliders.Length == 3 && popup.Layout.Commands.Contains(StylePopupCommand.Larger) &&
                     popup.Editor.Opacity == 255 && host.Preferences.Revision == revision, "returning to labels restores only the original size and HSL controls");
@@ -230,6 +237,39 @@ namespace Terraria
             writable = false;
             click(absolute(layout.Buttons[layout.Commands.IndexOf(StylePopupCommand.Close)].Rect));
             Check(!popup.Visible && !popup.HasCapture && submits == 7, "busy tint closes without cancelling its accepted command");
+        }
+        private static void ColorPage(StylePopup popup, F5Rect panel, Action prepare, Action<float, float, bool, bool, Keys[]> frame)
+        {
+            int submitted = 0, returned = 0, last = 0x123456;
+            string title = "抓钩射程预览 · 线条颜色";
+            Action open = () =>
+            {
+                popup.OpenColorPage(title, 9, last, 0xC5F4FC, rgb => { submitted++; last = rgb; return true; }, () => true,
+                    () => { Check(!popup.Visible && !popup.TextInput.Editing, "return retires the old page first"); returned++; });
+                prepare();
+            };
+            var layout = popup.Layout;
+            var none = new Keys[0];
+            Action<F5Rect> click = rect =>
+            {
+                frame(panel.X + rect.X + 2, panel.Y + rect.Y + 2, true, true, none);
+                frame(panel.X + rect.X + 2, panel.Y + rect.Y + 2, false, true, none);
+            };
+            Action<StylePopupCommand> button = command => click(layout.Buttons[layout.Commands.IndexOf(command)].Rect);
+            open();
+            Check(layout.Panel.Equals(panel) && layout.Text[0].Text == title && layout.Sliders.Length == 3 && layout.Commands.Count == 3,
+                "line color replaces the parent at exactly the same size without opacity or size controls");
+            button(StylePopupCommand.Reset); button(StylePopupCommand.Reset);
+            Check(submitted == 1 && last == 0xC5F4FC, "only a changed line color is reset");
+            click(layout.HexField); popup.Editor.Insert("ABC");
+            frame(0, 0, false, true, new[] { Keys.Enter });
+            Check(popup.TextInput.Editing && popup.Editor.Error != null && layout.Panel.Equals(panel) &&
+                layout.Text[layout.ErrorStartIndex].Rect.Bottom <= layout.Buttons[layout.Commands.IndexOf(StylePopupCommand.Back)].Rect.Y,
+                "an incomplete HEX error fits above the fixed footer and preserves the lease");
+            button(StylePopupCommand.Back);
+            Check(returned == 1 && !popup.Visible && submitted == 1, "return cancels incomplete HEX without undoing a submitted edit");
+            open(); button(StylePopupCommand.Close);
+            Check(returned == 1 && !popup.Visible && submitted == 1, "the white cross closes rather than returning");
         }
         private sealed class Probe : IGameSessionProbe { public bool IsSessionActive { get { return true; } } }
         private sealed class Idle : IRuntimeFeature

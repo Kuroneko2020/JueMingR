@@ -23,6 +23,8 @@ namespace JueMingR.TerrariaHost.EntityLabels
         internal Func<int> Size;
         internal Func<int, bool> StepSize;
         internal Microsoft.Xna.Framework.Color? DefaultTint;
+        internal Action Back;
+        internal int DefaultRgb;
         internal Action Reset;
         internal bool Same(StyleTarget other) { return other != null && Entity == other.Entity && World == other.World && WorldObject == other.WorldObject && Information == other.Information && Guidance == other.Guidance; }
         internal static StyleTarget For(IGuidanceControls host, Features.Guidance.GuidanceKind kind)

@@ -61,6 +61,7 @@ namespace JueMingR.TerrariaHost
                     case "zones": name = "禁区显示"; break;
                     case "guidance": name = "方向提示"; break;
                     case "combat-markers": name = "战斗标记"; break;
+                    case "grapple-range": name = "抓钩射程预览"; break;
                     case "mining": name = "采矿标记"; break;
                     case "chest-locator": name = "箱子定位显示"; break;
                     case "information": name = "信息显示"; break;
@@ -314,6 +315,7 @@ namespace JueMingR.TerrariaHost
                 Optional("combat-markers", "draw", c => c.CombatObservation?.World.Draw(), (c, e) => c.CombatObservation?.World.DisplayFailed(), CombatObservation);
                 Shell?.InvalidateZonePass();
                 if (entityLayerStatus != Rendering.WorldLayerStatus.Ready) return;
+                Optional("grapple-range", "draw", c => c.Movement?.DrawGrappleRange(), feature: Movement);
                 Optional("mining", "draw", c => c.Tools?.Mining.Draw(), (c, e) => c.Tools?.Mining.DisplayFailed(), Tools);
                 Optional("chest-locator", "draw", c => c.Browser?.Locator.Draw(), (c, e) => c.Browser?.Locator.SuspendDisplay());
                 // These overlays borrow the native batch without replacing its

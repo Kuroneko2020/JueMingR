@@ -766,7 +766,7 @@ namespace NativeWorldTextProbe
                     using (NativeSmartFallRiskActionsChecks.UseNativeHookFacts())
                     {
                     // Independent responsibility bodies restore their own
-                    // native fixture state. Collect both narrow results in this
+                    // native fixture state. Collect the narrow results in this
                     // one composition; any failure keeps the leaf failed.
                     Exception first = null;
                     try { NativeSmartFallBorrowChecks.Run(context); }
@@ -775,6 +775,8 @@ namespace NativeWorldTextProbe
                     catch (Exception error) { Console.Error.WriteLine("SMART-FALL ACTIONS: " + error); if (first == null) first = error; }
                     try { NativeSmartFallScopeChecks.Run(context); }
                     catch (Exception error) { Console.Error.WriteLine("SMART-FALL SCOPE: " + error); if (first == null) first = error; }
+                    try { NativeMovementGrappleRangeChecks.Run(context); }
+                    catch (Exception error) { Console.Error.WriteLine("GRAPPLE RANGE: " + error); if (first == null) first = error; }
                     if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
                     }
                     NativeCombatHandoffChecks.RunCobweb(context);
