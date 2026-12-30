@@ -120,8 +120,15 @@ namespace NativeWorldTextProbe
                     var key=Controls(ui).Single(c=>(string)GetOptional(Get(c,"Element"),"HotkeyTarget")==id);
                     NativeQuickUiChecks.FinalHint(shell,Get(key,"Element"),id=="tools.mining.select"?"双击设置选择挖矿区域的快捷键":"双击设置功能开关快捷键");
                 }
+                if(row==2)MiningModeHints(shell,ui);
             }
             Call(state,"Close");
+        }
+        private static void MiningModeHints(object shell,object ui)
+        {
+            var modes=Controls(ui).Where(c=>Get(c,"Command").ToString()=="Tools").ToArray();
+            NativeQuickUiChecks.FinalHint(shell,Get(modes.Single(c=>(int)Get(c,"Argument")==21),"Element"),"手持镐或钻头，光标对准矿物按快捷键选中挖矿区域");
+            NativeQuickUiChecks.FinalHint(shell,Get(modes.Single(c=>(int)Get(c,"Argument")==22),"Element"),"挖下第一个矿物开始接管");
         }
         internal static object[] Controls(object ui){return ((IEnumerable)Get(ui,"controls")).Cast<object>().ToArray();}
         private static bool ExactMiningBindings(object[] controls)
@@ -175,6 +182,7 @@ namespace NativeWorldTextProbe
                 graphics.Image(Path.Combine(output,"tools-bound-misc-"+size[0]+"-"+size[1]+"-"+size[2]+".png"),()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix,size[0],size[1]);
                 if(size[1]==760)
                 {
+                    MiningModeHints(shell,mining);
                     var field=Controls(mining).Single(c=>Get(Get(c,"Element"),"Kind").ToString()=="Field");
                     var point=Point(Get(field,"Rect"))*Main.UIScale;UiFrame(context,point,false);
                     graphics.Image(Path.Combine(output,"tools-binding-hint.png"),()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix,size[0],size[1]);
@@ -215,11 +223,14 @@ namespace NativeWorldTextProbe
             UiFrame(context,aim,false,Keys.LeftControl,Keys.F9);UiFrame(context,aim,false);
             NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Call(host,"Controls",2);});
             Require((int)Call(host,"Mode",2)==0,"actual main key turns mode off");
+            var display=Get(context,"ShortFeedback");Call(display,"Remove","tools.mining.select");
             UiFrame(context,aim,false,Keys.LeftControl,Keys.F10);UiFrame(context,aim,false);
+            Require(!NativeShortFeedbackChecks.Entries(display).Any(e=>(string)Get(e,"Id")=="tools.mining.select"),"disabled selection does not publish a business error");
             Require(((MiningRegion)Get(mining,"Region")).Count==0 && (int)Call(host,"Mode",2)==0,"selection binding stays configured but does not act while off");
             UiFrame(context,aim,false,Keys.LeftControl,Keys.F9);UiFrame(context,aim,false);
             NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Call(host,"Controls",2);});
             Require((int)Call(host,"Mode",2)==1 && ((MiningRegion)Get(mining,"Region")).Count==0,"main key restores previous mode without selecting a vein");
+            NativeMiningChecks.SelectionFeedback(context);
             NativeToolsChecks.SetMode(host,2,0);
         }
         internal static void Nav(object context,int page)
