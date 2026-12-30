@@ -72,11 +72,13 @@ namespace JueMingR.Platform.Hotkeys
         }
         // A hidden action may share its namespace with ordinary core actions.
         // Reserve its exact ID without granting ownership of any sibling/child ID.
-        public DynamicHotkeyOwner CreateDynamicActionOwner(string id)
+        public DynamicHotkeyOwner CreateDynamicActionOwner(string id) => CreateDynamicActionOwner(id, 0);
+        public DynamicHotkeyOwner CreateDynamicActionOwner(string id, int reservedCapacity)
         {
-            if (frozen || !HotkeyAction.ValidId(id) || id.EndsWith(".", StringComparison.Ordinal))
+            if (frozen || !HotkeyAction.ValidId(id) || id.EndsWith(".", StringComparison.Ordinal) ||
+                reservedCapacity < 0 || reservedCapacity > 1)
                 throw new InvalidOperationException("Invalid or late dynamic action owner.");
-            return Reserve(id, true);
+            return Reserve(id, true, reservedCapacity);
         }
         private DynamicHotkeyOwner Reserve(string scope, bool exact, int reservedCapacity = 0)
         {

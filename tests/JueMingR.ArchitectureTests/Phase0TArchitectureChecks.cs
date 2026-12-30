@@ -22,7 +22,7 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Features.Combat.CombatExperimentOptions", "JueMingR.Features.Combat.CombatExperimentSettings",
                 "JueMingR.Features.Combat.HiddenCombatSettings`1", "JueMingR.Features.Combat.SocialEquipmentSettings",
                 "JueMingR.Features.Combat.ExplosionEffect", "JueMingR.Features.Combat.ExplosionRange",
-                "JueMingR.Features.Combat.ObservationOptions", "JueMingR.Features.Combat.ObservationSettings", "JueMingR.Features.Combat.NpcMotion", "JueMingR.Features.Combat.NpcPredictionCache", "JueMingR.Features.Combat.NpcHealth",
+                "JueMingR.Features.Combat.SocialEquipmentOptions", "JueMingR.Features.Combat.ObservationOptions", "JueMingR.Features.Combat.ObservationSettings", "JueMingR.Features.Combat.NpcMotion", "JueMingR.Features.Combat.NpcPredictionCache", "JueMingR.Features.Combat.NpcHealth",
                 "JueMingR.Features.Combat.FacingCandidate", "JueMingR.Features.Combat.FacingSelector",
                 "JueMingR.Features.Combat.RollingNpcPrediction",
                 "JueMingR.Features.Combat.RollingNpcPrediction+CandidateContinuation",

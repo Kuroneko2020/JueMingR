@@ -15,9 +15,11 @@ namespace JueMingR.TerrariaHost.Combat
         private readonly Harmony harmony = new Harmony("JueMingR.SocialEquipment");
         private readonly List<MethodBase> methods = new List<MethodBase>();
 
-        internal SocialEquipment(Func<bool> enabled)
+        internal SocialEquipment(Func<bool> enabled, Func<bool> armorEnabled, Func<bool> loadoutsEnabled)
         {
             this.enabled = enabled;
+            this.armorEnabled = armorEnabled;
+            this.loadoutsEnabled = loadoutsEnabled;
             try
             {
                 if (current != null) throw new InvalidOperationException("Social equipment already installed.");
@@ -30,6 +32,7 @@ namespace JueMingR.TerrariaHost.Combat
                 Patch(Native("PackGemStaffFeatures", typeof(int)), postfix: nameof(GemStaff));
                 Patch(AccessTools.DeclaredMethod(typeof(ItemSlot), nameof(ItemSlot.MouseHover),
                     new[] { typeof(Item[]), typeof(int), typeof(int) }), postfix: nameof(Hover));
+                InstallArmorWear();
                 current = this;
                 Ready = true;
             }

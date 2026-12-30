@@ -49,7 +49,10 @@ namespace JueMingR.TerrariaHost.F5
         BlueprintCapture, BlueprintSave, BlueprintToolbarOn, BlueprintToolbarOff, BlueprintLibrary, BlueprintMove, BlueprintRemove,
         BlueprintMirror, BlueprintTrim, BlueprintConfirmTrim, BlueprintAutoBuildOn, BlueprintAutoBuildOff, BlueprintMaterials,
         BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintConfigureBuild, BlueprintCreateRed, BlueprintConfirmRed,
-        BlueprintAutoDemolishOn, BlueprintAutoDemolishOff, BlueprintRedList, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff, SocialEquipmentOn, SocialEquipmentOff }
+        BlueprintAutoDemolishOn, BlueprintAutoDemolishOff, BlueprintRedList, BlueprintPlacedList,
+        // CombatExperimentControls maps its rows onto these ordered pairs.
+        ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff,
+        SocialEquipmentOn, SocialEquipmentOff, ArmorUnlockOn, ArmorUnlockOff, LoadoutUnlockOn, LoadoutUnlockOff }
 
     internal sealed class F5Element
     {

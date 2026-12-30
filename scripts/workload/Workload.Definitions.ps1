@@ -421,6 +421,8 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCombatExperimentChecks.cs'=@('native-CombatExperimentsCpu')
         'tests/NativeWorldTextProbe/NativeCombatExperimentHotkeyChecks.cs'=@('native-CombatExperimentsCpu','native-SocialEquipmentCpu')
         'tests/NativeWorldTextProbe/NativeSocialEquipmentChecks.cs'=@('native-SocialEquipmentCpu')
+        'tests/NativeWorldTextProbe/NativeArmorSetChecks.cs'=@('native-SocialEquipmentCpu')
+        'tests/NativeWorldTextProbe/NativeArmorWearChecks.cs'=@('native-SocialEquipmentCpu')
         'tests/NativeWorldTextProbe/NativeSocialConsumers.cs'=@('native-SocialEquipmentCpu')
         'tests/NativeWorldTextProbe/NativeDeathInputChecks.cs'=@('native-DeathCpu')
         'tests/NativeWorldTextProbe/NativeFootprintChecks.cs'=@('native-FootprintsCpu')

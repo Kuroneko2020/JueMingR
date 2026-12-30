@@ -250,6 +250,7 @@ namespace NativeWorldTextProbe
                 Main.mouseLeft=click;
                 Main.mouseLeftRelease=release;
             }
+            NativeArmorWearChecks.Companion(context,human,ai,actor);
         }
     }
 }
