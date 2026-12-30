@@ -55,6 +55,16 @@ namespace JueMingR.Features.ChestFavorites
             if (latest != null && !ReferenceEquals(latest, submitted)) worker.BeginStop(_ => latest);
             else worker.BeginStop();
         }
+        // Wait for disposal before consuming the last receipt. A pending
+        // command may still be followed by the coalesced final write (-1).
+        // Neither result may publish a snapshot into the replacement session.
+        public bool TakeRetiredWriteFailure(out bool unconfirmed)
+        {
+            unconfirmed = false;
+            if (!Finished || !worker.TryTake(out var receipt) || receipt.CommandId == 0 || receipt.Success) return false;
+            unconfirmed = receipt.CommitUnconfirmed;
+            return true;
+        }
         public bool Stop(int milliseconds) { Retire(); return worker.Stop(milliseconds); }
     }
 }

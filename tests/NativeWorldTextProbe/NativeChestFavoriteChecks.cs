@@ -1,6 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
 using HarmonyLib;
 using JueMingR.Features.ChestFavorites;
+using JueMingR.Infrastructure.Storage;
+using JueMingR.Platform.Settings;
 using Terraria;
 using Terraria.IO;
 using static NativeWorldTextProbe.NativeInformationChecks;
@@ -101,6 +107,8 @@ namespace NativeWorldTextProbe
                 Require(Mark(context, chest, 199), "returning to the original world reads its own layout");
                 Toggle(context, chest.item, 199);
                 NativeChestFavoriteInputChecks.Run(context, chest);
+                CheckRetiredWrite(context, chest, false);
+                CheckRetiredWrite(context, chest, true);
 
                 var codec = new FavoriteLayoutCodec(world.UniqueId.ToString("N"), false);
                 var bytes = codec.Encode(new FavoriteLayout(false).With(FavoriteLayout.Origin(48, 42), 199, true, 0));
@@ -120,6 +128,92 @@ namespace NativeWorldTextProbe
                 Main.ActiveWorldFileData = priorWorld;
                 Enabled(context, false);
             }
+        }
+
+        private static void CheckRetiredWrite(object context, Chest chest, bool loseReceipt)
+        {
+            var host = Owner(context);
+            var original = Main.ActiveWorldFileData;
+            string id = original.UniqueId.ToString("N");
+            string name = Path.Combine((string)Get(host, "directory"), "chest-favorites", "worlds", id + ".bin");
+            // Release the real lease first. Only the write boundary of this
+            // fixture's own file is controlled, including actual replacement.
+            Require(((FavoriteDocument)Get(host, "world")).Stop(3000), "fixture releases original world layout");
+            var saved = File.ReadAllBytes(name);
+            using (var entered = new ManualResetEventSlim())
+            using (var release = new ManualResetEventSlim())
+            {
+                var storage = new LastWriteStorage(name, entered, release, loseReceipt);
+                var document = new FavoriteDocument(storage, id, false);
+                Set(host, "world", document);
+                try
+                {
+                    Ready(context, chest);
+                    Require(!Mark(context, chest, 180), "unused fixture slot starts blank");
+                    Toggle(context, chest.item, 180);
+                    if (!loseReceipt)
+                    {
+                        Call(host, "Update", 0UL);
+                        Require(entered.Wait(3000), "accepted command is blocked before world switch");
+                        // The newer mark cannot retry the failed command.
+                        Toggle(context, chest.item, 181);
+                    }
+                    Main.ActiveWorldFileData = new WorldFileData("next-favorite.wld", false) { UniqueId = Guid.NewGuid() };
+                    Call(host, "Update", 0UL);
+                    Require(entered.Wait(3000) && !(bool)Get(View(context, chest), "Ready"),
+                        "new world cannot borrow the old layout while its final write owns the file");
+                    release.Set();
+                    Ready(context, chest);
+                    Require(!Mark(context, chest, 180) && !Mark(context, chest, 181) && storage.Writes == 1,
+                        "late receipt neither publishes to the new world nor replays a write");
+                    var messages = new List<string>();
+                    Action<string> display = messages.Add;
+                    Call(host, "TakeFeedback", display);
+                    Call(host, "Update", 0UL);
+                    Call(host, "TakeFeedback", display);
+                    Require(messages.Count == 1 && messages[0].Contains("世界箱") &&
+                        messages[0].Contains(loseReceipt ? "无法确认" : "保存失败"), "one accurate retired write notice");
+                    Require(loseReceipt != File.ReadAllBytes(name).SequenceEqual(saved),
+                        "pre-commit failure preserves original bytes, lost receipt preserves the actual commit");
+                }
+                finally
+                {
+                    release.Set();
+                    document.Stop(3000);
+                    Main.ActiveWorldFileData = original;
+                }
+            }
+            Ready(context, chest);
+            Require(Mark(context, chest, 180) == loseReceipt && !Mark(context, chest, 181),
+                "return reads the actual file rather than restoring a retired draft");
+            if (loseReceipt) Toggle(context, chest.item, 180);
+            Console.WriteLine("PASS chest favorites retired write: " + (loseReceipt ? "final commit unconfirmed" : "pending write failed"));
+        }
+
+        private sealed class LastWriteStorage : IPreferenceStorage
+        {
+            private readonly AtomicFileDocument inner;
+            private readonly ManualResetEventSlim entered, release;
+            private readonly bool loseReceipt;
+            internal int Writes;
+            internal LastWriteStorage(string path, ManualResetEventSlim entered, ManualResetEventSlim release, bool loseReceipt)
+            {
+                inner = new AtomicFileDocument(path, FavoriteLayoutCodec.MaximumBytes, true, true, true);
+                this.entered = entered; this.release = release; this.loseReceipt = loseReceipt;
+            }
+            public PreferenceReadResult Read() => inner.Read();
+            public PreferenceWriteResult Write(string identity, byte[] contents)
+            {
+                Writes++;
+                entered.Set();
+                if (!release.Wait(5000)) throw new TimeoutException("isolated world write gate");
+                if (!loseReceipt) return new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, null, "fixture-before-replace");
+                var actual = inner.Write(identity, contents);
+                return actual.Status == PreferenceWriteStatus.Saved
+                    ? new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, null, "fixture-after-replace", true, true)
+                    : actual;
+            }
+            public void Dispose() => inner.Dispose();
         }
     }
 }

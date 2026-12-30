@@ -25,7 +25,7 @@ namespace JueMingR.TerrariaHost.ChestFavorites
         private string path;
         private bool cloud, loaded, active, failed, locked, session, multiplayer, warned;
         private long revision, worldRevision, bankRevision;
-        private string notice;
+        private string notice, retiredWorldNotice, retiredBankNotice;
         internal Exception SetupError { get; private set; }
         internal long Accepted { get; private set; }
         internal long Completed { get; private set; }
@@ -102,6 +102,10 @@ namespace JueMingR.TerrariaHost.ChestFavorites
         public void Update(ulong updateTick)
         {
             if (failed) return;
+            // Even a switch-off may have retired a write. Keep its failure
+            // separate from notices about the newly opened world or character.
+            DrainRetired(ref retiringWorld, ref retiredWorldNotice, "世界箱");
+            DrainRetired(ref retiringBank, ref retiredBankNotice, "存钱罐");
             PollPreference();
             if (!session || !Active || Main.gameMenu)
             {
@@ -122,11 +126,8 @@ namespace JueMingR.TerrariaHost.ChestFavorites
                 multiplayer = Main.netMode == 1;
                 socket = multiplayer ? Netplay.Connection.Socket : null;
             }
-            if (world == null && retiringWorld?.Finished != false)
-            {
-                retiringWorld = null;
+            if (world == null && retiringWorld == null)
                 world = Open(worldId.ToString("N"), false);
-            }
             Poll(world, false);
 
             // Companion execution can temporarily replace Main.myPlayer. Never
@@ -139,12 +140,18 @@ namespace JueMingR.TerrariaHost.ChestFavorites
                 if (path == null) { WarnIdentity(); return; }
                 character = Main.ActivePlayerFileData;
             }
-            if (bank == null && retiringBank?.Finished != false)
-            {
-                retiringBank = null;
+            if (bank == null && retiringBank == null)
                 bank = Open(CharacterIdentity.Key(path, cloud), true);
-            }
             Poll(bank, true);
+        }
+
+        private static void DrainRetired(ref FavoriteDocument document, ref string feedback, string container)
+        {
+            if (document == null || !document.Finished) return;
+            if (document.TakeRetiredWriteFailure(out bool unconfirmed))
+                feedback = unconfirmed ? "无法确认上次修改的" + container + "收藏是否已保存。请核对原布局。" :
+                    "上次修改的" + container + "收藏保存失败。请核对原布局。";
+            document = null;
         }
 
         private void WarnIdentity()
@@ -237,6 +244,8 @@ namespace JueMingR.TerrariaHost.ChestFavorites
 
         internal void TakeFeedback(Action<string> display)
         {
+            if (retiredWorldNotice != null) { display(retiredWorldNotice); retiredWorldNotice = null; }
+            if (retiredBankNotice != null) { display(retiredBankNotice); retiredBankNotice = null; }
             if (notice == null) return;
             display(notice);
             notice = null;
