@@ -139,6 +139,7 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(()=>{settings.Poll();return settings.Ready;});
                 var saved = settings.Value;
                 var random = Main.rand;
+                bool paused=Main.gamePaused;
                 try
                 {
                     // Keep the native RNG deterministic so a top-tier cooldown
@@ -153,16 +154,23 @@ namespace NativeWorldTextProbe
                     while(seed<128 && RollId(seed)==0)seed++;
                     Require(seed<128,"a deterministic ordinary sword roll exists");
                     int first=RollId(seed);
-                    foreach(var ids in new[]{Array.Empty<int>(),new[]{82,83}})
+                    foreach(bool autoPaused in new[]{false,true})
+                    foreach(var ids in new[]{Array.Empty<int>(),new[]{82,83},new[]{first}})
                     {
+                        // In the final case the preceding manual result is
+                        // already the requested target on this exact draft.
+                        Main.gamePaused=autoPaused;
                         NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,prefixes:ids));
                         NativeReforgeChecks.Sample(input,false);Call(automatic,"Update");
                         long balance=Copper(human),quoted=(long)Get(host,"ForgePrice"),paid=(long)Get(host,"forgePaid");
                         var previousItem=ai.inventory[14];
                         Call(automatic,"Observe",true,120,310,15,quoted);
-                        NativeReforgeChecks.SampleWorld(input,true);Call(automatic,"Update");
+                        if(autoPaused)NativeReforgeChecks.Sample(input,true);
+                        else NativeReforgeChecks.SampleWorld(input,true);
+                        Call(automatic,"Update");
+                        Call(automatic,"Observe",true,120,310,15,quoted);
                         Require(Copper(human)==balance && Copper(ai)==0 && ai.inventory[14]==previousItem &&
-                            !(bool)Get(automatic,"owned") && (bool)Get(automatic,"manual"),"no valid AI target cannot debit either wallet in Update");
+                            !(bool)Get(automatic,"owned") && (bool)Get(automatic,"manual"),"empty/filtered/hit permits only manual AI payment, paused="+autoPaused);
                         Main.rand=new Terraria.Utilities.UnifiedRandom(seed);
                         Call(automatic,"Observe",true,120,310,15,quoted);
                         Call(automatic,"ClickCompanionHammer",Get(host,"ForgeItem"));
@@ -170,11 +178,14 @@ namespace NativeWorldTextProbe
                             "the projected manual hammer charges the owner shortfall once and replaces the AI item");
                         Call(automatic,"Observe",true,120,310,15,Get(host,"ForgePrice"));
                         Call(automatic,"ClickCompanionHammer",Get(host,"ForgeItem"));
-                        NativeReforgeChecks.SampleWorld(input,true);Call(automatic,"Update");
+                        if(autoPaused)NativeReforgeChecks.Sample(input,true);
+                        else NativeReforgeChecks.SampleWorld(input,true);
+                        Call(automatic,"Update");
                         Call(automatic,"ClickCompanionHammer",Get(host,"ForgeItem"));
                         Require(balance-Copper(human)==quoted && Copper(ai)==0 && (long)Get(host,"forgePaid")==paid+quoted,
                             "repeated projected hammer and held updates cannot charge again");
                     }
+                    Main.gamePaused=false;
                     int hitSeed=seed+1;
                     while(hitSeed<256 && (RollId(hitSeed)==0 || RollId(hitSeed)==first))hitSeed++;
                     Require(hitSeed<256,"another non-top sword roll is available");
@@ -206,7 +217,7 @@ namespace NativeWorldTextProbe
                     Call(automatic,"Update");
                     Require(prior-Copper(human)==fee+secondFee && !(bool)Get(automatic,"owned"),"no post-hit debit before or on release");
                 }
-                finally { Main.rand=random;NativeProcessingUiChecks.Save(settings,saved); }
+                finally { Main.gamePaused=paused;Main.rand=random;NativeProcessingUiChecks.Save(settings,saved); }
                 Press(5);
                 Require(!(bool)Get(host,"ReforgeSlotOccupied") && ((Item)Get(host,"CursorItem")).prefix==ai.inventory[14].prefix,
                     "projected slot returns the actual rolled result to the same AI cursor");

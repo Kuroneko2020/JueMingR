@@ -17,7 +17,7 @@ namespace JueMingR.TerrariaHost.Processing
         internal readonly ReforgeTargets Targets;
         private ReforgeAvailability availability,pressAvailability;
         private ProcessingOptions pressSelection;
-        private bool companionPress;
+        private bool companionPress,pausedPress;
         private byte npcGeneration;
 #if DEBUG
         internal int AvailabilityBuilds;
@@ -96,9 +96,13 @@ namespace JueMingR.TerrariaHost.Processing
             if(!now && host.Input.CanStartActions){down=false;Companions?.SaveForgeResult();return;}
             if(!down && host.Input.CanStartActions)
             {
-                down=true;pressMapping=host.Input.Mapping;pressReady=now && Valid();
+                // Auto-pause still processes a real UI click before Draw.
+                // CanStartActions above authenticates this new input. Admit
+                // (including !gamePaused) remains mandatory for paid repeats.
+                down=true;pressMapping=host.Input.Mapping;pressReady=now && Valid(true);
                 if(pressReady)
                 {
+                    pausedPress=Main.gamePaused;
                     host.Input.ProcessingLeftRelease=release;
                     // Freeze the press identity before Draw supplies its first
                     // quote. A late observation must not adopt a changed target.
@@ -159,9 +163,9 @@ namespace JueMingR.TerrariaHost.Processing
             int x=(int)(pressX*(1f/scale)),y=(int)(pressY*(1f/scale));
             if(x<=cx-radius || x>=cx+radius || y<=cy-radius || y>=cy+radius){Stop();return;}
             pressReady=false;
-            // An empty intersection (including an empty list) or an initial
-            // hit keeps one native click. Draw cannot re-arm it after payment.
-            if(!NeedsRoll()){manual=true;tail=true;return;}
+            // A click begun during pause can never turn into an automatic
+            // hold on resume. Draw cannot re-arm this allowance after payment.
+            if(pausedPress || !NeedsRoll()){manual=true;tail=true;return;}
             owned=true;
         }
         private bool SamePress(){return pressScale==Main.UIScale &&

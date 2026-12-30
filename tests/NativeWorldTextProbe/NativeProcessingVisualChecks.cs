@@ -139,13 +139,21 @@ namespace NativeWorldTextProbe
                 Main.reforgeItem.ResetPrefix();
                 NativeReforgeChecks.Sample(input,false);Call(owner,"Update");Draw(graphics);
                 long before=NativeReforgeChecks.Total(p),fee=(long)Get(owner,"quote");
-                NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Update");
-                Require(before==NativeReforgeChecks.Total(p) && Main.reforgeItem.prefix==0,"empty intersection never auto-pays before Draw");
-                Draw(graphics);
-                int prefix=Main.reforgeItem.prefix;
-                Require(prefix!=0 && before-NativeReforgeChecks.Total(p)==fee,"the native hammer still rolls once at the displayed quote");
-                Draw(graphics);NativeReforgeChecks.SampleWorld(input,true);Main.mouseLeftRelease=false;Call(owner,"Update");Draw(graphics);
-                Require(before-NativeReforgeChecks.Total(p)==fee && Main.reforgeItem.prefix==prefix,"repeated Draw and held Update cannot repeat a manual roll");
+                bool savedPaused=Main.gamePaused;
+                try
+                {
+                    Main.gamePaused=ids.Length!=0;
+                    if(Main.gamePaused)NativeReforgeChecks.Sample(input,true);
+                    else NativeReforgeChecks.SampleWorld(input,true);
+                    Call(owner,"Update");
+                    Require(before==NativeReforgeChecks.Total(p) && Main.reforgeItem.prefix==0,"empty intersection never auto-pays before Draw");
+                    Draw(graphics);
+                    int prefix=Main.reforgeItem.prefix;
+                    Require(prefix!=0 && before-NativeReforgeChecks.Total(p)==fee,"the native hammer still rolls once at the displayed quote");
+                    Draw(graphics);Main.gamePaused=false;NativeReforgeChecks.SampleWorld(input,true);Main.mouseLeftRelease=false;Call(owner,"Update");Draw(graphics);
+                    Require(before-NativeReforgeChecks.Total(p)==fee && Main.reforgeItem.prefix==prefix,"repeated Draw and held Update cannot repeat a manual roll");
+                }
+                finally {Main.gamePaused=savedPaused;}
             }
         }
         private static void ContinuousTopTier(object host,object owner,object input,Player p,ProcessingSettings settings,ProbeGraphics graphics)
