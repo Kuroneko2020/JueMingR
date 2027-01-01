@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text;
 using JueMingR.Features.Combat;
 namespace JueMingR.ArchitectureTests
@@ -53,8 +54,10 @@ namespace JueMingR.ArchitectureTests
                 copy.Fail=true;
                 Require(settings.Set(settings.Value.WithEnabled(0,false)),"Submit disable for failure injection");
                 Wait(settings,()=>!settings.Busy);
-                Require(!settings.CanRun && settings.Value.Accessories && !settings.CompletionSucceeded,"Failed save retains preference but suspends equipment");
+                Require(!settings.CanRun && settings.Value.Accessories && !settings.CompletionSucceeded && copy.Bytes==storage.Bytes,
+                    "Failure before replacement retains the document and preference but suspends equipment");
             }
+            var documents=new byte[8][];
             for(int mask=0;mask<8;mask++)
             {
                 var sink=new HotkeyCoreChecks.MemoryStorage();
@@ -65,8 +68,15 @@ namespace JueMingR.ArchitectureTests
                     for(int i=0;i<3;i++)next=next.WithEnabled(i,(mask&(1<<i))!=0);
                     Require(settings.Set(next),"Accept equipment combination "+mask);
                     Wait(settings,()=>settings.Ready);
+                    Require(settings.CompletionSucceeded,"Commit equipment combination "+mask);
+                    documents[mask]=sink.Bytes;
                 }
-                var reader=new HotkeyCoreChecks.MemoryStorage{Bytes=sink.Bytes,Fail=true,Unknown=true};
+            }
+            for(int mask=0;mask<8;mask++)
+            {
+                // Unknown simulates a replacement that already happened before
+                // confirmation failed. Only the in-memory value stays at mask.
+                var reader=new HotkeyCoreChecks.MemoryStorage{Bytes=documents[mask],Fail=true,Unknown=true};
                 using(var settings=new SocialEquipmentSettings(reader))
                 {
                     Wait(settings,()=>settings.Ready);
@@ -76,8 +86,11 @@ namespace JueMingR.ArchitectureTests
                     Require(settings.Set(prior.WithEnabled(2,!prior.Loadouts)) && settings.CanRun && settings.Value==prior,
                         "Pending loadout change keeps the old committed flags");
                     Wait(settings,()=>!settings.Busy);
+                    Require(reader.Bytes.SequenceEqual(documents[mask ^ 4]),
+                        "The storage replacement contains exactly the toggled loadout preference for mask "+mask);
                     Require(settings.Protected && !settings.CanRun && !settings.CompletionSucceeded && settings.Value==prior &&
-                        reader.Bytes==sink.Bytes, "Unconfirmed write suspends the three flags without publishing the edit");
+                        settings.CompletedCommandId==settings.AcceptedCommandId && !settings.Set(prior),
+                        "Unconfirmed write suspends all three flags without publishing or retrying the edit for mask "+mask);
                 }
             }
             foreach(string doc in new[]{
