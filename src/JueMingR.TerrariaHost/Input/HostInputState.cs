@@ -97,6 +97,9 @@ namespace JueMingR.TerrariaHost.Input
         internal HotkeyModifiers ReadOnlyModifiers { get; private set; }
         internal bool ReadOnlySystemModifier { get; private set; }
         internal long MouseSample { get; private set; }
+        // Current update only, before any UI or hotkey owner removes buttons.
+        // A masked press or a synthetic unfocused all-up is never a release.
+        internal bool TrustedMouseNeutral { get; private set; }
         internal long FocusGeneration { get; private set; }
         internal int MapMouseX { get; private set; }
         internal int MapMouseY { get; private set; }
@@ -160,6 +163,7 @@ namespace JueMingR.TerrariaHost.Input
             int down = (sample.LeftButton == ButtonState.Pressed ? 1 : 0) | (sample.RightButton == ButtonState.Pressed ? 2 : 0) |
                 (sample.MiddleButton == ButtonState.Pressed ? 4 : 0) | (sample.XButton1 == ButtonState.Pressed ? 8 : 0) | (sample.XButton2 == ButtonState.Pressed ? 16 : 0);
             bool reliable = !mouseSampleDenied && IsFocused && !rearming && !ExternalModalBusy;
+            TrustedMouseNeutral = reliable && !quarantine && down == 0;
             bool claims = reliable && ClaimsMapPointer != null && ClaimsMapPointer();
             int pressed = down & ~previousMouse;
             if (claims) mouseTail |= pressed;
@@ -315,6 +319,7 @@ namespace JueMingR.TerrariaHost.Input
         {
             SampleFaulted = false;
             mouseSampleDenied = false;
+            TrustedMouseNeutral = false;
             Frame++;
             worldAtBegin = Main.GameUpdateCount;
             UseGesture.BeginUpdate();

@@ -25,7 +25,14 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             new Dictionary<(string Filter, string Purpose, int Power, bool AliasPending), IReadOnlyList<CatalogItem>>();
         private readonly Queue<(string Filter, string Purpose, int Power, bool AliasPending)> chatPageOrder =
             new Queue<(string Filter, string Purpose, int Power, bool AliasPending)>();
-        internal HostItemKnowledge(Func<long> mapping = null) { this.mapping = mapping; }
+        internal HostItemKnowledge(Func<long> mapping = null)
+        {
+            this.mapping = mapping;
+            // Item names publish before recipes. Retire translated NPC text,
+            // conditions and world-specific shimmer at the start of the gap,
+            // even when a placement request observes a world change first.
+            Native.Invalidated += Sources.Invalidate;
+        }
         internal long Revision { get { return Native.Revision + Sources.Revision + Shops.Revision; } }
 
         internal void RequestChat(ChatDemand demand)
@@ -120,6 +127,6 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 if (Shops.ChatCurrent && !Shops.Busy) chatDemand &= ~ChatDemand.Shops;
             }
         }
-        public void Dispose() { Native.Dispose(); }
+        public void Dispose() { Native.Invalidated -= Sources.Invalidate; Native.Dispose(); }
     }
 }

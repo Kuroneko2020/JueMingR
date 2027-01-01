@@ -134,7 +134,11 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal void BeginPick()
         {
             if (!Ready || Busy || CanPick != null && !CanPick()) return;
-            picking = true; released = rawPick = false; requestFocus = input.FocusGeneration;
+            // A keyboard shortcut or page-button release can already provide
+            // this mapping's physical neutral. A mouse-bound start cannot.
+            picking = true; rawPick = false;
+            released = input.CanStartActions && input.TrustedMouseNeutral;
+            requestFocus = input.FocusGeneration;
             player = Main.LocalPlayer; world = Main.ActiveWorldFileData; tiles = Main.tile; connection = Netplay.Connection;
         }
         private int Claim(int down, int pressed)
@@ -143,7 +147,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             // HostInputState calls Claim only for a trustworthy physical sample.
             // Neutral is a release fact even over a higher pointer owner; owner
             // arbitration below still decides whether a new press may dispatch.
-            if (Picking && down == 0) released = true;
+            if (Picking && input.TrustedMouseNeutral) released = true;
             if (pressed != 0 && input.ReadOnlySystemModifier) return 0;
             if (NativeControlOwnsPointer()) return 0;
             if (Picking)

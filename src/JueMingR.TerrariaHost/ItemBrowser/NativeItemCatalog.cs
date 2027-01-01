@@ -59,16 +59,23 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal Exception CaptureFailure;
 #endif
         internal NativeItemCatalog() { LanguageManager.Instance.OnLanguageChanged += LanguageChanged; }
-        internal void InvalidateSession() { dirty = true; }
-        private void LanguageChanged(LanguageManager manager) { dirty = true; }
+        internal event Action Invalidated;
+        internal void InvalidateSession()
+        {
+            if (dirty) return;
+            dirty = true;
+            Invalidated?.Invoke();
+        }
+        private void LanguageChanged(LanguageManager manager) { InvalidateSession(); }
         internal void ObserveContext()
         {
             if (!ReferenceEquals(world, Main.ActiveWorldFileData) || crimson != WorldGen.crimson || remix != Main.remixWorld ||
                 worthy != Main.getGoodWorld || zenith != Main.zenithWorld || drunk != Main.drunkWorld || skyblock != Main.skyblockWorld || mechdusa != SpecialSeedFeatures.Mechdusa)
             {
                 world = Main.ActiveWorldFileData; crimson = WorldGen.crimson; remix = Main.remixWorld;
-                worthy = Main.getGoodWorld; zenith = Main.zenithWorld; drunk = Main.drunkWorld; dirty = true;
+                worthy = Main.getGoodWorld; zenith = Main.zenithWorld; drunk = Main.drunkWorld;
                 skyblock = Main.skyblockWorld; mechdusa = SpecialSeedFeatures.Mechdusa;
+                InvalidateSession();
             }
         }
         internal void Step(bool requested)

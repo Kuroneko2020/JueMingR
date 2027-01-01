@@ -139,7 +139,8 @@ namespace NativeWorldTextProbe
                 frame(true,false);
                 Require((bool)Get(targets,"Picking") && (int)Get(targets,"pending")==0 &&
                     !PlayerInput.Triggers.Current.MouseLeft && ((int)Get(input,"ReadOnlyMouseMask")&1)!=0 &&
-                    !(bool)Get(state,"Visible"),"a mouse-bound pick enters directly and owns the native press");
+                    !(bool)Get(state,"Visible") && !(bool)Get(targets,"released"),
+                    "a mouse-bound pick enters directly and a consumed press cannot stand for release");
                 frame(true,false); Call(targets,"Update",(long)Get(targets,"tick")+720);
                 Require((bool)Get(targets,"Picking") && (int)Get(targets,"pending")==0,"no automatic click or idle timeout after 720 updates");
                 Main.screenPosition=Microsoft.Xna.Framework.Vector2.Zero;
@@ -151,11 +152,29 @@ namespace NativeWorldTextProbe
                 Main.LocalPlayer.position.X+=32; Call(layer,"Prepare");
                 Require(((Microsoft.Xna.Framework.Vector2)Get(layer,"pickLabel")).X>first.X && (int)Get(text,"Layouts")==layouts,
                     "moving the player reprojects the same line without a new text layout");
-                frame(false,false); frame(false,false); frame(true,false);
+                frame(false,false); frame(true,false);
                 Require((int)Get(targets,"pending")==1 && !PlayerInput.Triggers.Current.MouseLeft,"fresh click after release requests one frozen target");
                 frame(false,true); Call(layer,"Prepare");
                 Require(!(bool)Get(targets,"Busy") && !(bool)Get(state,"Visible") && !(bool)Get(layer,"pickVisible") &&
                     !PlayerInput.Triggers.Current.MouseRight,"right-click during proof consumes cancellation and returns to gameplay");
+                frame(false,false); frame(false,false);
+                // A UI owner removes the token from native mapping. It does
+                // not change the pre-filter button state used to arm a pick.
+                var claim=GetOptional(input,"ClaimsUiMouse");
+                bool focused=FocusHelper.IsSelectedApplication;
+                try
+                {
+                    Set(input,"ClaimsUiMouse",(Func<int,int>)(mask=>mask));
+                    replay.Left=true; replay.Sample(false);
+                    Call(targets,"BeginPick");
+                    Require((bool)Get(targets,"Picking") && !(bool)Get(targets,"released") && !PlayerInput.Triggers.Current.MouseLeft,
+                        "a UI-filtered press cannot arm the picker");
+                    replay.Left=false; FocusHelper.IsSelectedApplication=false;
+                    replay.Sample(false); Call(targets,"ProcessInput");
+                    Require(!(bool)Get(input,"TrustedMouseNeutral") && !(bool)Get(targets,"Busy"),
+                        "an unfocused synthetic all-up cancels without release proof");
+                }
+                finally { FocusHelper.IsSelectedApplication=focused; Set(input,"ClaimsUiMouse",claim); }
                 frame(false,false); frame(false,false);
             }
             finally
