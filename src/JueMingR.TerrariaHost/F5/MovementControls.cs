@@ -33,7 +33,7 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly F5RowDescription doubleTap = new F5RowDescription(ActionIds[1], "双击按住方向键冲刺");
         private static readonly F5RowDescription teleport = new F5RowDescription(ActionIds[2], "传送杖点击到物块内时，传送到附近空地");
         private static readonly F5RowDescription fall = new F5RowDescription(ActionIds[3], "使用身上的装备或物品自动防摔");
-        private static readonly F5RowDescription range = new F5RowDescription(ActionIds[4], "用虚线预览下一把抓钩的理论射程，可加粗鼠标指向的圆弧。");
+        private static readonly F5RowDescription range = new F5RowDescription(ActionIds[4], "虚线表示理论射程，可加粗鼠标指向的圆弧");
         internal GrappleRangeOptions GrappleRange => owner.GrappleRange;
         internal bool CanEditGrappleRange => owner.ControlsEnabled;
         internal bool SetGrappleRange(GrappleRangeOptions options) => owner.SetGrappleRange(options);
