@@ -66,6 +66,9 @@ namespace NativeWorldTextProbe
             Action neutral, Action hold, Action release, Func<bool> entered)
         {
             typeof(NativeLegacyPlacementIdentityChecks).GetMethod("PrepareTrackMetadata", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null);
+            // This batch now precedes HelperNameInput. Its JSON selection is
+            // the first consumer of the native tile/object import profile.
+            NativeBlueprintWorldMatchChecks.InitializeMetadata();
             object host = Get(context, "Blueprint"), shell = Get(context, "Shell"), ui = Get(shell, "BlueprintUi");
             object old = Get(host, "exchangeDialog");
             string invalid = Path.Combine(area, "破损.jmbp"), helper = Path.Combine(area, "批量.json");
@@ -86,6 +89,8 @@ namespace NativeWorldTextProbe
                 begin(mixed); complete(); neutral();
                 object batch = Get(host, "Batch");
                 var errors = (IList)Get(batch, "Failures");
+                Console.WriteLine("EXCHANGE BATCH " + Get(batch, "Summary") + " released=" + mixed.Paths.Count(path => path == null) +
+                    " retainedBytes=" + new FileInfo(invalid).Length + " detail=" + String.Join(" | ", errors.Cast<object>()));
                 Require((int)Get(batch, "Imported") == 1 && (int)Get(batch, "Duplicates") == 2 && errors.Count == 1 &&
                     errors[0].ToString().Contains("破损.jmbp") && !errors[0].ToString().Contains(area) &&
                     mixed.Paths.All(path => path == null) && File.ReadAllBytes(invalid).Length == 3,
