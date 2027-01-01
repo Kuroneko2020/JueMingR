@@ -10,6 +10,7 @@ namespace JueMingR.TerrariaHost.Movement
     {
         private const double Turn = Math.PI * 2;
         private const int MaxDashes = 1024;
+        private const float ThinWidth = 1f, FacingWidth = 3.5f;
         // Only unit-circle geometry survives the draw. No player, item,
         // cursor, visible stroke list or world position is retained.
         private Vector2[] unit;
@@ -32,8 +33,17 @@ namespace JueMingR.TerrariaHost.Movement
             // Vanilla selects equipment then inventory [0,57]. Never call
             // QuickGrapple itself, or run the rescue planner for a preview.
             var hook = player.QuickGrapple_GetItemToUse();
-            float radius = hook == null ? 0 : SmartFallGrapple.Range(hook.shoot);
-            if (radius <= 0) return false;
+            if (hook == null || !(hook.shootSpeed > 0)) return false;
+            float threshold = SmartFallGrapple.Range(hook.shoot);
+            if (threshold <= 0) return false;
+
+            // AI_007 still tests the latch on the first sample strictly beyond
+            // the return threshold. Use one dry substep, even with extraUpdates.
+            // The subsequent outward movement on a miss cannot latch.
+            double step = hook.shootSpeed;
+            float radius = (float)((Math.Floor(threshold / step) + 1) * step);
+            // Reject a lost step or a sample beyond AI_007's kill distance.
+            if (!(radius > threshold && radius <= 2500f)) return false;
             Vector2 center = player.MountedCenter, direction = mouse - center;
             bool emphasize = style.EmphasisActive && direction != Vector2.Zero;
             if (style.ArcOnly && !emphasize) return false;
@@ -86,7 +96,7 @@ namespace JueMingR.TerrariaHost.Movement
             {
                 int sample = ((i + count) % count) * 2;
                 double start = i * step, end = start + step * .5;
-                a = unit[sample]; b = unit[sample + 1]; width = 1;
+                a = unit[sample]; b = unit[sample + 1]; width = ThinWidth;
                 if (arc)
                 {
                     if (end <= facing - half) return false;
@@ -98,8 +108,9 @@ namespace JueMingR.TerrariaHost.Movement
                 {
                     double delta = Math.Abs((start + end) * .5 - facing);
                     if (delta > Math.PI) delta = Math.Abs(delta - Turn);
-                    double t = Math.Max(0, Math.Min(1, (half - delta) * 3 / half));
-                    width += (float)(t * t * (3 - 2 * t));
+                    // Keep the middle 75% bold even on the narrowest arc.
+                    double t = Math.Max(0, Math.Min(1, (half - delta) * 4 / half));
+                    width += (FacingWidth - ThinWidth) * (float)(t * t * (3 - 2 * t));
                 }
                 a = Center + a * Radius;
                 b = Center + b * Radius;

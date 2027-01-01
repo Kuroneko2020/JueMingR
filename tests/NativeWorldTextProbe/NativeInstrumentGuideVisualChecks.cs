@@ -103,7 +103,7 @@ namespace NativeWorldTextProbe
                 Set(host,"LayerStatus",Enum.Parse(status.GetType(),"Ready"));
                 NativeCombatObservationChecks.Save(host,new ObservationOptions().Toggle(ObservationOptions.ExplosionRangeField));
                 var tile=new Tile{type=TileID.Explosives};tile.active(true);Main.tile[25,35]=tile;
-                Main.projHook=(bool[])hooks.Clone();Main.projHook[13]=true;player.miscEquips[4]=new Item{shoot=13};
+                Main.projHook=(bool[])hooks.Clone();Main.projHook[13]=true;player.miscEquips[4]=new Item();player.miscEquips[4].SetDefaults(ItemID.GrapplingHook);
                 var style=new GrappleRangeOptions(enabled:true).WithOpacity(100).WithRgb(0xFF00FF);
                 NativeQuickItemChecks.BeginWorldStep();Call(layer,"Prepare");
                 void Scene(){Call(grapple,"Draw",style);Call(layer,"Draw");guide();}
