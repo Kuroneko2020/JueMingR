@@ -76,9 +76,15 @@ namespace JueMingR.TerrariaHost.Combat
                 var margin = reach + new Vector2(24);
                 if (!Intersects(center - margin, center + margin) || !EnvironmentOrigin(ref center)) return;
             }
-            else center += new Vector2(range.OriginOffset);
+            else center = DemolitionOrigin(center, range.OriginOffset);
             if (Intersects(center - reach, center + reach)) Circle(center, radius);
         }
+
+        // ExplodeTiles tests integer tile indices against compareSpot / 16.
+        // Reading that strict radius at tile centers translates BOTH points
+        // by half a tile. Keep the fractional origin through clipping and zoom.
+        private static Vector2 DemolitionOrigin(Vector2 center, int compareOffset) =>
+            center + new Vector2(compareOffset + 8);
 
         private static bool EnvironmentOrigin(ref Vector2 center)
         {

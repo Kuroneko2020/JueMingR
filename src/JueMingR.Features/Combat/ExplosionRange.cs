@@ -11,6 +11,8 @@ namespace JueMingR.Features.Combat
     {
         public readonly int Width, Height;
         public readonly float RadiusTiles;
+        // Per-axis world pixels from projectile center to Kill_ExplodeTiles'
+        // raw comparison point. Tile-center conversion belongs to drawing.
         public readonly int OriginOffset;
         public readonly ExplosionEffect Effect;
 

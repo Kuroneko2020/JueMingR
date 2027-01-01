@@ -36,6 +36,7 @@ namespace NativeWorldTextProbe
                 Main.tile[23, 31] = tile;
                 var contours = layer.GetType().Assembly.GetType("JueMingR.TerrariaHost.Combat.ExplosionRangeContours", true);
                 const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+                DemolitionCircles(contours.GetMethod("DemolitionOrigin", flags));
                 var corners = (Vector2[])contours.GetField("Diagonal", flags).GetValue(null);
                 float twiceArea = 0;
                 for (int i = 1; i < corners.Length; i++)
@@ -127,6 +128,50 @@ namespace NativeWorldTextProbe
             Require(x == -1 && y == 0, "strictly over 2:1 is axial");
         }
 
+        private static void DemolitionCircles(MethodInfo origin)
+        {
+            var drawCenter = (Func<Vector2, int, Vector2>)origin.CreateDelegate(typeof(Func<Vector2, int, Vector2>));
+            // 1.4.6.2 Kill_ExplodeTiles uses the last resized top left, except
+            // for explicit Center branches (zero here). Test the original tile
+            // index inequality against world-space centers, including equality.
+            void Check(int type, int radius, int finalSize)
+            {
+                var range = ExplosionRange.Resolve(type, 14, 14, true, true, false);
+                Require(range.Effect == ExplosionEffect.Demolition, "missing demolition circle for " + type);
+                int tangent = 0;
+                void At(Vector2 projectile)
+                {
+                    var compare = (projectile - new Vector2(finalSize / 2)) / 16f;
+                    var drawn = drawCenter(projectile, range.OriginOffset);
+                    for (int i = 99 - radius; i <= 101 + radius; i++)
+                    for (int j = 99 - radius; j <= 101 + radius; j++)
+                    {
+                        float dx = i - compare.X, dy = j - compare.Y;
+                        double distance = Math.Sqrt(dx * dx + dy * dy);
+                        if (distance == radius) tangent++;
+                        bool inside = Vector2.Distance(new Point(i, j).ToWorldCoordinates(), drawn) < range.RadiusTiles * 16;
+                        if (inside != (distance < radius))
+                            throw new InvalidOperationException($"Tile {i},{j} disagrees with type {type} at {projectile}");
+                    }
+                }
+                for (int x = 0; x < 16; x++)
+                for (int y = 0; y < 16; y++) At(new Vector2(1600 + x, 1600 + y));
+                At(new Vector2(1600.25f, 1615.75f));
+                At(new Vector2(1608.5f, 1604.25f));
+                Require(tangent >= 4, "exactly tangent tile centers must be excluded for " + type);
+            }
+            Check(28, 4, 22);
+            Check(29, 7, 10);
+            Check(102, 4, 22);
+            Check(108, 10, 10);
+            Check(136, 3, 22);
+            Check(142, 5, 10);
+            Check(783, 3, 22);
+            Check(809, 7, 10);
+            Check(718, 5, 0);
+            Check(1086, 9, 0);
+        }
+
         private static Projectile Shot(int slot, int type, int owner)
         {
             var p = Main.projectile[slot];
@@ -187,6 +232,7 @@ namespace NativeWorldTextProbe
                 Next(); var pixels = Frame();
                 Require(pixels.Any(Red) && pixels.Any(Yellow) && pixels[320 * 960 + 480].A == 0,
                     "loaded 141 has two hollow contours before a projectile exists");
+                CircleBounds(pixels, 483, 323, 160);
                 long cells = (long)Get(layer, "TileVisits");
                 Frame();
                 Require((long)Get(layer, "TileVisits") == cells, "repeated draw does not rescan the viewport");
@@ -208,14 +254,27 @@ namespace NativeWorldTextProbe
                 Require(pixels.Any(Red) && !pixels.Any(Yellow), "unknown owner drops only the directional layer");
                 shot.key = new ProjectileKey(1, 10, 2);
                 Require(!Frame().Any(p => p.A > 0), "no stale frame on same-slot replacement");
+                Shot(10, 28, 0);
+                Next(); pixels = Frame();
+                CircleBounds(pixels, 477, 317, 64);
                 shot = Shot(10, 29, 0);
                 shot.Center += new Vector2(0, 80);
                 Main.GameViewMatrix.Zoom = new Vector2(1.25f); Main.LocalPlayer.gravDir = -1;
                 Next(); pixels = Frame();
                 Require(pixels.Take(110 * 960).Any(Red) && !pixels.Skip(400 * 960).Any(Red) && pixels.Any(Yellow),
                     "inverted gravity and final camera move the world-scaled outline above center");
+                CircleBounds(pixels, 483.75f, 216.25f, 140);
                 graphics.Image(Path.Combine(output, "explosion-inverted.png"), Draw, Main.GameViewMatrix.ZoomMatrix);
                 Console.WriteLine("EXPLOSION visible line submissions=" + Get(layer, "LineSubmissions"));
+
+                // Allow for the 1.5px stroke, dash gaps and pixel rasterization.
+                void CircleBounds(Color[] image, float x, float y, float radius)
+                {
+                    var b = YellowBounds(image);
+                    Require(Math.Abs(b.Left - (x - radius)) <= 2 && Math.Abs(b.Right - (x + radius)) <= 2 &&
+                        Math.Abs(b.Top - (y - radius)) <= 2 && Math.Abs(b.Bottom - (y + radius)) <= 2,
+                        $"projected demolition bounds {b} for center {x},{y} radius {radius}");
+                }
 
                 Rectangle YellowBounds(Color[] image)
                 {
