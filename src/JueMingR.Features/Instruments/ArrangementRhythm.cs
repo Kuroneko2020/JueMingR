@@ -4,7 +4,7 @@ using System.Threading;
 
 namespace JueMingR.Features.Instruments
 {
-    // One worker, one source revision. All passes reuse the same two bounded
+    // One worker, one source revision. All passes reuse the same bounded
     // scratch arrays. Neither the player nor the library retains this object.
     internal sealed class ArrangementRhythm
     {
@@ -38,6 +38,7 @@ namespace JueMingR.Features.Instruments
         private readonly MidiReader score;
         private readonly CancellationToken token;
         private readonly Path[] paths;
+        private readonly Priority[] priorities;
         private readonly int[] selected;
 
         internal ArrangementRhythm(MidiReader score, CancellationToken token)
@@ -46,6 +47,61 @@ namespace JueMingR.Features.Instruments
             this.token = token;
             paths = new Path[score.Notes.Count];
             selected = new int[paths.Length];
+            priorities = new Priority[paths.Length];
+        }
+
+        // Weigh source prominence separately from a change of chord
+        // or drum. A short quiet ornament can be a complete triad too.
+        private struct Priority
+        {
+            internal int Weight, Downbeat, Strength;
+        }
+
+        private void Rank(List<PartHit> hits, Role role, long budget)
+        {
+            bool drums = role == Role.Drums;
+            bool backing = drums || role == Role.Chords;
+            int source = 0;
+            for (int i = 0; i < hits.Count; i++)
+            {
+                if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                priorities[i] = new Priority { Weight = hits[i].Weight };
+                if (!backing) continue;
+                long time = hits[i].Action.SourceUs;
+                while (source < score.Notes.Count && score.Notes[source].Start <= time)
+                {
+                    var note = score.Notes[source++];
+                    if (note.Start != time || note.Drum != drums || !drums && note.End <= note.Start) continue;
+                    // Drum note-offs often encode only the pad trigger.
+                    // For harmony measure key-down time, not pedal resonance.
+                    int span = drums ? 1 : 80 + (int)Math.Min(240, (note.End - note.Start) / 1000);
+                    priorities[i].Strength = Math.Max(priorities[i].Strength, note.Velocity * span);
+                    // Repeated three-attack skips would drift across bar lines.
+                    if (note.Accent == 3) priorities[i].Downbeat = 25;
+                }
+            }
+            if (!backing) return;
+
+            // Sliding maximum among attacks that conflict at source speed.
+            // Reuse the selection buffer as a decreasing queue before the
+            // first tempo pass. A whole soft passage keeps its usual weight.
+            int head = 0, tail = 0, next = 0;
+            for (int i = 0; i < hits.Count; i++)
+            {
+                if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                long time = hits[i].Action.SourceUs;
+                while (next < hits.Count && (hits[next].Action.SourceUs - time) * 60 < budget)
+                {
+                    while (head < tail && priorities[selected[tail - 1]].Strength <= priorities[next].Strength) tail--;
+                    selected[tail++] = next++;
+                }
+                while ((time - hits[selected[head]].Action.SourceUs) * 60 >= budget) head++;
+                int peak = priorities[selected[head]].Strength;
+                int strength = priorities[i].Strength * 2;
+                if (strength >= peak) continue;
+                priorities[i].Weight = Math.Max(1, priorities[i].Weight * strength / peak);
+                priorities[i].Downbeat = priorities[i].Downbeat * strength / peak;
+            }
         }
 
         internal Performance Schedule(InstrumentPart part, Role role = Role.Melody)
@@ -57,12 +113,13 @@ namespace JueMingR.Features.Instruments
             // Animation plus a neutral step, measured in microseconds times
             // 60. Real eligibility, release and mana stay with the host.
             long budget = (role == Role.Axe ? 24L : 13L) * 1000000;
+            Rank(hits, role, budget);
             int count = 0;
             long speed = budget;
             double best = -1;
             for (int percent = 100; percent >= 60; percent -= 5)
             {
-                int end = BestPath(hits, budget * percent / 100, role == Role.Chords || role == Role.Drums);
+                int end = BestPath(hits, budget * percent / 100);
                 long fastest = budget;
                 int length = 0;
                 for (int i = end; i >= 0; i = paths[i].Previous)
@@ -93,9 +150,9 @@ namespace JueMingR.Features.Instruments
         // Weighted interval scheduling with a bonus for preserving successive
         // attacks intact. The last legal predecessor only moves forward. Even
         // thousands of attacks within one cooldown still take one linear pass.
-        private int BestPath(List<PartHit> hits, long minimum, bool backing)
+        private int BestPath(List<PartHit> hits, long minimum)
         {
-            int legal = -1, source = 0;
+            int legal = -1;
             for (int i = 0; i < hits.Count; i++)
             {
                 if ((i & 255) == 0) token.ThrowIfCancellationRequested();
@@ -112,7 +169,7 @@ namespace JueMingR.Features.Instruments
                 {
                     // A weak grace note can offer two changes in place of a
                     // single strong beat. Discount that contrast on both sides.
-                    int a = hits[i - 1].Weight, b = hits[i].Weight;
+                    int a = priorities[i - 1].Weight, b = priorities[i].Weight;
                     motion = Math.Max(0, 10 + Math.Min(a, b) - Math.Abs(a - b) / 2);
                     int other = hits[previous].Action.Index == index ? paths[legal].Other : previous;
                     if (other >= 0 && time - hits[other].Action.SourceUs <= ActiveGapUs &&
@@ -128,15 +185,7 @@ namespace JueMingR.Features.Instruments
                     previous = legal;
                     value = paths[legal].Value + motion + 20;
                 }
-                value += 25 + hits[i].Weight;
-                if (backing)
-                {
-                    // Keeping every third attack preserves alternation but
-                    // can drift across bar lines. Anchor the accompaniment
-                    // on actual downbeats, never on a synthetic time grid.
-                    while (score.Notes[source].Start < time) source++;
-                    if (score.Notes[source].Accent == 3) value += 25;
-                }
+                value += 25 + priorities[i].Weight + priorities[i].Downbeat;
                 int best = i == 0 ? -1 : paths[i - 1].Best;
                 int alternate = i == 0 ? -1 : paths[i - 1].Other;
                 if (best < 0 || value > paths[best].Value)

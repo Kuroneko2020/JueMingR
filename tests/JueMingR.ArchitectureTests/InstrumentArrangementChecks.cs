@@ -183,6 +183,25 @@ namespace JueMingR.ArchitectureTests
                     for (int i = 0; i < retained.Length; i++)
                         Require(retained[i].Index == (i % 2 == 0 ? 0 : 4), "retain kick and snare accents");
             }
+
+            // A 25 ms grace chord precedes each later downbeat by 100 ms.
+            // Neither strike spacing nor the extra harmonic change warrants
+            // moving the whole bar accent onto the much weaker pickup.
+            var blocks = new Track();
+            for (int i = 0; i < 32; i++)
+            {
+                foreach (int key in new[] { 48, 52, 55 }) blocks.Note(i * 100, 60, key, 96);
+                if (i != 0 && i % 4 == 0)
+                    foreach (int key in new[] { 55, 59, 62 }) blocks.Note(i * 100 - 20, 5, key, 15);
+            }
+            var backing = InstrumentSong.Parse(File(blocks.End(3200)));
+            foreach (int type in Guitars)
+            {
+                var part = backing.Find(type);
+                Require(part.DurationUs == 16000000 && part.Events.Count == 32 && part.Events.All(e => e.Index == 3) &&
+                    part.Events.Select(e => e.SourceUs).SequenceEqual(Enumerable.Range(0, 32).Select(i => i * 500000L)),
+                    "weak chord changes must not displace the downbeat " + type);
+            }
         }
 
         private static void FastAlternation()
@@ -236,6 +255,7 @@ namespace JueMingR.ArchitectureTests
             var backing = new Track();
             var scale = new Track();
             var legato = new Track();
+            var thirds = new Track();
             // Consecutive broken triads with no physical overlap and no
             // pedal. The control has identical density but only scalar motion.
             int[] intervals = { 0, 4, 7, 4 };
@@ -246,14 +266,19 @@ namespace JueMingR.ArchitectureTests
                 scale.Note(tick, 40, 60 + Math.Abs(8 - i % 16), i % 4 == 0 ? 100 : 72);
                 // A 10 ms finger overlap does not create a sustained voice.
                 legato.Note(i * 25, 27, 60 + Math.Abs(8 - i % 16), 90);
+                // Unlike chromatic neighbours, this pair fits a major
+                // chord, but the overlap is only 10 ms and there is no pedal.
+                thirds.Note(i * 25, 27, 60 + 4 * (i % 2), 90);
             }
             var song = InstrumentSong.Parse(File(backing.End(4000)));
             var solo = InstrumentSong.Parse(File(scale.End(4000)));
             var overlap = InstrumentSong.Parse(File(legato.End(1620)));
+            var alternating = InstrumentSong.Parse(File(thirds.End(1620)));
             foreach (int type in Guitars)
             {
                 Require(!solo.Find(type).Playable, "a scalar line alone is not harmonic evidence " + type);
                 Require(!overlap.Find(type).Playable, "legato passing notes do not establish accompaniment " + type);
+                Require(!alternating.Find(type).Playable, "10 ms of overlap alone must not harmonize alternating thirds " + type);
                 var part = song.Find(type);
                 Require(part.Playable && part.Adapted && part.DurationUs == song.DurationUs,
                     "infer an accompaniment from recurring broken triads " + type);
