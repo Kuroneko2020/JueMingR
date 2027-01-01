@@ -880,6 +880,14 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCombatWorkerAssetChecks.cs')){
         $leaves[$path]+=@('native-SocialEquipmentCpu')
     }
+    # Package bytes and paths are shared by the corruption, recovery and import
+    # cases. Bind the fixture to their consumers, including nested input scopes.
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintProjectionRecoveryChecks.cs']=$leaves['tests/NativeWorldTextProbe/NativeBlueprintPlacementChecks.cs']
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintRepairContentChecks.cs']=$leaves['tests/NativeWorldTextProbe/NativeBlueprintCaptureContentChecks.cs']
+    $packageInputs = foreach($consumer in @('BoundaryDoor','ExchangeLifecycle','HelperImport','Persistence','Placement','CaptureContent','RepairRecovery')){
+        $leaves["tests/NativeWorldTextProbe/NativeBlueprint${consumer}Checks.cs"]
+    }
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintPackageFixture.cs']=@($packageInputs | Sort-Object -Unique)
     return $leaves
 }
 function Get-WorkloadNativeScopes {
