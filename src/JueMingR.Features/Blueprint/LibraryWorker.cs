@@ -224,9 +224,16 @@ namespace JueMingR.Features.Blueprint
             catch (Exception e) { return Receipt(c, LibraryStatus.CommitUnconfirmed, "无法确认删除是否提交，相关文件已保留", true, failureCode: Code(e)); }
             if (written.Status != PreferenceWriteStatus.Saved)
             {
-                var rejected = Receipt(c, written.CommitUnconfirmed ? LibraryStatus.CommitUnconfirmed : LibraryStatus.Protected, written.CommitUnconfirmed ? "无法确认删除是否提交，相关文件已保留" : "删除未完成，恢复材料已保留", true, failureCode: written.Error);
-                rejected.DeleteProvenUncommitted = !written.CommitUnconfirmed && !written.IsProtected;
-                return rejected;
+                // A verified pre-move failure leaves the same template in
+                // place. Restore its suspended instances and permit a later
+                // explicit command without latching protection or retrying.
+                if (written.Status == PreferenceWriteStatus.IoFailure && !written.CommitUnconfirmed && !written.IsProtected)
+                {
+                    var failed = Receipt(c, LibraryStatus.Failed, "未能删除，蓝图和已放置的副本已保留", failureCode: written.Error);
+                    failed.DeleteProvenUncommitted = true;
+                    return failed;
+                }
+                return Receipt(c, written.CommitUnconfirmed ? LibraryStatus.CommitUnconfirmed : LibraryStatus.Protected, written.CommitUnconfirmed ? "无法确认删除是否提交，相关文件已保留" : "删除未完成，恢复材料已保留", true, failureCode: written.Error);
             }
             files.CloseMetadata(); bool cleanup = false;
             try { cleanup = !Cleanup(c.Id, false, value.BlockCount, CleanupProof(value, written.Identity)); } catch { cleanup = true; }

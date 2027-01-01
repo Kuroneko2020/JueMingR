@@ -180,6 +180,117 @@ namespace JueMingR.ArchitectureTests
             Require(!Directory.Exists(Path.Combine(stopping, stopped.ToString("N"))), "restart completes safely interrupted accepted deletion");
         }
         private static string Archive(string path, Guid id) => Path.Combine(path, ".templates-store", "legacy", id.ToString("N"));
+        private static void DeleteDenial(string path)
+        {
+            using (var state = new LibraryState(new FileBlueprintLibrary(path)))
+            {
+                Guid id = SaveOne(state);
+                var entry = List(state).Entries.Single();
+                string package = Template(path, id);
+                byte[] original = File.ReadAllBytes(package);
+                using (var held = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    var receipt = Command(state, state.TryDelete(id, entry.MetadataIdentity));
+                    Require(receipt.Status == LibraryStatus.Failed && !receipt.IsProtected && receipt.DeleteProvenUncommitted &&
+                        File.ReadAllBytes(package).SequenceEqual(original) && !File.Exists(PrivateFile(path, id, ".deleted")),
+                        "read-share denial leaves a proven unchanged original and suspended instances restorable");
+                }
+                Require(!List(state).Entries.Single().IsProtected && File.Exists(package), "no automatic retry or protection latch");
+                Require(Command(state, state.TryDelete(id, entry.MetadataIdentity)).Status == LibraryStatus.Deleted, "release permits a new explicit deletion");
+            }
+            foreach (bool replaced in new[] { true, false })
+            {
+                string area = Path.Combine(path, replaced ? "replaced" : "unknown");
+                using (var files = new CountedFiles(area)) using (var state = new LibraryState(files))
+                {
+                    Guid id = SaveOne(state), other = SaveOne(state, "other");
+                    var entry = List(state).Entries.Single(e => e.AssetId == id);
+                    string source = Template(area, id), replacement = Template(area, other);
+                    byte[] bytes = File.ReadAllBytes(source);
+                    if (replaced)
+                        files.BeforeMetadataWrite = () => { File.Move(source, source + ".hold"); File.Copy(replacement, source); };
+                    else files.UnknownMetadata = true;
+                    var receipt = Command(state, state.TryDelete(id, entry.MetadataIdentity));
+                    Require(receipt.IsProtected && !receipt.DeleteProvenUncommitted &&
+                        receipt.Status == (replaced ? LibraryStatus.Protected : LibraryStatus.CommitUnconfirmed),
+                        "replacement and lost acknowledgment cannot restore uncertain instances");
+                    string retained = replaced ? source + ".hold" : PrivateFile(area, id, ".deleted");
+                    Require(File.ReadAllBytes(retained).SequenceEqual(bytes) &&
+                        (!replaced || File.ReadAllBytes(replacement).SequenceEqual(File.ReadAllBytes(source))), "uncertain deletion preserves original and replacement");
+                }
+            }
+        }
+        private static void LiveMigration(string path)
+        {
+            var ids = new[] { Guid.NewGuid(), Guid.NewGuid() };
+            var originals = new Dictionary<Guid, Dictionary<string, byte[]>>();
+            foreach (Guid id in ids)
+            {
+                WriteLiteralAsset(path, id, 3);
+                string folder = Path.Combine(path, id.ToString("N")), name = Path.Combine(folder, "metadata.json");
+                File.WriteAllText(name, File.ReadAllText(name).Replace("旧资产", id == ids[0] ? "第一" : "第二"), new UTF8Encoding(false));
+                originals[id] = SnapshotFiles(folder);
+            }
+            Func<Guid, string, byte[], byte[], byte[]> metadata = (key, name, root, old) => old ?? originals[key][Path.DirectorySeparatorChar + "metadata.json"];
+            Func<Guid, byte[], IEnumerable<bool>> validate = (key, root) => new[] { true };
+            Guid published = Guid.Empty;
+            using (var files = new FileBlueprintLibrary(path))
+            {
+                files.Open();
+                using (files.OpenIndex(ids[0], false)) using (files.OpenIndex(ids[1], false))
+                {
+                    foreach (int ignored in files.RefreshSteps(metadata, validate))
+                    {
+                        if (Directory.EnumerateFiles(path, "*.jmbp").Count() != 1) continue;
+                        published = ids.Single(key => Directory.Exists(Archive(path, key)));
+                        Require(!files.EnumerateAssets().Any(), "first publication precedes whole-catalog switch");
+                        CheckLiveBytes(files, published, originals[published]);
+                        break; // interrupt between the two publications
+                    }
+                    Require(published != Guid.Empty && File.Exists(PrivateFile(path, published, ".migrating")), "first published migration still has its read bridge");
+                    CheckLiveBytes(files, published, originals[published]);
+                }
+            }
+            SameFiles(originals[published], SnapshotFiles(Archive(path, published)), "read bridge never changes archived files");
+            using (var files = new FileBlueprintLibrary(path))
+            {
+                files.Open(); CheckLiveBytes(files, published, originals[published]);
+                using (var oldIndex = files.OpenIndex(published, false))
+                {
+                    foreach (int ignored in files.RefreshSteps(metadata, validate)) CheckLiveBytes(files, published, originals[published]);
+                    Require(files.EnumerateAssets().Count() == 2 && File.Exists(PrivateFile(path, published, ".migrating.done")), "resumed catalog publishes both UUIDs");
+                    CheckLiveRename(files, path, published, originals[published], oldIndex);
+                }
+                Guid second = ids.Single(id => id != published);
+                using (var index = files.OpenIndex(second, false)) CheckLiveRename(files, path, second, originals[second], index);
+            }
+            foreach (Guid id in ids) SameFiles(originals[id], SnapshotFiles(Archive(path, id)), "migration, live reads and renames preserve all originals");
+        }
+        private static void CheckLiveBytes(FileBlueprintLibrary files, Guid id, Dictionary<string, byte[]> original)
+        {
+            string prefix = Path.DirectorySeparatorChar + "content" + Path.DirectorySeparatorChar;
+            Require(files.OpenMetadata(id).Status == PreferenceReadStatus.Loaded, "live metadata remains readable");
+            files.CloseMetadata();
+            Require(files.ReadRoot(id, false).SequenceEqual(original[prefix + "root.bin"]), "live root retains original revision and digest");
+            using (var index = files.OpenIndex(id, false)) Require(index.Length == 96, "live three-block index opens");
+            Require(files.ReadBlock(id, false, 2).SequenceEqual(original[prefix + Path.Combine("chunks", 2L.ToString("D20") + ".bin")]), "uncached block remains readable");
+        }
+        private static void CheckLiveRename(FileBlueprintLibrary files, string path, Guid id, Dictionary<string, byte[]> original, Stream held)
+        {
+            string from = Template(path, id), to = Path.Combine(path, "改名" + Path.GetFileName(from));
+            held.Position = 32; File.Move(from, to);
+            CheckLiveBytes(files, id, original);
+            string another = Directory.EnumerateFiles(path, "*.jmbp").First(p => p != to);
+            File.Copy(another, from);
+            CheckLiveBytes(files, id, original);
+            Require(held.Position == 32, "reopening exact renamed file preserves caller cursor");
+            string outside = Path.Combine(path, "outside"); Directory.CreateDirectory(outside);
+            string moved = Path.Combine(outside, Path.GetFileName(to)); File.Move(to, moved);
+            bool failed = false;
+            try { files.ReadBlock(id, false, 2); } catch (IOException) { failed = true; }
+            Require(failed, "moving away plus a same-name replacement does not transfer the active identity");
+            File.Move(moved, to); File.Delete(from);
+        }
         private static void LegacyNames(string path)
         {
             // Same legacy body, independent UUIDs. Both old titles would be

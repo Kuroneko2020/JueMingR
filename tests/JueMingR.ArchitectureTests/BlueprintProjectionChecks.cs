@@ -408,12 +408,14 @@ namespace JueMingR.ArchitectureTests
                     if (mode == 0) Require(deleted.Status == LibraryStatus.Deleted, "successful delete retires content and handle; status=" + deleted.Status + " error=" + deleted.Error + " failure=" + deleted.FailureCode);
                     else if (mode == 1)
                     {
-                        Require(deleted.Status == LibraryStatus.Protected && !deleted.Error.Contains("无法确认"), "known uncommitted delete stays distinguishable");
+                        Require(deleted.Status == LibraryStatus.Failed && deleted.DeleteProvenUncommitted && !deleted.IsProtected &&
+                            !deleted.Error.Contains("无法确认"), "verified uncommitted delete restores instances without locking the template");
                         Open(state, fixture, 2); Require(Window(state, new BlueprintProjectionIdentity(fixture.Id, fixture.Revision, fixture.Hash, 11, 2), 2, new BlueprintProjectionBounds(0, 0, 2, 1)).Cells.Count == 2, "known precommit failure may reopen verified old content");
                     }
                     else
                     {
-                        Require(deleted.Status == LibraryStatus.CommitUnconfirmed, "unknown real commit is preserved as unknown");
+                        Require(deleted.Status == LibraryStatus.CommitUnconfirmed && !deleted.DeleteProvenUncommitted &&
+                            deleted.IsProtected, "unknown real commit stays protected without restoring old instances");
                         Require(state.RequestProjectionOpen(new BlueprintProjectionIdentity(fixture.Id, fixture.Revision, fixture.Hash, 11, 2)), "unknown open reaches worker rejection");
                         BlueprintProjectionReceipt refused = Await(state, BlueprintProjectionReceiptKind.Failed);
                         Require(refused.FailureCode == "blueprint-projection-delete-unconfirmed", "unknown delete blocks further reads of that ID");

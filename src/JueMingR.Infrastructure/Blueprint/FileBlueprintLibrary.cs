@@ -3,20 +3,19 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
-using JueMingR.Infrastructure.Storage;
 using JueMingR.Platform.Blueprint;
 using JueMingR.Platform.Settings;
 
 namespace JueMingR.Infrastructure.Blueprint
 {
-    // The stable library lease spans every asset operation, including the final
-    // removal of an asset lock. Unknown entries and links are never cleanup work.
+    // The stable library lease spans every asset operation. Unknown entries
+    // and links are never cleanup work.
     public sealed partial class FileBlueprintLibrary : IBlueprintLibraryFiles, IBlueprintLibraryExchangeSteps, IBlueprintLibraryCatalog
     {
         public const int MaximumBlockBytes = 1048576;
         private readonly string directory;
         private FileStream lease;
-        private AtomicFileDocument metadata;
+        private bool readingLegacy;
         private readonly byte[] stageKey = NewStageKey();
         private FileStream stageIndex;
         private Guid stageWriter;
@@ -49,22 +48,27 @@ namespace JueMingR.Infrastructure.Blueprint
             // A scene can request one unmigrated UUID before the first explicit
             // refresh. Never enumerate, adopt a tombstone or revive a backup.
             string asset = Asset(assetId); Guard(asset);
-            if (File.Exists(DeletedPath(assetId)) || !Directory.Exists(asset))
+            if (catalog.Bindings.ContainsKey(assetId) || File.Exists(DeletedPath(assetId)) ||
+                File.Exists(Migration(assetId) + ".done") || !Directory.Exists(asset))
                 return new PreferenceReadResult(PreferenceReadStatus.Missing, null, "missing", null);
             string path = Path.Combine(asset, "metadata.json"); GuardDocument(path);
-            if (!File.Exists(path) || File.Exists(Path.Combine(asset, ".delete.bin")))
+            if (!File.Exists(path) || File.Exists(path + ".tmp") || File.Exists(Path.Combine(asset, ".delete.bin")))
                 throw new InvalidDataException("blueprint-legacy-unpublished");
-            metadata = new AtomicFileDocument(path, 65536, true); return metadata.Read();
+            // The library lease already excludes the legacy writer. A
+            // read-only lookup must not add a .lock to an archived original.
+            readingLegacy = true;
+            byte[] bytes = ReadBounded(path, 65536);
+            return new PreferenceReadResult(PreferenceReadStatus.Loaded, bytes, Convert.ToBase64String(Hash(bytes)), null);
         }
         public PreferenceWriteResult WriteMetadata(string expectedIdentity, byte[] contents)
         {
             Ready();
-            if (metadataAsset == Guid.Empty || metadata != null) throw new InvalidOperationException("blueprint-refresh-required");
+            if (metadataAsset == Guid.Empty || readingLegacy) throw new InvalidOperationException("blueprint-refresh-required");
             return Publish(expectedIdentity, contents);
         }
         public void CloseMetadata()
         {
-            metadata?.Dispose(); metadata = null; metadataAsset = Guid.Empty; retireProof = null;
+            readingLegacy = false; metadataAsset = Guid.Empty; retireProof = null;
         }
         public void BeginStage(Guid id)
         {
@@ -112,10 +116,11 @@ namespace JueMingR.Infrastructure.Blueprint
             if (!stage && TryPackage(id, out var entry))
             {
                 var file = OpenPackage(entry, out var package);
-                return new PackageIndex(file, package);
+                return new PackageIndex(this, id, file, package);
             }
             string path = Path.Combine(Content(id, stage), "index.bin"); Guard(path);
-            return new FileStream(path, FileMode.Open, FileAccess.Read, stage && stageWriter == id && stageIndex != null ? FileShare.ReadWrite : FileShare.Read);
+            if (!stage) return new PackageIndex(this, id, new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read), null);
+            return new FileStream(path, FileMode.Open, FileAccess.Read, stageWriter == id && stageIndex != null ? FileShare.ReadWrite : FileShare.Read);
         }
         public void SealStage(Guid id, byte[] root)
         { foreach (int ignored in SealStageSteps(id, root, 32)) { } }

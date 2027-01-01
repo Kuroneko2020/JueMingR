@@ -69,9 +69,10 @@ namespace JueMingR.Infrastructure.Blueprint
                     }
                     yield return 1;
                 }
+                var published = new List<Guid>();
                 foreach (Guid id in old)
                 {
-                    using (var steps = Migrate(id, metadata, validate).GetEnumerator())
+                    using (var steps = Migrate(id, metadata, validate, published).GetEnumerator())
                     {
                         while (true)
                         {
@@ -88,6 +89,7 @@ namespace JueMingR.Infrastructure.Blueprint
                 // too. No bare enumeration order is allowed to choose an ID.
                 isolated += ambiguous.Count;
                 catalog = rebuilding; IsolatedCount = isolated;
+                foreach (var index in liveIndexes) index.AttachMigratedPackage(catalog);
                 RefreshNotice = isolated == 0 ? null : "有 " + isolated + " 项未加入图库，原件已保留。" +
                     (legacyFiles > 0 ? "旧版 .jmbp 请用“导入”打开。" : "请检查文件是否完整、被占用或身份冲突。");
                 try { ReplaceCatalog(catalog); }
@@ -95,6 +97,20 @@ namespace JueMingR.Infrastructure.Blueprint
                 {
                     catalogDamaged = RefreshNeeded = true;
                     RefreshNotice = "已读取蓝图，索引未保存，请检查目录后再次刷新。";
+                }
+                // Until the whole catalog is durable, live and restarted
+                // readers still resolve these UUIDs through their old bytes.
+                // Finalizing a single file before this switch creates a gap
+                // on the next scheduling slice, including uncached blocks.
+                if (!catalogDamaged) foreach (Guid id in published)
+                {
+                    string intent = Migration(id);
+                    try { Guard(intent); Guard(intent + ".done"); File.Move(intent, intent + ".done"); }
+                    catch (Exception ex) when (Recoverable(ex))
+                    {
+                        RefreshNeeded = true;
+                        RefreshNotice = "蓝图已保存，部分迁移记录待确认，请再次刷新。";
+                    }
                 }
             }
             finally { rebuilding = null; validating = null; validationId = Guid.Empty; }
@@ -163,7 +179,7 @@ namespace JueMingR.Infrastructure.Blueprint
         // crash can leave the original directory on either side of the
         // archive move, or a published file awaiting catalog reconstruction.
         private IEnumerable<int> Migrate(Guid id, Func<Guid, string, byte[], byte[], byte[]> metadata,
-            Func<Guid, byte[], IEnumerable<bool>> validate)
+            Func<Guid, byte[], IEnumerable<bool>> validate, List<Guid> published)
         {
             string origin = Path.Combine(directory, id.ToString("N"));
             string intent = Migration(id), archived = Backup(id), finished = intent + ".done";
@@ -201,14 +217,17 @@ namespace JueMingR.Infrastructure.Blueprint
             if (rebuilding.Items.TryGetValue(id, out found))
             {
                 if (found.ContentHash != row.ContentHash) throw new InvalidDataException("blueprint-uuid-conflict");
-                if (resume && Directory.Exists(archived)) File.Move(intent, finished);
+                if (resume && Directory.Exists(archived)) published.Add(id);
                 yield break;
             }
             if (NameTaken(row.Name, id)) throw new IOException("blueprint-legacy-name-conflict");
             foreach (int n in ValidateLayoutSteps(id, false, BitConverter.ToInt64(root, 24), 32)) yield return n;
             string candidate = Path.Combine(Store, ticket.ToString("N") + ".upgrade");
             Guard(candidate);
-            if (!resume || !File.Exists(candidate))
+            // The intent was written only after sealing the candidate. A
+            // missing candidate can mean the published file was removed.
+            // Never re-create it from an archive on an ambiguous retry.
+            if (!resume)
                 foreach (int n in Pack(id, Path.Combine(source, "content"), root, candidate)) yield return n;
             using (var file = new FileStream(candidate, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
@@ -230,6 +249,7 @@ namespace JueMingR.Infrastructure.Blueprint
             }
             if (Directory.Exists(origin))
             {
+                foreach (var index in liveIndexes) index.TransferLegacyIndex(row);
                 Directory.CreateDirectory(Path.GetDirectoryName(archived)); Guard(archived); Guard(origin);
                 Directory.Move(origin, archived);
             }
@@ -259,7 +279,7 @@ namespace JueMingR.Infrastructure.Blueprint
             }
             MovePackage(candidate, target, id, row.ContentHash, row.Digest);
             row.Path = target; row.Modified = File.GetLastWriteTimeUtc(target).Ticks;
-            rebuilding.Put(row); File.Move(intent, finished);
+            rebuilding.Put(row); published.Add(id);
         }
     }
 }

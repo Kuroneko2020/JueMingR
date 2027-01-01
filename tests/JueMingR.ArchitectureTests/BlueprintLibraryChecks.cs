@@ -41,6 +41,8 @@ namespace JueMingR.ArchitectureTests
             Run(failures, "safe list cancellation and stop", () => CleanupCancellation(Path.Combine(area, "cleanup-cancel")));
             Run(failures, "legacy v1 literal asset", () => LegacyLiteralAsset(Path.Combine(area, "legacy-v1")));
             Run(failures, "legacy identities and names", () => LegacyNames(Path.Combine(area, "legacy-names")));
+            Run(failures, "in-flight migration and rename reads", () => LiveMigration(Path.Combine(area, "live")));
+            Run(failures, "delete denial", () => DeleteDenial(Path.Combine(area, "denied")));
             Run(failures, "catalog recovery and workload", () => CatalogRecovery(Path.Combine(area, "catalog")));
             Run(failures, "UUID conflicts", () => Conflicts(Path.Combine(area, "conflicts")));
             Run(failures, "cancelled pack", () => CancelledPack(Path.Combine(area, "pack")));
@@ -424,7 +426,7 @@ namespace JueMingR.ArchitectureTests
             internal long BlockReads, BlockWrites;
             internal bool UnknownMetadata, FailBlock, FailSeal, InterruptCleanup;
             internal bool PrecommitMetadata = false;
-            internal Action BeforeBlockRead, BeforeEnumerate, AfterCleanupStep;
+            internal Action BeforeBlockRead, BeforeEnumerate, AfterCleanupStep, BeforeMetadataWrite;
             internal readonly Dictionary<Guid, long> IndexBytes = new Dictionary<Guid, long>(), IndexOpens = new Dictionary<Guid, long>();
             internal PreferenceWriteResult LastMetadataResult;
             internal int Enumerated;
@@ -435,6 +437,7 @@ namespace JueMingR.ArchitectureTests
             public PreferenceReadResult OpenMetadata(Guid id, bool ownedUnpublishedContent = false) { current = id; return inner.OpenMetadata(id, ownedUnpublishedContent); }
             public PreferenceWriteResult WriteMetadata(string expectedIdentity, byte[] contents)
             {
+                BeforeMetadataWrite?.Invoke();
                 // Block the actual candidate handle before publication.
                 PreferenceWriteResult result;
                 using (var occupied = PrecommitMetadata ? new FileStream(PrivateFile(path, current, ".candidate"), FileMode.Open, FileAccess.Read, FileShare.None) : null)

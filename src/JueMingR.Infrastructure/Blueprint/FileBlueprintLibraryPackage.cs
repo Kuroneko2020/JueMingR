@@ -164,11 +164,58 @@ namespace JueMingR.Infrastructure.Blueprint
         // checked by the existing Features reader against this exact index.
         private sealed class PackageIndex : Stream
         {
-            private readonly FileStream file;
-            private readonly long start, length;
-            internal PackageIndex(FileStream file, Package package)
+            private readonly FileBlueprintLibrary owner;
+            private readonly Guid id;
+            private FileStream file;
+            private long start;
+            private readonly long length;
+            private byte[] digest;
+            internal PackageIndex(FileBlueprintLibrary owner, Guid id, FileStream file, Package package)
             {
-                this.file = file; start = package.IndexAt; length = package.Count * 32; file.Position = start;
+                this.owner = owner; this.id = id;
+                this.file = file; start = package?.IndexAt ?? 0; length = package == null ? file.Length : package.Count * 32;
+                file.Position = start;
+                if (package != null) digest = package.Digest;
+                owner.liveIndexes.Add(this);
+            }
+            // Windows can refuse an ancestor directory move even when the
+            // old index.bin was opened with delete sharing. Transfer that
+            // cursor to the already validated byte-identical index first.
+            internal void TransferLegacyIndex(Entry entry)
+            {
+                if (digest != null || entry.Id != id) return;
+                var next = OpenPackageAt(entry.Path, entry, out var package);
+                try
+                {
+                    if (length != package.Count * 32) throw new InvalidDataException("blueprint-migration-index-length");
+                    next.Position = package.IndexAt + Position;
+                }
+                catch { next.Dispose(); throw; }
+                var previous = file;
+                file = next; start = package.IndexAt; digest = package.Digest;
+                previous.Dispose();
+            }
+            // Readers created in the archive-to-publication interval need
+            // the same pin when the batch becomes visible.
+            internal void AttachMigratedPackage(Catalog catalog)
+            {
+                if (digest != null || !catalog.Items.TryGetValue(id, out Entry entry)) return;
+                try { TransferLegacyIndex(entry); }
+                catch (Exception e) when (Recoverable(e)) { }
+            }
+            internal string CurrentPackagePath(Entry entry)
+            {
+                if (digest == null || entry.Id != id || !Equal(digest, entry.Digest)) return null;
+                var buffer = new StringBuilder(512);
+                uint count = FinalPackagePath(file.SafeFileHandle, buffer, (uint)buffer.Capacity, 0);
+                if (count == 0 || count >= buffer.Capacity) return null;
+                string path = buffer.ToString();
+                if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) path = @"\\" + path.Substring(8);
+                else if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path.Substring(4);
+                if (!String.Equals(Path.GetDirectoryName(path), owner.directory.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(Path.GetExtension(path), ".jmbp", StringComparison.OrdinalIgnoreCase)) return null;
+                string safe = owner.PackagePath(Path.GetFileNameWithoutExtension(path));
+                return String.Equals(safe, path, StringComparison.OrdinalIgnoreCase) ? path : null;
             }
             public override bool CanRead => true;
             public override bool CanSeek => true;
@@ -188,7 +235,11 @@ namespace JueMingR.Infrastructure.Blueprint
             public override void Flush() { }
             public override void SetLength(long value) => throw new NotSupportedException();
             public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-            protected override void Dispose(bool disposing) { if (disposing) file.Dispose(); base.Dispose(disposing); }
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing && owner.liveIndexes.Remove(this)) file.Dispose();
+                base.Dispose(disposing);
+            }
         }
     }
 }

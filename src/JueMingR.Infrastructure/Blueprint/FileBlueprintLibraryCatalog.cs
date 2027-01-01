@@ -279,7 +279,13 @@ namespace JueMingR.Infrastructure.Blueprint
             }
             catch (Exception e) when (Recoverable(e))
             {
-                return new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, null, "blueprint-package-publish", moved, exists || moved);
+                // A read-only process may allow validation but deny DELETE
+                // access. Only a proven unchanged original at the exact old
+                // path can restore the suspended instances. Never follow a
+                // renamed handle or rely on a matching filename alone.
+                bool unchanged = exists && entry.Deleted && !moved && !File.Exists(target) &&
+                    !Directory.Exists(target) && UnchangedSource(prior);
+                return new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, null, "blueprint-package-publish", moved, moved || exists && !unchanged);
             }
             try { Append(entry); }
             catch (Exception e) when (Recoverable(e))
@@ -292,10 +298,40 @@ namespace JueMingR.Infrastructure.Blueprint
             }
             return new PreferenceWriteResult(PreferenceWriteStatus.Saved, entry.Identity, null);
         }
-        private static FileStream OpenPackage(Entry entry, out Package package)
+        private static bool UnchangedSource(Entry entry)
         {
-            Guard(entry.Path);
-            var file = new FileStream(entry.Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            try
+            {
+                using (var file = OpenPackageAt(entry.Path, entry, out var package, FileShare.Read))
+                    foreach (int ignored in package.Verify(file)) { }
+                return true;
+            }
+            catch (Exception e) when (Recoverable(e)) { return false; }
+        }
+
+        // An active projection may outlive an external, same-directory
+        // rename. Only an already-open handle can supply the new leaf before
+        // manual refresh. Never search the directory or mutate the catalog
+        // here. A replacement still has to pass the original full identity.
+        private readonly HashSet<PackageIndex> liveIndexes = new HashSet<PackageIndex>();
+        private FileStream OpenPackage(Entry entry, out Package package)
+        {
+            try { return OpenPackageAt(entry.Path, entry, out package); }
+            catch (Exception ex) when (Recoverable(ex) && !ReferenceEquals(validating, entry))
+            {
+                foreach (var index in liveIndexes)
+                {
+                    string path = index.CurrentPackagePath(entry);
+                    if (path != null && !String.Equals(path, entry.Path, StringComparison.OrdinalIgnoreCase))
+                        return OpenPackageAt(path, entry, out package);
+                }
+                throw;
+            }
+        }
+        private static FileStream OpenPackageAt(string path, Entry entry, out Package package, FileShare share = FileShare.Read | FileShare.Delete)
+        {
+            Guard(path);
+            var file = new FileStream(path, FileMode.Open, FileAccess.Read, share);
             try
             {
                 package = Package.Read(file);
@@ -335,6 +371,8 @@ namespace JueMingR.Infrastructure.Blueprint
         }
         [DllImport("kernel32.dll", EntryPoint = "CreateFileW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern SafeFileHandle OpenForRename(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint FinalPackagePath(SafeFileHandle handle, StringBuilder path, uint capacity, uint flags);
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind, byte[] data, int count);
