@@ -395,6 +395,7 @@ function Get-WorkloadLeafChecks {
         # unchanged Flags/Npc/Until/CheckLocked helpers; widen this leaf if those
         # shared helpers change rather than silently dropping their consumers.
         'tests/NativeWorldTextProbe/NativeGuidanceChecks.cs'=@('native-GuidanceCpu')
+        'tests/NativeWorldTextProbe/NativeGuidanceCostChecks.cs'=@('native-GuidanceCpu')
         'tests/NativeWorldTextProbe/NativeBackgroundAutomationChecks.cs'=@('native-BackgroundCpu','native-F5AutomationCpu')
         'tests/NativeWorldTextProbe/NativeToolCadenceChecks.cs'=@('native-ToolsCadence')
         'tests/NativeWorldTextProbe/NativeToolsWorkloadChecks.cs'=@('native-ToolsWorkload')
