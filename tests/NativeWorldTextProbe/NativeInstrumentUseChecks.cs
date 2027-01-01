@@ -10,8 +10,8 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
-    // Isolated, muted native consumers only. Synthetic single attacks and
-    // repeated pulses, with no track library or recorded material.
+    // Isolated, muted native consumers only. Synthetic single attacks,
+    // held keys and repeated pulses, with no recorded material.
     internal static class NativeInstrumentUseChecks
     {
         private static int starts;
@@ -152,44 +152,67 @@ namespace NativeWorldTextProbe
             bytes.AddRange(new byte[] { 24,255,47,0 });
             var song = InstrumentSong.Parse(bytes.ToArray());
             int[] due = { 0, 15, 30, 60, 75, 90 };
-            var ownership = Get(Get(tools, "Items"), "Ownership");
             foreach (int type in new[] { 508, 4057, 494 })
             {
                 var version = song.Find(type);
                 Require(version.DurationUs == 1750000 && version.Events.Select(e => e.SourceUs)
                     .SequenceEqual(due.Select(step => step * 1000000L / 60)), "preserve spaced attacks and rest " + type);
-                var p = NativeToolExecutionChecks.Reset(context, tools, input, type, 0, 0);
-                p.statMana = p.statManaMax = p.statManaMax2 = 200;
-                p.delayUseItem = p.mouseInterface = Main.blockMouse = Main.playerInventory = false;
-                Main.mouseLeftRelease = true;
-                Step(context);
-                starts = 0;
-                Require((bool)Call(player, "Start", "pulses", "测试", song), "start one continuous performance " + type);
-                // Only the first setup step supplies a released mouse. From
-                // here the same player must recover naturally between uses.
-                for (int step = 0; step < 105; step++)
-                {
-                    bool hit = Array.IndexOf(due, step) >= 0;
-                    string at = type + " step " + step;
-                    if (hit) Require(p.itemAnimation == 0 && p.itemTime == 0 && p.releaseUseItem,
-                        "ready before the next strike " + at);
-                    attemptedUse = null;
-                    Step(context);
-                    Require(starts == due.Count(t => t <= step) && (attemptedUse != null) == hit,
-                        "exact native starts " + at + " " + GetOptional(player, "Reason"));
-                    // The specific TryStartUse receipt is confirmed only at
-                    // the local sound outlet, or on the harp note's first AI.
-                    if (hit) Require((bool)Get(attemptedUse, "Confirmed") && p.itemAnimation > 0 &&
-                        (type == 4057 || p.itemTime > 0) && !p.releaseUseItem, "confirmed native attack " + at);
-                    else Require(p.releaseUseItem, "natural release " + at);
-                    Require(!p.controlUseItem && !Main.mouseLeft && !(bool)Get(ownership, "HasUse") &&
-                        Main.mouseX == NativeCombatCadenceChecks.ManualMouseX && Main.mouseY == NativeCombatCadenceChecks.ManualMouseY,
-                        "restore cursor, input and ownership " + at);
-                    if (step < 104) Require((bool)Get(player, "Playing") &&
-                        Math.Abs((double)Get(player, "Progress") - (step + 1) / 105d) < 1e-8, "continuous clock " + at);
-                }
-                Require(!(bool)Get(player, "Visible") && starts == due.Length, "finish once after the last rest " + type);
+                VerifyCadence(context, tools, input, player, song, type, due, 105);
             }
+
+            // One 480-tick key, then a 96-tick rest. Only the two plain
+            // instruments may re-strike. No additional magic-harp shots.
+            var held = InstrumentSong.Parse(new byte[] {
+                77,84,104,100, 0,0,0,6, 0,0,0,1,0,96,
+                77,84,114,107, 0,0,0,13,
+                0,144,72,100, 131,96,128,72,0, 96,255,47,0
+            });
+            foreach (int type in new[] { 508, 507, 494 })
+            {
+                var version = held.Find(type);
+                int[] steps = version.Events.Select(e => (int)((e.SourceUs * 60 + 999999) / 1000000)).ToArray();
+                Require(version.DurationUs == 3000000 && (type == 494 ? steps.Length == 1 : steps.Length > 1 && steps.Length <= 4) &&
+                    steps[0] == 0 && steps.Last() < 150 && version.Events.All(e => e.Index == version.Events[0].Index),
+                    "rearticulate only the held key, preserving the rest and weapon use count " + type);
+                VerifyCadence(context, tools, input, player, held, type, steps, 180);
+            }
+        }
+
+        private static void VerifyCadence(object context, object tools, object input, object player,
+            InstrumentSong song, int type, int[] due, int durationSteps)
+        {
+            var ownership = Get(Get(tools, "Items"), "Ownership");
+            var p = NativeToolExecutionChecks.Reset(context, tools, input, type, 0, 0);
+            p.statMana = p.statManaMax = p.statManaMax2 = 200;
+            p.delayUseItem = p.mouseInterface = Main.blockMouse = Main.playerInventory = false;
+            Main.mouseLeftRelease = true;
+            Step(context);
+            starts = 0;
+            Require((bool)Call(player, "Start", "pulses", "测试", song), "start one continuous performance " + type);
+            // Only the first setup step supplies a released mouse. From
+            // here the same player must recover naturally between uses.
+            for (int step = 0; step < durationSteps; step++)
+            {
+                bool hit = Array.IndexOf(due, step) >= 0;
+                string at = type + " step " + step;
+                if (hit) Require(p.itemAnimation == 0 && p.itemTime == 0 && p.releaseUseItem,
+                    "ready before the next strike " + at);
+                attemptedUse = null;
+                Step(context);
+                Require(starts == due.Count(t => t <= step) && (attemptedUse != null) == hit,
+                    "exact native starts " + at + " " + GetOptional(player, "Reason"));
+                // The specific TryStartUse receipt is confirmed only at
+                // the local sound outlet, or on the harp note's first AI.
+                if (hit) Require((bool)Get(attemptedUse, "Confirmed") && p.itemAnimation > 0 &&
+                    (type == 4057 || p.itemTime > 0) && !p.releaseUseItem, "confirmed native attack " + at);
+                else Require(p.releaseUseItem, "natural release " + at);
+                Require(!p.controlUseItem && !Main.mouseLeft && !(bool)Get(ownership, "HasUse") &&
+                    Main.mouseX == NativeCombatCadenceChecks.ManualMouseX && Main.mouseY == NativeCombatCadenceChecks.ManualMouseY,
+                    "restore cursor, input and ownership " + at);
+                if (step + 1 < durationSteps) Require((bool)Get(player, "Playing") &&
+                    Math.Abs((double)Get(player, "Progress") - (step + 1d) / durationSteps) < 1e-8, "continuous clock " + at);
+            }
+            Require(!(bool)Get(player, "Visible") && starts == due.Length, "finish once after the last rest " + type);
         }
 
         private static void WithAim(object context, object player, InstrumentSong fixture)

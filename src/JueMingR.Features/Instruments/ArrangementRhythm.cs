@@ -8,7 +8,7 @@ namespace JueMingR.Features.Instruments
     // scratch arrays. Neither the player nor the library retains this object.
     internal sealed class ArrangementRhythm
     {
-        internal enum Role { Melody, Axe, Chords, Drums }
+        private enum Role { Melody, Chords, Drums }
 
         internal readonly struct Performance
         {
@@ -39,13 +39,14 @@ namespace JueMingR.Features.Instruments
         private readonly CancellationToken token;
         private readonly Path[] paths;
         private readonly Priority[] priorities;
-        private readonly int[] selected;
+        private readonly int[] layer, selected;
 
         internal ArrangementRhythm(MidiReader score, CancellationToken token)
         {
             this.score = score;
             this.token = token;
             paths = new Path[score.Notes.Count];
+            layer = new int[paths.Length];
             selected = new int[paths.Length];
             priorities = new Priority[paths.Length];
         }
@@ -65,7 +66,13 @@ namespace JueMingR.Features.Instruments
             for (int i = 0; i < hits.Count; i++)
             {
                 if ((i & 255) == 0) token.ThrowIfCancellationRequested();
-                priorities[i] = new Priority { Weight = hits[i].Weight };
+                // A pair of passing notes can straddle one structural peak.
+                // Discount them before scoring changes as well as attacks,
+                // otherwise two movement bonuses can buy away the peak.
+                int weight = hits[i].Weight;
+                if (hits[i].Tier == 2) weight = weight * 2 / 3;
+                if (hits[i].Tier == 3) weight /= 4;
+                priorities[i] = new Priority { Weight = Math.Max(1, weight) };
                 if (!backing) continue;
                 long time = hits[i].Action.SourceUs;
                 while (source < score.Notes.Count && score.Notes[source].Start <= time)
@@ -104,7 +111,7 @@ namespace JueMingR.Features.Instruments
             }
         }
 
-        internal Performance Schedule(InstrumentPart part, Role role = Role.Melody)
+        internal Performance Schedule(InstrumentPart part, int type)
         {
             token.ThrowIfCancellationRequested();
             var hits = part.Hits;
@@ -112,14 +119,64 @@ namespace JueMingR.Features.Instruments
 
             // Animation plus a neutral step, measured in microseconds times
             // 60. Real eligibility, release and mana stay with the host.
-            long budget = (role == Role.Axe ? 24L : 13L) * 1000000;
+            long budget = (type == 1305 ? 24L : 13L) * 1000000;
+            Role role = type == 4673 ? Role.Drums : hits[0].SourceKey >= 0 ? Role.Melody : Role.Chords;
+            // Each level is an actual subsequence. The same gesture can be
+            // adjacent on the structural line even when interrupted on the
+            // detailed one. Preserve everything if it already fits at tempo.
+            int levels = 0;
+            bool fits = true;
+            for (int i = 0; i < hits.Count; i++)
+            {
+                if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                levels |= 1 << hits[i].Tier;
+                selected[i] = i;
+                if (i > 0 && (hits[i].Action.SourceUs - hits[i - 1].Action.SourceUs) * 60 < budget) fits = false;
+            }
+            if (fits) return Grade(part, type, role, hits.Count, budget, budget);
+
             Rank(hits, role, budget);
-            int count = 0;
-            long speed = budget;
-            double best = -1;
+            var choice = new Choice();
+            for (int tier = 0; tier <= 3; tier++)
+                if ((levels & (1 << tier)) != 0) Compare(hits, tier, budget, ref choice);
+            return Grade(part, type, role, choice.Count, budget, choice.Speed);
+        }
+
+        private struct Choice
+        {
+            internal int Count;
+            internal long Speed;
+            internal double Value;
+        }
+
+        private void Compare(List<PartHit> hits, int tier, long budget, ref Choice choice)
+        {
+            int size = 0, intervals = 0, crowded = 0;
+            for (int i = 0; i < hits.Count; i++)
+            {
+                if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                if (hits[i].Tier > tier) continue;
+                if (size > 0 && !hits[i].StartsPhrase)
+                {
+                    long gap = (hits[i].Action.SourceUs - hits[layer[size - 1]].Action.SourceUs) * 60;
+                    intervals++;
+                    // Count only conflicts a supported tempo could resolve.
+                    if (gap < budget && gap * 100 >= budget * 60) crowded++;
+                }
+                layer[size++] = i;
+            }
+
+            // Slowing every phrase for isolated runs is costly. A recurrent
+            // pulse that just exceeds the use rate benefits from more leeway.
+            double pressure = intervals == 0 ? 0 : (double)crowded / intervals;
+            double tempoCost = 2 - 1.65 * pressure;
             for (int percent = 100; percent >= 60; percent -= 5)
             {
-                int end = BestPath(hits, budget * percent / 100);
+                // Embellishments may occupy available space, never demand a
+                // slower song than the best arrangement without them.
+                long minimum = budget * percent / 100;
+                if (tier == 3) minimum = Math.Max(minimum, choice.Speed);
+                int end = BestPath(hits, size, minimum);
                 long fastest = budget;
                 int length = 0;
                 for (int i = end; i >= 0; i = paths[i].Previous)
@@ -129,49 +186,46 @@ namespace JueMingR.Features.Instruments
                         fastest = Math.Min(fastest, (hits[i].Action.SourceUs - hits[previous].Action.SourceUs) * 60);
                     length++;
                 }
-                // Only charge the slowdown actually needed by this sequence.
-                // Penalize it across the whole part so an isolated ornament
-                // rarely pays, but a sustained faster pulse can be preserved.
-                double loss = 1 - (double)fastest / budget;
-                double value = paths[end].Value * (1 - .4 * loss * (1 + loss));
-                if (value > best)
+                double stretch = (double)budget / fastest - 1;
+                double value = paths[end].Value / (1 + tempoCost * stretch);
+                if (value > choice.Value || value == choice.Value && fastest > choice.Speed)
                 {
-                    best = value;
-                    speed = fastest;
-                    count = length;
-                    int cursor = count;
+                    choice.Value = value;
+                    choice.Speed = fastest;
+                    choice.Count = length;
+                    int cursor = length;
                     for (int i = end; i >= 0; i = paths[i].Previous) selected[--cursor] = i;
                 }
-                if (length == hits.Count) break;
+                if (length == size || tier == 3 && minimum == choice.Speed) break;
             }
-            return Grade(part, role, count, budget, speed);
         }
 
         // Weighted interval scheduling with a bonus for preserving successive
         // attacks intact. The last legal predecessor only moves forward. Even
         // thousands of attacks within one cooldown still take one linear pass.
-        private int BestPath(List<PartHit> hits, long minimum)
+        private int BestPath(List<PartHit> hits, int size, long minimum)
         {
             int legal = -1;
-            for (int i = 0; i < hits.Count; i++)
+            for (int k = 0; k < size; k++)
             {
-                if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                if ((k & 255) == 0) token.ThrowIfCancellationRequested();
+                int i = layer[k], neighbor = k == 0 ? -1 : layer[k - 1];
                 long time = hits[i].Action.SourceUs;
-                while (legal + 1 < i && (time - hits[legal + 1].Action.SourceUs) * 60 >= minimum) legal++;
-                int previous = legal < 0 ? -1 : paths[legal].Best;
+                while (legal + 1 < k && (time - hits[layer[legal + 1]].Action.SourceUs) * 60 >= minimum) legal++;
+                int previous = legal < 0 ? -1 : paths[layer[legal]].Best;
                 int value = previous < 0 ? 0 : paths[previous].Value;
                 int index = hits[i].Action.Index;
                 int motion = 0;
                 // Taking every other attack of a fast alternation can turn
                 // an entire part into one pitch, chord or drum. Reward real
                 // changes of native region, never a repeated pulse.
-                if (legal >= 0 && hits[i - 1].Action.Index != index)
+                if (legal >= 0 && !hits[i].StartsPhrase && hits[neighbor].Action.Index != index)
                 {
                     // A weak grace note can offer two changes in place of a
                     // single strong beat. Discount that contrast on both sides.
-                    int a = priorities[i - 1].Weight, b = priorities[i].Weight;
+                    int a = priorities[neighbor].Weight, b = priorities[i].Weight;
                     motion = Math.Max(0, 10 + Math.Min(a, b) - Math.Abs(a - b) / 2);
-                    int other = hits[previous].Action.Index == index ? paths[legal].Other : previous;
+                    int other = hits[previous].Action.Index == index ? paths[layer[legal]].Other : previous;
                     if (other >= 0 && time - hits[other].Action.SourceUs <= ActiveGapUs &&
                         paths[other].Value + motion > value)
                     {
@@ -179,15 +233,20 @@ namespace JueMingR.Features.Instruments
                         value = paths[other].Value + motion;
                     }
                 }
-                if (legal >= 0 && legal == i - 1 && time - hits[legal].Action.SourceUs <= ActiveGapUs &&
-                    paths[legal].Value + motion + 20 > value)
+                if (legal >= 0 && legal == k - 1 && !hits[i].StartsPhrase &&
+                    time - hits[neighbor].Action.SourceUs <= ActiveGapUs)
                 {
-                    previous = legal;
-                    value = paths[legal].Value + motion + 20;
+                    int continuity = hits[i].Tier == 3 || hits[neighbor].Tier == 3 ? 0 : 20;
+                    int consecutive = paths[neighbor].Value + motion + continuity;
+                    if (consecutive > value) { previous = neighbor; value = consecutive; }
                 }
-                value += 25 + priorities[i].Weight + priorities[i].Downbeat;
-                int best = i == 0 ? -1 : paths[i - 1].Best;
-                int alternate = i == 0 ? -1 : paths[i - 1].Other;
+                value += priorities[i].Weight + priorities[i].Downbeat;
+                if (hits[i].Tier == 0) value += 40;
+                else if (hits[i].Tier == 1) value += 25;
+                else if (hits[i].Tier == 2) value += 12;
+                if (hits[i].StartsPhrase) value += 18;
+                int best = neighbor < 0 ? -1 : paths[neighbor].Best;
+                int alternate = neighbor < 0 ? -1 : paths[neighbor].Other;
                 if (best < 0 || value > paths[best].Value)
                 {
                     if (best >= 0 && hits[best].Action.Index != index) alternate = best;
@@ -197,15 +256,15 @@ namespace JueMingR.Features.Instruments
                     alternate = i;
                 paths[i] = new Path { Previous = previous, Value = value, Best = best, Other = alternate };
             }
-            return paths[hits.Count - 1].Best;
+            return paths[layer[size - 1]].Best;
         }
 
-        private Performance Grade(InstrumentPart part, Role role, int count, long budget, long speed)
+        private Performance Grade(InstrumentPart part, int type, Role role, int count, long budget, long speed)
         {
             var hits = part.Hits;
             var events = new InstrumentEvent[count];
             int kept = 0, replaced = 0;
-            long weight = 0, retained = 0;
+            long weight = 0, retained = 0, anchors = 0, preserved = 0;
             for (int i = 0; i < hits.Count; i++)
             {
                 if ((i & 255) == 0) token.ThrowIfCancellationRequested();
@@ -217,18 +276,24 @@ namespace JueMingR.Features.Instruments
                 long right = i + 1 == hits.Count ? 0 : hits[i + 1].Action.SourceUs - time;
                 long importance = hit.Weight * (Math.Min(left, ActiveGapUs) + Math.Min(right, ActiveGapUs));
                 weight += importance;
+                if (hit.Tier == 0) anchors += hit.Weight;
                 if (kept >= count || selected[kept] != i) continue;
                 retained += importance;
+                if (hit.Tier == 0) preserved += hit.Weight;
                 if (hit.Replaced) replaced++;
                 events[kept++] = hit.Action;
             }
 
-            bool melody = role == Role.Melody || role == Role.Axe;
+            bool melody = role == Role.Melody;
             bool partial;
             if (!CoversScore(events, role, out partial))
                 return new Performance(melody ? "旋律零散" :
                     role == Role.Drums ? "鼓点零散" : "和弦零散");
-            if (melody && retained * 4 < weight && events[count - 1].SourceUs - events[0].SourceUs >= 4 * ActiveGapUs)
+            // Losing many passing notes is acceptable when the recognizable
+            // skeleton still spans the score. Repeated attacks added for
+            // sample length must never rescue a missing phrase.
+            if (melody && retained * 4 < weight && (anchors == 0 || preserved * 2 < anchors) &&
+                events[count - 1].SourceUs - events[0].SourceUs >= 4 * ActiveGapUs)
                 return new Performance("旋律过密");
 
             string summary = part.Summary;
@@ -241,8 +306,15 @@ namespace JueMingR.Features.Instruments
                 long percent = (100 * speed + budget / 2) / budget;
                 summary += percent == 100 ? "，略微降速" : "，原速的" + percent + "%";
             }
-            return new Performance(summary, events, duration,
-                part.Adapted || replaced > 0 || count < hits.Count || partial || speed < budget);
+            // Only the non-weapon harp and bell may rearticulate a held
+            // source note. The original selection owns timing and grading.
+            if (type == 508 || type == 507)
+            {
+                events = InstrumentArticulation.Apply(type, part, events, score.DurationUs, duration, token);
+                if (events.Length > count) summary += "，长音补弹";
+            }
+            return new Performance(summary, events, duration, part.Adapted || replaced > 0 ||
+                count < hits.Count || partial || speed < budget || events.Length > count);
         }
 
         // Walk the source and the selected part together, comparing attacks

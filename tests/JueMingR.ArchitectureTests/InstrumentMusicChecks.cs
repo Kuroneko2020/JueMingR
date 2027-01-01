@@ -20,14 +20,22 @@ namespace JueMingR.ArchitectureTests
                 RejectInvalid();
                 MixedVoice();
                 RepeatedBass();
+                MovingCounterpart();
                 RepeatedContour();
                 LocalBurst();
                 FastAlternation();
+                StructuralPulse();
+                IsolatedPeak();
+                GuitarSolo();
+                ShortSemitones();
                 BrokenChords();
                 GuitarRegions();
                 IncompleteBacking();
                 TimedAttacks();
+                ArticulatedHolds();
+                LongHolds();
                 MeterAndPedal();
+                ChannelStops();
                 NoteLimit();
             }
             catch (Exception ex) { failures.Add("Instrument MIDI: " + ex); }
@@ -65,7 +73,7 @@ namespace JueMingR.ArchitectureTests
             Require(harp.DurationUs == 1000000 && !harp.Adapted && axe.DurationUs == 1600000 && axe.Adapted,
                 "24-step axe budget must stretch quarter-second intervals without changing the source");
             Require(!song.Find(4673).Playable && !song.Find(4715).Playable && song.Find(1) == null,
-                "a solo cannot supply drum or chord evidence");
+                "a short unison has neither a guitar contour nor drum or chord evidence");
             var cursor = new InstrumentTimeline(song);
             cursor.Switch(harp);
             for (int i = 0; i < 14; i++) cursor.Step();

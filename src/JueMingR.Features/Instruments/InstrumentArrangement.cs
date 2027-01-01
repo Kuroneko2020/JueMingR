@@ -18,19 +18,19 @@ namespace JueMingR.Features.Instruments
             }
 
             var melody = MelodyArrangement.Create(pitched, token);
-            var chords = HarmonyArrangement.Create(pitched, token);
+            var guitar = GuitarArrangement.Create(melody[0], HarmonyArrangement.Create(pitched, token), token);
             var rhythm = new ArrangementRhythm(score, token);
             // The three guitars share native chord regions and pacing. Share
             // only the immutable result, never item identity or use permission.
-            var backing = rhythm.Schedule(chords, ArrangementRhythm.Role.Chords);
+            var guitars = rhythm.Schedule(guitar, 4057);
             return new[]
             {
-                rhythm.Schedule(melody[0]).For(508),
-                rhythm.Schedule(melody[1]).For(507),
-                rhythm.Schedule(melody[2], ArrangementRhythm.Role.Axe).For(1305),
-                backing.For(4057), backing.For(4372), backing.For(4715),
-                rhythm.Schedule(Drums(percussion, token), ArrangementRhythm.Role.Drums).For(4673),
-                rhythm.Schedule(melody[3]).For(494)
+                rhythm.Schedule(melody[0], 508).For(508),
+                rhythm.Schedule(melody[1], 507).For(507),
+                rhythm.Schedule(melody[2], 1305).For(1305),
+                guitars.For(4057), guitars.For(4372), guitars.For(4715),
+                rhythm.Schedule(Drums(percussion, token), 4673).For(4673),
+                rhythm.Schedule(melody[3], 494).For(494)
             };
         }
 

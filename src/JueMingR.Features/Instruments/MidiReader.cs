@@ -10,22 +10,23 @@ namespace JueMingR.Features.Instruments
     {
         internal sealed class Note
         {
-            // Start/End are key times in microseconds. SoundEnd estimates the
-            // pedal tail for analysis. Neither it nor Accent moves an attack.
+            // End limits playable key time (including explicit channel stops).
+            // SoundEnd additionally estimates pedal resonance for analysis.
+            // Both are microseconds, never permission to reattack after End.
             internal long Start, End, SoundEnd, StartTick;
             internal double Quarter;
             internal int Voice, Key, Velocity, Order, Accent;
             internal bool Drum => (Voice & 15) == 9;
         }
 
-        private enum Kind { Attack, Release, PedalDown, PedalUp }
+        private enum Kind { Attack, Release, PedalDown, PedalUp, NotesOff, SoundOff }
 
         // Keep the original message order even for note-offs. A pedal pressed
         // after a release at the same tick cannot bring that note back.
         private struct Change
         {
             internal long Tick;
-            internal int Order, ChannelKey;
+            internal int Order, ChannelKey, AvailableReleases;
             internal Kind Kind;
             internal Note Note;
         }
@@ -58,6 +59,7 @@ namespace JueMingR.Features.Instruments
         private readonly byte[] data;
         private readonly CancellationToken cancellation;
         private int cursor, limit, ppq, messages, attacks;
+        private bool hasStops;
         private long endTick;
         private readonly List<Tempo> tempos = new List<Tempo> { new Tempo { Rate = 500000 } };
         internal readonly List<Note> Notes = new List<Note>();
@@ -215,11 +217,20 @@ namespace JueMingR.Features.Instruments
                 if (kind == 12 || kind == 13) continue;
                 int velocity = Value();
                 int pair = (status & 15) * 128 + key;
-                if (kind == 11 && (key == 64 || key == 121))
+                if (kind == 11)
                 {
-                    // Reset All Controllers also releases the damper pedal.
-                    changes.Add(new Change { Tick = tick, Order = messages, ChannelKey = pair,
-                        Kind = key == 64 && velocity >= 64 ? Kind.PedalDown : Kind.PedalUp });
+                    Kind control;
+                    if (key == 64) control = velocity >= 64 ? Kind.PedalDown : Kind.PedalUp;
+                    else if (key == 121) control = Kind.PedalUp; // Reset All Controllers
+                    else if (key == 120 && velocity == 0) control = Kind.SoundOff;
+                    // Omni/Mono/Poly mode changes also release all keys.
+                    // Only Mono Mode On takes a channel count instead of zero.
+                    else if (key >= 123 && (key == 126 ? velocity <= 16 : velocity == 0))
+                        control = Kind.NotesOff;
+                    else continue;
+                    if (control == Kind.SoundOff || control == Kind.NotesOff) hasStops = true;
+                    changes.Add(new Change { Tick = tick, Order = messages, ChannelKey = pair, Kind = control });
+                    continue;
                 }
                 if (kind != 8 && kind != 9) continue;
                 Queue<Note> queueForKey;
@@ -227,7 +238,7 @@ namespace JueMingR.Features.Instruments
                 if (kind == 9 && velocity > 0)
                 {
                     if (++attacks > 65536) throw new FormatException("MIDI 音符过多，请精简音轨。");
-                    var note = new Note { StartTick = tick, End = -1, Voice = track * 16 + (status & 15),
+                    var note = new Note { StartTick = tick, End = -1, SoundEnd = -1, Voice = track * 16 + (status & 15),
                         Key = key, Velocity = velocity, Order = messages };
                     changes.Add(new Change { Tick = tick, Order = messages, ChannelKey = pair,
                         Kind = Kind.Attack, Note = note });
@@ -246,12 +257,37 @@ namespace JueMingR.Features.Instruments
             throw Invalid(); // Missing End of Track.
         }
 
+        private void CountReleases(List<Change> changes)
+        {
+            // A stopped key may still send its explicit release, or omit it.
+            // Reserve one release per future attack back to the preceding
+            // channel stop. The remainder is available to keys already down.
+            var available = new int[16 * 128];
+            for (int i = changes.Count - 1; i >= 0; i--)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                Change change = changes[i];
+                int pair = change.ChannelKey;
+                if (change.Kind == Kind.Release)
+                {
+                    change.AvailableReleases = ++available[pair];
+                    changes[i] = change;
+                }
+                else if (change.Kind == Kind.Attack && available[pair] > 0) available[pair]--;
+                else if (change.Kind == Kind.SoundOff || change.Kind == Kind.NotesOff)
+                    Array.Clear(available, pair / 128 * 128, 128);
+            }
+        }
+
         private void MergeChannels(List<Change> changes)
         {
             // Merge by MIDI channel, not arrangement voice. File order breaks
-            // cross-track ties. Only the latest attack on a key can have a
-            // pedal tail, so lifting the pedal never scans the score.
+            // cross-track ties. Each attack is visited by at most one stop.
+            if (hasStops) CountReleases(changes);
             var unmatched = new Queue<Note>[16 * 128];
+            var sinceStop = new List<Note>[16];
+            var pressed = new Queue<Note>[16 * 128];
+            var count = new int[16 * 128];
             var latest = new Note[16 * 128];
             var held = new Dictionary<int, Note>[16];
             var down = new bool[16];
@@ -265,6 +301,14 @@ namespace JueMingR.Features.Instruments
                 {
                     case Kind.Attack:
                         Notes.Add(note);
+                        if (hasStops)
+                        {
+                            if (sinceStop[channel] == null) sinceStop[channel] = new List<Note>();
+                            sinceStop[channel].Add(note);
+                            if (pressed[pair] == null) pressed[pair] = new Queue<Note>();
+                            pressed[pair].Enqueue(note);
+                            count[pair]++;
+                        }
                         Note tail;
                         if (held[channel] != null && held[channel].TryGetValue(pair, out tail))
                         {
@@ -272,12 +316,13 @@ namespace JueMingR.Features.Instruments
                             held[channel].Remove(pair);
                         }
                         latest[pair] = note;
-                        // Only dangling attacks have an end-of-track fallback.
-                        // Local FIFO matches stay at -1 until their release.
+                        // End == -1 means still pressed. For an unpaired key
+                        // SoundEnd retains its track-end fallback until release.
                         if (note.End >= 0)
                         {
                             if (unmatched[pair] == null) unmatched[pair] = new Queue<Note>();
                             unmatched[pair].Enqueue(note);
+                            note.End = -1;
                         }
                         break;
                     case Kind.Release:
@@ -286,25 +331,59 @@ namespace JueMingR.Features.Instruments
                             if (unmatched[pair] == null || unmatched[pair].Count == 0) break;
                             note = unmatched[pair].Dequeue();
                         }
-                        note.SoundEnd = note.End = change.Tick;
-                        if (down[channel] && !note.Drum && latest[pair] == note)
+                        if (note.End >= 0)
                         {
-                            if (held[channel] == null) held[channel] = new Dictionary<int, Note>();
-                            held[channel][pair] = note;
-                            note.SoundEnd = endTick;
+                            // A surplus release belongs to the interrupted
+                            // attack. Otherwise keep FIFO for subsequent keys.
+                            if (change.AvailableReleases > count[pair]) break;
+                            var queue = pressed[pair];
+                            while (queue.Peek().End >= 0) queue.Dequeue();
+                            note = queue.Dequeue();
                         }
+                        if (hasStops) count[pair]--;
+                        Release(note, change.Tick, down[channel], latest, held);
                         break;
+                    case Kind.SoundOff:
+                    case Kind.NotesOff:
+                        var affected = sinceStop[channel];
+                        if (affected != null)
+                        {
+                            foreach (Note prior in affected)
+                            {
+                                cancellation.ThrowIfCancellationRequested();
+                                if (prior.End >= 0) continue;
+                                count[channel * 128 + prior.Key]--;
+                                if (prior.SoundEnd >= 0 && prior.SoundEnd < change.Tick)
+                                    prior.End = prior.SoundEnd;
+                                else Release(prior, change.Tick, change.Kind == Kind.NotesOff && down[channel], latest, held);
+                            }
+                            affected.Clear();
+                        }
+                        if (change.Kind == Kind.NotesOff) break;
+                        // All Sound Off silences pedal tails, but leaves the
+                        // physical pedal setting in force for future keys.
+                        goto case Kind.PedalUp;
                     case Kind.PedalDown:
                         down[channel] = true;
                         break;
                     case Kind.PedalUp:
-                        down[channel] = false;
+                        if (change.Kind == Kind.PedalUp) down[channel] = false;
                         if (held[channel] == null || held[channel].Count == 0) break;
                         foreach (Note sustained in held[channel].Values) sustained.SoundEnd = change.Tick;
                         held[channel].Clear();
                         break;
                 }
             }
+        }
+
+        private void Release(Note note, long tick, bool sustain, Note[] latest, Dictionary<int, Note>[] held)
+        {
+            note.SoundEnd = note.End = tick;
+            int channel = note.Voice & 15, pair = channel * 128 + note.Key;
+            if (!sustain || note.Drum || latest[pair] != note) return;
+            if (held[channel] == null) held[channel] = new Dictionary<int, Note>();
+            held[channel][pair] = note;
+            note.SoundEnd = endTick;
         }
 
         private void ConvertTimes(List<Change> changes, List<Meter> meters)
@@ -328,6 +407,7 @@ namespace JueMingR.Features.Instruments
                 note.Accent = meters[meter].Accent(note.StartTick);
                 note.Quarter = (double)note.StartTick / ppq;
                 note.Start = Time(note.StartTick);
+                if (note.End < 0) note.End = note.SoundEnd;
                 note.SoundEnd = Time(note.SoundEnd);
                 note.End = Time(note.End);
             }

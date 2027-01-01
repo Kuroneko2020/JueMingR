@@ -18,7 +18,8 @@ namespace JueMingR.Features.Instruments
         {
             internal long Time;
             internal double Quarter;
-            internal int Struck, Held, Lower, Pedal, Bass, Accent, Strength;
+            internal int Struck, Held, Lower, Pedal, Bass, Floor, Top, Ceiling, Accent, Strength;
+            internal int BelowTop, AboveBass, InnerLead, Background;
             internal bool Break;
         }
 
@@ -39,6 +40,7 @@ namespace JueMingR.Features.Instruments
             if (part.Hits.Count == 0) part.Failure = "无可用和弦";
             else
             {
+                part.HarmonyOnly = OnlyBacking(attacks, chords, token);
                 part.Summary = part.Adapted ? "推断和弦伴奏" : "和弦伴奏";
                 if (shift != 0) part.Summary += (shift > 0 ? "，升" : "，降") + Math.Abs(shift) + "个半音";
             }
@@ -49,6 +51,49 @@ namespace JueMingR.Features.Instruments
         private static int Third(int chord) => (chord + (chord < 12 ? 4 : 3)) % 12;
         private static int Mask(int chord) => Bit(chord) | Bit(Third(chord)) | Bit(chord + 7);
         private static bool Several(int mask) => (mask & (mask - 1)) != 0;
+
+        // A clean sequence of blocks or arpeggios has no independent line
+        // to extract. Check the voicing: an independent moving line
+        // against a fixed pitch may use only tones of the same triad.
+        private static bool OnlyBacking(List<Attack> attacks, int[] chords, CancellationToken token)
+        {
+            var tops = new int[128];
+            var bottoms = new int[128];
+            var inner = new int[1 << 12]; // Indexed by the remaining pitch classes.
+            int outside = -1;
+            for (int i = 0; i < attacks.Count; i++)
+            {
+                if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                Attack a = attacks[i];
+                int mask = chords[i] == Silence ? 0 : Mask(chords[i]);
+                // A moving middle voice can be doubled by the unchanged
+                // pitch classes above and below it. Compare absolute keys.
+                if (a.InnerLead != 0 && (a.Struck != mask || a.Background == mask))
+                {
+                    if (inner[a.Background] != 0 && inner[a.Background] != a.InnerLead) return false;
+                    inner[a.Background] = a.InnerLead;
+                }
+                // A spread triad is still a block. Where removing one
+                // outer voice leaves the chord intact, check its movement.
+                if (a.Bass < a.Ceiling && (a.Struck != mask || a.AboveBass == mask))
+                {
+                    if (bottoms[a.Ceiling] != 0 && bottoms[a.Ceiling] != a.Bass + 1) return false;
+                    bottoms[a.Ceiling] = a.Bass + 1; // Key zero is valid.
+                }
+                if (a.Top > a.Floor && (a.Struck != mask || a.BelowTop == mask))
+                {
+                    if (tops[a.Floor] != 0 && tops[a.Floor] != a.Top) return false;
+                    tops[a.Floor] = a.Top;
+                }
+                if ((a.Struck & ~mask) == 0) continue;
+                // A single repeated key between isolated chords is not a solo.
+                if (outside >= 0 && outside != a.Top) return false;
+                outside = a.Top;
+            }
+            return true;
+        }
+
+        internal static bool Related(int left, int right) => Several(Mask(Native[left]) & Mask(Native[right]));
 
         private static List<Attack> ReadAttacks(List<Note> notes, int[] distribution, CancellationToken token)
         {
@@ -62,15 +107,35 @@ namespace JueMingR.Features.Instruments
                 token.ThrowIfCancellationRequested();
                 Note first = notes[i];
                 var a = new Attack { Time = first.Start, Quarter = first.Quarter, Bass = 128 };
+                int strongest = 0, other = 0, lead = 0;
                 do
                 {
                     Note n = notes[i++];
                     if ((i & 255) == 0) token.ThrowIfCancellationRequested();
                     if (n.End <= n.Start) continue;
+                    // Track the pitch classes strictly inside each edge.
+                    // Onset input order is not guaranteed to be low to high.
+                    if (a.Struck != 0 && n.Key != a.Top) a.BelowTop |= Bit(Math.Min(n.Key, a.Top));
+                    if (a.Struck != 0 && n.Key != a.Bass) a.AboveBass |= Bit(Math.Max(n.Key, a.Bass));
                     a.Struck |= Bit(n.Key);
                     a.Accent = Math.Max(a.Accent, n.Accent);
                     a.Bass = Math.Min(a.Bass, n.Key);
+                    a.Top = Math.Max(a.Top, n.Key);
                     int sustain = (int)Math.Min(5, (n.End - n.Start) / 100000);
+                    // With a sustained bed, a staccato lead may be short
+                    // on every beat. Check its attack level independently.
+                    if (n.Velocity > strongest)
+                    {
+                        if (strongest != 0) a.Background |= Bit(lead);
+                        other = strongest;
+                        strongest = n.Velocity;
+                        lead = n.Key;
+                    }
+                    else
+                    {
+                        other = Math.Max(other, n.Velocity);
+                        a.Background |= Bit(n.Key);
+                    }
                     a.Strength = Math.Max(a.Strength, 8 + n.Velocity / 24 + sustain + n.Accent * 2);
                     release[n.Key] = Math.Max(release[n.Key], n.End);
                     // A forgotten pedal must not establish harmony indefinitely.
@@ -78,15 +143,21 @@ namespace JueMingR.Features.Instruments
                 }
                 while (i < notes.Count && notes[i].Start == a.Time);
                 if (a.Struck == 0) continue;
+                if (lead > a.Bass && lead < a.Top && strongest - other >= 16)
+                    a.InnerLead = lead;
                 // Count even brief simultaneous attacks. For earlier keys,
                 // ignore incidental overlaps during a legato handoff.
                 a.Held = a.Struck;
+                a.Floor = a.Bass;
+                a.Ceiling = a.Top;
                 for (int k = 0; k < 128; k++)
                 {
                     if (release[k] > a.Time)
                     {
                         if (release[k] - a.Time < 50000) continue;
                         a.Held |= Bit(k);
+                        a.Floor = Math.Min(a.Floor, k);
+                        a.Ceiling = Math.Max(a.Ceiling, k);
                         if (k < a.Bass && a.Lower == 0) a.Lower = Bit(k);
                     }
                     else if (ring[k] > a.Time) a.Pedal |= Bit(k);

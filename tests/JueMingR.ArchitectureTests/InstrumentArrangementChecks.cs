@@ -54,6 +54,7 @@ namespace JueMingR.ArchitectureTests
             // offbeats. Treating every onset as melodic inserts false leaps.
             var mix = new Track();
             var alternating = new Track();
+            var lowLead = new Track();
             var first = new Track();
             var second = new Track();
             for (int i = 0; i < 16; i++)
@@ -64,10 +65,13 @@ namespace JueMingR.ArchitectureTests
                 mix.Note(i * 100 + 50, 30, 47, 54);
                 alternating.Note(i * 100, 45, key, 106);
                 alternating.Note(i * 100 + 50, 15, 40, 54);
+                lowLead.Note(i * 100, 45, key - 24, 106);
+                lowLead.Note(i * 100 + 50, 15, 76, 54);
                 (i < 8 ? first : second).Note(i * 100, 90, key, 106);
             }
             var polyphony = InstrumentSong.Parse(File(mix.End(1600)));
             var separated = InstrumentSong.Parse(File(alternating.End(1600)));
+            var reversed = InstrumentSong.Parse(File(lowLead.End(1600)));
             var relay = InstrumentSong.Parse(File(first.End(1600), second.End(1600)));
 
             // Conversely, one isolated low note occupying a whole beat
@@ -76,6 +80,10 @@ namespace JueMingR.ArchitectureTests
             leap.Note(0, 40, 40, 54);
             for (int i = 0; i < 9; i++) leap.Note(i * 150, 135, i == 4 ? 50 : 72, 90);
             var solo = InstrumentSong.Parse(File(leap.End(1350)));
+            var drone = new Track();
+            drone.Note(0, 1350, 87, 42);
+            for (int i = 0; i < 9; i++) drone.Note(i * 150, 135, i == 4 ? 50 : 72, 90);
+            var sustained = InstrumentSong.Parse(File(drone.End(1350)));
             foreach (int type in Soloists)
             {
                 var line = polyphony.Find(type);
@@ -88,10 +96,17 @@ namespace JueMingR.ArchitectureTests
                     "do not lose a phrase when its track changes " + type);
                 Require(separated.Find(type).Events.Select(e => e.SourceUs).SequenceEqual(line.Events.Select(e => e.SourceUs)),
                     "recognize alternating registers even without physical overlap " + type);
-                var jump = solo.Find(type).Events;
-                Require(jump.Count == 9 && jump[4].SourceUs == 3000000 &&
+                var low = PulseAttacks(reversed.Find(type), 16, 500000, 225000);
+                for (int i = 1; i < low.Length; i++)
+                    Require(Math.Sign(low[i].Pitch - low[i - 1].Pitch) == (i % 4 == 0 ? -1 : 1),
+                        "a weak high offbeat cannot displace a low solo in the same channel " + type);
+                var jump = PulseAttacks(solo.Find(type), 9, 750000, 675000);
+                Require(jump[4].SourceUs == 3000000 &&
                     jump[3].Pitch > jump[4].Pitch && jump[4].Pitch < jump[5].Pitch,
                     "a wide solo leap does not create a missing beat " + type);
+                var below = PulseAttacks(sustained.Find(type), 9, 750000, 675000);
+                Require(below[3].Pitch > below[4].Pitch && below[4].Pitch < below[5].Pitch,
+                    "a sustained high drone cannot erase a later solo leap " + type);
             }
         }
 
@@ -118,13 +133,14 @@ namespace JueMingR.ArchitectureTests
                 foreach (int type in Soloists)
                 {
                     var line = song.Find(type);
-                    Require(line.DurationUs == 16000000 && line.Events.Count == 16,
+                    Require(line.DurationUs == 16000000,
                         "a faster repeated bass must not replace or slow the lead " + layout + "/" + type);
-                    for (int i = 0; i < line.Events.Count; i++)
+                    var primary = PulseAttacks(line, 16, 1000000, 950000);
+                    for (int i = 0; i < primary.Length; i++)
                     {
-                        var hit = line.Events[i];
+                        var hit = primary[i];
                         Require(hit.SourceUs == i * 1000000L && (i == 0 ||
-                            Math.Sign(hit.Pitch - line.Events[i - 1].Pitch) == ((i - 1) % 4 < 2 ? 1 : -1)),
+                            Math.Sign(hit.Pitch - primary[i - 1].Pitch) == ((i - 1) % 4 < 2 ? 1 : -1)),
                             "retain the sustained upper contour " + layout + "/" + type);
                     }
                 }
@@ -276,11 +292,15 @@ namespace JueMingR.ArchitectureTests
             var alternating = InstrumentSong.Parse(File(thirds.End(1620)));
             foreach (int type in Guitars)
             {
-                Require(!solo.Find(type).Playable, "a scalar line alone is not harmonic evidence " + type);
-                Require(!overlap.Find(type).Playable, "legato passing notes do not establish accompaniment " + type);
-                Require(!alternating.Find(type).Playable, "10 ms of overlap alone must not harmonize alternating thirds " + type);
+                // Absence of harmonic evidence now rules out accompaniment,
+                // but a guitar can still render the single voice as a solo.
+                RequireGuitarSolo(solo.Find(type));
+                RequireGuitarSolo(overlap.Find(type));
+                RequireGuitarSolo(alternating.Find(type));
+                Require(!solo.Find(type).Events.Any(e => e.SourceUs >= 8000000 && e.SourceUs < 12000000),
+                    "a guitar solo must keep a written rest " + type);
                 var part = song.Find(type);
-                Require(part.Playable && part.Adapted && part.DurationUs == song.DurationUs,
+                Require(part.Playable && part.Adapted && part.DurationUs == song.DurationUs && part.Reason.Contains("伴奏"),
                     "infer an accompaniment from recurring broken triads " + type);
                 Require(!part.Events.Any(e => e.SourceUs >= 8000000 && e.SourceUs < 12000000),
                     "do not strum through the written rest " + type);
@@ -436,14 +456,7 @@ namespace JueMingR.ArchitectureTests
                 .SequenceEqual(new long[] { 0, 500000, 750000, 1125000, 1500000 }),
                 "tempo affects the shared clock without moving retriggers or deleting beats");
 
-            // The player publishes attacks only. Check the reader's two
-            // release clocks and metric accents before reduction loses them.
-            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
-            var reader = typeof(InstrumentSong).Assembly.GetType("JueMingR.Features.Instruments.MidiReader", true);
-            var score = reader.GetMethod("Read", BindingFlags.Static | BindingFlags.NonPublic)
-                .Invoke(null, new object[] { source, CancellationToken.None });
-            var notes = (IList)reader.GetField("Notes", instance).GetValue(score);
-            long Value(int i, string field) => Convert.ToInt64(notes[i].GetType().GetField(field, instance).GetValue(notes[i]));
+            var Value = NoteValues(source);
             Require(Value(0, "End") == 200000 && Value(0, "SoundEnd") == 500000 &&
                 Value(1, "SoundEnd") == 200000 && Value(2, "End") == 600000 &&
                 Value(2, "SoundEnd") == 950000 && Value(3, "SoundEnd") == 950000,
@@ -454,6 +467,98 @@ namespace JueMingR.ArchitectureTests
                 Value(3, "Accent") > Value(4, "Accent") && Value(4, "Accent") > 0 &&
                 Value(3, "Accent") == Value(5, "Accent"), "6/8 resets the bar and places the second compound beat");
             Reject(File(new byte[] { 0,255,88,3,6,3,36, 0,144,60,90, 100,255,47,0 }));
+        }
+
+        // The player publishes attacks only. Inspect both release clocks
+        // and the metric accents before reduction loses that information.
+        private static Func<int, string, long> NoteValues(byte[] source)
+        {
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            var reader = typeof(InstrumentSong).Assembly.GetType("JueMingR.Features.Instruments.MidiReader", true);
+            var score = reader.GetMethod("Read", BindingFlags.Static | BindingFlags.NonPublic)
+                .Invoke(null, new object[] { source, CancellationToken.None });
+            var notes = (IList)reader.GetField("Notes", instance).GetValue(score);
+            return (i, field) => Convert.ToInt64(notes[i].GetType().GetField(field, instance).GetValue(notes[i]));
+        }
+
+        private static void ChannelStops()
+        {
+            var single = new Track();
+            single.Note(0, 500, 64, 92);
+            single.Add(50, 176, 120, 0);
+            var stopped = InstrumentSong.Parse(File(single.End(600)));
+            foreach (int type in new[] { 508, 507 })
+                Require(stopped.Find(type).Events.Single().SourceUs == 0 && stopped.Find(type).DurationUs == 3000000,
+                    "All Sound Off cancels reattacks without shortening the score");
+
+            foreach (byte control in new byte[] { 120, 123, 124, 125, 126, 127 })
+            {
+                // An explicit stop 250 ms into a nominal 2.5 s key press
+                // wins over the late NoteOff. A controller on another track
+                // still owns that channel, never the neighbouring channel.
+                var commands = new Track();
+                commands.Add(0, 176, 64, 127);
+                commands.Add(50, 176, control, 0);
+                commands.Add(450, 176, 64, 0);
+                byte[] conductor = commands.End(650);
+                var keys = new Track();
+                keys.Note(0, 500, 64, 92);
+                keys.Note(600, 20, 64, 92);
+                byte[] source = File(conductor, keys.End(650));
+                var song = InstrumentSong.Parse(source);
+                foreach (int type in new[] { 508, 507 })
+                    Require(song.Find(type).Events.Select(e => e.SourceUs).SequenceEqual(new long[] { 0, 3000000 }),
+                        "no reattack after channel stop CC" + control + " on " + type);
+                var value = NoteValues(source);
+                long tail = control == 120 ? 250000 : 2250000;
+                Require(value(0, "End") == 250000 && value(0, "SoundEnd") == tail,
+                    "All Sound Off silences even a pedal tail, All Notes Off releases the key");
+                var other = new Track();
+                other.Note(0, 500, 64, 92, 1);
+                var isolated = InstrumentSong.Parse(File(conductor, other.End(650)));
+                Require(isolated.Find(508).Events.Count > 1 && isolated.Find(507).Events.Count > 1,
+                    "a stop on another channel cannot truncate a held key");
+            }
+
+            // The old key can have an explicit delayed release, or none.
+            // The same-key notes after the stop need their own releases.
+            foreach (bool lateRelease in new[] { false, true })
+            foreach (bool twice in new[] { false, true })
+            {
+                var keys = new Track();
+                keys.Add(0, 144, 60, 96);
+                keys.Add(50, 176, 123, 0);
+                keys.Note(50, 70, 60, 96);
+                if (lateRelease) keys.Add(80, 128, 60, 0);
+                if (twice) keys.Note(150, 60, 60, 96);
+                var value = NoteValues(File(keys.End(600)));
+                Require(value(0, "End") == 250000 && value(1, "End") == 600000 &&
+                    (!twice || value(2, "End") == 1050000),
+                    "a missing or late release cannot steal the same-tick restrike's own release");
+            }
+
+            var shortKeys = new Track();
+            shortKeys.Add(0, 144, 60, 95);
+            shortKeys.Add(50, 176, 123, 0);
+            shortKeys.Note(100, 20, 60, 95);
+            shortKeys.Note(520, 20, 60, 95);
+            var detached = InstrumentSong.Parse(File(shortKeys.End(940)));
+            foreach (int type in new[] { 508, 507 })
+                Require(detached.Find(type).Events.Select(e => e.SourceUs).SequenceEqual(
+                    new long[] { 0, 500000, 2600000 }), "missing pre-stop release cannot fill later rests " + type);
+
+            var ordered = new Track();
+            ordered.Add(0, 176, 64, 127);
+            ordered.Note(0, 20, 60, 90);
+            ordered.Note(50, 80, 61, 90);
+            ordered.Add(50, 176, 120, 0);
+            ordered.Note(50, 80, 62, 90);
+            ordered.Add(60, 176, 121, 0);
+            ordered.Add(70, 176, 122, 0);
+            var at = NoteValues(File(ordered.End(200)));
+            Require(at(0, "End") == 100000 && at(0, "SoundEnd") == 250000 &&
+                at(1, "End") == 250000 && at(2, "End") == 650000,
+                "stop a pedal tail and earlier same-tick keys only, controller reset is not a key release");
         }
 
         private static void NoteLimit()

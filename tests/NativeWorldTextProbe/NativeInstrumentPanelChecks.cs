@@ -33,6 +33,32 @@ namespace NativeWorldTextProbe
             return data.ToArray();
         }
 
+        // An artificial up/down scan, then a held key. Eight half-second
+        // steps and one four-second hold fit every pitched item at source speed.
+        private static byte[] SoloScan()
+        {
+            var data = new List<byte>(NativeInstrumentLibraryChecks.Sample.Take(22));
+            for (int i = 0; i <= 8; i++)
+            {
+                byte key = (byte)(60 + 2 * Math.Min(i, 8 - i));
+                data.AddRange(new byte[] { 0, 144, key, 80 });
+                if (i == 8) data.AddRange(new byte[] { 0x86, 0 }); // 768 ticks at 96 PPQ
+                else data.Add(96);
+                data.AddRange(new byte[] { 128, key, 0 });
+            }
+            data.AddRange(new byte[] { 0, 255, 47, 0 });
+            data[21] = (byte)(data.Count - 22);
+            return data.ToArray();
+        }
+
+        private static string[] DetailRow(object[] parts, int type)
+        {
+            int icon = Array.FindIndex(parts, p => (int)Get(p, "Item") == type);
+            Require(icon >= 0, "the version has its own item icon");
+            return parts.Skip(icon + 1).Select(p => Get(p, "Element"))
+                .TakeWhile(e => Get(e, "Kind").ToString() == "Text").Select(e => (string)Get(e, "Text")).ToArray();
+        }
+
         private static void CheckVersions(object[] parts, InstrumentSong song)
         {
             string Time(long us)
@@ -46,10 +72,7 @@ namespace NativeWorldTextProbe
                 "the detail heading retains the source duration");
             foreach (var version in song.Versions)
             {
-                int icon = Array.FindIndex(parts, p => (int)Get(p, "Item") == version.ItemType);
-                Require(icon >= 0, "the version has its own item icon");
-                var row = parts.Skip(icon + 1).Select(p => Get(p, "Element"))
-                    .TakeWhile(e => Get(e, "Kind").ToString() == "Text").Select(e => (string)Get(e, "Text")).ToArray();
+                var row = DetailRow(parts, version.ItemType);
                 // These monophonic pulses have neither harmony nor a percussion track.
                 bool chord = version.ItemType == 4057 || version.ItemType == 4372 || version.ItemType == 4715;
                 bool drum = version.ItemType == 4673;
@@ -170,9 +193,9 @@ namespace NativeWorldTextProbe
                 var worker = (InstrumentLibraryWorker)Get(library, "worker");
                 for (int i = 0; i < 7; i++)
                 {
-                    byte[] fixture = i == 6 ? Pulses() : (byte[])NativeInstrumentLibraryChecks.Sample.Clone();
+                    byte[] fixture = i == 6 ? Pulses() : i == 0 ? SoloScan() : (byte[])NativeInstrumentLibraryChecks.Sample.Clone();
                     fixture[25] = (byte)(80 + i);
-                    string name = i == 6 ? new string('曲', 40) : "测试 " + (i + 1);
+                    string name = i == 6 ? new string('曲', 40) : i == 0 ? "独奏测试" : "测试 " + (i + 1);
                     string path = Path.Combine(root, name + ".mid");
                     File.WriteAllBytes(path, fixture);
                     Call(library, "ImportSelected", new WindowsMidiFile(path)); Wait();
@@ -207,6 +230,24 @@ namespace NativeWorldTextProbe
                 Frame(At(first[0]), true); Frame(Vector2.Zero);
                 Require(!(bool)Get(player, "Visible") && (bool)Get(panel, "Visible"), "dragging off play cannot start a song");
                 Click("Next"); Require(Commands("Play").Length == 1, "last page has only the remaining entry");
+                Viewport(960, 760, 1);
+                Click("Detail");
+                var solo = Parts();
+                Require(Text().Contains("原曲 00:08") && Text().Contains(warning), "scan shows original duration and weapon warning");
+                foreach (int type in new[] { 4057, 4372, 4715, 508, 507 })
+                {
+                    var row = DetailRow(solo, type);
+                    string label = type == 508 || type == 507 ? "长音补弹" : "和弦独奏";
+                    Require(row.Length >= 4 && row[1] == "已改编" && row.Last() == "00:08" &&
+                        string.Concat(row.Skip(2).Take(row.Length - 3)).Contains(label),
+                        "the scan displays the item-specific arrangement and unchanged time " + type);
+                }
+                var play = Commands("Play").Single();
+                Require((bool)Get(play, "Enabled") && ReferenceEquals(play, Call(panel, "Hit", At(play))) &&
+                    (float)Get(Get(Get(play, "Element"), "Rect"), "Bottom") <= (float)Get(Get(panel, "frame"), "Bottom"),
+                    "the scan Play button is fully visible and interactive");
+                Picture("solo");
+                Click("Back");
                 Click("Previous"); Click("Help");
                 string help = Text();
                 Require(help.Contains(".mid / .midi") && help.Contains("Mutopia Project") && help.Contains(".mid file") &&
