@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using HarmonyLib;
 using JueMingR.Features.Instruments;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -169,6 +170,9 @@ namespace NativeWorldTextProbe
             return (bool)Call(strikes, "TryRead", frame, null);
         }
 
+        private static int sound;
+        private static bool Capture(int __0) { sound = __0; return false; }
+
         private static void Boundaries()
         {
             foreach (int type in new[] { 507, 508, 1305 })
@@ -180,16 +184,34 @@ namespace NativeWorldTextProbe
                     InstrumentPitch.Evaluate(type, 6, .125f + .00001f).Index == 2 &&
                     InstrumentPitch.Evaluate(type, 6, .875f).Index == 10, "native half ties round to even");
             }
-            foreach (int type in new[] { 4057, 4372, 4715, 4673 })
+            // x86 can retain excess precision in the product. Check the
+            // actual native consumer at the rounded edge and on both sides.
+            var patch = new Harmony("JueMingR.Tests.InstrumentEdges");
+            var outlet = AccessTools.Method(typeof(Terraria.Audio.SoundEngine), "PlaySound",
+                new[] { typeof(int), typeof(Vector2), typeof(int), typeof(float) });
+            patch.Patch(outlet, prefix: new HarmonyMethod(typeof(NativeInstrumentPitchChecks), nameof(Capture)));
+            try
             {
-                int count = type == 4673 ? 10 : 6;
-                for (int i = 1; i < count; i++)
+                foreach (int type in new[] { 4057, 4372, 4715, 4673 })
                 {
-                    float edge = (1f / count) * i;
-                    Require(InstrumentPitch.Boundary(type, 6, i) == edge && InstrumentPitch.Evaluate(type, 6, edge).Index == i - 1 &&
-                        InstrumentPitch.Evaluate(type, 6, edge + .00001f).Index == i, "strict inner chord/drum edge " + i);
+                    int[] sounds = type == 4673 ? new[] { 60, 55, 56, 54, 61, 62, 57, 53, 58, 59 } : new[] { 50, 52, 51, 47, 48, 49 };
+                    for (int i = 1; i < sounds.Length; i++)
+                    {
+                        float edge = InstrumentPitch.Boundary(type, 6, i);
+                        Require(Math.Abs(edge - (double)i / sounds.Length) < 1e-7, "native radial division");
+                        foreach (float point in new[] { edge - .00001f, edge, edge + .00001f })
+                        {
+                            sound = 0;
+                            if (type == 4673) Main.LocalPlayer.PlayDrums(point);
+                            else Main.LocalPlayer.PlayGuitarChord(point);
+                            int index = InstrumentPitch.Evaluate(type, 6, point).Index;
+                            Require(sounds[index] == sound, "native edge " + type + "/" + i + " at " + point.ToString("R") +
+                                " expected sound " + sound + " got " + sounds[index]);
+                        }
+                    }
                 }
             }
+            finally { patch.Unpatch(outlet, HarmonyPatchType.All, patch.Id); }
             Require(InstrumentPitch.Evaluate(494, 6, 0).Value == -1 && InstrumentPitch.Evaluate(494, 6, 4f / 7f).Value == 1 &&
                 InstrumentPitch.Evaluate(494, 6, .25f).Value == -.125f && InstrumentPitch.Evaluate(494, 6, 1).Value == 1 &&
                 InstrumentPitch.Count(1, 6) == 0, "continuous unsnapped pitch, saturation and unrelated tool exclusion");
