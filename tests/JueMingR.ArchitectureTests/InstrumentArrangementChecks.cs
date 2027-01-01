@@ -95,6 +95,42 @@ namespace JueMingR.ArchitectureTests
             }
         }
 
+        private static void RepeatedBass()
+        {
+            // Same material in two tracks, one channel or two channels.
+            // Four softer bass attacks occur during each held lead note.
+            for (int layout = 0; layout < 3; layout++)
+            {
+                var bass = new Track();
+                var lead = layout == 0 ? new Track() : bass;
+                for (int i = 0; i < 64; i++) bass.Note(i * 50, 45, 48, 68);
+                for (int i = 0; i < 16; i++)
+                    lead.Note(i * 200, 190, 74 - 2 * Math.Abs(i % 4 - 2), 106, layout == 2 ? 1 : 0);
+                byte[] low = bass.End(3200);
+                if (layout == 0)
+                {
+                    // In isolation this is a legitimate single-note pulse.
+                    var pulse = InstrumentSong.Parse(File(low)).Find(508);
+                    Require(pulse.Events.Count == 64 && pulse.Events.Select(e => e.Pitch).Distinct().Count() == 1,
+                        "do not drop repeated notes from a solo");
+                }
+                var song = InstrumentSong.Parse(layout == 0 ? File(low, lead.End(3200)) : File(low));
+                foreach (int type in Soloists)
+                {
+                    var line = song.Find(type);
+                    Require(line.DurationUs == 16000000 && line.Events.Count == 16,
+                        "a faster repeated bass must not replace or slow the lead " + layout + "/" + type);
+                    for (int i = 0; i < line.Events.Count; i++)
+                    {
+                        var hit = line.Events[i];
+                        Require(hit.SourceUs == i * 1000000L && (i == 0 ||
+                            Math.Sign(hit.Pitch - line.Events[i - 1].Pitch) == ((i - 1) % 4 < 2 ? 1 : -1)),
+                            "retain the sustained upper contour " + layout + "/" + type);
+                    }
+                }
+            }
+        }
+
         private static void RepeatedContour()
         {
             var sweep = new Track();
@@ -164,12 +200,42 @@ namespace JueMingR.ArchitectureTests
                         .Select(e => e.Pitch).Distinct().Count() == 2,
                         "simplifying a fast alternation must preserve both pitches " + type);
             }
+
+            // The same thinning risk applies to changes of chord and drum
+            // timbre. At half the rate, all attacks fit without adaptation.
+            foreach (int spacing in new[] { 25, 50 })
+            {
+                var blocks = new Track();
+                for (int i = 0; i < 64; i++)
+                {
+                    int root = i % 2 == 0 ? 48 : 55;
+                    foreach (int interval in new[] { 0, 4, 7 })
+                        blocks.Note(i * spacing, spacing - 5, root + interval, 95);
+                    blocks.Note(i * spacing, spacing - 5, i % 2 == 0 ? 36 : 38, 95, 9);
+                }
+                var backing = InstrumentSong.Parse(File(blocks.End(64 * spacing)));
+                foreach (int type in Guitars.Concat(new[] { 4673 }))
+                {
+                    var part = backing.Find(type);
+                    if (spacing == 50)
+                        Require(part.Events.Count == 64 && part.DurationUs == backing.DurationUs,
+                            "retain every playable chord and drum attack at the slower rate " + type);
+                    for (int half = 0; half < 2; half++)
+                    {
+                        var indices = part.Events.Where(e => e.SourceUs * 2 / backing.DurationUs == half)
+                            .Select(e => e.Index);
+                        Require(indices.Contains(0) && indices.Contains(type == 4673 ? 4 : 3),
+                            "preserve changes of chord and drum timbre in both halves " + type);
+                    }
+                }
+            }
         }
 
         private static void BrokenChords()
         {
             var backing = new Track();
             var scale = new Track();
+            var legato = new Track();
             // Consecutive broken triads with no physical overlap and no
             // pedal. The control has identical density but only scalar motion.
             int[] intervals = { 0, 4, 7, 4 };
@@ -178,12 +244,16 @@ namespace JueMingR.ArchitectureTests
                 int tick = i * 50 + (i < 32 ? 0 : 800);
                 backing.Note(tick, 40, (i < 32 ? 48 : 43) + intervals[i % 4], i % 4 == 0 ? 100 : 72);
                 scale.Note(tick, 40, 60 + Math.Abs(8 - i % 16), i % 4 == 0 ? 100 : 72);
+                // A 10 ms finger overlap does not create a sustained voice.
+                legato.Note(i * 25, 27, 60 + Math.Abs(8 - i % 16), 90);
             }
             var song = InstrumentSong.Parse(File(backing.End(4000)));
             var solo = InstrumentSong.Parse(File(scale.End(4000)));
+            var overlap = InstrumentSong.Parse(File(legato.End(1620)));
             foreach (int type in Guitars)
             {
                 Require(!solo.Find(type).Playable, "a scalar line alone is not harmonic evidence " + type);
+                Require(!overlap.Find(type).Playable, "legato passing notes do not establish accompaniment " + type);
                 var part = song.Find(type);
                 Require(part.Playable && part.Adapted && part.DurationUs == song.DurationUs,
                     "infer an accompaniment from recurring broken triads " + type);
@@ -222,6 +292,8 @@ namespace JueMingR.ArchitectureTests
             var pair = new Track();
             var sustained = new Track();
             sustained.Note(0, 2400, 48, 102);
+            var upper = new Track();
+            upper.Note(0, 2400, 64, 102);
             for (int i = 0; i < 24; i++)
             {
                 pair.Add(i * 100, 176, 64, 127);
@@ -229,9 +301,11 @@ namespace JueMingR.ArchitectureTests
                 pair.Note(i * 100 + 50, 40, 64, 83);
                 pair.Add(i * 100 + 95, 176, 64, 0);
                 sustained.Note(i * 100 + 50, 40, 64, 83);
+                upper.Note(i * 100 + 50, 40, 48, 83);
             }
             var accompaniment = InstrumentSong.Parse(File(pair.End(2400)));
             var held = InstrumentSong.Parse(File(sustained.End(2400)));
+            var mirror = InstrumentSong.Parse(File(upper.End(2400)));
             foreach (int type in Guitars)
             {
                 var part = accompaniment.Find(type);
@@ -239,6 +313,8 @@ namespace JueMingR.ArchitectureTests
                     "infer recurring C major from the pedalled bass and major third " + type);
                 Require(held.Find(type).Events.Any(e => e.Index == 3 && e.SourceUs >= 10000000),
                     "a still-held bass supports the third in the last bar " + type);
+                Require(mirror.Find(type).Events.Any(e => e.Index == 3 && e.SourceUs >= 10000000),
+                    "a still-held third supports bass attacks in the last bar " + type);
             }
         }
 

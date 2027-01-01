@@ -219,6 +219,8 @@ namespace NativeWorldTextProbe
                 ScrollToButton("Import", "midi-compact", 800, 400);
                 Viewport(1280, 900, 1.5f);
                 Require(Text() == help, "rescaling preserves the complete help text and import action");
+                Require(Parts().All(p => !((string)Get(Get(p, "Element"), "Text")).StartsWith("」", StringComparison.Ordinal)),
+                    "the closing quote of an instruction stays with its menu label");
                 Picture("midi-scaled", 1280, 900);
                 Click("Back"); Click("Detail");
                 Require(Parts().Count(p => (int)Get(p, "Item") > 0) == 8 && Text().Contains(warning) &&
@@ -228,6 +230,8 @@ namespace NativeWorldTextProbe
                 CheckVersions(Parts(), worker.Current.Entries[0].Song);
                 ScrollToButton("Play", "versions-scaled", 1280, 900);
                 Viewport(960, 760, 1);
+                Require((float)Get(Get(Get(Commands("Play").Single(), "Element"), "Rect"), "Bottom") <= (float)Get(Get(panel, "frame"), "Bottom"),
+                    "the standard pulse detail fits its entire Play button before scrolling");
                 Picture("versions");
                 Click("Back"); Click("Delete");
                 Require(Commands("Confirm").Length == 1 && worker.Current.Entries.Count == 7, "delete requires a separate confirmation");

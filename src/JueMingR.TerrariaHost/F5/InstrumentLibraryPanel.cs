@@ -469,7 +469,7 @@ namespace JueMingR.TerrariaHost.F5
                 float start = y + (h - BlueprintMaterialsLayout.BlockHeight(lines, 2)) / 2;
                 foreach (var row in lines) Add(F5ElementKind.Text, row.Rect.Offset(reason, start), row.Text, .64f);
                 Label(version.Playable ? Duration(version.DurationUs) : "—", time, y, timeWidth, h);
-                y += h + 6;
+                y += h + 4;
             }
             Button("开始演奏", Command.Play, width - 96, y + 2, 96, entry.CanPlay, entry);
             return y + buttonHeight + 4;
@@ -479,10 +479,12 @@ namespace JueMingR.TerrariaHost.F5
             float y = Heading("获取 MIDI", "请在浏览器中输入网址", false);
             float width = frame.Width - 24;
             // Plain text only. Import is still the local file picker, even from this page.
-            y = Paragraph("免费下载古典乐曲　www.mutopiaproject.org", 12, y + 4, width, Color.LightGreen);
-            y = Paragraph("在 Mutopia Project 选曲。点列表中的「.mid file」或详情页的「MIDI file」保存文件。无需积分或签到，请按曲目许可使用。", 12, y, width, Color.White);
-            y = Paragraph("自己制谱　musescore.org", 12, y + 8, width, Color.LightGreen);
-            y = Paragraph("下载免费制谱软件 MuseScore Studio。新建乐谱或打开获准使用的乐谱，点「文件」→「导出」，格式选 MIDI，再点「导出」。", 12, y, width, Color.White);
+            y = Paragraph("免费下载古典乐曲  www.mutopiaproject.org", 12, y + 4, width, Color.LightGreen);
+            y = Paragraph("在 Mutopia Project 选曲，点列表中的「.mid file」或曲目页的「MIDI file」。", 12, y, width, Color.White);
+            y = Paragraph("保存文件无需积分或签到，使用时请遵守曲目许可。", 12, y, width, Color.White);
+            y = Paragraph("自己制谱  musescore.org", 12, y + 8, width, Color.LightGreen);
+            y = Paragraph("下载免费软件 MuseScore Studio，新建或打开获准使用的乐谱。", 12, y, width, Color.White);
+            y = Paragraph("点「文件」→「导出」，格式选 MIDI，再点「导出」。", 12, y, width, Color.White);
             y = Paragraph("选曲和导入", 12, y + 8, width, Color.LightGreen);
             y = Paragraph("先试主旋律清晰、节奏适中、伴奏简单的曲子。", 12, y, width, Color.White);
             y = Paragraph("点「导入曲目」，选择本地 .mid 或 .midi 文件。曲库会自动为八种乐器编配。", 12, y, width, Color.White);

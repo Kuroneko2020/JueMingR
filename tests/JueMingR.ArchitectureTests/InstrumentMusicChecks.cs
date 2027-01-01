@@ -19,6 +19,7 @@ namespace JueMingR.ArchitectureTests
                 DenseInput();
                 RejectInvalid();
                 MixedVoice();
+                RepeatedBass();
                 RepeatedContour();
                 LocalBurst();
                 FastAlternation();

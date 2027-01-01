@@ -61,10 +61,22 @@ namespace JueMingR.Features.Instruments
             var score = new int[notes.Count];
             var frontier = new int[width];
             var next = new int[width];
+            var recent = new Note[128];
+            Note held = null;
             int count = 0;
             for (int i = 0; i < notes.Count;)
             {
                 long time = notes[i].Start;
+                // Keep one salient held key as context. Include the entire
+                // onset before scoring any candidate. Ignore pedal tails and
+                // don't let an indefinitely held drone mask later sections.
+                if (held != null && (held.End <= time || notes[i].Quarter - held.Quarter >= 4)) held = null;
+                int start = i;
+                for (int j = start; j < notes.Count && notes[j].Start == time; j++)
+                {
+                    if ((j & 255) == 0) token.ThrowIfCancellationRequested();
+                    if (held == null || Prominence(notes[j]) > Prominence(held)) held = notes[j];
+                }
                 Array.Copy(frontier, next, count);
                 int size = count;
                 do
@@ -79,7 +91,7 @@ namespace JueMingR.Features.Instruments
                         if (value > best) { parent = p; best = value; }
                     }
                     previous[i] = parent;
-                    score[i] = best + Prominence(note);
+                    score[i] = best + AttackCredit(note, recent[note.Key], held);
                     int slot = size;
                     while (slot > 0 && score[i] > score[next[slot - 1]])
                     {
@@ -93,6 +105,7 @@ namespace JueMingR.Features.Instruments
                     }
                     i++;
                 } while (i < notes.Count && notes[i].Start == time);
+                for (int j = start; j < i; j++) recent[notes[j].Key] = notes[j];
                 var swap = frontier;
                 frontier = next;
                 next = swap;
@@ -132,6 +145,21 @@ namespace JueMingR.Features.Instruments
             return Math.Max(4, attack * (200 + duration) / 600 +
                 (int)Math.Min(54, (n.End - n.Start) / 8000) +
                 (int)Math.Min(5, (n.SoundEnd - n.End) / 40000));
+        }
+
+        // Several quiet pulses under one stronger held key would otherwise
+        // earn the full attack bonus several times while the lead earns it
+        // once. Share that credit by occupied time only for a repeated key
+        // covered at its midpoint. A solo pulse keeps its full value.
+        private static int AttackCredit(Note note, Note last, Note held)
+        {
+            int value = Prominence(note);
+            long length = note.End - note.Start, span = held.End - held.Start;
+            if (last != null && note.Quarter - last.Quarter <= 1.5 &&
+                held.Key != note.Key && held.Velocity > note.Velocity &&
+                span > length && note.Start + length / 2 <= held.End)
+                return (int)(value * length / span);
+            return value;
         }
 
         private static int Transition(Note a, Note b)

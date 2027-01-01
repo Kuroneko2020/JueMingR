@@ -78,14 +78,16 @@ namespace JueMingR.Features.Instruments
                 }
                 while (i < notes.Count && notes[i].Start == a.Time);
                 if (a.Struck == 0) continue;
+                // Count even brief simultaneous attacks. For earlier keys,
+                // ignore incidental overlaps during a legato handoff.
+                a.Held = a.Struck;
                 for (int k = 0; k < 128; k++)
                 {
                     if (release[k] > a.Time)
                     {
+                        if (release[k] - a.Time < 50000) continue;
                         a.Held |= Bit(k);
-                        // The lowest held bass can anchor the following
-                        // segment. Ignore incidental overlap at a key change.
-                        if (k < a.Bass && a.Lower == 0 && release[k] - a.Time >= 50000) a.Lower = Bit(k);
+                        if (k < a.Bass && a.Lower == 0) a.Lower = Bit(k);
                     }
                     else if (ring[k] > a.Time) a.Pedal |= Bit(k);
                 }
@@ -157,9 +159,9 @@ namespace JueMingR.Features.Instruments
                         total += a.Strength;
                         partners[k] |= a.Held;
                     }
-                    // A bass can outlast the entire lookback. Permit it to
-                    // support new upper attacks without replaying its onset.
-                    int local = struck | a.Lower;
+                    // Either voice may outlast the lookback. A held note
+                    // supports new attacks without replaying its own onset.
+                    int local = struck | a.Held;
                     if (!Several(local)) continue;
                     // A scale run may contain all the notes of a triad. A
                     // broken chord without overlap also needs distinct skips,
@@ -278,12 +280,15 @@ namespace JueMingR.Features.Instruments
                 // A single block chord amid repeated solo notes does not
                 // justify extending the accompaniment over those repetitions.
                 bool direct = tones == mask;
-                if (!Several(tones) && (a.Lower & mask & ~tones) == 0 && !MovingTone(attacks, chords, i, i - 1, mask)
+                if (!Several(a.Held & mask) && !MovingTone(attacks, chords, i, i - 1, mask)
                     && !MovingTone(attacks, chords, i, i + 1, mask)) continue;
                 bool change = previous != c;
                 bool bass = a.Bass % 12 == c % 12;
                 double span = a.Quarter - last;
-                if (!change && !Several(tones) && span < 1 && (span < .45 || a.Accent < 2 && !bass)) continue;
+                // A bass entry can justify an upbeat. Repeated taps under
+                // the same held voice should still follow the main pulse.
+                bool bassEntry = bass && i > 0 && a.Bass != attacks[i - 1].Bass;
+                if (!change && !Several(tones) && span < 1 && (span < .45 || a.Accent < 2 && !bassEntry)) continue;
                 int weight = 25 + a.Accent * 6 + a.Strength / 2 + (direct ? 14 : 0)
                     + (change ? 25 : 0) + (bass ? 8 : 0);
                 int index = map[c];

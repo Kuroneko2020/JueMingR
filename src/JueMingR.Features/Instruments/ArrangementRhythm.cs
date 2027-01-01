@@ -31,7 +31,7 @@ namespace JueMingR.Features.Instruments
         private struct Path
         {
             internal int Previous, Value; // Best sequence ending on this attack.
-            internal int Best, Other; // Prefix winner and best endpoint at a different pitch.
+            internal int Best, Other; // Prefix winner and runner at a different pitch, chord or drum.
         }
 
         private const long ActiveGapUs = 2000000;
@@ -62,7 +62,7 @@ namespace JueMingR.Features.Instruments
             double best = -1;
             for (int percent = 100; percent >= 60; percent -= 5)
             {
-                int end = BestPath(hits, budget * percent / 100, role == Role.Melody || role == Role.Axe);
+                int end = BestPath(hits, budget * percent / 100, role == Role.Chords || role == Role.Drums);
                 long fastest = budget;
                 int length = 0;
                 for (int i = end; i >= 0; i = paths[i].Previous)
@@ -93,9 +93,9 @@ namespace JueMingR.Features.Instruments
         // Weighted interval scheduling with a bonus for preserving successive
         // attacks intact. The last legal predecessor only moves forward. Even
         // thousands of attacks within one cooldown still take one linear pass.
-        private int BestPath(List<PartHit> hits, long minimum, bool melody)
+        private int BestPath(List<PartHit> hits, long minimum, bool backing)
         {
-            int legal = -1;
+            int legal = -1, source = 0;
             for (int i = 0; i < hits.Count; i++)
             {
                 if ((i & 255) == 0) token.ThrowIfCancellationRequested();
@@ -103,18 +103,18 @@ namespace JueMingR.Features.Instruments
                 while (legal + 1 < i && (time - hits[legal + 1].Action.SourceUs) * 60 >= minimum) legal++;
                 int previous = legal < 0 ? -1 : paths[legal].Best;
                 int value = previous < 0 ? 0 : paths[previous].Value;
-                int pitch = hits[i].Action.Index;
+                int index = hits[i].Action.Index;
                 int motion = 0;
                 // Taking every other attack of a fast alternation can turn
-                // the entire line into a single pitch. Reward a real change
-                // only where the input changes, never in a repeated pulse.
-                if (melody && legal >= 0 && hits[i - 1].Action.Index != pitch)
+                // an entire part into one pitch, chord or drum. Reward real
+                // changes of native region, never a repeated pulse.
+                if (legal >= 0 && hits[i - 1].Action.Index != index)
                 {
                     // A weak grace note can offer two changes in place of a
                     // single strong beat. Discount that contrast on both sides.
                     int a = hits[i - 1].Weight, b = hits[i].Weight;
                     motion = Math.Max(0, 10 + Math.Min(a, b) - Math.Abs(a - b) / 2);
-                    int other = hits[previous].Action.Index == pitch ? paths[legal].Other : previous;
+                    int other = hits[previous].Action.Index == index ? paths[legal].Other : previous;
                     if (other >= 0 && time - hits[other].Action.SourceUs <= ActiveGapUs &&
                         paths[other].Value + motion > value)
                     {
@@ -129,14 +129,22 @@ namespace JueMingR.Features.Instruments
                     value = paths[legal].Value + motion + 20;
                 }
                 value += 25 + hits[i].Weight;
+                if (backing)
+                {
+                    // Keeping every third attack preserves alternation but
+                    // can drift across bar lines. Anchor the accompaniment
+                    // on actual downbeats, never on a synthetic time grid.
+                    while (score.Notes[source].Start < time) source++;
+                    if (score.Notes[source].Accent == 3) value += 25;
+                }
                 int best = i == 0 ? -1 : paths[i - 1].Best;
                 int alternate = i == 0 ? -1 : paths[i - 1].Other;
                 if (best < 0 || value > paths[best].Value)
                 {
-                    if (best >= 0 && hits[best].Action.Index != pitch) alternate = best;
+                    if (best >= 0 && hits[best].Action.Index != index) alternate = best;
                     best = i;
                 }
-                else if (hits[best].Action.Index != pitch && (alternate < 0 || value > paths[alternate].Value))
+                else if (hits[best].Action.Index != index && (alternate < 0 || value > paths[alternate].Value))
                     alternate = i;
                 paths[i] = new Path { Previous = previous, Value = value, Best = best, Other = alternate };
             }
