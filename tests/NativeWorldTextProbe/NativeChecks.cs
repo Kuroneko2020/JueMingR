@@ -413,6 +413,7 @@ namespace NativeWorldTextProbe
                         using(var graphics=new ProbeGraphics(content))
                         {
                             NativeAfkUiChecks.Run(context,graphics,output);
+                            NativeInstrumentGuideVisualChecks.Run(context,graphics,output);
                         }
                     }
                     else NativeAfkModeChecks.Run(context,scope=="AfkModeBackgroundCpu"?"background":scope=="AfkModeBorrowCpu"?"borrow":scope=="AfkModeCompletionCpu"?"completion":"all");

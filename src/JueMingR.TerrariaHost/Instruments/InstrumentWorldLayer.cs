@@ -247,13 +247,16 @@ namespace JueMingR.TerrariaHost.Instruments
         {
             var font=FontAssets.MouseText?.Value;
             if(font==null)return Rectangle.Empty;
-            int key=item==494?(int)Math.Round(frame.Pitch.Value*1200):frame.DrumReady?frame.Pitch.Index:-1;
+            // The note name can change even while the warning or rounded
+            // cents stay the same. Include both parts of the caption.
+            int cents=item==494?(int)Math.Round(frame.Pitch.Value*1200)-(frame.Pitch.Index-12)*100:0;
+            int key=frame.Pitch.Index*256+cents+(frame.DrumReady?0:128);
             if(key!=(strike?playedKey:previewKey))
             {
                 string value=names[frame.Pitch.Index];
                 if(item==1305)value+=" 半音";
                 if(item==507 || item==508 || item==494)value="约 "+value;
-                if(item==494)value+="  "+(key-(frame.Pitch.Index-12)*100).ToString("+0;-0;0")+" 音分";
+                if(item==494)value+="  "+cents.ToString("+0;-0;0")+" 音分";
                 string message=(strike?"已触发  ":"预览  ")+value;
                 if(!frame.DrumReady)message=value+" · 请站在鼓组上";
                 if(strike){playedCaption=message;playedKey=key;}else{previewCaption=message;previewKey=key;}
