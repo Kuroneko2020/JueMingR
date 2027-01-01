@@ -370,13 +370,8 @@ namespace JueMingR.TerrariaHost.F5
         {
             int count = library.Entries.Count, pages = Math.Max(1, (count + 5) / 6);
             page = Math.Max(0, Math.Min(page, pages - 1));
+            if (count == 0) return Heading("曲库", string.IsNullOrEmpty(library.Message) ? "暂无曲目" : "", true);
             float y = Heading("曲库", "共 " + count + " 首　" + (page + 1) + " / " + pages, true);
-            if (count == 0)
-            {
-                if (string.IsNullOrEmpty(library.Message))
-                    y = Paragraph("暂无曲目。选择「导入曲目」添加本地 MIDI 文件。", 10, y + 8, frame.Width - 20, Color.White);
-                return y;
-            }
             float w = (frame.Width - 8) / 2;
             float h = Math.Max(150, line * 4 + buttonHeight + 31);
             int visible = Math.Min(6, count - page * 6);
@@ -442,9 +437,8 @@ namespace JueMingR.TerrariaHost.F5
         private float BuildDetail(InstrumentEntry entry)
         {
             float width = frame.Width;
-            float y = Heading(entry.Name, entry.Song == null ? "生成失败" : "原曲 " + Duration(entry.Song.DurationUs) + "　8 种乐器", false);
+            float y = Heading(entry.Name, entry.Song == null ? "生成失败" : "原曲 " + Duration(entry.Song.DurationUs), false);
             if (entry.Song == null) return Paragraph(entry.Status ?? "无法生成演奏版本。", 8, y, width - 16, Colors[2]);
-            y = Paragraph("标为「适合」的乐器也可能只演奏和弦伴奏或鼓点。想听主旋律，可先试竖琴或铃铛。", 8, y, width - 16, Color.LightGray);
             const float grade = 144, reason = 225;
             const string durationTitle = "版本时长";
             float timeWidth = Math.Max(62, Measure(durationTitle, .64f).Width);
@@ -476,25 +470,19 @@ namespace JueMingR.TerrariaHost.F5
         }
         private float BuildHelp()
         {
-            float y = Heading("获取 MIDI", "请在浏览器中输入网址", false);
+            float y = Heading("获取 MIDI", ".mid / .midi", false);
             float width = frame.Width - 24;
             // Plain text only. Import is still the local file picker, even from this page.
-            y = Paragraph("免费下载古典乐曲  www.mutopiaproject.org", 12, y + 4, width, Color.LightGreen);
-            y = Paragraph("在 Mutopia Project 选曲，点列表中的「.mid file」或曲目页的「MIDI file」。", 12, y, width, Color.White);
-            y = Paragraph("保存文件无需积分或签到，使用时请遵守曲目许可。", 12, y, width, Color.White);
-            y = Paragraph("自己制谱  musescore.org", 12, y + 8, width, Color.LightGreen);
-            y = Paragraph("下载免费软件 MuseScore Studio，新建或打开获准使用的乐谱。", 12, y, width, Color.White);
-            y = Paragraph("点「文件」→「导出」，格式选 MIDI，再点「导出」。", 12, y, width, Color.White);
-            y = Paragraph("选曲和导入", 12, y + 8, width, Color.LightGreen);
-            y = Paragraph("先试主旋律清晰、节奏适中、伴奏简单的曲子。", 12, y, width, Color.White);
-            y = Paragraph("点「导入曲目」，选择本地 .mid 或 .midi 文件。曲库会自动为八种乐器编配。", 12, y, width, Color.White);
-            y = Paragraph("录音和文本简谱无法直接导入。", 12, y, width, Color.LightGoldenrodYellow);
+            y = Paragraph("Mutopia Project  www.mutopiaproject.org", 12, y + 4, width, Color.LightGreen);
+            y = Paragraph("点列表中的「.mid file」或曲目页的「MIDI file」下载。", 12, y, width, Color.White);
+            y = Paragraph("MuseScore Studio  musescore.org", 12, y + 8, width, Color.LightGreen);
+            y = Paragraph("打开乐谱，点「文件」→「导出」，格式选 MIDI。", 12, y, width, Color.White);
             Button("导入曲目", Command.Import, 12, y + 8, 94, seenImport);
             return y + buttonHeight + 16;
         }
         private float BuildChange(InstrumentEntry entry)
         {
-            float y = Heading(Editing ? "修改曲名" : "删除曲目", entry.Name, false);
+            float y = Heading(Editing ? "修改曲名" : "删除曲目", Editing ? entry.Name : "保留原文件", false);
             float width = frame.Width - 24;
             if (Editing)
             {
@@ -506,7 +494,7 @@ namespace JueMingR.TerrariaHost.F5
             }
             else
             {
-                y = Paragraph("确定从曲库删除《" + entry.Name + "》？本地 MIDI 原文件会保留。", 12, y, width, Color.White);
+                y = Paragraph("确定删除《" + entry.Name + "》？", 12, y, width, Color.White);
                 Button("确认删除", Command.Confirm, 12, y, 78, library.CanEdit, entry);
             }
             Button("取消", Command.Back, 98, y, 78);

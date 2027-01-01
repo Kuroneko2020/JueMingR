@@ -16,7 +16,7 @@ namespace JueMingR.Features.Instruments
             {
                 var empty = new InstrumentPart[4];
                 for (int i = 0; i < empty.Length; i++)
-                    empty[i] = new InstrumentPart { Failure = "没有可演奏的旋律" };
+                    empty[i] = new InstrumentPart { Failure = "无旋律" };
                 return empty;
             }
 
@@ -392,9 +392,9 @@ namespace JueMingR.Features.Instruments
         {
             bool axe = item == 1305;
             int shift = (item == 507 ? 72 : 60) - tuning.Origin;
-            string summary = axe ? "按旋律起伏打节奏" : reduced ? "提取主旋律" : "主旋律";
-            if (tuning.Local) summary += "，分句调整音区";
-            else if (shift != 0 && !axe) summary += (shift > 0 ? "升" : "降") + Math.Abs(shift) + "个半音";
+            string summary = axe ? "旋律轮廓" : reduced ? "提取主旋律" : "主旋律";
+            if (tuning.Local) summary += "，分句移调";
+            else if (shift != 0 && !axe) summary += (shift > 0 ? "，升" : "，降") + Math.Abs(shift) + "个半音";
             var part = new InstrumentPart { Adapted = reduced || axe || tuning.Local, Summary = summary };
             part.Hits.Capacity = line.Count;
             for (int i = 0; i < line.Count; i++)

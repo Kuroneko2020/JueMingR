@@ -50,6 +50,12 @@ namespace NativeWorldTextProbe
                 Require(icon >= 0, "the version has its own item icon");
                 var row = parts.Skip(icon + 1).Select(p => Get(p, "Element"))
                     .TakeWhile(e => Get(e, "Kind").ToString() == "Text").Select(e => (string)Get(e, "Text")).ToArray();
+                // These monophonic pulses have neither harmony nor a percussion track.
+                bool chord = version.ItemType == 4057 || version.ItemType == 4372 || version.ItemType == 4715;
+                bool drum = version.ItemType == 4673;
+                string voice = chord ? "和弦" : drum ? "鼓点" : "旋律";
+                Require(version.Playable == (!chord && !drum) && version.Reason.Contains(voice),
+                    "the pulse result distinguishes melody from absent backing and drums " + version.ItemType);
                 string grade = !version.Playable ? "不适合" : version.Adapted ? "已改编" : "适合";
                 Require(row.Length >= 4 && row[1] == grade && string.Concat(row.Skip(2).Take(row.Length - 3)) == version.Reason &&
                     row.Last() == (version.Playable ? Time(version.DurationUs) : "—"),
@@ -202,21 +208,24 @@ namespace NativeWorldTextProbe
                 Require(!(bool)Get(player, "Visible") && (bool)Get(panel, "Visible"), "dragging off play cannot start a song");
                 Click("Next"); Require(Commands("Play").Length == 1, "last page has only the remaining entry");
                 Click("Previous"); Click("Help");
-                Require(Text().Contains(".midi") && Text().Contains("录音"), "local MIDI help explains supported input");
                 string help = Text();
-                Require(help.Contains(".mid file") && help.Contains("MIDI file") && help.Contains("无需积分或签到") && help.Contains("曲目许可") &&
-                    help.Contains("MuseScore Studio") && help.Contains("「文件」→「导出」") && help.Contains("格式选 MIDI") &&
-                    help.Contains("主旋律") && help.Contains("节奏适中") && help.Contains(".mid 或 .midi") && help.Contains("文本简谱"),
-                    "MIDI help supplies the free download action, software export, selection advice and local formats");
+                Require(help.Contains(".mid / .midi") && help.Contains("Mutopia Project") && help.Contains(".mid file") &&
+                    help.Contains("MIDI file") && help.Contains("下载") && help.Contains("MuseScore Studio") &&
+                    help.Contains("「文件」→「导出」") && help.Contains("格式选 MIDI"),
+                    "MIDI help identifies the file types, download links and editor export command");
                 Picture("midi");
                 Viewport(800, 400, 1);
+                Require((float)Get(panel, "maxScroll") == 0 && (bool)Get(Commands("Import").Single(), "Enabled"),
+                    "both recommendations and Import fit the compact window without scrolling");
                 foreach (string site in new[] { "www.mutopiaproject.org", "musescore.org" })
                 {
                     var label = Parts().Single(p => ((string)Get(Get(p, "Element"), "Text")).Contains(site));
                     Require(Get(label, "Action").ToString() == "None" && Get(Get(label, "Element"), "Kind").ToString() == "Text",
                         "the complete address stays together as plain text " + site);
                 }
-                ScrollToButton("Import", "midi-compact", 800, 400);
+                Picture("midi-compact", 800, 400);
+                Viewport(800, 320, 1);
+                ScrollToButton("Import", "midi-scrolled", 800, 320);
                 Viewport(1280, 900, 1.5f);
                 Require(Text() == help, "rescaling preserves the complete help text and import action");
                 Require(Parts().All(p => !((string)Get(Get(p, "Element"), "Text")).StartsWith("」", StringComparison.Ordinal)),
@@ -225,8 +234,8 @@ namespace NativeWorldTextProbe
                 Click("Back"); Click("Detail");
                 Require(Parts().Count(p => (int)Get(p, "Item") > 0) == 8 && Text().Contains(warning) &&
                     !Text().Contains("手持") && !Text().Contains("时长已计入"), "detail shows all eight real versions without held-item decoration");
-                Require(Text().Contains("主旋律") && Text().Contains("和弦伴奏") && Text().Contains("鼓点") && Text().Contains("版本时长"),
-                    "the grade is specific to the voice being performed");
+                Require(Text().Contains("演奏内容") && Text().Contains("版本时长"),
+                    "detail identifies each part and its version time");
                 CheckVersions(Parts(), worker.Current.Entries[0].Song);
                 ScrollToButton("Play", "versions-scaled", 1280, 900);
                 Viewport(960, 760, 1);
@@ -234,7 +243,9 @@ namespace NativeWorldTextProbe
                     "the standard pulse detail fits its entire Play button before scrolling");
                 Picture("versions");
                 Click("Back"); Click("Delete");
-                Require(Commands("Confirm").Length == 1 && worker.Current.Entries.Count == 7, "delete requires a separate confirmation");
+                Require(Commands("Confirm").Length == 1 && worker.Current.Entries.Count == 7 &&
+                    Text().Contains(worker.Current.Entries[0].Name) && Text().Contains("保留原文件"),
+                    "confirmation names the full song and keeps the original file");
                 Click("Back");
                 if (graphics == null)
                 {

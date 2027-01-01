@@ -226,20 +226,20 @@ namespace JueMingR.Features.Instruments
             bool melody = role == Role.Melody || role == Role.Axe;
             bool partial;
             if (!CoversScore(events, role, out partial))
-                return new Performance(melody ? "旋律片段过短或过于零散" :
-                    role == Role.Drums ? "鼓点零散，无法形成节奏" : "和弦零散，无法形成伴奏");
+                return new Performance(melody ? "旋律零散" :
+                    role == Role.Drums ? "鼓点零散" : "和弦零散");
             if (melody && retained * 4 < weight && events[count - 1].SourceUs - events[0].SourceUs >= 4 * ActiveGapUs)
-                return new Performance("旋律过密，难以保留主要节奏");
+                return new Performance("旋律过密");
 
             string summary = part.Summary;
             if (replaced > 0) summary += "，替换" + replaced + (melody ? "音" : "处");
-            if (count < hits.Count) summary += "，略去" + (hits.Count - count) + "处密音";
-            if (partial) summary += role == Role.Drums ? "，鼓点较疏" : "，部分乐段较疏";
+            if (count < hits.Count) summary += "，省略" + (hits.Count - count) + "处";
+            if (partial) summary += role == Role.Drums ? "，较稀疏" : "，局部稀疏";
             long duration = (score.DurationUs * budget + speed - 1) / speed;
             if (speed < budget)
             {
                 long percent = (100 * speed + budget / 2) / budget;
-                summary += percent == 100 ? "，略微降速" : "，约为原速的" + percent + "%";
+                summary += percent == 100 ? "，略微降速" : "，原速的" + percent + "%";
             }
             return new Performance(summary, events, duration,
                 part.Adapted || replaced > 0 || count < hits.Count || partial || speed < budget);

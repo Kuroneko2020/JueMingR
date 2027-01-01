@@ -68,9 +68,9 @@ namespace JueMingR.Features.Instruments
                 if (last < 0 || part.Hits[last].Action.SourceUs != drum.Start) part.Hits.Add(hit);
                 else if (weight > part.Hits[last].Weight) part.Hits[last] = hit;
             }
-            if (part.Hits.Count == 0) part.Failure = "没有可用的打击声部";
+            if (part.Hits.Count == 0) part.Failure = "无可用鼓点";
             part.Adapted = percussion.Count != part.Hits.Count;
-            part.Summary = part.Adapted ? "提取主要鼓点" : "保留鼓点";
+            part.Summary = part.Adapted ? "主要鼓点" : "鼓点";
             return part;
         }
     }

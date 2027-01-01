@@ -36,10 +36,10 @@ namespace JueMingR.Features.Instruments
             var map = new int[24];
             int shift = Fit(chords, map, token);
             var part = Strum(attacks, chords, map, shift, token);
-            if (part.Hits.Count == 0) part.Failure = "没有可辨认的和弦";
+            if (part.Hits.Count == 0) part.Failure = "无可用和弦";
             else
             {
-                part.Summary = part.Adapted ? "推断和弦伴奏" : "提取和弦伴奏";
+                part.Summary = part.Adapted ? "推断和弦伴奏" : "和弦伴奏";
                 if (shift != 0) part.Summary += (shift > 0 ? "，升" : "，降") + Math.Abs(shift) + "个半音";
             }
             return part;
