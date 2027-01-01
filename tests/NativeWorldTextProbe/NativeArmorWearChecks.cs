@@ -3,6 +3,7 @@ using HarmonyLib;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.GameContent.Achievements;
+using Terraria.GameInput;
 using Terraria.ID;
 using Terraria.UI;
 using static NativeWorldTextProbe.NativeInformationChecks;
@@ -20,7 +21,7 @@ namespace NativeWorldTextProbe
             var owner = Get(context, "CombatExperiments");
             var hooks = actor.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks", true);
             var enter = AccessTools.Method(hooks, "EnterWithPersonalItems");
-            NativeHiddenEntryChecks.RevealForComposition(context);
+            RevealForCompanion(context, human);
             var nativeHuman = human.armor[0]; var nativeAi = ai.armor[0];
             var socialAi = ai.armor[10]; var bagAi = ai.inventory[22];
             var candidate = new Item(ItemID.CopperHelmet);
@@ -56,6 +57,60 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(() => { Call(owner, "Poll"); return (bool)Call(owner, "CanConfigure", field); });
                 Call(owner, "Set", field, on);
                 NativeQuickItemChecks.Until(() => { Call(owner, "Poll"); return (bool)Call(owner, "IsEnabled", field) == on; });
+            }
+        }
+
+        // The unlock belongs to this process. The About window, viewport and
+        // input sample do not: the next test uses real world Mouse2 gestures.
+        private static void RevealForCompanion(object context, Player human)
+        {
+            var shell = Get(context, "Shell"); var state = Get(shell, "State"); var input = Get(context, "Input");
+            var gameWindow = Get(input, "gameWindow");
+            bool layers = (bool)Get(shell, "LayersReady"), ready = (bool)Get(state, "Ready"), visible = (bool)Get(state, "Visible");
+            int page = (int)Get(state, "Page");
+            float scroll = (float)Get(state, "Scroll"), x = (float)Get(state, "X"), y = (float)Get(state, "Y");
+            float px = (float)Get(state, "PointerX"), py = (float)Get(state, "PointerY");
+            var matrix = Main.UIScaleMatrix; var screen = PlayerInput.OriginalScreenSize; var scale = PlayerInput.RawMouseScale;
+            var triggers = PlayerInput.Triggers; var mouse = PlayerInput.MouseInfo; var keyboard = Main.keyState;
+            int wheel = PlayerInput.ScrollWheelDelta, uiWheel = PlayerInput.ScrollWheelDeltaForUI;
+            bool focused = FocusHelper.IsSelectedApplication, over = human.mouseInterface, text = Main.mouseText;
+            bool left = Main.mouseLeft, right = Main.mouseRight, leftUp = Main.mouseLeftRelease, rightUp = Main.mouseRightRelease;
+            var access = Get(shell, "hiddenAccess");
+            Require(!(bool)Get(access, "IsUnlocked"), "companion equipment fixture starts locked");
+            NativeHiddenEntryChecks.Gesture gesture = null;
+            try
+            {
+                PlayerInput.Triggers = new TriggersPack();
+                PlayerInput.Triggers.Initialize();
+                gesture = new NativeHiddenEntryChecks.Gesture(context);
+                gesture.Reset();
+                for (int i = 0; i < 5; i++) gesture.ClickTitle();
+                Require((bool)Get(access, "IsUnlocked"), "five real title releases unlock the equipment controls");
+                Call(state, "Close");
+                // Let the shell retire its own release and hover claims before
+                // restoring the outer sample. Never clear input ownership flags.
+                gesture.Frame(1, 1);
+                Require(!(bool)Get(state, "OwnsPointer") && !(bool)Get(state, "ConsumeLeft") &&
+                    !(bool)Get(state, "ConsumeRight"), "the About page released both buttons");
+            }
+            finally
+            {
+                gesture?.Restore();
+                Call(shell, "RestoreLeases");
+                Set(input, "gameWindow", gameWindow);
+                AccessTools.Field(typeof(Main), "_uiScaleMatrix").SetValue(null, matrix);
+                AccessTools.Field(typeof(PlayerInput), "_originalScreenWidth").SetValue(null, (int)screen.X);
+                AccessTools.Field(typeof(PlayerInput), "_originalScreenHeight").SetValue(null, (int)screen.Y);
+                PlayerInput.RawMouseScale = scale; PlayerInput.Triggers = triggers;
+                PlayerInput.MouseInfo = mouse; Main.keyState = keyboard;
+                PlayerInput.ScrollWheelDelta = wheel; PlayerInput.ScrollWheelDeltaForUI = uiWheel;
+                FocusHelper.IsSelectedApplication = focused; human.mouseInterface = over; Main.mouseText = text;
+                Main.mouseLeft = left; Main.mouseRight = right; Main.mouseLeftRelease = leftUp; Main.mouseRightRelease = rightUp;
+                Set(shell, "LayersReady", layers); Set(state, "Ready", ready);
+                Set(state, "Page", page); Set(state, "Visible", visible);
+                Set(state, "X", x); Set(state, "Y", y); Set(state, "PointerX", px); Set(state, "PointerY", py);
+                if (visible) Call(Get(shell, "renderer"), "Prepare", state, screen.X, screen.Y, matrix.M11);
+                Set(state, "Scroll", scroll);
             }
         }
 
