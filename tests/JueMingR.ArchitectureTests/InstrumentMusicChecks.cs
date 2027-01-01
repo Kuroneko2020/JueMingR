@@ -6,10 +6,9 @@ using JueMingR.Features.Instruments;
 
 namespace JueMingR.ArchitectureTests
 {
-    internal static class InstrumentMusicChecks
+    internal static partial class InstrumentMusicChecks
     {
-        // Structural fixtures only: a repeated key, an isolated triad and
-        // simultaneous drum taps. No song, sample bank, audio or game process.
+        // Structural MIDI fixtures only. No song, audio or game process.
         internal static void Check(List<string> failures)
         {
             try
@@ -19,6 +18,16 @@ namespace JueMingR.ArchitectureTests
                 IsolatedParts();
                 DenseInput();
                 RejectInvalid();
+                MixedVoice();
+                RepeatedContour();
+                LocalBurst();
+                FastAlternation();
+                BrokenChords();
+                GuitarRegions();
+                IncompleteBacking();
+                TimedAttacks();
+                MeterAndPedal();
+                NoteLimit();
             }
             catch (Exception ex) { failures.Add("Instrument MIDI: " + ex); }
         }

@@ -15,12 +15,48 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
-    // Isolated single-event inputs, never a recording. The selection dialog
+    // Isolated test pulses, never a recording. The selection dialog
     // and OS IME are outside this test. Worker, shell, page and input are real.
     internal static class NativeInstrumentPanelChecks
     {
         internal static void Run(object context) => Check(context, null, null);
         internal static void Visual(object context, ProbeGraphics graphics, string output) => Check(context, graphics, output);
+
+        // Five identical pulses in just under a second. Slower versions cross
+        // the whole-second display boundary, unlike the original single event.
+        private static byte[] Pulses()
+        {
+            var data = new List<byte>(NativeInstrumentLibraryChecks.Sample.Take(22));
+            data[21] = 44;
+            for (int i = 0; i < 5; i++) data.AddRange(new byte[] { 0, 144, 60, 80, 36, 128, 60, 0 });
+            data.AddRange(new byte[] { 0, 255, 47, 0 });
+            return data.ToArray();
+        }
+
+        private static void CheckVersions(object[] parts, InstrumentSong song)
+        {
+            string Time(long us)
+            {
+                var span = TimeSpan.FromSeconds(Math.Ceiling(us / 1e6));
+                return string.Format("{0:00}:{1:00}", (int)span.TotalMinutes, span.Seconds);
+            }
+            Require(song.Versions.Any(v => v.Playable && v.Adapted && Time(v.DurationUs) != Time(song.DurationUs)) &&
+                song.Versions.Any(v => !v.Playable), "pulse fixture distinguishes original, adapted and unavailable times");
+            Require(parts.Any(p => ((string)Get(Get(p, "Element"), "Text")).Contains("原曲 " + Time(song.DurationUs))),
+                "the detail heading retains the source duration");
+            foreach (var version in song.Versions)
+            {
+                int icon = Array.FindIndex(parts, p => (int)Get(p, "Item") == version.ItemType);
+                Require(icon >= 0, "the version has its own item icon");
+                var row = parts.Skip(icon + 1).Select(p => Get(p, "Element"))
+                    .TakeWhile(e => Get(e, "Kind").ToString() == "Text").Select(e => (string)Get(e, "Text")).ToArray();
+                string grade = !version.Playable ? "不适合" : version.Adapted ? "已改编" : "适合";
+                Require(row.Length >= 4 && row[1] == grade && string.Concat(row.Skip(2).Take(row.Length - 3)) == version.Reason &&
+                    row.Last() == (version.Playable ? Time(version.DurationUs) : "—"),
+                    "each icon retains its grade, complete wrapped reason and own duration " + version.ItemType);
+            }
+        }
+
         private static void Check(object context, ProbeGraphics graphics, string output)
         {
             var library = Get(context, "InstrumentLibrary");
@@ -31,6 +67,10 @@ namespace NativeWorldTextProbe
             string root = Path.Combine(Terraria.Program.SavePath, "panel-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             var originalMouse = PlayerInput.MouseInfo;
+            int oldWidth = Main.screenWidth, oldHeight = Main.screenHeight;
+            var oldScreen = PlayerInput.OriginalScreenSize; var oldMatrix = Main.UIScaleMatrix;
+            float oldScale = Main.UIScale;
+            int oldWheel = PlayerInput.ScrollWheelDelta, oldUiWheel = PlayerInput.ScrollWheelDeltaForUI;
             object owner = Main.CurrentInputTextTakerOverride;
             bool block = Main.blockInput, writing = PlayerInput.WritingText, inventory = Main.playerInventory;
             var entries = new List<string>();
@@ -73,13 +113,47 @@ namespace NativeWorldTextProbe
                 Require((bool)Get(part, "Enabled"), action + " enabled for this entry");
                 var at = At(part); Frame(at, true); Frame(at); Frame(Vector2.Zero);
             }
-            void Picture(string name)
+            void Viewport(int width, int height, float scale)
+            {
+                Main.screenWidth = width; Main.screenHeight = height; PlayerInput.CacheOriginalScreenDimensions();
+                NativeBlueprintUiChecks.SetScale(scale);
+                Call(painter, "Prepare", state, (float)width, (float)height, scale);
+                Frame(Vector2.Zero);
+            }
+            void Picture(string name, int width = 960, int height = 760)
             {
                 if (graphics == null) return;
                 graphics.Image(Path.Combine(output, "instrument-" + name + ".png"), () =>
                 {
                     Call(painter, "DrawInstrumentFrame", state); Call(panel, "Draw");
-                }, Main.UIScaleMatrix, 960, 760);
+                }, Main.UIScaleMatrix, width, height);
+            }
+            void ScrollToButton(string action, string picture, int width, int height)
+            {
+                var frame = Get(panel, "frame");
+                var point = new Vector2((float)Get(frame, "X") + 20, (float)Get(frame, "Y") + 30);
+                var button = Commands(action).Single();
+                long before = (long)Get(panel, "LayoutBuilds");
+                int measures = (int)Get(Get(state, "Layout"), "MeasurementCount");
+                float max = (float)Get(panel, "maxScroll");
+                Require(max > 0 && (float)Get(panel, "scroll") == 0 && (bool)Get(button, "Enabled"),
+                    "short viewport starts above a reachable " + action);
+                void Wheel(int delta)
+                {
+                    Frame(point, wheel: delta);
+                    Require((bool)Get(panel, "ConsumeWheel") && PlayerInput.ScrollWheelDelta == 0 && PlayerInput.ScrollWheelDeltaForUI == 0,
+                        "the library owns the wheel even at the ends");
+                }
+                int steps = (int)Math.Ceiling(max / 48) + 1;
+                for (int i = 0; i < steps; i++) Wheel(-120);
+                var rect = Get(Get(button, "Element"), "Rect");
+                Require((float)Get(panel, "scroll") == max && (float)Get(rect, "Y") >= (float)Get(frame, "Y") &&
+                    (float)Get(rect, "Bottom") <= (float)Get(frame, "Bottom") && ReferenceEquals(button, Call(panel, "Hit", At(button))),
+                    "the scrolled " + action + " is fully visible and hit-tested at the drawn position");
+                Picture(picture, width, height);
+                for (int i = 0; i < steps; i++) Wheel(120);
+                Require((float)Get(panel, "scroll") == 0 && before == (long)Get(panel, "LayoutBuilds") &&
+                    measures == (int)Get(Get(state, "Layout"), "MeasurementCount"), "scrolling reuses the prepared page and glyphs");
             }
             try
             {
@@ -90,7 +164,7 @@ namespace NativeWorldTextProbe
                 var worker = (InstrumentLibraryWorker)Get(library, "worker");
                 for (int i = 0; i < 7; i++)
                 {
-                    byte[] fixture = (byte[])NativeInstrumentLibraryChecks.Sample.Clone();
+                    byte[] fixture = i == 6 ? Pulses() : (byte[])NativeInstrumentLibraryChecks.Sample.Clone();
                     fixture[25] = (byte)(80 + i);
                     string name = i == 6 ? new string('曲', 40) : "测试 " + (i + 1);
                     string path = Path.Combine(root, name + ".mid");
@@ -129,9 +203,31 @@ namespace NativeWorldTextProbe
                 Click("Next"); Require(Commands("Play").Length == 1, "last page has only the remaining entry");
                 Click("Previous"); Click("Help");
                 Require(Text().Contains(".midi") && Text().Contains("录音"), "local MIDI help explains supported input");
+                string help = Text();
+                Require(help.Contains(".mid file") && help.Contains("MIDI file") && help.Contains("无需积分或签到") && help.Contains("曲目许可") &&
+                    help.Contains("MuseScore Studio") && help.Contains("「文件」→「导出」") && help.Contains("格式选 MIDI") &&
+                    help.Contains("主旋律") && help.Contains("节奏适中") && help.Contains(".mid 或 .midi") && help.Contains("文本简谱"),
+                    "MIDI help supplies the free download action, software export, selection advice and local formats");
+                Picture("midi");
+                Viewport(800, 400, 1);
+                foreach (string site in new[] { "www.mutopiaproject.org", "musescore.org" })
+                {
+                    var label = Parts().Single(p => ((string)Get(Get(p, "Element"), "Text")).Contains(site));
+                    Require(Get(label, "Action").ToString() == "None" && Get(Get(label, "Element"), "Kind").ToString() == "Text",
+                        "the complete address stays together as plain text " + site);
+                }
+                ScrollToButton("Import", "midi-compact", 800, 400);
+                Viewport(1280, 900, 1.5f);
+                Require(Text() == help, "rescaling preserves the complete help text and import action");
+                Picture("midi-scaled", 1280, 900);
                 Click("Back"); Click("Detail");
                 Require(Parts().Count(p => (int)Get(p, "Item") > 0) == 8 && Text().Contains(warning) &&
                     !Text().Contains("手持") && !Text().Contains("时长已计入"), "detail shows all eight real versions without held-item decoration");
+                Require(Text().Contains("主旋律") && Text().Contains("和弦伴奏") && Text().Contains("鼓点") && Text().Contains("版本时长"),
+                    "the grade is specific to the voice being performed");
+                CheckVersions(Parts(), worker.Current.Entries[0].Song);
+                ScrollToButton("Play", "versions-scaled", 1280, 900);
+                Viewport(960, 760, 1);
                 Picture("versions");
                 Click("Back"); Click("Delete");
                 Require(Commands("Confirm").Length == 1 && worker.Current.Entries.Count == 7, "delete requires a separate confirmation");
@@ -170,6 +266,11 @@ namespace NativeWorldTextProbe
                 Call(player, "Stop"); Call(shell, "CloseAndSubmitPosition");
                 Main.CurrentInputTextTakerOverride = owner; Main.blockInput = block; PlayerInput.WritingText = writing;
                 PlayerInput.MouseInfo = originalMouse; Main.playerInventory = inventory;
+                Main.screenWidth = (int)oldScreen.X; Main.screenHeight = (int)oldScreen.Y; PlayerInput.CacheOriginalScreenDimensions();
+                Main.screenWidth = oldWidth; Main.screenHeight = oldHeight;
+                NativeBlueprintUiChecks.SetScale(oldScale);
+                typeof(Main).GetField("_uiScaleMatrix", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, oldMatrix);
+                PlayerInput.ScrollWheelDelta = oldWheel; PlayerInput.ScrollWheelDeltaForUI = oldUiWheel;
                 foreach (var id in entries) if ((bool)Call(library, "Delete", id)) Wait();
             }
         }

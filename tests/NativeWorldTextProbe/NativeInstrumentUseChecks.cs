@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
 using JueMingR.Features.Combat;
@@ -9,11 +10,12 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
-    // Isolated, muted native consumers only. One simultaneous test event,
-    // released after a quarter note; no track library or recorded material.
+    // Isolated, muted native consumers only. Synthetic single attacks and
+    // repeated pulses, with no track library or recorded material.
     internal static class NativeInstrumentUseChecks
     {
         private static int starts;
+        private static object attemptedUse;
         internal static void Run(object context)
         {
             var fixture = InstrumentSong.Parse(new byte[]
@@ -74,6 +76,7 @@ namespace NativeWorldTextProbe
                     for (int i = 0; i < 40 && (bool)Get(player, "Visible"); i++) Step(context);
                     Require(!(bool)Get(player, "Visible") && starts == 1, "natural finish hides bar and never repeats consumed boundary");
                 }
+                Continuous(context, tools, input, player);
                 var local = NativeToolExecutionChecks.Reset(context, tools, input, 494, 0, 0);
                 local.statMana = 0; local.manaFlower = true;
                 local.inventory[12].SetDefaults(110);
@@ -121,10 +124,72 @@ namespace NativeWorldTextProbe
             finally
             {
                 Call(player, "Stop");
+                attemptedUse = null;
                 performer = null;
                 foreach (var method in audit.GetPatchedMethods().ToArray()) audit.Unpatch(method, HarmonyPatchType.All, audit.Id);
             }
-            Console.WriteLine("PASS automatic instrument use: real ItemCheck/AI, release, local effects, seek, handoff and safe refusal.");
+            Console.WriteLine("PASS automatic instrument use: repeated ItemCheck/AI, release, local effects, seek, handoff and safe refusal.");
+        }
+
+        private static void Continuous(object context, object tools, object input, object player)
+        {
+            // Six identical block chords at 96 PPQ and the default 500 ms
+            // quarter. Every 48 ticks is 15 world updates. Leave one silent
+            // slot in the middle to distinguish following the score from
+            // simply starting another use as soon as the hand is ready.
+            var bytes = new List<byte>
+            {
+                77,84,104,100, 0,0,0,6, 0,0,0,1,0,96,
+                77,84,114,107, 0,0,0,148
+            };
+            for (int i = 0; i < 6; i++)
+            {
+                bytes.AddRange(new byte[] {
+                    (byte)(i == 0 ? 0 : i == 3 ? 72 : 24),144,60,80, 0,144,64,80, 0,144,67,80,
+                    24,128,60,0, 0,128,64,0, 0,128,67,0
+                });
+            }
+            bytes.AddRange(new byte[] { 24,255,47,0 });
+            var song = InstrumentSong.Parse(bytes.ToArray());
+            int[] due = { 0, 15, 30, 60, 75, 90 };
+            var ownership = Get(Get(tools, "Items"), "Ownership");
+            foreach (int type in new[] { 508, 4057, 494 })
+            {
+                var version = song.Find(type);
+                Require(version.DurationUs == 1750000 && version.Events.Select(e => e.SourceUs)
+                    .SequenceEqual(due.Select(step => step * 1000000L / 60)), "preserve spaced attacks and rest " + type);
+                var p = NativeToolExecutionChecks.Reset(context, tools, input, type, 0, 0);
+                p.statMana = p.statManaMax = p.statManaMax2 = 200;
+                p.delayUseItem = p.mouseInterface = Main.blockMouse = Main.playerInventory = false;
+                Main.mouseLeftRelease = true;
+                Step(context);
+                starts = 0;
+                Require((bool)Call(player, "Start", "pulses", "测试", song), "start one continuous performance " + type);
+                // Only the first setup step supplies a released mouse. From
+                // here the same player must recover naturally between uses.
+                for (int step = 0; step < 105; step++)
+                {
+                    bool hit = Array.IndexOf(due, step) >= 0;
+                    string at = type + " step " + step;
+                    if (hit) Require(p.itemAnimation == 0 && p.itemTime == 0 && p.releaseUseItem,
+                        "ready before the next strike " + at);
+                    attemptedUse = null;
+                    Step(context);
+                    Require(starts == due.Count(t => t <= step) && (attemptedUse != null) == hit,
+                        "exact native starts " + at + " " + GetOptional(player, "Reason"));
+                    // The specific TryStartUse receipt is confirmed only at
+                    // the local sound outlet, or on the harp note's first AI.
+                    if (hit) Require((bool)Get(attemptedUse, "Confirmed") && p.itemAnimation > 0 &&
+                        (type == 4057 || p.itemTime > 0) && !p.releaseUseItem, "confirmed native attack " + at);
+                    else Require(p.releaseUseItem, "natural release " + at);
+                    Require(!p.controlUseItem && !Main.mouseLeft && !(bool)Get(ownership, "HasUse") &&
+                        Main.mouseX == NativeCombatCadenceChecks.ManualMouseX && Main.mouseY == NativeCombatCadenceChecks.ManualMouseY,
+                        "restore cursor, input and ownership " + at);
+                    if (step < 104) Require((bool)Get(player, "Playing") &&
+                        Math.Abs((double)Get(player, "Progress") - (step + 1) / 105d) < 1e-8, "continuous clock " + at);
+                }
+                Require(!(bool)Get(player, "Visible") && starts == due.Length, "finish once after the last rest " + type);
+            }
         }
 
         private static void WithAim(object context, object player, InstrumentSong fixture)
@@ -259,7 +324,8 @@ namespace NativeWorldTextProbe
         private static object performer;
         private static void VerifyUse(Player __instance, Item __0, bool __result)
         {
-            if (GetOptional(performer, "Active") == null) return;
+            attemptedUse = GetOptional(performer, "Active");
+            if (attemptedUse == null) return;
             var guard = performer.GetType().Assembly.GetType("JueMingR.TerrariaHost.Items.ItemPendingGuards", true);
             var start = AccessTools.Method(guard, "StartUse");
             var drop = AccessTools.Method(guard, "Drop");

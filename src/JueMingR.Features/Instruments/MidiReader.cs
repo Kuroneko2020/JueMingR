@@ -10,9 +10,42 @@ namespace JueMingR.Features.Instruments
     {
         internal sealed class Note
         {
-            internal long Start, End;
-            internal int Voice, Key, Velocity, Order;
+            // Start/End are key times in microseconds. SoundEnd estimates the
+            // pedal tail for analysis. Neither it nor Accent moves an attack.
+            internal long Start, End, SoundEnd, StartTick;
+            internal double Quarter;
+            internal int Voice, Key, Velocity, Order, Accent;
             internal bool Drum => (Voice & 15) == 9;
+        }
+
+        private enum Kind { Attack, Release, PedalDown, PedalUp }
+
+        // Keep the original message order even for note-offs. A pedal pressed
+        // after a release at the same tick cannot bring that note back.
+        private struct Change
+        {
+            internal long Tick;
+            internal int Order, ChannelKey;
+            internal Kind Kind;
+            internal Note Note;
+        }
+
+        private struct Meter
+        {
+            internal long Tick;
+            internal int Order, Beats;
+            internal double BeatTicks;
+
+            internal int Accent(long tick)
+            {
+                // A small tolerance in beats absorbs human timing and PPQ
+                // rounding. Compare with the nearest grid line on either side.
+                double beat = (tick - Tick) / BeatTicks;
+                double nearest = Math.Round(beat);
+                double offset = Math.Abs(beat - nearest);
+                if (offset <= 1.0 / 16) return nearest % Beats == 0 ? 3 : 2;
+                return offset >= 0.5 - 1.0 / 16 ? 1 : 0;
+            }
         }
 
         private sealed class Tempo
@@ -24,7 +57,7 @@ namespace JueMingR.Features.Instruments
         private const long MaximumUs = 3600L * 1000000;
         private readonly byte[] data;
         private readonly CancellationToken cancellation;
-        private int cursor, limit, ppq, messages;
+        private int cursor, limit, ppq, messages, attacks;
         private long endTick;
         private readonly List<Tempo> tempos = new List<Tempo> { new Tempo { Rate = 500000 } };
         internal readonly List<Note> Notes = new List<Note>();
@@ -55,16 +88,29 @@ namespace JueMingR.Features.Instruments
             if (tracks > 128) throw new FormatException("MIDI 音轨不能超过 128 条。");
             if (tracks == 0 || format == 0 && tracks != 1 || ppq == 0) throw Invalid();
             cursor = headerEnd;
+            var changes = new List<Change>();
+            var meters = new List<Meter> { new Meter { Beats = 4, BeatTicks = ppq } };
             for (int track = 0; track < tracks; track++)
             {
                 cancellation.ThrowIfCancellationRequested();
                 limit = data.Length;
                 limit = Chunk("MTrk");
-                Track(track);
+                Track(track, changes, meters);
             }
             if (cursor != data.Length) throw Invalid();
-            if (Notes.Count == 0) throw new FormatException("MIDI 中没有音符。");
-            ConvertTimes();
+            if (attacks == 0) throw new FormatException("MIDI 中没有音符。");
+            // One-track files are already chronological, even at the event
+            // limit. Only format 1 with multiple tracks needs sorting.
+            if (tracks > 1)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                tempos.Sort((a, b) => a.Tick != b.Tick ? a.Tick.CompareTo(b.Tick) : a.Order.CompareTo(b.Order));
+                cancellation.ThrowIfCancellationRequested();
+                meters.Sort((a, b) => a.Tick != b.Tick ? a.Tick.CompareTo(b.Tick) : a.Order.CompareTo(b.Order));
+                cancellation.ThrowIfCancellationRequested();
+                changes.Sort((a, b) => a.Tick != b.Tick ? a.Tick.CompareTo(b.Tick) : a.Order.CompareTo(b.Order));
+            }
+            ConvertTimes(changes, meters);
         }
 
         private int Chunk(string name)
@@ -102,7 +148,7 @@ namespace JueMingR.Features.Instruments
             return b;
         }
 
-        private void Track(int track)
+        private void Track(int track, List<Change> changes, List<Meter> meters)
         {
             var active = new Dictionary<int, Queue<Note>>();
             long tick = 0;
@@ -129,10 +175,10 @@ namespace JueMingR.Features.Instruments
                     if (meta == 47)
                     {
                         if (length != 0 || cursor != limit) throw Invalid();
-                        // End a sustained note at this track's end. The longest
-                        // track still owns the shared duration, including rests.
+                        // Fallback for an unmatched attack. An explicit release
+                        // on another track can still complete the pair later.
                         foreach (var queue in active.Values)
-                            foreach (var note in queue) note.End = tick;
+                            foreach (var note in queue) note.SoundEnd = note.End = tick;
                         endTick = Math.Max(endTick, tick);
                         return;
                     }
@@ -144,6 +190,22 @@ namespace JueMingR.Features.Instruments
                         if (tempos.Count > 32768) throw new FormatException("MIDI 变速次数过多。");
                         tempos.Add(new Tempo { Tick = tick, Rate = rate, Order = messages });
                     }
+                    else if (meta == 88)
+                    {
+                        if (length != 4) throw Invalid();
+                        int count = Byte(), power = Byte();
+                        Byte(); // Metronome clicks do not change the notated bar.
+                        int thirtySeconds = Byte();
+                        if (count == 0 || thirtySeconds == 0) throw Invalid();
+                        // FF 58 encodes the denominator as a power of two and
+                        // the number of notated 32nds per MIDI quarter. Group
+                        // common compound meters (6/8, 9/8, 12/8) by threes.
+                        int group = power >= 3 && count >= 6 && count % 3 == 0 ? 3 : 1;
+                        double beat = ppq * 32.0 * group / (Math.Pow(2, power) * thirtySeconds);
+                        if (beat >= 1)
+                            meters.Add(new Meter { Tick = tick, Order = messages,
+                                Beats = count / group, BeatTicks = beat });
+                    }
                     else cursor += length;
                     continue;
                 }
@@ -152,45 +214,123 @@ namespace JueMingR.Features.Instruments
                 int kind = status >> 4, key = Value();
                 if (kind == 12 || kind == 13) continue;
                 int velocity = Value();
-                if (kind != 8 && kind != 9) continue;
                 int pair = (status & 15) * 128 + key;
+                if (kind == 11 && (key == 64 || key == 121))
+                {
+                    // Reset All Controllers also releases the damper pedal.
+                    changes.Add(new Change { Tick = tick, Order = messages, ChannelKey = pair,
+                        Kind = key == 64 && velocity >= 64 ? Kind.PedalDown : Kind.PedalUp });
+                }
+                if (kind != 8 && kind != 9) continue;
                 Queue<Note> queueForKey;
                 active.TryGetValue(pair, out queueForKey);
                 if (kind == 9 && velocity > 0)
                 {
-                    if (Notes.Count >= 65536) throw new FormatException("MIDI 音符过多，请精简音轨。");
-                    var note = new Note { Start = tick, Voice = track * 16 + (status & 15),
+                    if (++attacks > 65536) throw new FormatException("MIDI 音符过多，请精简音轨。");
+                    var note = new Note { StartTick = tick, End = -1, Voice = track * 16 + (status & 15),
                         Key = key, Velocity = velocity, Order = messages };
-                    Notes.Add(note);
+                    changes.Add(new Change { Tick = tick, Order = messages, ChannelKey = pair,
+                        Kind = Kind.Attack, Note = note });
                     if (queueForKey == null) active.Add(pair, queueForKey = new Queue<Note>());
                     queueForKey.Enqueue(note);
                 }
-                else if (queueForKey != null && queueForKey.Count != 0)
+                else
                 {
-                    // Overlapping attacks on one key pair with releases FIFO.
-                    queueForKey.Dequeue().End = tick;
+                    // Prefer FIFO within a track. Only unmatched events may
+                    // pair across tracks sharing this channel and key.
+                    changes.Add(new Change { Tick = tick, Order = messages, ChannelKey = pair,
+                        Kind = Kind.Release, Note = queueForKey != null && queueForKey.Count != 0
+                            ? queueForKey.Dequeue() : null });
                 }
             }
             throw Invalid(); // Missing End of Track.
         }
 
-        private void ConvertTimes()
+        private void MergeChannels(List<Change> changes)
+        {
+            // Merge by MIDI channel, not arrangement voice. File order breaks
+            // cross-track ties. Only the latest attack on a key can have a
+            // pedal tail, so lifting the pedal never scans the score.
+            var unmatched = new Queue<Note>[16 * 128];
+            var latest = new Note[16 * 128];
+            var held = new Dictionary<int, Note>[16];
+            var down = new bool[16];
+            Notes.Capacity = attacks;
+            foreach (Change change in changes)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                int pair = change.ChannelKey, channel = pair / 128;
+                Note note = change.Note;
+                switch (change.Kind)
+                {
+                    case Kind.Attack:
+                        Notes.Add(note);
+                        Note tail;
+                        if (held[channel] != null && held[channel].TryGetValue(pair, out tail))
+                        {
+                            tail.SoundEnd = change.Tick;
+                            held[channel].Remove(pair);
+                        }
+                        latest[pair] = note;
+                        // Only dangling attacks have an end-of-track fallback.
+                        // Local FIFO matches stay at -1 until their release.
+                        if (note.End >= 0)
+                        {
+                            if (unmatched[pair] == null) unmatched[pair] = new Queue<Note>();
+                            unmatched[pair].Enqueue(note);
+                        }
+                        break;
+                    case Kind.Release:
+                        if (note == null)
+                        {
+                            if (unmatched[pair] == null || unmatched[pair].Count == 0) break;
+                            note = unmatched[pair].Dequeue();
+                        }
+                        note.SoundEnd = note.End = change.Tick;
+                        if (down[channel] && !note.Drum && latest[pair] == note)
+                        {
+                            if (held[channel] == null) held[channel] = new Dictionary<int, Note>();
+                            held[channel][pair] = note;
+                            note.SoundEnd = endTick;
+                        }
+                        break;
+                    case Kind.PedalDown:
+                        down[channel] = true;
+                        break;
+                    case Kind.PedalUp:
+                        down[channel] = false;
+                        if (held[channel] == null || held[channel].Count == 0) break;
+                        foreach (Note sustained in held[channel].Values) sustained.SoundEnd = change.Tick;
+                        held[channel].Clear();
+                        break;
+                }
+            }
+        }
+
+        private void ConvertTimes(List<Change> changes, List<Meter> meters)
         {
             // Keep PPQ as the denominator through every tempo change. Multiplying
             // an untrusted, accumulated tick by a tempo before checking its range
             // could overflow even though each individual delta fits in 28 bits.
-            tempos.Sort((a, b) => a.Tick != b.Tick ? a.Tick.CompareTo(b.Tick) : a.Order.CompareTo(b.Order));
             for (int i = 1; i < tempos.Count; i++)
+            {
+                cancellation.ThrowIfCancellationRequested();
                 tempos[i].Numerator = Numerator(tempos[i - 1], tempos[i].Tick);
+            }
             DurationUs = Time(endTick);
             if (DurationUs == 0) throw new FormatException("MIDI 没有可用的演奏时长。");
+            MergeChannels(changes);
+            int meter = 0;
             foreach (Note note in Notes)
             {
                 cancellation.ThrowIfCancellationRequested();
-                note.Start = Time(note.Start);
+                while (meter + 1 < meters.Count && meters[meter + 1].Tick <= note.StartTick) meter++;
+                note.Accent = meters[meter].Accent(note.StartTick);
+                note.Quarter = (double)note.StartTick / ppq;
+                note.Start = Time(note.StartTick);
+                note.SoundEnd = Time(note.SoundEnd);
                 note.End = Time(note.End);
             }
-            Notes.Sort((a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.Order.CompareTo(b.Order));
         }
 
         private long Numerator(Tempo tempo, long tick)

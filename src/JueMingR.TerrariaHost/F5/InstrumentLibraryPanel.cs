@@ -444,12 +444,17 @@ namespace JueMingR.TerrariaHost.F5
             float width = frame.Width;
             float y = Heading(entry.Name, entry.Song == null ? "生成失败" : "原曲 " + Duration(entry.Song.DurationUs) + "　8 种乐器", false);
             if (entry.Song == null) return Paragraph(entry.Status ?? "无法生成演奏版本。", 8, y, width - 16, Colors[2]);
+            y = Paragraph("标为「适合」的乐器也可能只演奏和弦伴奏或鼓点。想听主旋律，可先试竖琴或铃铛。", 8, y, width - 16, Color.LightGray);
             const float grade = 144, reason = 225;
-            float time = width - 68, available = time - reason - 8;
+            const string durationTitle = "版本时长";
+            float timeWidth = Math.Max(62, Measure(durationTitle, .64f).Width);
+            foreach (var version in entry.Song.Versions)
+                if (version.Playable) timeWidth = Math.Max(timeWidth, Measure(Duration(version.DurationUs), .64f).Width);
+            float time = width - timeWidth - 6, available = time - reason - 8;
             Label("乐器", 10, y, 120, line, Color.LightGray);
             Label("适配", grade, y, 72, line, Color.LightGray);
             Label("演奏内容", reason, y, available, line, Color.LightGray);
-            Label("时长", time, y, 60, line, Color.LightGray);
+            Label(durationTitle, time, y, timeWidth, line, Color.LightGray);
             y += line + 4;
             foreach (var version in entry.Song.Versions)
             {
@@ -463,7 +468,7 @@ namespace JueMingR.TerrariaHost.F5
                 Label(Grades[group], grade, y, reason - grade - 6, h, Colors[group]);
                 float start = y + (h - BlueprintMaterialsLayout.BlockHeight(lines, 2)) / 2;
                 foreach (var row in lines) Add(F5ElementKind.Text, row.Rect.Offset(reason, start), row.Text, .64f);
-                Label(version.Playable ? Duration(version.DurationUs) : "—", time, y, 62, h);
+                Label(version.Playable ? Duration(version.DurationUs) : "—", time, y, timeWidth, h);
                 y += h + 6;
             }
             Button("开始演奏", Command.Play, width - 96, y + 2, 96, entry.CanPlay, entry);
@@ -471,11 +476,17 @@ namespace JueMingR.TerrariaHost.F5
         }
         private float BuildHelp()
         {
-            float y = Heading("获取 MIDI", "本地乐谱", false);
+            float y = Heading("获取 MIDI", "请在浏览器中输入网址", false);
             float width = frame.Width - 24;
-            y = Paragraph("已有可用的 .mid 或 .midi 文件？点击「导入曲目」，选择本地文件。", 12, y + 8, width, Color.White);
-            y = Paragraph("在制谱软件中打开你创作或获准使用的乐谱，选择导出 MIDI。导入后会自动生成八种乐器的版本。", 12, y + 8, width, Color.White);
-            y = Paragraph("录音和文本简谱无法直接导入。", 12, y + 8, width, Color.LightGoldenrodYellow);
+            // Plain text only. Import is still the local file picker, even from this page.
+            y = Paragraph("免费下载古典乐曲　www.mutopiaproject.org", 12, y + 4, width, Color.LightGreen);
+            y = Paragraph("在 Mutopia Project 选曲。点列表中的「.mid file」或详情页的「MIDI file」保存文件。无需积分或签到，请按曲目许可使用。", 12, y, width, Color.White);
+            y = Paragraph("自己制谱　musescore.org", 12, y + 8, width, Color.LightGreen);
+            y = Paragraph("下载免费制谱软件 MuseScore Studio。新建乐谱或打开获准使用的乐谱，点「文件」→「导出」，格式选 MIDI，再点「导出」。", 12, y, width, Color.White);
+            y = Paragraph("选曲和导入", 12, y + 8, width, Color.LightGreen);
+            y = Paragraph("先试主旋律清晰、节奏适中、伴奏简单的曲子。", 12, y, width, Color.White);
+            y = Paragraph("点「导入曲目」，选择本地 .mid 或 .midi 文件。曲库会自动为八种乐器编配。", 12, y, width, Color.White);
+            y = Paragraph("录音和文本简谱无法直接导入。", 12, y, width, Color.LightGoldenrodYellow);
             Button("导入曲目", Command.Import, 12, y + 8, 94, seenImport);
             return y + buttonHeight + 16;
         }
