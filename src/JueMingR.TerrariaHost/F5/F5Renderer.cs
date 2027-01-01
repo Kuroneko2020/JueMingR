@@ -635,7 +635,17 @@ namespace JueMingR.TerrariaHost.F5
             }
         }
 
-        private void DrawChrome(SpriteBatch batch, F5Interaction state, Matrix matrix)
+        // The library replaces the ordinary page body and owns scrolling.
+        // Reuse the interface layer's open batch and the same frame geometry,
+        // including first-open atlas preparation from a direct hotkey.
+        internal void DrawInstrumentFrame(F5Interaction state)
+        {
+            var batch = Main.spriteBatch;
+            icons.Ensure(batch.GraphicsDevice);
+            DrawChrome(batch, state, Main.UIScaleMatrix, false);
+        }
+
+        private void DrawChrome(SpriteBatch batch, F5Interaction state, Matrix matrix, bool drawScrollbar = true)
         {
             F5Layout layout = state.Layout;
             Panel(batch, layout.Window.Offset(state.X, state.Y), background, new Color(235, 235, 235), true);
@@ -657,6 +667,7 @@ namespace JueMingR.TerrariaHost.F5
                 if (selected) Decoration(batch, layout.NavigationUnderline(i, matrix, state.X, state.Y), Color.Gold);
             }
             Panel(batch, layout.ContentPanel.Offset(state.X, state.Y), row, new Color(205, 205, 205));
+            if (!drawScrollbar) return;
             RoundBar(batch, layout.ScrollTrackVisual.Offset(state.X, state.Y), Color.Black * 0.4f);
             bool hover = layout.ScrollTrack.Offset(state.X, state.Y).Contains(state.PointerX, state.PointerY);
             RoundBar(batch, layout.ScrollThumbVisual(state.Scroll).Offset(state.X, state.Y),

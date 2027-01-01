@@ -414,9 +414,15 @@ namespace NativeWorldTextProbe
                         {
                             NativeAfkUiChecks.Run(context,graphics,output);
                             NativeInstrumentGuideVisualChecks.Run(context,graphics,output);
+                            NativeInstrumentPanelChecks.Visual(context,graphics,output);
                         }
                     }
                     else NativeAfkModeChecks.Run(context,scope=="AfkModeBackgroundCpu"?"background":scope=="AfkModeBorrowCpu"?"borrow":scope=="AfkModeCompletionCpu"?"completion":"all");
+                    if(scope=="AfkModeCpu" || scope=="AfkModeCompletionCpu")
+                    {
+                        NativeInstrumentLibraryChecks.Run(context);
+                        NativeInstrumentUseChecks.Run(context);
+                    }
                     NativeScopeDispatch.Enter(scope=="AfkModeBackgroundCpu"?"afk-background":scope=="AfkModeVisual"?"afk-ui":scope=="AfkModeBorrowCpu"?"afk-borrow":scope=="AfkModeCompletionCpu"?"afk-completion":"afk-mode");
                 },processing:true,shortFeedback:true,candidateAssembly:Environment.GetEnvironmentVariable("JUEMINGR_COMBAT_GEOMETRY_CANDIDATE"));return 0;
             }

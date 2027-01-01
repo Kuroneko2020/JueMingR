@@ -47,6 +47,7 @@ namespace JueMingR.TerrariaHost
                     case "HostFishing": name = "钓鱼辅助"; break;
                     case "HostCombat": name = "战斗辅助"; break;
                     case "HostAfkMode": name = "挂机模式"; break;
+                    case "HostInstrumentLibrary": name = "自动演奏"; break;
                     case "HostInstrumentGuide":
                     case "instrument-guide": name = "乐器音区"; break;
                     case "HostCompanions": name = "AI 队友"; break;
@@ -249,6 +250,7 @@ namespace JueMingR.TerrariaHost
                 FeatureCall(Combat, "poll", f => f.Poll());
                 FeatureCall(Afk, "poll", f => f.Poll());
                 FeatureCall(Guide, "poll", f => f.Poll());
+                FeatureCall(InstrumentLibrary, "poll", f => f.Poll());
                 FeatureCall(CombatObservation, "poll", f => f.Poll());
                 Optional("combat-experiments", "poll", c => c.CombatExperiments?.Poll(), feature: CombatExperiments);
                 Optional("labels-settings", "poll", c => c.Labels?.PollPreferences(), feature: Labels);

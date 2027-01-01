@@ -892,6 +892,7 @@ namespace JueMingR.TerrariaHost
             internal Combat.HostCombat Combat {get;private set;}
             internal AfkMode.HostAfkMode Afk {get;private set;}
             internal Instruments.HostInstrumentGuide Guide {get;private set;}
+            internal Instruments.HostInstrumentLibrary InstrumentLibrary {get;private set;}
             internal Companions.HostCompanions Companions {get;private set;}
             internal Combat.HostCombatObservation CombatObservation {get;private set;}
             internal Combat.HostCombatExperiments CombatExperiments {get;private set;}
@@ -1005,6 +1006,8 @@ namespace JueMingR.TerrariaHost
                     Guide = new Instruments.HostInstrumentGuide(gameDirectory, Tools);
                     runtime.SharedRuntime.AddFeature(Guide);
                     Instruments.InstrumentHooks.Install(Guide, Tools);
+                    InstrumentLibrary = new Instruments.HostInstrumentLibrary(gameDirectory, Tools);
+                    runtime.SharedRuntime.AddFeature(InstrumentLibrary);
                     var worldMemory = new World.WorldMemory(gameDirectory);
                     runtime.SharedRuntime.AddFeature(worldMemory);
                     Companions = new Companions.HostCompanions(gameDirectory, modelChatAvailable: false)
@@ -1081,7 +1084,8 @@ namespace JueMingR.TerrariaHost
                     RecordBiomeFailure("COMBAT_FOXSPARKS_ABI", foxsparksError);
                 var hotkeys = hotkeyPackage ? new Hotkeys.HostHotkeys(gameDirectory, runtime, preferences, items, Labels, WorldTargets, WorldObjects,
                     informationPackage ? Information : null, () => Shell != null && Shell.CanAdjustInformation, () => Shell?.RequestInformationAdjustment(), Guidance, DeathRecords, MapFeatures, Footprints, Browser == null ? (Func<bool>)null : Browser.CanAnnounce, Browser == null ? (Action<HotkeyChord>)null : Browser.Announce, Browser?.Announcements, QuickItems, CoinDeposit, Recovery, Processing, ShortFeedback, Tools, Fishing, Combat, CombatObservation, Journey, hiddenAccess, () => Shell?.ToggleJourneyFromHotkey(), Movement, Blueprint, View, CombatExperiments, Afk, Companions == null ? (Func<bool>)null : () => Shell != null && Shell.CanToggleCompanionsFromHotkey, Companions == null ? (Action<HotkeyChord>)null : chord => Shell?.ToggleCompanionsFromHotkey(chord),
-                    instrumentGuide: Guide, browser: Browser) : null;
+                    instrumentGuide: Guide, browser: Browser, library: InstrumentLibrary,
+                    openLibrary: chord => Shell?.OpenInstrumentLibraryFromHotkey(chord)) : null;
                 hotkeyFeedback = hotkeys?.Feedback;
                 Shell = new F5Shell(runtime, preferences, notes, items, Input, hotkeys, Labels, WorldTargets, WorldObjects, Information, Guidance, DeathRecords, MapFeatures, Footprints, Browser?.Announcements, hiddenAccess, showCompanionAiPages: false)
                 { LayersReady = f5LayersReady, FailureReport = Report };
@@ -1090,6 +1094,7 @@ namespace JueMingR.TerrariaHost
                 if (View != null) Shell.AttachView(View);
                 if (Afk != null) Shell.AttachAfk(Afk);
                 if (Guide != null) Shell.AttachInstrumentGuide(Guide);
+                if (InstrumentLibrary != null) Shell.AttachInstrumentLibrary(InstrumentLibrary);
                 Shell.Companions=Companions;
                 if (Movement != null) { Shell.AttachMovement(Movement); Movement.CanMovementInput = () => Shell.CanMovementInput; Movement.CanTeleportPointer = () => Shell.CanMovementInput && !Shell.OwnsPointer && !Terraria.Main.LocalPlayer.mouseInterface; }
                 if (Browser != null && MapFeatures != null)

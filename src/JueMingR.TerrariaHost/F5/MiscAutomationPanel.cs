@@ -23,6 +23,12 @@ namespace JueMingR.TerrariaHost.F5
             "手持乐器时显示音区和鼠标所在的音调、和弦或鼓声");
         private readonly List<F5Element> guideRows=new List<F5Element>();
         private ItemUiControl guideOn,guideOff;
+        private Instruments.HostInstrumentLibrary library;
+        private Func<bool> openLibrary;
+        private readonly List<F5Element> libraryRows=new List<F5Element>();
+        private ItemUiControl libraryControl;
+        private static readonly F5RowDescription libraryDescription=new F5RowDescription(Instruments.HostInstrumentLibrary.ActionId,
+            "导入 MIDI 曲目，选择曲目后用手持乐器自动演奏");
         internal Action<string,F5Rect> HotkeyClicked;
         private Action<F5Rect> companionOpen;
         private static readonly F5RowDescription companionDescription=new F5RowDescription("companions.manage","创建和管理自己的队友，查看背包、装备与行为设置");
@@ -50,6 +56,8 @@ namespace JueMingR.TerrariaHost.F5
         internal void AttachCoins(CoinDeposit.HostCoinDeposit host){CoinPanel=new CoinDeposit.CoinPanel(host);dirty=true;}
         internal void AttachAfk(AfkMode.HostAfkMode host){AfkRow=new AfkModeRow(host,shell);dirty=true;}
         internal void AttachInstrumentGuide(Instruments.HostInstrumentGuide guide){Guide=guide;dirty=true;}
+        internal void AttachInstrumentLibrary(Instruments.HostInstrumentLibrary owner,Func<bool> open)
+        {library=owner;openLibrary=open;dirty=true;}
         internal void BeforeInput(bool active){AfkRow?.TextInput.BeforeSample(active && shell.Visible && shell.Page==1);}
         internal void Prepare(bool active,Matrix transform,float bottom)
         {
@@ -73,6 +81,9 @@ namespace JueMingR.TerrariaHost.F5
                 y=AfkRow==null?y:AfkRow.Height;guideRows.Clear();
                 if(Guide!=null)new F5RowLayout(guideRows,shell.Layout.TextSize).Row(ref y,0,view.Width,
                     Instruments.HostInstrumentGuide.Name,new[]{"开启","关闭","键"},description:guideDescription);
+                libraryRows.Clear();
+                if(library!=null)new F5RowLayout(libraryRows,shell.Layout.TextSize).Row(ref y,0,view.Width,
+                    "自动演奏",new[]{"打开曲库","键"},description:libraryDescription);
                 companionRows.Clear();
                 if(companionOpen!=null)new F5RowLayout(companionRows,shell.Layout.TextSize).Row(ref y,0,view.Width,"AI 队友",new[]{"管理","键"},description:companionDescription);
                 Height=y;dirty=false;LayoutBuildCount++;
@@ -84,17 +95,10 @@ namespace JueMingR.TerrariaHost.F5
                 CoinPanel?.Project(view,shell.Scroll,controls,elements);
                 AfkRow?.Project(view,shell.Scroll,controls,elements);
                 ProjectGuide();
-                companionControl=null;
-                foreach(var e in companionRows)
-                {
-                    var rect=e.Rect.Offset(view.X,view.Y-shell.Scroll);
-                    var projected=new F5Element(e.Kind,rect,e.Text,e.TextSize,e.TextScale,e.Command,
-                        e.Kind==F5ElementKind.Hotkey?CompanionWindow.ActionId:e.HotkeyTarget,e.Description,e.HintRect.Offset(view.X,view.Y-shell.Scroll));
-                    if(e.Kind==F5ElementKind.Button){companionControl=new ItemUiControl{Rect=rect,Element=projected,Enabled=true};controls.Add(companionControl);}
-                    else if(e.Kind==F5ElementKind.Hotkey)controls.Add(new ItemUiControl{Command=ItemUiCommand.Hotkey,Rect=rect,Element=projected,Enabled=true});
-                    else elements.Add(projected);
-                }
+                libraryControl=ProjectEntry(libraryRows,Instruments.HostInstrumentLibrary.ActionId);
+                companionControl=ProjectEntry(companionRows,CompanionWindow.ActionId);
             }
+            if(libraryControl!=null)libraryControl.Enabled=library.Available;
             // The hotkey changes only the switch. Keep the existing layout
             // and unrelated pointer captures when the preference changes.
             if(guideOn!=null && guideOff!=null)
@@ -104,6 +108,20 @@ namespace JueMingR.TerrariaHost.F5
             }
             AfkRow?.PrepareEdit(shell.Layout.DynamicTextSize);
             start=bottom;scroll=shell.Scroll;generation=shell.Layout.Generation;skin=renderer.Generation;
+        }
+        private ItemUiControl ProjectEntry(List<F5Element> rows,string action)
+        {
+            ItemUiControl button=null;
+            foreach(var e in rows)
+            {
+                var rect=e.Rect.Offset(view.X,view.Y-shell.Scroll);
+                var projected=new F5Element(e.Kind,rect,e.Text,e.TextSize,e.TextScale,e.Command,
+                    e.Kind==F5ElementKind.Hotkey?action:e.HotkeyTarget,e.Description,e.HintRect.Offset(view.X,view.Y-shell.Scroll));
+                if(e.Kind==F5ElementKind.Button){button=new ItemUiControl{Rect=rect,Element=projected,Enabled=true};controls.Add(button);}
+                else if(e.Kind==F5ElementKind.Hotkey)controls.Add(new ItemUiControl{Command=ItemUiCommand.Hotkey,Rect=rect,Element=projected,Enabled=true});
+                else elements.Add(projected);
+            }
+            return button;
         }
         private void ProjectGuide()
         {
@@ -146,7 +164,8 @@ namespace JueMingR.TerrariaHost.F5
             if(!current)armed=null;
             if(!left && previousLeft && armed!=null && ReferenceEquals(hit,armed))
             {
-                if(ReferenceEquals(hit,companionControl))companionOpen?.Invoke(hit.Rect);
+                if(ReferenceEquals(hit,libraryControl))openLibrary?.Invoke();
+                else if(ReferenceEquals(hit,companionControl))companionOpen?.Invoke(hit.Rect);
                 else if(ReferenceEquals(hit,guideOn) || ReferenceEquals(hit,guideOff))Guide.SetEnabled(ReferenceEquals(hit,guideOn));
                 else if(hit.Command==ItemUiCommand.Hotkey)HotkeyClicked?.Invoke(hit.Element.HotkeyTarget,hit.Rect);
                 else if(hit.Command==ItemUiCommand.Afk || hit.Command==ItemUiCommand.AfkGap)AfkRow?.Click(hit,matrix,generation,skin);
@@ -169,7 +188,9 @@ namespace JueMingR.TerrariaHost.F5
             if(!ready || NeedsBuild || generation!=shell.Layout.Generation || scroll!=shell.Scroll || !view.Contains(x,y) || clip.HasValue && !clip.Value.Contains(x,y))return null;
             foreach(var e in elements)if(ReferenceEquals(e.Description,companionDescription) && e.HintRect.Contains(x,y)){rect=e.HintRect;return companionDescription.Text;}
             foreach(var e in elements)if(ReferenceEquals(e.Description,guideDescription) && e.HintRect.Contains(x,y)){rect=e.HintRect;return Guide.StatusMessage??guideDescription.Text;}
+            foreach(var e in elements)if(ReferenceEquals(e.Description,libraryDescription) && e.HintRect.Contains(x,y)){rect=e.HintRect;return libraryDescription.Text;}
             foreach(var c in controls)if(c.Command==ItemUiCommand.Hotkey && c.Rect.Contains(x,y)){rect=clip.HasValue?F5HintLayout.Intersect(c.Rect,clip.Value):c.Rect;
+                if(c.Element.HotkeyTarget==Instruments.HostInstrumentLibrary.ActionId)return "双击设置打开曲库的快捷键";
                 return c.Element.HotkeyTarget==CompanionWindow.ActionId?"双击设置打开或关闭 AI 队友管理窗的快捷键":c.Element.HotkeyTarget==Tools.HostTools.SelectAction?F5HotkeyHints.MiningSelection:F5HotkeyHints.Toggle;}
             string hint=ToolsPanel?.Hint(x,y,out rect);
             if(hint!=null)return hint;

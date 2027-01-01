@@ -1,0 +1,275 @@
+using System;
+using System.Linq;
+using HarmonyLib;
+using JueMingR.Features.Combat;
+using JueMingR.Features.Instruments;
+using Microsoft.Xna.Framework;
+using Terraria;
+using static NativeWorldTextProbe.NativeInformationChecks;
+
+namespace NativeWorldTextProbe
+{
+    // Isolated, muted native consumers only. One simultaneous test event,
+    // released after a quarter note; no track library or recorded material.
+    internal static class NativeInstrumentUseChecks
+    {
+        private static int starts;
+        internal static void Run(object context)
+        {
+            var fixture = InstrumentSong.Parse(new byte[]
+            {
+                77,84,104,100, 0,0,0,6, 0,0,0,1,0,96,
+                77,84,114,107, 0,0,0,36,
+                0,144,60,80, 0,144,64,80, 0,144,67,80, 0,153,36,72,
+                96,128,60,0, 0,128,64,0, 0,128,67,0, 0,137,36,0,
+                0,255,47,0
+            });
+            var player = Get(Get(context, "InstrumentLibrary"), "Player");
+            var audit = new Harmony("JueMingR.Tests.InstrumentUse");
+            var tools = Get(context, "Tools");
+            var input = Get(context, "Input");
+            try
+            {
+                foreach (string name in new[] { "HandleSpecialEvent", "HandleMining", "HandleRunning" })
+                    audit.Patch(AccessTools.Method(typeof(Terraria.GameContent.Achievements.AchievementsHelper), name),
+                        prefix: new HarmonyMethod(typeof(NativeInstrumentUseChecks), nameof(SkipAchievement)));
+                audit.Patch(AccessTools.Method(typeof(Player), "ItemCheck_StartActualUse"),
+                    postfix: new HarmonyMethod(typeof(NativeInstrumentUseChecks), nameof(Started)));
+                audit.Patch(AccessTools.Method(typeof(Player), "ItemCheck_TryStartUse"),
+                    postfix: new HarmonyMethod(typeof(NativeInstrumentUseChecks), nameof(VerifyUse)));
+                performer = player;
+                Call(Get(context, "Afk"), "SetModeEnabled", false);
+                Call(Get(context, "Guide"), "SetEnabled", false);
+                Call(Get(context, "Shell"), "CloseAndSubmitPosition");
+                foreach (int type in new[] { 508, 507, 4057, 4372, 4715, 494, 4673 })
+                {
+                    var p = NativeToolExecutionChecks.Reset(context, tools, input, type, 0, 0);
+                    p.statMana = p.statManaMax = p.statManaMax2 = 200;
+                    p.releaseUseItem = true; p.delayUseItem = p.mouseInterface = false;
+                    Main.blockMouse = Main.playerInventory = false;
+                    Step(context);
+                    if (type == 4673) NativeToolsChecks.Tile((int)p.Center.X / 16, (int)p.Center.Y / 16, 486);
+                    starts = 0;
+                    Require((bool)Call(player, "Start", "fixture", "测试", fixture), "start isolated performance " + type);
+                    Main.mouseLeftRelease = false;
+                    Step(context);
+                    Require(starts == 0 && (double)Get(player, "Progress") == 0, "unreleased start gesture cannot attack");
+                    Main.mouseLeftRelease = true;
+                    for (int i = 0; i < 4 && starts == 0; i++) Step(context);
+                    Require(starts == 1 && (double)Get(player, "Progress") > 0 &&
+                        Main.mouseX == NativeCombatCadenceChecks.ManualMouseX && Main.mouseY == NativeCombatCadenceChecks.ManualMouseY &&
+                        !Main.mouseLeft && !(bool)Get(Get(Get(tools, "Items"), "Ownership"), "HasUse"),
+                        "one confirmed physical instrument use and complete cursor return " + type + " " + GetOptional(player, "Reason") +
+                        " starts=" + starts + " anim=" + p.itemAnimation + " time=" + p.itemTime + " delay=" + p.reuseDelay);
+                    if (type == 4715 || type == 494)
+                        Require(p.statMana < 200 && Main.projectile.Any(q => q.active && q.owner == p.whoAmI &&
+                            (type == 4715 ? q.type == 856 : q.type >= 76 && q.type <= 78)), "native weapon cost and real projectile " + type);
+                    Call(player, "Pause");
+                    double at = (double)Get(player, "Progress");
+                    for (int i = 0; i < 16; i++) Step(context);
+                    Require((double)Get(player, "Progress") == at && starts == 1, "paused native animation settles without re-triggering");
+                    Call(player, "BeginSeek"); Call(player, "Seek", .7d); Call(player, "EndSeek", false);
+                    Require((double)Get(player, "Progress") == at && !(bool)Get(player, "Playing"), "drag cancellation keeps paused position");
+                    Call(player, "Resume");
+                    for (int i = 0; i < 40 && (bool)Get(player, "Visible"); i++) Step(context);
+                    Require(!(bool)Get(player, "Visible") && starts == 1, "natural finish hides bar and never repeats consumed boundary");
+                }
+                var local = NativeToolExecutionChecks.Reset(context, tools, input, 494, 0, 0);
+                local.statMana = 0; local.manaFlower = true;
+                local.inventory[12].SetDefaults(110);
+                int potions = local.inventory[12].stack;
+                Require((bool)Call(player, "Start", "fixture", "测试", fixture) && !(bool)Get(player, "CanPlay") &&
+                    !(bool)Get(player, "Playing") && local.inventory[12].stack == potions && local.statMana == 0,
+                    "eligibility never consumes a mana-flower potion");
+                local.manaFlower = false;
+                local.HeldItem.SetDefaults(4673);
+                Call(player, "Poll");
+                Require(!(bool)Get(player, "CanPlay") && (string)Get(player, "Reason") == "请站在鼓组上",
+                    "drum eligibility follows the player centre");
+                local.HeldItem.SetDefaults(508);
+                Call(player, "Poll"); Call(player, "Resume"); Call(player, "BeginSeek"); Call(player, "Seek", .5d); Call(player, "EndSeek", true);
+                local.HeldItem.SetDefaults(507); Call(player, "Poll");
+                Require((bool)Get(player, "Playing") && (double)Get(player, "Progress") == .5d, "direct handoff preserves source time");
+                local.HeldItem.TurnToAir(); Call(player, "Poll");
+                Require(!(bool)Get(player, "Playing") && !(bool)Get(player, "CanPlay"), "empty hand pauses the same song");
+                Call(player, "Stop");
+                // A competing real mapped press now belongs to AFK. The
+                // performance cannot count it or spend a second use token.
+                var afk = Get(context, "Afk");
+                local = NativeToolExecutionChecks.Reset(context, tools, input, 508, 0, 0);
+                local.releaseUseItem = true;
+                local.delayUseItem = local.mouseInterface = false;
+                Step(context);
+                Drill(player, fixture, local);
+                Require((bool)Call(afk, "SetModeEnabled", true), "enable AFK competition fixture");
+                try
+                {
+                    starts = 0;
+                    NativeCombatCadenceChecks.Step(context, true, false, 0);
+                    Require((bool)Get(afk, "Running") && starts == 1 && (bool)Call(player, "Start", "fixture", "测试", fixture) &&
+                        !(bool)Get(player, "CanPlay") && !(bool)Get(player, "Playing"), "AFK keeps its existing use and playback waits");
+                    Step(context);
+                    Require((double)Get(player, "Progress") == 0 && starts == 1, "competing use cannot confirm a note");
+                }
+                finally { Call(afk, "SetModeEnabled", false); Call(player, "Stop"); }
+                WithAim(context, player, fixture);
+                NativeInstrumentAxeChecks.Run(context, fixture);
+                NativeToolExecutionChecks.Reset(context, tools, input, 508, 0, 0);
+                NativeInstrumentBarChecks.Run(context, fixture);
+                ClientPulse(context, tools, input, player, fixture, audit);
+            }
+            finally
+            {
+                Call(player, "Stop");
+                performer = null;
+                foreach (var method in audit.GetPatchedMethods().ToArray()) audit.Unpatch(method, HarmonyPatchType.All, audit.Id);
+            }
+            Console.WriteLine("PASS automatic instrument use: real ItemCheck/AI, release, local effects, seek, handoff and safe refusal.");
+        }
+
+        private static void WithAim(object context, object player, InstrumentSong fixture)
+        {
+            var observation = Get(context, "CombatObservation");
+            var combat = Get(context, "Combat");
+            var p = NativeToolExecutionChecks.Reset(context, Get(context, "Tools"), Get(context, "Input"), 494, 0, 0);
+            var target = Main.npc[2];
+            target.SetDefaults(3);
+            target.whoAmI = 2;
+            target.active = true;
+            target.Center = p.Center + new Vector2(160, -100);
+            target.velocity = target.netOffset = Vector2.Zero;
+            target.aiStyle = -1;
+            target.noGravity = true;
+            target.life = target.lifeMax = 100000;
+            target.knockBackResist = 0;
+            var mouse = p.Center + new Vector2(-180, 0);
+            try
+            {
+                NativeCombatCadenceChecks.Save(combat, new CombatOptions(1));
+                NativeCombatObservationChecks.Save(observation, new ObservationOptions(false, false, false, false, false, 25, false, true));
+                p.statMana = p.statManaMax = p.statManaMax2 = 200;
+                p.releaseUseItem = Main.mouseLeftRelease = true;
+                p.delayUseItem = p.mouseInterface = false;
+                for (int i = 0; i < 12; i++) NativeCombatSelectionPreviewChecks.Step(context, mouse, false);
+                starts = 0;
+                Require((bool)Get(Get(observation, "Selection"), "HasTarget") &&
+                    (bool)Call(player, "Start", "fixture", "测试", fixture), "active aim has a competing target");
+                for (int i = 0; i < 4; i++) NativeCombatSelectionPreviewChecks.Step(context, mouse, false);
+                Require(starts == 1 && (double)Get(player, "Progress") > 0 && !Main.mouseLeft && !p.controlUseItem,
+                    "active aim cannot redirect the confirmed magic note or repeat the use");
+            }
+            finally
+            {
+                Call(player, "Stop");
+                target.active = false;
+                NativeCombatObservationChecks.Save(observation, new ObservationOptions());
+                NativeCombatCadenceChecks.Save(combat, new CombatOptions());
+            }
+        }
+
+        private static string pulse;
+        private static void Drill(object player, InstrumentSong fixture, Player local)
+        {
+            int old = local.mount.Type;
+            bool prior = local.mount.Active;
+            try
+            {
+                Require((bool)Call(player, "Start", "fixture", "测试", fixture) && (bool)Get(player, "Playing"),
+                    "ordinary hand ready before mounting");
+                // Reproduce the pre-ItemCheck state after ResetEffects and
+                // before HandleMount can turn a mouse pulse into a drill.
+                Set(local.mount, "_active", true);
+                Set(local.mount, "_type", Terraria.ID.MountID.Drill);
+                Require(!local.noItems && !(bool)Call(player, "WantsSync", local) &&
+                    Call(player, "Begin", local, true) == null && !(bool)Get(player, "Playing") &&
+                    !(bool)Get(player, "CanPlay") && !local.controlUseItem && !Main.mouseLeft,
+                    "mounting a drill during playback stops before the native pulse");
+                Require((bool)Call(player, "Start", "fixture", "测试", fixture) && !(bool)Get(player, "Playing") &&
+                    !(bool)Get(player, "CanPlay"), "cannot start a performance on the drill");
+            }
+            finally
+            {
+                Set(local.mount, "_type", old);
+                Set(local.mount, "_active", prior);
+                Call(player, "Stop");
+            }
+        }
+        private static void Record(int __0)
+        {
+            if (Main.netMode != 1 || (__0 != 13 && __0 != 58)) return;
+            var bytes = NetMessage.buffer[256].writeBuffer;
+            Require(bytes[2] == __0 && bytes[3] == Main.myPlayer, "serialized local input or instrument");
+            pulse += __0 == 58 ? "N" : (bytes[4] & 32) != 0 ? "+" : "-";
+        }
+
+        private static void ClientPulse(object context, object tools, object input, object player, InstrumentSong fixture, Harmony audit)
+        {
+            // NativeQuickItemChecks blocks the final socket only. Observe the
+            // original serializers, including the client's updated input copy.
+            int mode = Main.netMode;
+            var connection = Netplay.Connection;
+            var sections = Main.sectionManager;
+            var client = Main.clientPlayer;
+            var buffer = NetMessage.buffer[256];
+            var tail = AccessTools.Method(typeof(Main), "TrySyncingMyPlayer");
+            var send = AccessTools.Method(typeof(NetMessage), "SendData");
+            audit.Patch(send, postfix: new HarmonyMethod(typeof(NativeInstrumentUseChecks), nameof(Record)));
+            try
+            {
+                Netplay.Connection = new RemoteServer { PendingTermination = true, State = 10 };
+                NetMessage.buffer[256] = new MessageBuffer();
+                Main.clientPlayer = new Player();
+                Main.sectionManager = new WorldSections(1, 1);
+                Main.sectionManager.SetAllSectionsLoaded();
+                Main.netMode = 1;
+                Call(context, "UpdateRuntime");
+                var p = NativeToolExecutionChecks.Reset(context, tools, input, 508, 0, 0);
+                p.releaseUseItem = Main.mouseLeftRelease = true;
+                p.delayUseItem = p.mouseInterface = false;
+                Step(context);
+                tail.Invoke(null, null);
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    pulse = "";
+                    int facing = p.direction;
+                    Require((bool)Call(player, "Start", "fixture", "测试", fixture), "client starts confirmed note");
+                    for (int i = 0; i < 16; i++)
+                    {
+                        Step(context);
+                        tail.Invoke(null, null);
+                    }
+                    Require(pulse.Contains("+N-") && pulse.Count(c => c == 'N') == 1 && pulse.EndsWith("-") &&
+                        !p.controlUseItem && !Main.clientPlayer.controlUseItem && (attempt == 0 || facing == p.direction),
+                        "serialized press, note and release: " + pulse + " " + GetOptional(player, "Reason"));
+                }
+            }
+            finally
+            {
+                audit.Unpatch(send, HarmonyPatchType.All, audit.Id);
+                Call(player, "Stop");
+                Main.netMode = mode;
+                Netplay.Connection = connection;
+                Main.sectionManager = sections;
+                Main.clientPlayer = client;
+                NetMessage.buffer[256] = buffer;
+                Call(context, "UpdateRuntime");
+            }
+        }
+
+        private static object performer;
+        private static void VerifyUse(Player __instance, Item __0, bool __result)
+        {
+            if (GetOptional(performer, "Active") == null) return;
+            var guard = performer.GetType().Assembly.GetType("JueMingR.TerrariaHost.Items.ItemPendingGuards", true);
+            var start = AccessTools.Method(guard, "StartUse");
+            var drop = AccessTools.Method(guard, "Drop");
+            Require(__result && !(bool)drop.Invoke(null, new object[] { __instance, __instance.selectedItem }) &&
+                !(bool)start.Invoke(null, new object[] { new Player(), __0, true }) &&
+                !(bool)start.Invoke(null, new object[] { __instance, __0, true }),
+                "the one native use keeps its slot protected from movement, aliases and a second use");
+        }
+        private static bool SkipAchievement() { return false; }
+        private static void Started(Player __instance) { if (ReferenceEquals(__instance, Main.LocalPlayer)) ++starts; }
+        private static void Step(object context) { NativeCombatCadenceChecks.Step(context, false, false, 0); }
+    }
+}

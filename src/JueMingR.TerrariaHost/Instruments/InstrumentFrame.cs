@@ -14,7 +14,7 @@ namespace JueMingR.TerrariaHost.Instruments
         internal readonly int Slot, ItemType, Notes;
         internal readonly bool DrumReady;
         internal readonly float Radius;
-        internal readonly Vector2 Origin, Mouse;
+        internal readonly Vector2 Origin, Mouse, PitchOrigin;
         internal readonly InstrumentPitch Pitch;
 
         private InstrumentFrame(Player player, Item item, Vector2 origin, Vector2 mouse, float radius)
@@ -26,6 +26,7 @@ namespace JueMingR.TerrariaHost.Instruments
             Notes = Player.musicNotes;
             Radius = radius;
             DrumReady = ItemType != 4673 || OnDrumSet(player);
+            PitchOrigin = origin;
             float dx = mouse.X - origin.X, dy = mouse.Y - origin.Y;
             Pitch = InstrumentPitch.Evaluate(ItemType, Notes, (float)Math.Sqrt(dx * dx + dy * dy) / radius);
 

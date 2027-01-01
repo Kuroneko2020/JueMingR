@@ -160,6 +160,9 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Features.Blueprint.BlueprintProjectionSourceStatistics",
                 "JueMingR.Features.Blueprint.BlueprintProjectionMemberBatchStatistics",
 #endif
+                "JueMingR.Features.Instruments.InstrumentSong", "JueMingR.Features.Instruments.InstrumentVersion", "JueMingR.Features.Instruments.InstrumentEvent",
+                "JueMingR.Features.Instruments.InstrumentTimeline", "JueMingR.Features.Instruments.InstrumentEntry", "JueMingR.Features.Instruments.InstrumentLibrarySnapshot",
+                "JueMingR.Features.Instruments.InstrumentLibraryWorker",
                 "JueMingR.Features.Instruments.InstrumentPitch", "JueMingR.Features.Instruments.InstrumentGuidePreference",
                 "JueMingR.Features.Movement.MovementOptions", "JueMingR.Features.Movement.MovementPreferenceCodec",
                 "JueMingR.Features.Movement.SmartFallProtectionOptions", "JueMingR.Features.Movement.GrappleRangeOptions",

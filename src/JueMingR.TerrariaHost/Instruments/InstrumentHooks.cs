@@ -15,6 +15,8 @@ namespace JueMingR.TerrariaHost.Instruments
     {
         private static HostInstrumentGuide guide;
         private static Tools.HostTools tools;
+        internal static HostInstrumentPlayer Playback;
+        internal static bool Available => guide != null && guide.Strikes.Failure == null;
 
         internal static void Install(HostInstrumentGuide owner, Tools.HostTools host)
         {
@@ -50,14 +52,20 @@ namespace JueMingR.TerrariaHost.Instruments
                 throw new InvalidOperationException("Instrument sound outlets changed.");
         }
 
-        private static bool Listening => guide != null && guide.Strikes.Failure == null && guide.GuideEnabled;
+        private static bool Listening => Available && guide.GuideEnabled;
 
         private static void Played(Player player, Item item)
         {
             try
             {
-                if (Listening && ReferenceEquals(tools.Player, player) && ReferenceEquals(player.HeldItem, item) &&
-                    InstrumentFrame.TryRead(player, out var frame)) guide.Strikes.Record(frame);
+                bool show = Listening;
+                var use = Playback?.Active;
+                if ((show || use != null) && ReferenceEquals(tools.Player, player) && ReferenceEquals(player.HeldItem, item) &&
+                    InstrumentFrame.TryRead(player, out var frame))
+                {
+                    if (show) guide.Strikes.Record(frame);
+                    use?.Played(frame);
+                }
             }
             catch (Exception error) { guide?.Strikes.Fail(error); }
         }
@@ -66,10 +74,15 @@ namespace JueMingR.TerrariaHost.Instruments
         {
             try
             {
-                if (Listening && ReferenceEquals(tools.Player, player) && source is EntitySource_ItemUse_WithAmmo shot &&
+                bool show = Listening;
+                var use = Playback?.Active;
+                if ((show || use != null) && ReferenceEquals(tools.Player, player) && source is EntitySource_ItemUse_WithAmmo shot &&
                     ReferenceEquals(shot.Entity, player) && ReferenceEquals(shot.Item, player.HeldItem) &&
                     shot.Item.type == 494 && InstrumentFrame.TryRead(player, out var frame))
-                    guide.Strikes.Born(frame, projectile);
+                {
+                    if (show) guide.Strikes.Born(frame, projectile);
+                    use?.Born(frame, projectile);
+                }
             }
             catch (Exception error) { guide?.Strikes.Fail(error); }
         }
@@ -79,6 +92,7 @@ namespace JueMingR.TerrariaHost.Instruments
             try
             {
                 if (Listening) guide.Strikes.AfterAI(projectile, tools.Player, error);
+                Playback?.PendingNote?.AfterAI(projectile, tools.Player, error);
             }
             catch (Exception failure) { guide?.Strikes.Fail(failure); }
         }

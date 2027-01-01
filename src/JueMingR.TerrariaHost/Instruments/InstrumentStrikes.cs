@@ -44,9 +44,9 @@ namespace JueMingR.TerrariaHost.Instruments
         // The factory initially received ai[0] = 0. Shoot writes the actual
         // pitch only after that factory returns. AI style 21 sets -1 exactly
         // where it calls the native sound outlet and never plays it again.
-        internal void AfterAI(Projectile projectile, Player player, Exception error)
+        internal bool AfterAI(Projectile projectile, Player player, Exception error)
         {
-            if (!ReferenceEquals(note, projectile)) return;
+            if (!ReferenceEquals(note, projectile)) return false;
             var sample = pending;
             pending = default(InstrumentFrame);
             note = null;
@@ -54,8 +54,9 @@ namespace JueMingR.TerrariaHost.Instruments
                 unchecked(Main.GameUpdateCount - born) > 1 || !ReferenceEquals(player, sample.Owner) ||
                 player.selectedItem != sample.Slot || !ReferenceEquals(player.HeldItem, sample.Item) ||
                 player.HeldItem.type != 494 || projectile.owner != player.whoAmI ||
-                !(Math.Abs(projectile.ai[0] - sample.Pitch.Value) < .00001f)) return;
+                !(Math.Abs(projectile.ai[0] - sample.Pitch.Value) < .00001f)) return true;
             Record(sample);
+            return true;
         }
 
         internal bool TryRead(InstrumentFrame frame, out InstrumentFrame strike)
