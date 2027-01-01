@@ -1,6 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using HarmonyLib;
 using JueMingR.Features.Combat;
 using JueMingR.Features.Instruments;
@@ -11,21 +11,18 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 namespace NativeWorldTextProbe
 {
     // Isolated, muted native consumers only. Synthetic single attacks,
-    // held keys and repeated pulses, with no recorded material.
+    // explicit holds and repeated pulses, with no recorded material.
     internal static class NativeInstrumentUseChecks
     {
         private static int starts;
         private static object attemptedUse;
+        private static InstrumentSong Score(string text) =>
+            InstrumentSong.Parse(Encoding.UTF8.GetBytes("曲名=测试\n" + text));
+
         internal static void Run(object context)
         {
-            var fixture = InstrumentSong.Parse(new byte[]
-            {
-                77,84,104,100, 0,0,0,6, 0,0,0,1,0,96,
-                77,84,114,107, 0,0,0,36,
-                0,144,60,80, 0,144,64,80, 0,144,67,80, 0,153,36,72,
-                96,128,60,0, 0,128,64,0, 0,128,67,0, 0,137,36,0,
-                0,255,47,0
-            });
+            var fixture = Score("速度=120\n拍号=1/4\n类型=旋律\n1' |\n类型=和弦\nC |\n" +
+                "类型=指法\n乐器=吉他斧\n7 |\n类型=指法\n乐器=鼓槌\n5 |");
             var player = Get(Get(context, "InstrumentLibrary"), "Player");
             var audit = new Harmony("JueMingR.Tests.InstrumentUse");
             var tools = Get(context, "Tools");
@@ -77,6 +74,8 @@ namespace NativeWorldTextProbe
                     Require(!(bool)Get(player, "Visible") && starts == 1, "natural finish hides bar and never repeats consumed boundary");
                 }
                 Continuous(context, tools, input, player);
+                Handoff(context, tools, input, player);
+                ShortLoop(context, tools, input, player);
                 var local = NativeToolExecutionChecks.Reset(context, tools, input, 494, 0, 0);
                 local.statMana = 0; local.manaFlower = true;
                 local.inventory[12].SetDefaults(110);
@@ -93,8 +92,26 @@ namespace NativeWorldTextProbe
                 Call(player, "Poll"); Call(player, "Resume"); Call(player, "BeginSeek"); Call(player, "Seek", .5d); Call(player, "EndSeek", true);
                 local.HeldItem.SetDefaults(507); Call(player, "Poll");
                 Require((bool)Get(player, "Playing") && (double)Get(player, "Progress") == .5d, "direct handoff preserves source time");
+                Call(player, "Pause");
+                local.HeldItem.SetDefaults(4673); Call(player, "Poll");
+                Require(!(bool)Get(player, "Playing") && !(bool)Get(player, "CanPlay") &&
+                    (string)Get(player, "Reason") == "请站在鼓组上", "manual pause explains the missing drum set");
+                local.HeldItem.SetDefaults(494); Call(player, "Poll");
+                Require(!(bool)Get(player, "Playing") && !(bool)Get(player, "CanPlay") &&
+                    (string)Get(player, "Reason") == "魔力不足", "manual pause follows the current hand's mana requirement");
+                local.statMana = 200; Call(player, "Poll");
+                Require(!(bool)Get(player, "Playing") && (bool)Get(player, "CanPlay") &&
+                    (string)Get(player, "Reason") == "已暂停" && (double)Get(player, "Progress") == .5d,
+                    "restoring eligibility never resumes a manual pause");
+                Call(player, "Resume");
                 local.HeldItem.TurnToAir(); Call(player, "Poll");
                 Require(!(bool)Get(player, "Playing") && !(bool)Get(player, "CanPlay"), "empty hand pauses the same song");
+                const string unknown = "未能确认发声，演奏已暂停";
+                Call(player, "Suspend", unknown);
+                local.HeldItem.SetDefaults(4673); Call(player, "Poll");
+                local.HeldItem.TurnToAir(); Call(player, "Poll");
+                Require(!(bool)Get(player, "Playing") && (string)Get(player, "Reason") == unknown,
+                    "eligibility changes cannot mask a failed confirmation");
                 Call(player, "Stop");
                 // A competing real mapped press now belongs to AFK. The
                 // performance cannot count it or spend a second use token.
@@ -128,29 +145,15 @@ namespace NativeWorldTextProbe
                 performer = null;
                 foreach (var method in audit.GetPatchedMethods().ToArray()) audit.Unpatch(method, HarmonyPatchType.All, audit.Id);
             }
-            Console.WriteLine("PASS automatic instrument use: repeated ItemCheck/AI, release, local effects, seek, handoff and safe refusal.");
+            Console.WriteLine("PASS TXT instrument use: repeated ItemCheck/AI, loop, release, local effects, seek, handoff and safe refusal.");
         }
 
         private static void Continuous(object context, object tools, object input, object player)
         {
-            // Six identical block chords at 96 PPQ and the default 500 ms
-            // quarter. Every 48 ticks is 15 world updates. Leave one silent
-            // slot in the middle to distinguish following the score from
-            // simply starting another use as soon as the hand is ready.
-            var bytes = new List<byte>
-            {
-                77,84,104,100, 0,0,0,6, 0,0,0,1,0,96,
-                77,84,114,107, 0,0,0,148
-            };
-            for (int i = 0; i < 6; i++)
-            {
-                bytes.AddRange(new byte[] {
-                    (byte)(i == 0 ? 0 : i == 3 ? 72 : 24),144,60,80, 0,144,64,80, 0,144,67,80,
-                    24,128,60,0, 0,128,64,0, 0,128,67,0
-                });
-            }
-            bytes.AddRange(new byte[] { 24,255,47,0 });
-            var song = InstrumentSong.Parse(bytes.ToArray());
+            // 15 updates per grid. A rest distinguishes following the score
+            // from simply starting another use as soon as the hand is ready.
+            var song = Score("速度=240\n拍号=7/4\n类型=旋律\n1' 1' 1' 0 1' 1' 1' |\n" +
+                "类型=和弦\nC C C 0 C C C |");
             int[] due = { 0, 15, 30, 60, 75, 90 };
             foreach (int type in new[] { 508, 4057, 494 })
             {
@@ -160,22 +163,80 @@ namespace NativeWorldTextProbe
                 VerifyCadence(context, tools, input, player, song, type, due, 105);
             }
 
-            // One 480-tick key, then a 96-tick rest. Only the two plain
-            // instruments may re-strike. No additional magic-harp shots.
-            var held = InstrumentSong.Parse(new byte[] {
-                77,84,104,100, 0,0,0,6, 0,0,0,1,0,96,
-                77,84,114,107, 0,0,0,13,
-                0,144,72,100, 131,96,128,72,0, 96,255,47,0
-            });
+            // A 2.5-second hold and a half-second rest never authorize
+            // a second press, even on the non-weapon instruments.
+            var held = Score("速度=120\n拍号=6/8\n类型=旋律\n1' - - - - 0 |");
             foreach (int type in new[] { 508, 507, 494 })
             {
                 var version = held.Find(type);
-                int[] steps = version.Events.Select(e => (int)((e.SourceUs * 60 + 999999) / 1000000)).ToArray();
-                Require(version.DurationUs == 3000000 && (type == 494 ? steps.Length == 1 : steps.Length > 1 && steps.Length <= 4) &&
-                    steps[0] == 0 && steps.Last() < 150 && version.Events.All(e => e.Index == version.Events[0].Index),
-                    "rearticulate only the held key, preserving the rest and weapon use count " + type);
-                VerifyCadence(context, tools, input, player, held, type, steps, 180);
+                Require(version.DurationUs == 3000000 && version.Events.Count == 1 && version.Events[0].Grid == 0,
+                    "one onset for the entire held grid sequence " + type);
+                VerifyCadence(context, tools, input, player, held, type, new[] { 0 }, 180);
             }
+        }
+
+        private static void Handoff(object context, object tools, object input, object player)
+        {
+            var song = Score("速度=240\n类型=旋律\n1' 1' 0 0 |\n类型=指法\n乐器=铃铛\n7 2 - 0 |\n" +
+                "类型=和弦\nC Cm 0 0 |");
+            var p = NativeToolExecutionChecks.Reset(context, tools, input, 508, 0, 0);
+            p.inventory[1].SetDefaults(507);
+            p.delayUseItem = p.mouseInterface = Main.blockMouse = Main.playerInventory = false;
+            Main.mouseLeftRelease = true;
+            Step(context);
+            starts = 0;
+            Require((bool)Call(player, "Start", "switch", "测试", song), "start a score with alternative parts");
+            for (int i = 0; i < 15; i++) Step(context);
+            Require(starts == 1 && (double)Get(player, "Progress") == .25, "one harp strike before the shared boundary");
+            p.selectedItemState.Select(1); p.selectedItemState.Update();
+            Call(player, "Poll");
+            attemptedUse = null;
+            Step(context);
+            Require(starts == 2 && attemptedUse != null && (bool)Get(attemptedUse, "Confirmed") &&
+                (int)Get(Get(attemptedUse, "Frame"), "ItemType") == 507, "the bell alone plays the due boundary");
+            for (int i = 0; i < 44; i++) Step(context);
+            Require(starts == 2 && !(bool)Get(player, "Visible"), "no re-strike during the new part's hold or rest");
+            p.HeldItem.SetDefaults(4057);
+            Require((bool)Call(player, "Start", "switch", "测试", song) && !(bool)Get(player, "CanPlay") &&
+                (string)Get(player, "Reason") == "这件乐器无法演奏本曲", "an unplayable part is distinct from an absent one");
+            p.HeldItem.SetDefaults(4673); Call(player, "Poll");
+            Require(!(bool)Get(player, "CanPlay") && (string)Get(player, "Reason") == "本曲未提供这件乐器的乐谱",
+                "an absent drum part cannot borrow another part");
+            Call(player, "Stop");
+        }
+
+        private static void ShortLoop(object context, object tools, object input, object player)
+        {
+            // One four-update lap is shorter than the harp's own animation.
+            // Do not synthesize a release, reset cooldowns, or skip laps.
+            var song = Score("速度=900\n拍号=1/4\n类型=旋律\n1' |");
+            var p = NativeToolExecutionChecks.Reset(context, tools, input, 508, 0, 0);
+            p.delayUseItem = p.mouseInterface = Main.blockMouse = Main.playerInventory = false;
+            Main.mouseLeftRelease = true;
+            Step(context);
+            starts = 0;
+            Require((bool)Call(player, "Start", "loop", "测试", song) && !(bool)Get(player, "Looping"),
+                "new playback starts with repeat off");
+            Call(player, "ToggleLoop");
+            for (int i = 0; i < 20 && starts < 2; i++)
+            {
+                bool ready = p.itemAnimation == 0 && p.itemTime == 0 && p.releaseUseItem;
+                attemptedUse = null;
+                Step(context);
+                Require(!p.controlUseItem && !Main.mouseLeft && !(bool)Get(Get(Get(tools, "Items"), "Ownership"), "HasUse") &&
+                    Main.mouseX == NativeCombatCadenceChecks.ManualMouseX && Main.mouseY == NativeCombatCadenceChecks.ManualMouseY,
+                    "loop returns the original cursor, input and use token " + i);
+                if (i == 0 || starts == 2)
+                    Require(ready && (i == 0 || i >= 13) && attemptedUse != null && (bool)Get(attemptedUse, "Confirmed") &&
+                        (double)Get(player, "Progress") == .25, "one confirmed strike per lap after natural release " + i);
+                else
+                    Require(starts == 1 && attemptedUse == null && (double)Get(player, "Progress") == (i < 3 ? (i + 1) * .25 : 0),
+                        "hold the next lap at its first due note " + i);
+            }
+            Require(starts == 2 && (bool)Get(player, "Playing"), "a blocked loop resumes exactly once");
+            Call(player, "ToggleLoop");
+            for (int i = 0; i < 16; i++) Step(context);
+            Require(starts == 2 && !(bool)Get(player, "Visible"), "turning repeat off finishes the current lap");
         }
 
         private static void VerifyCadence(object context, object tools, object input, object player,

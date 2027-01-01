@@ -6,24 +6,30 @@ namespace JueMingR.Features.Instruments
     // world updates advance it; pauses never build up a wall-clock backlog.
     public sealed class InstrumentTimeline
     {
+        // 60 updates/second * 60 seconds/minute. An update is exactly
+        // Tempo * GridPerBeat units. Rounded display times never schedule
+        // notes, even after switching versions part way through a grid.
+        private const long UnitsPerGrid = 3600;
         private readonly InstrumentSong song;
+        private readonly long length;
         private InstrumentVersion version;
         private int next;
-        private double positionUs, anchorUs;
-        private long steps;
-        private long consumedThrough = -1;
+        private long position;
+        private int firstGrid;
 
         public InstrumentTimeline(InstrumentSong song)
         {
             this.song = song ?? throw new ArgumentNullException(nameof(song));
+            length = song.TotalGrids * UnitsPerGrid;
         }
 
-        public double Progress => positionUs / song.DurationUs;
+        public double Progress => position / (double)length;
         public long DurationUs => version == null ? song.DurationUs : version.DurationUs;
         public long ElapsedUs => (long)Math.Round(Progress * DurationUs);
-        public bool Finished => positionUs >= song.DurationUs && !Due;
+        // A fast update can cross both the last onset and the song end.
+        public bool Finished => position == length && !Due;
         private bool Due => version != null && next < version.Events.Count &&
-            Read(next).SourceUs <= positionUs + .00001;
+            Read(next).Grid * UnitsPerGrid <= position;
 
 #if DEBUG
         public long EventReads { get; private set; }
@@ -43,31 +49,30 @@ namespace JueMingR.Features.Instruments
             if (target == null || !target.Playable || ReferenceEquals(target, version) ||
                 !ReferenceEquals(song.Find(target.ItemType), target)) return;
             version = target;
-            anchorUs = positionUs;
-            steps = 0;
-            // Switching twice without advancing (including via a version
-            // with a rest here) must not skip an unconfirmed, off-grid note.
-            Locate(consumedThrough + 1);
+            // A fast update may cross several grids. The new part can
+            // inherit only the current grid's unconfirmed onset, never an
+            // earlier one (including when we have reached the song end).
+            firstGrid = Math.Max(firstGrid, (int)(position / UnitsPerGrid));
+            Locate();
         }
 
         public void Seek(double ratio)
         {
             if (double.IsNaN(ratio) || double.IsInfinity(ratio)) return;
-            positionUs = Math.Round(Math.Min(1, Math.Max(0, ratio)) * song.DurationUs);
-            anchorUs = positionUs;
-            steps = 0;
+            position = (long)Math.Round(Math.Min(1, Math.Max(0, ratio)) * length);
             // An explicit seek starts a new interval, including its left edge.
-            consumedThrough = (long)positionUs - 1;
-            Locate((long)positionUs);
+            firstGrid = (int)((position + UnitsPerGrid - 1) / UnitsPerGrid);
+            Locate();
         }
 
-        private void Locate(long startUs)
+        private void Locate()
         {
+            if (firstGrid == 0) { next = 0; return; }
             int lo = 0, hi = version == null ? 0 : version.Events.Count;
             while (lo < hi)
             {
                 int mid = lo + (hi - lo) / 2;
-                if (Read(mid).SourceUs < startUs) lo = mid + 1;
+                if (Read(mid).Grid < firstGrid) lo = mid + 1;
                 else hi = mid;
             }
             next = lo;
@@ -84,17 +89,18 @@ namespace JueMingR.Features.Instruments
         // a blocked use the same action stays due, even across many updates.
         public void Confirm()
         {
-            if (Due) consumedThrough = Read(next++).SourceUs;
+            if (!Due) return;
+            next++;
+            // Even an onset crossed before this grid consumes this update.
+            // A handoff before Step must not authorize a second strike.
+            firstGrid = (int)(position / UnitsPerGrid) + 1;
         }
 
         public void Step()
         {
-            if (version == null || Due || Finished) return;
-            consumedThrough = (long)Math.Floor(positionUs + .00001);
-            // Derive time from total steps since the last handoff, without
-            // rounding every step or adding the delay of an unconfirmed hit.
-            double delta = ++steps * 1000000d * song.DurationUs / (60d * version.DurationUs);
-            positionUs = Math.Min(song.DurationUs, anchorUs + delta);
+            if (version == null || Due || position == length) return;
+            firstGrid = (int)(position / UnitsPerGrid) + 1;
+            position = Math.Min(length, position + version.Tempo * song.GridPerBeat);
         }
     }
 }

@@ -9,6 +9,7 @@ using JueMingR.TerrariaHost.Notes;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
+using Terraria.GameContent;
 
 namespace JueMingR.TerrariaHost.F5
 {
@@ -16,7 +17,7 @@ namespace JueMingR.TerrariaHost.F5
     // This page owns only its local scroll, gestures and unsubmitted text.
     internal sealed class InstrumentLibraryPanel : ITextEditSession
     {
-        private enum Command { None, Help, Import, Previous, Next, Back, Play, Detail, Rename, Delete, Confirm, Save }
+        private enum Command { None, Help, CopyGuide, CopyError, Import, Previous, Next, Back, Play, Detail, Rename, Delete, Confirm, Save }
         private sealed class Part
         {
             internal F5Element Local, Element;
@@ -33,14 +34,17 @@ namespace JueMingR.TerrariaHost.F5
             internal float Top;
             internal readonly List<Part> Parts = new List<Part>();
         }
-        private static readonly Color[] Colors = { Color.LightGreen, Color.GreenYellow, Color.Salmon };
-        private static readonly string[] Grades = { "适合", "已改编", "不适合" };
+        private static readonly Color[] Colors = { Color.LightGreen, Color.Gold, Color.Salmon, Color.LightGray };
+        private static readonly string[] Grades = { "可演奏", "需降速", "无法演奏", "未提供乐谱" };
         private readonly HostInstrumentLibrary library;
         private readonly F5Interaction state;
         private readonly Action onPlay, drawPage;
+        private readonly Func<string, bool> copy;
         private readonly TextEditInput input;
         private readonly ItemsRenderer renderer = new ItemsRenderer { ScaledTextOutline = true };
         private readonly PreparedItemIcons icons = new PreparedItemIcons();
+        private readonly Dictionary<int, F5Element> names = new Dictionary<int, F5Element>();
+        private F5Element missingIcon;
         private readonly SingleLineEditView edit = new SingleLineEditView();
         private readonly List<Part> parts = new List<Part>();
         private readonly Card[] cards = new Card[6];
@@ -51,7 +55,8 @@ namespace JueMingR.TerrariaHost.F5
         private F5Rect frame, track, thumb;
         private float scroll, maxScroll, parentScroll, dragOffset, line, buttonHeight;
         private bool help, left, right, leftTail, rightTail, dragging, ready, resources, submitted, resumed;
-        private bool seenImport, seenEdit;
+        private bool seenImport, seenEdit, hasIcons;
+        private bool? copied;
         private string detail, deleting, renaming, submittedName, editError, composition;
         private int page, metricGeneration, skinGeneration;
         private long revision, editRevision, caretRevision;
@@ -71,7 +76,9 @@ namespace JueMingR.TerrariaHost.F5
         internal InstrumentLibraryPanel(HostInstrumentLibrary library, F5Interaction state, Action onPlay)
         {
             this.library = library; this.state = state; this.onPlay = onPlay;
-            input = new TextEditInput(this, new NotesClipboard(() => Main.instance.Window.Handle));
+            var clipboard = new NotesClipboard(() => Main.instance.Window.Handle);
+            input = new TextEditInput(this, clipboard);
+            copy = clipboard.TryCopy;
             drawPage = DrawPage;
         }
         internal void Open()
@@ -90,7 +97,7 @@ namespace JueMingR.TerrariaHost.F5
             resumed = true;
             ConsumeLeft = ConsumeRight = ConsumeWheel = OwnsPointer = ready = leftTail = rightTail = dragging = false;
             armed = hovered = editorPart = null; parts.Clear(); target = null;
-            Array.Clear(cards, 0, cards.Length); icons.Clear(); renderer.Dispose();
+            Array.Clear(cards, 0, cards.Length); icons.Clear(); names.Clear(); missingIcon = null; copied = null; renderer.Dispose();
         }
         internal bool Back()
         {
@@ -98,7 +105,7 @@ namespace JueMingR.TerrariaHost.F5
             else if (deleting != null) deleting = null;
             else if (help || detail != null) { help = false; detail = null; }
             else return false;
-            scroll = parentScroll; ready = false; armed = null;
+            scroll = parentScroll; ready = false; armed = null; copied = null;
             return true;
         }
         internal void BeforeInput() { input.BeforeSample(Visible && Editing && !submitted); }
@@ -139,7 +146,7 @@ namespace JueMingR.TerrariaHost.F5
                 metricGeneration != state.Layout.FontMetricsGeneration || skinGeneration != renderer.Generation;
             if (geometry)
             {
-                Array.Clear(cards, 0, cards.Length); armed = null; dragging = false;
+                Array.Clear(cards, 0, cards.Length); names.Clear(); missingIcon = null; armed = null; dragging = false;
                 metricGeneration = state.Layout.FontMetricsGeneration; skinGeneration = renderer.Generation;
             }
             transform = matrix; dimensions = screen; frame = next;
@@ -150,9 +157,10 @@ namespace JueMingR.TerrariaHost.F5
                 seenImport = library.CanImport; seenEdit = library.CanEdit; revision = library.Revision; editError = Editing ? input.Error ?? Editor.Error : null;
                 Build(); LayoutBuilds++; Project(scroll);
                 if (!parts.Contains(armed)) armed = null;
+                hovered = null;
                 ready = true;
             }
-            if (resources && detail != null) icons.Prepare();
+            if (resources && hasIcons) icons.Prepare();
             if (Editing && editorPart != null && (editText == null || Editor.Revision != editRevision ||
                 Editor.CaretRevision != caretRevision || input.Composition != composition))
             {
@@ -181,7 +189,8 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (!frame.Contains(point.X, point.Y)) return null;
             for (int i = parts.Count - 1; i >= 0; i--)
-                if (parts[i].Action != Command.None && parts[i].Element.Rect.Contains(point.X, point.Y)) return parts[i];
+                if ((parts[i].Action != Command.None || parts[i].Item != 0) &&
+                    parts[i].Element.Rect.Contains(point.X, point.Y)) return parts[i];
             return null;
         }
         internal void ProcessInput(KeyboardState keys, Vector2 point, bool focused, int wheel)
@@ -225,9 +234,13 @@ namespace JueMingR.TerrariaHost.F5
         {
             var entry = part.Entry;
             if (entry != null && !ReferenceEquals(entry, library.Find(entry.Id))) return;
-            ready = false;
+            ready = false; copied = null;
             switch (part.Action)
             {
+                // Only a complete release on the same page/entry may write.
+                // Copy the worker's original diagnostic, never fitted glyphs.
+                case Command.CopyGuide: copied = copy(InstrumentScoreGuide.Text); break;
+                case Command.CopyError: copied = copy(entry.Status); break;
                 case Command.Import: if (library.CanImport) { help = false; page = 0; scroll = 0; library.Import(); } break;
                 case Command.Previous: page--; scroll = 0; break;
                 case Command.Next: page++; scroll = 0; break;
@@ -283,12 +296,15 @@ namespace JueMingR.TerrariaHost.F5
         { Add(F5ElementKind.Text, new F5Rect(x, y, w, h), Fit(text, w, scale), scale, ink); }
         private float Paragraph(string text, float x, float y, float width, Color ink)
         {
-            foreach (var item in BlueprintMaterialsLayout.Wrap(text, width, .64f, Measure))
-            {
-                Add(F5ElementKind.Text, new F5Rect(x, y, width, item.TextSize.Height), item.Text, .64f, ink);
-                y += item.TextSize.Height + 2;
-            }
-            return y + 4;
+            var rows = BlueprintMaterialsLayout.Wrap(text, width, .64f, Measure);
+            PlaceLines(rows, x, y, ink);
+            return y + BlueprintMaterialsLayout.BlockHeight(rows, 2) + 6;
+        }
+        private void PlaceLines(List<F5Element> rows, float x, float y, Color ink)
+        {
+            foreach (var row in rows)
+                target.Add(new Part { Ink = ink, Local = new F5Element(row.Kind, row.Rect.Offset(x, y),
+                    row.Text, row.TextSize, row.TextScale, row.Command) });
         }
         private void Button(string text, Command action, float x, float y, float width, bool enabled = true, InstrumentEntry entry = null)
         {
@@ -303,11 +319,11 @@ namespace JueMingR.TerrariaHost.F5
             long seconds = (us + 999999) / 1000000;
             return (seconds / 60).ToString("00") + ":" + (seconds % 60).ToString("00");
         }
-        private static int Grade(InstrumentVersion version) => !version.Playable ? 2 : version.Adapted ? 1 : 0;
+        private static int Grade(InstrumentVersion version) =>
+            !version.HasScore ? 3 : !version.Playable ? 2 : version.Adapted ? 1 : 0;
         private void Build()
         {
             target = parts; parts.Clear(); editorPart = null; editText = null;
-            icons.BeginVisibleSet();
             line = Math.Max(20, Measure("乐器 Ag", .64f).Height + 3);
             buttonHeight = Math.Max(27, line + 5);
             string current = detail ?? deleting ?? renaming;
@@ -319,6 +335,13 @@ namespace JueMingR.TerrariaHost.F5
             else if (entry != null && detail != null) bottom = BuildDetail(entry);
             else if (entry != null) bottom = BuildChange(entry);
             else bottom = BuildLibrary();
+            // Reused cards do not call BuildCard. Register their images too,
+            // once per changed page, deduplicated by the shared texture cache.
+            icons.BeginVisibleSet();
+            hasIcons = false;
+            foreach (var part in parts)
+                if (part.Item > 0 && part.Item < TextureAssets.Item.Length && TextureAssets.Item[part.Item] != null)
+                { icons.AddVisible(part.Item); hasIcons = true; }
             icons.EndVisibleSet();
             maxScroll = Math.Max(0, bottom + 4 - frame.Height);
         }
@@ -339,7 +362,7 @@ namespace JueMingR.TerrariaHost.F5
             float buttonTotal = 0;
             if (list)
             {
-                foreach (string label in new[] { "获取 MIDI", "导入曲目", "上一页", "下一页", "返回" })
+                foreach (string label in new[] { "乐谱说明", "导入曲目", "上一页", "下一页", "返回" })
                     buttonTotal += Math.Max(44, Measure(label, .64f).Width + 16) + 6;
                 if (buttonTotal + Measure(subtitle, .64f).Width + 18 > width)
                 {
@@ -353,7 +376,7 @@ namespace JueMingR.TerrariaHost.F5
                 Reserve("下一页", Command.Next, (page + 1) * 6 < library.Entries.Count);
                 Reserve("上一页", Command.Previous, page > 0);
                 Reserve("导入曲目", Command.Import, seenImport);
-                Reserve("获取 MIDI", Command.Help, true);
+                Reserve("乐谱说明", Command.Help, true);
             }
             float labelWidth = (y > line ? width - 8 : right) - 8;
             Label(title, 8, 2, labelWidth, line, null, .72f);
@@ -361,7 +384,7 @@ namespace JueMingR.TerrariaHost.F5
             float top = height + 8;
             // Both the shortcut and the Misc button arrive here. State the
             // real side effects before either Start control can be used.
-            if (list || detail != null)
+            if (list || detail != null && library.Find(detail)?.Song != null)
                 top = Paragraph("星星吉他和魔法竖琴会攻击并消耗魔力。", 8, top, width - 16, Color.LightGoldenrodYellow);
             if (!string.IsNullOrEmpty(library.Message)) top = Paragraph(library.Message, 8, top, width - 16, Color.LightGoldenrodYellow);
             return top;
@@ -373,7 +396,7 @@ namespace JueMingR.TerrariaHost.F5
             if (count == 0) return Heading("曲库", string.IsNullOrEmpty(library.Message) ? "暂无曲目" : "", true);
             float y = Heading("曲库", "共 " + count + " 首　" + (page + 1) + " / " + pages, true);
             float w = (frame.Width - 8) / 2;
-            float h = Math.Max(150, line * 4 + buttonHeight + 31);
+            float h = line + 4 * Math.Max(22, line) + buttonHeight + 23;
             int visible = Math.Min(6, count - page * 6);
             // Entries are immutable. A worker publication for another song
             // never remeasures this card or invalidates its stable press.
@@ -404,81 +427,148 @@ namespace JueMingR.TerrariaHost.F5
             y += line + 5;
             if (entry.Song == null)
             {
-                string reason = entry.Status ?? "正在生成乐器版本";
-                var lines = BlueprintMaterialsLayout.Wrap(reason, width, .64f, Measure);
-                for (int i = 0; i < Math.Min(3, lines.Count); i++)
-                    Label(lines[i].Text, x, y + i * line, width, line, entry.Pending ? Color.LightGoldenrodYellow : Colors[2]);
+                if (entry.Pending) Label(entry.Status ?? "正在检查乐谱", x, y, width, line, Color.LightGoldenrodYellow);
+                else
+                {
+                    Label("无法演奏", x, y, width, line, Colors[2]);
+                    Label("点「详情」查看和复制错误信息", x, y + line, width, line, Color.LightGray);
+                }
             }
             else
             {
-                float indent = Measure("不适合", .64f).Width + 9;
-                for (int group = 0; group < 3; group++)
+                float indent = Measure(Grades[3], .64f).Width + 8;
+                float row = Math.Max(22, line);
+                for (int group = 0; group < Grades.Length; group++)
                 {
-                    var names = new List<string>();
+                    int count = 0;
                     foreach (var version in entry.Song.Versions)
-                        if (Grade(version) == group) names.Add(Lang.GetItemNameValue(version.ItemType));
-                    string summary = names.Count == 0 ? "无" : string.Join("、", names);
-                    for (int n = names.Count - 1; n > 0 && Measure(summary, .64f).Width > width - indent; n--)
-                        summary = string.Join("、", names.GetRange(0, n)) + "等 " + names.Count + " 种";
-                    Label(Grades[group], x, y, indent - 4, line, Colors[group]);
-                    Label(summary, x + indent, y, width - indent, line);
-                    y += line + 2;
+                        if (Grade(version) == group) count++;
+                    Label(Grades[group], x, y, indent - 4, row, Colors[group]);
+                    if (count == 0) Label("—", x + indent, y, width - indent, row, Color.LightGray);
+                    else
+                    {
+                        float step = Math.Min(row + 3, (width - indent) / count), left = x + indent;
+                        foreach (var version in entry.Song.Versions)
+                        {
+                            if (Grade(version) != group) continue;
+                            Icon(version.ItemType, new F5Rect(left, y, step, row));
+                            left += step;
+                        }
+                    }
+                    y += row;
                 }
             }
             float by = box.Bottom - buttonHeight - 8;
             float unit = (width - 15) / 4.5f;
-            Button(entry.Pending ? "生成中" : "开始演奏", Command.Play, x, by, unit * 1.5f, entry.CanPlay, entry);
+            Button(entry.Pending ? "检查中" : "开始演奏", Command.Play, x, by, unit * 1.5f, entry.CanPlay, entry);
             x += unit * 1.5f + 5;
             Button("详情", Command.Detail, x, by, unit, !entry.Pending, entry);
             Button("改名", Command.Rename, x + unit + 5, by, unit, seenEdit, entry);
             Button("删除", Command.Delete, x + 2 * unit + 10, by, unit, seenEdit, entry);
         }
 
+        // Only the eight item types share these measured names. Their hit
+        // rectangles follow the same projection and clip as the borrowed art.
+        private void Icon(int type, F5Rect box)
+        {
+            if (missingIcon == null) missingIcon = IconText("?");
+            if (!names.ContainsKey(type))
+            {
+                string name = Lang.GetItemNameValue(type);
+                names[type] = IconText(string.IsNullOrEmpty(name) ? "物品 " + type : Fit(name, frame.Width - 16, .65f));
+            }
+            Add(F5ElementKind.Image, box).Item = type;
+        }
+        private F5Element IconText(string value) =>
+            new F5Element(F5ElementKind.Text, default(F5Rect), value, Measure(value, .65f), .65f, F5Command.None);
+
         private float BuildDetail(InstrumentEntry entry)
         {
             float width = frame.Width;
-            float y = Heading(entry.Name, entry.Song == null ? "生成失败" : "原曲 " + Duration(entry.Song.DurationUs), false);
-            if (entry.Song == null) return Paragraph(entry.Status ?? "无法生成演奏版本。", 8, y, width - 16, Colors[2]);
-            const float grade = 144, reason = 225;
+            if (entry.Song == null)
+            {
+                float top = Heading(entry.Name, "无法演奏", false);
+                // One bad row may report several cells. Keep each report on
+                // its own measured lines and let the page scroll as a whole.
+                foreach (var message in (entry.Status ?? "请检查乐谱文件。").Split('\n'))
+                    top = Paragraph(message, 12, top, width - 24, Colors[2]);
+                top = Paragraph("如需修改乐谱，请先改好本地文件，再从曲库中删除这首曲目并重新导入。", 12, top + 4, width - 24, Color.LightGray);
+                return CopyRow(top + 4, entry);
+            }
+            float y = Heading(entry.Name, "原谱 " + Duration(entry.Song.DurationUs) + " · " + entry.Song.Tempo + " 拍/分", false);
+            float grade = 135, reason = grade + Math.Max(81, Measure(Grades[3], .64f).Width + 8);
             const string durationTitle = "版本时长";
             float timeWidth = Math.Max(62, Measure(durationTitle, .64f).Width);
             foreach (var version in entry.Song.Versions)
                 if (version.Playable) timeWidth = Math.Max(timeWidth, Measure(Duration(version.DurationUs), .64f).Width);
             float time = width - timeWidth - 6, available = time - reason - 8;
             Label("乐器", 10, y, 120, line, Color.LightGray);
-            Label("适配", grade, y, 72, line, Color.LightGray);
-            Label("演奏内容", reason, y, available, line, Color.LightGray);
+            Label("状态", grade, y, reason - grade - 6, line, Color.LightGray);
+            Label("适配详情", reason, y, available, line, Color.LightGray);
             Label(durationTitle, time, y, timeWidth, line, Color.LightGray);
             y += line + 4;
             foreach (var version in entry.Song.Versions)
             {
                 int group = Grade(version);
                 var lines = BlueprintMaterialsLayout.Wrap(version.Reason ?? "", available, .64f, Measure);
-                float h = Math.Max(49, BlueprintMaterialsLayout.BlockHeight(lines, 2) + 12);
+                float block = BlueprintMaterialsLayout.BlockHeight(lines, 2);
+                float planOffset = block + 2;
+                List<F5Element> plan = null;
+                if (version.Playable)
+                {
+                    string shift = version.Transpose == 0 ? "不移调" :
+                        (version.Transpose > 0 ? "升 " : "降 ") + Math.Abs(version.Transpose) + " 个半音";
+                    plan = BlueprintMaterialsLayout.Wrap(version.Tempo + " 拍/分 · " + shift, available, .64f, Measure);
+                    block += 2 + BlueprintMaterialsLayout.BlockHeight(plan, 2);
+                }
+                float h = Math.Max(47, block + 10);
                 Add(F5ElementKind.Panel, new F5Rect(0, y, width, h));
-                icons.AddVisible(version.ItemType);
-                Add(F5ElementKind.Image, new F5Rect(7, y + (h - 34) / 2, 34, 34)).Item = version.ItemType;
-                Label(Lang.GetItemNameValue(version.ItemType), 47, y, grade - 51, h, Colors[group]);
+                Icon(version.ItemType, new F5Rect(7, y + (h - 34) / 2, 34, 34));
+                Label(names[version.ItemType].Text, 47, y, grade - 51, h);
                 Label(Grades[group], grade, y, reason - grade - 6, h, Colors[group]);
-                float start = y + (h - BlueprintMaterialsLayout.BlockHeight(lines, 2)) / 2;
-                foreach (var row in lines) Add(F5ElementKind.Text, row.Rect.Offset(reason, start), row.Text, .64f);
+                float start = y + (h - block) / 2;
+                PlaceLines(lines, reason, start, Color.White);
+                if (plan != null) PlaceLines(plan, reason, start + planOffset, Color.LightGray);
                 Label(version.Playable ? Duration(version.DurationUs) : "—", time, y, timeWidth, h);
                 y += h + 4;
             }
             Button("开始演奏", Command.Play, width - 96, y + 2, 96, entry.CanPlay, entry);
             return y + buttonHeight + 4;
         }
+        private float CopyRow(float y, InstrumentEntry error = null)
+        {
+            bool guide = error == null;
+            string caption = guide ? "复制完整制谱说明" : "复制错误信息";
+            float width = Measure(caption, .64f).Width + 24;
+            Button(caption, guide ? Command.CopyGuide : Command.CopyError, 12, y, width,
+                guide || !string.IsNullOrEmpty(error.Status), error);
+            float x = 12 + width + 8;
+            if (guide)
+            {
+                Button("导入曲目", Command.Import, x, y, 94, seenImport);
+                x += 102;
+            }
+            if (copied.HasValue)
+                Label(copied.Value ? "已复制。" : "复制失败，请重试。", x, y, frame.Width - x - 8, buttonHeight,
+                    copied.Value ? Color.LightGreen : Colors[2]);
+            return y + buttonHeight + 6;
+        }
         private float BuildHelp()
         {
-            float y = Heading("获取 MIDI", ".mid / .midi", false);
-            float width = frame.Width - 24;
-            // Plain text only. Import is still the local file picker, even from this page.
-            y = Paragraph("Mutopia Project  www.mutopiaproject.org", 12, y + 4, width, Color.LightGreen);
-            y = Paragraph("点列表中的「.mid file」或曲目页的「MIDI file」下载。", 12, y, width, Color.White);
-            y = Paragraph("MuseScore Studio  musescore.org", 12, y + 8, width, Color.LightGreen);
-            y = Paragraph("打开乐谱，点「文件」→「导出」，格式选 MIDI。", 12, y, width, Color.White);
-            Button("导入曲目", Command.Import, 12, y + 8, 94, seenImport);
-            return y + buttonHeight + 16;
+            float y = Heading("乐谱说明", "TXT 数字谱 · 版本 1", false);
+            float sampleWidth = Math.Max(140, Measure("曲名=指法练习", .64f).Width + 24);
+            float x = sampleWidth + 20, width = frame.Width - x - 12;
+            float text = Paragraph("每首曲子保存为一个 UTF-8 纯文本文件（.txt）。", x, y, width, Color.White);
+            text = Paragraph("可写指法、旋律或和弦。左边是吉他指法，数字表示档位，0 表示空拍。", x, text, width, Color.White);
+            text = Paragraph("点「导入曲目」选取本地文件，可多选。", x, text, width, Color.White);
+            Add(F5ElementKind.Panel, new F5Rect(8, y, sampleWidth, line * 4 + 12));
+            y += 6;
+            foreach (string sample in new[] { "曲名=指法练习", "类型=指法", "乐器=吉他", "1 0 1 0 |" })
+            {
+                Label(sample, 20, y, sampleWidth - 24, line, Color.LightGreen);
+                y += line;
+            }
+            return CopyRow(Math.Max(text, y + 6) + 8);
         }
         private float BuildChange(InstrumentEntry entry)
         {
@@ -514,7 +604,12 @@ namespace JueMingR.TerrariaHost.F5
                 switch (element.Kind)
                 {
                     case F5ElementKind.Panel: renderer.Panel(r); break;
-                    case F5ElementKind.Image: renderer.PreparedItem(part.Item, icons.Get(part.Item), r); break;
+                    case F5ElementKind.Image:
+                        var texture = icons.Get(part.Item);
+                        if (texture != null && !texture.IsDisposed) renderer.PreparedItem(part.Item, texture, r);
+                        else renderer.Label(missingIcon, r.X + (r.Width - missingIcon.TextSize.Width) / 2,
+                            r.Y + (r.Height - missingIcon.TextSize.Height) / 2);
+                        break;
                     case F5ElementKind.Text: renderer.Label(element, part.Ink); break;
                     case F5ElementKind.Button:
                         renderer.Button(element, false, part.Enabled, false, part == hovered, part == armed && part == hovered);
@@ -535,6 +630,13 @@ namespace JueMingR.TerrariaHost.F5
             {
                 renderer.Divider(new F5Rect(track.X + 3, track.Y, 4, track.Height));
                 renderer.Panel(thumb);
+            }
+            if (hovered != null && hovered.Item > 0 && !dragging && !leftTail && !rightTail)
+            {
+                var name = names[hovered.Item];
+                var hint = F5HintLayout.Place(hovered.Element.Rect, frame, name.TextSize.Width + 16, name.TextSize.Height + 16);
+                renderer.Panel(hint);
+                renderer.Label(name, hint.X + 8, hint.Y + 8);
             }
         }
     }

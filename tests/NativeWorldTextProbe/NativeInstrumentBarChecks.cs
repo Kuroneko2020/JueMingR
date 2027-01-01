@@ -75,12 +75,32 @@ namespace NativeWorldTextProbe
                     Vector2 At(float ratio) => new Vector2((float)Get(track, "X") + ratio * (float)Get(track, "Width"), pause.Y);
                     var stop = Get(bar, "Stop");
                     var end = new Vector2((float)Get(stop, "X") + 20, pause.Y);
+                    var loop = Get(bar, "Loop");
+                    var repeat = new Vector2((float)Get(loop, "X") + 20, pause.Y);
+                    string caption = (float)Get(loop, "Width") < 100 ? "循环 " : "单曲循环 ";
+                    Require(!(bool)Get(player, "Looping") && (string)Get(Get(bar, "loop"), "Text") == caption + "关",
+                        "each playback shows repeat off");
                     Require(Sample(end, true), "holding Mouse1 beyond the first button retains its tail");
                     Sample(end, false);
                     Require((bool)Get(player, "Playing") && !(bool)Get(shell, "InstrumentBarCaptured"),
                         "release on another button commits neither action");
+                    Require(Sample(repeat, true) && !(bool)Get(player, "Looping") && !Main.mouseLeft,
+                        "pressing repeat captures Mouse1 without firing or toggling");
+                    Sample(end, false);
+                    Require(!(bool)Get(player, "Looping") && (bool)Get(player, "Playing"), "drag outside cancels repeat");
+                    Sample(repeat, true); Sample(repeat, false);
+                    Call(bar, "Prepare", player, FontAssets.MouseText.Value);
+                    Require((bool)Get(player, "Looping") && (bool)Get(player, "Playing") &&
+                        (string)Get(Get(bar, "loop"), "Text") == caption + "开" && ReferenceEquals(title, Get(bar, "name")),
+                        "repeat commits independently and reuses the title layout");
                     Sample(pause, true); Sample(pause, false);
-                    Require(!(bool)Get(player, "Playing"), "pause commits on release");
+                    Require(!(bool)Get(player, "Playing") && (bool)Get(player, "Looping"), "pause preserves repeat");
+                    Sample(At(.25f), true); Sample(At(1.1f), false);
+                    Require(!(bool)Get(player, "Playing") && (bool)Get(player, "Looping") && (double)Get(player, "Progress") == 0,
+                        "a paused seek past the end rewinds without playing");
+                    Sample(repeat, true); Sample(repeat, false);
+                    Require(!(bool)Get(player, "Playing") && !(bool)Get(player, "Looping"), "repeat can turn off during pause");
+                    Sample(repeat, true); Sample(repeat, false);
                     Sample(At(.25f), true); Sample(At(.75f), true);
                     Require((bool)Get(player, "Dragging") && Math.Abs((double)Get(player, "Progress") - .75) < .01,
                         "captured drag follows the source ratio");
@@ -107,12 +127,13 @@ namespace NativeWorldTextProbe
                     Sample(pause, false);
                     Require(!(bool)Get(player, "Playing"), "equipping during a disabled press cannot activate its release");
                     Sample(pause, true); Sample(pause, false);
-                    Require((bool)Get(player, "Playing"), "a new press after equipping a playable harp resumes");
+                    Require((bool)Get(player, "Playing") && (bool)Get(player, "Looping"),
+                        "a new press after equipping a playable harp resumes with repeat intact");
                     Sample(At(.4f), true); Sample(At(-.25f), false);
                     Require((bool)Get(player, "Playing") && (double)Get(player, "Progress") == 0,
                         "dragging off the left edge clamps to the start and retains playback");
                     Sample(end, true); Sample(end, false);
-                    Require(!(bool)Get(player, "Visible") && Sample(end, true) == false,
+                    Require(!(bool)Get(player, "Visible") && !(bool)Get(player, "Looping") && Sample(end, true) == false,
                         "an ended song leaves no invisible input target");
                     Sample(end, false);
                 }

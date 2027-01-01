@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using JueMingR.Features.Instruments;
 using JueMingR.Features.Text;
 using JueMingR.Infrastructure.Instruments;
@@ -15,41 +16,20 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
-    // Isolated test pulses, never a recording. The selection dialog
-    // and OS IME are outside this test. Worker, shell, page and input are real.
+    // Isolated timing probes. The selection dialog, desktop clipboard and
+    // OS IME are outside this test. Worker, shell, page and input are real.
     internal static class NativeInstrumentPanelChecks
     {
         internal static void Run(object context) => Check(context, null, null);
         internal static void Visual(object context, ProbeGraphics graphics, string output) => Check(context, graphics, output);
 
-        // Five identical pulses in just under a second. Slower versions cross
-        // the whole-second display boundary, unlike the original single event.
-        private static byte[] Pulses()
-        {
-            var data = new List<byte>(NativeInstrumentLibraryChecks.Sample.Take(22));
-            data[21] = 44;
-            for (int i = 0; i < 5; i++) data.AddRange(new byte[] { 0, 144, 60, 80, 36, 128, 60, 0 });
-            data.AddRange(new byte[] { 0, 255, 47, 0 });
-            return data.ToArray();
-        }
-
-        // An artificial up/down scan, then a held key. Eight half-second
-        // steps and one four-second hold fit every pitched item at source speed.
-        private static byte[] SoloScan()
-        {
-            var data = new List<byte>(NativeInstrumentLibraryChecks.Sample.Take(22));
-            for (int i = 0; i <= 8; i++)
-            {
-                byte key = (byte)(60 + 2 * Math.Min(i, 8 - i));
-                data.AddRange(new byte[] { 0, 144, key, 80 });
-                if (i == 8) data.AddRange(new byte[] { 0x86, 0 }); // 768 ticks at 96 PPQ
-                else data.Add(96);
-                data.AddRange(new byte[] { 128, key, 0 });
-            }
-            data.AddRange(new byte[] { 0, 255, 47, 0 });
-            data[21] = (byte)(data.Count - 22);
-            return data.ToArray();
-        }
+        // One second at 240 bpm, with deliberate differences in grid gaps.
+        // Rain Song's impossible solo must override the playable guitar group.
+        private const string Mixed = "速度=240\n每拍格数=2\n类型=旋律\n4 0 5 0 0 0 0 0 |\n" +
+            "类型=指法\n乐器=吉他\n1 1 0 0 0 0 0 0 |\n类型=指法\n乐器=吉他斧\n1 1 0 0 0 0 0 0 |\n" +
+            "类型=和弦\n乐器=雨歌\nC Cm 0 0 0 0 0 0 |";
+        private const string All = "速度=60\n类型=旋律\n1 0 1 0 | 0 0 0 0 |\n类型=和弦\nG 0 G 0 | 0 0 0 0 |\n" +
+            "类型=指法\n乐器=鼓槌\n1 0 1 0 | 0 0 0 0 |\n类型=指法\n乐器=吉他斧\n1 0 1 0 | 0 0 0 0 |";
 
         private static string[] DetailRow(object[] parts, int type)
         {
@@ -61,28 +41,42 @@ namespace NativeWorldTextProbe
 
         private static void CheckVersions(object[] parts, InstrumentSong song)
         {
-            string Time(long us)
+            void CheckItem(int type, string grade, string plan, string duration)
             {
-                var span = TimeSpan.FromSeconds(Math.Ceiling(us / 1e6));
-                return string.Format("{0:00}:{1:00}", (int)span.TotalMinutes, span.Seconds);
+                var row = DetailRow(parts, type);
+                Require(row.Length >= 4 && row[1] == grade &&
+                    string.Concat(row.Skip(2).Take(row.Length - 3)) == song.Find(type).Reason + plan &&
+                    row.Last() == duration, "grade, full reason, plan and duration for " + type);
             }
-            Require(song.Versions.Any(v => v.Playable && v.Adapted && Time(v.DurationUs) != Time(song.DurationUs)) &&
-                song.Versions.Any(v => !v.Playable), "pulse fixture distinguishes original, adapted and unavailable times");
-            Require(parts.Any(p => ((string)Get(Get(p, "Element"), "Text")).Contains("原曲 " + Time(song.DurationUs))),
-                "the detail heading retains the source duration");
-            foreach (var version in song.Versions)
+            CheckItem(508, "可演奏", "240 拍/分 · 升 1 个半音", "00:01");
+            CheckItem(507, "可演奏", "240 拍/分 · 升 7 个半音", "00:01");
+            CheckItem(494, "可演奏", "240 拍/分 · 不移调", "00:01");
+            CheckItem(4057, "无法演奏", "", "—");
+            CheckItem(4372, "需降速", "138 拍/分 · 不移调", "00:02");
+            CheckItem(4715, "需降速", "138 拍/分 · 不移调", "00:02");
+            CheckItem(1305, "需降速", "75 拍/分 · 不移调", "00:04");
+            CheckItem(4673, "未提供乐谱", "", "—");
+        }
+
+        private static void CheckGuide(string text)
+        {
+            Require(text.Contains("UTF-8") && text.Contains("每拍格数") && text.Contains("未提供乐谱") &&
+                text.Contains("单曲循环") && !text.Contains("MIDI") && !text.Contains("AI") && !text.Contains("提示词"),
+                "the complete neutral guide includes the format, eligibility and actual playback limitations");
+            foreach (string title in new[] { "扫弦练习", "两音练习", "降调练习", "换持练习" })
             {
-                var row = DetailRow(parts, version.ItemType);
-                // These monophonic pulses have neither harmony nor a percussion track.
-                bool chord = version.ItemType == 4057 || version.ItemType == 4372 || version.ItemType == 4715;
-                bool drum = version.ItemType == 4673;
-                string voice = chord ? "和弦" : drum ? "鼓点" : "旋律";
-                Require(version.Playable == (!chord && !drum) && version.Reason.Contains(voice),
-                    "the pulse result distinguishes melody from absent backing and drums " + version.ItemType);
-                string grade = !version.Playable ? "不适合" : version.Adapted ? "已改编" : "适合";
-                Require(row.Length >= 4 && row[1] == grade && string.Concat(row.Skip(2).Take(row.Length - 3)) == version.Reason &&
-                    row.Last() == (version.Playable ? Time(version.DurationUs) : "—"),
-                    "each icon retains its grade, complete wrapped reason and own duration " + version.ItemType);
+                int start = text.IndexOf("曲名=" + title, StringComparison.Ordinal);
+                Require(start >= 0, "copied guide has example " + title);
+                int end = text.IndexOf("|\r\n\r\n", start, StringComparison.Ordinal);
+                while (end >= 0 && text.IndexOf("类型=", end + 5, StringComparison.Ordinal) == end + 5)
+                    end = text.IndexOf("|\r\n\r\n", end + 5, StringComparison.Ordinal);
+                Require(end >= start, "complete example " + title);
+                var song = InstrumentSong.Parse(Encoding.UTF8.GetBytes(text.Substring(start, end - start + 1)));
+                Require(song.Name == title && song.Versions.Any(v => v.Playable) &&
+                    (title != "两音练习" || song.Find(508).Transpose == 1) &&
+                    (title != "降调练习" || song.Find(4057).Transpose == -3) &&
+                    (title != "换持练习" || song.Find(4057).Tempo == 138 && song.Find(4673).Tempo == 150),
+                    "copied example parses and matches its stated result " + title);
             }
         }
 
@@ -103,9 +97,23 @@ namespace NativeWorldTextProbe
             object owner = Main.CurrentInputTextTakerOverride;
             bool block = Main.blockInput, writing = PlayerInput.WritingText, inventory = Main.playerInventory;
             var entries = new List<string>();
+            object originalCopy = Get(panel, "copy");
+            bool accept = false;
+            int copies = 0;
+            string copied = null;
             void Wait()
             {
-                NativeQuickItemChecks.Until(() => { Call(library, "Poll"); return (bool)Get(library, "CanEdit"); });
+                NativeQuickItemChecks.Until(() =>
+                {
+                    Call(library, "Poll");
+                    // The initial empty snapshot is still loading. Once published,
+                    // a protected library cannot become editable by polling again.
+                    var snapshot = (InstrumentLibrarySnapshot)Get(library, "snapshot");
+                    if (snapshot != InstrumentLibrarySnapshot.Empty && !snapshot.Writable)
+                        throw new InvalidOperationException("Instrument panel library is write-protected after request " +
+                            snapshot.Completed + ". " + snapshot.Message);
+                    return (bool)Get(library, "CanEdit");
+                });
             }
             object[] Parts() => ((IEnumerable)Get(panel, "parts")).Cast<object>().ToArray();
             object[] Commands(string kind) => Parts().Where(p => Get(p, "Action").ToString() == kind).ToArray();
@@ -136,11 +144,13 @@ namespace NativeWorldTextProbe
                 Call(shell, "ProcessInput");
                 Require(!(bool)Get(shell, "Failed"), "instrument panel consumes a native sample without failing the shell");
             }
-            void Click(string action)
+            void Click(string action, int index = 0)
             {
-                var part = Commands(action).First();
+                var part = Commands(action)[index];
                 Require((bool)Get(part, "Enabled"), action + " enabled for this entry");
-                var at = At(part); Frame(at, true); Frame(at); Frame(Vector2.Zero);
+                var at = At(part);
+                Require(ReferenceEquals(part, Call(panel, "Hit", at)), action + " is visible in its current clip");
+                Frame(at, true); Frame(at); Frame(Vector2.Zero);
             }
             void Viewport(int width, int height, float scale)
             {
@@ -186,25 +196,31 @@ namespace NativeWorldTextProbe
             }
             try
             {
+                Set(panel, "copy", (Func<string, bool>)(value => { copies++; copied = value; return accept; }));
                 Call(shell, "CloseAndSubmitPosition");
                 Main.playerInventory = Main.LocalPlayer.mouseInterface = Main.blockInput = PlayerInput.WritingText = false;
                 Main.CurrentInputTextTakerOverride = null;
                 Call(library, "Open"); Wait();
                 var worker = (InstrumentLibraryWorker)Get(library, "worker");
-                for (int i = 0; i < 7; i++)
+                string brokenPath = Path.Combine(root, "5.txt");
+                void Import(string path, string text)
                 {
-                    byte[] fixture = i == 6 ? Pulses() : i == 0 ? SoloScan() : (byte[])NativeInstrumentLibraryChecks.Sample.Clone();
-                    fixture[25] = (byte)(80 + i);
-                    string name = i == 6 ? new string('曲', 40) : i == 0 ? "独奏测试" : "测试 " + (i + 1);
-                    string path = Path.Combine(root, name + ".mid");
-                    File.WriteAllBytes(path, fixture);
-                    Call(library, "ImportSelected", new WindowsMidiFile(path)); Wait();
+                    int count = worker.Current.Entries.Count;
+                    File.WriteAllText(path, text, new UTF8Encoding(false));
+                    Call(library, "ImportSelected", (object)new[] { new WindowsInstrumentFile(path) }); Wait();
                     NativeQuickItemChecks.Until(() =>
                     {
                         Call(library, "Poll");
-                        return worker.Current.Entries.Count > i && worker.Current.Entries[0].CanPlay;
+                        return worker.Current.Entries.Count > count && !worker.Current.Entries[0].Pending;
                     });
                     entries.Add(worker.Current.Entries[0].Id);
+                }
+                for (int i = 0; i < 7; i++)
+                {
+                    string name = i == 6 ? new string('曲', 40) : i == 0 ? "全乐器" : "测试 " + (i + 1);
+                    string data = i == 6 ? Mixed : i == 5 ? "类型=旋律\n8 9 10 11 |" :
+                        i == 0 ? All : "类型=指法\n乐器=鼓槌\n" + i + " 0 0 0 |";
+                    Import(Path.Combine(root, i + ".txt"), "曲名=" + name + "\n" + data);
                 }
                 if (graphics != null)
                 {
@@ -221,11 +237,39 @@ namespace NativeWorldTextProbe
                 var first = Commands("Play");
                 Require(first.Length == 6 && At(first[1]).X > At(first[0]).X && At(first[2]).Y > At(first[0]).Y &&
                     Text().Contains(warning) && !Text().Contains("手持"), "double column six-card page exposes attack and mana before play");
+                Require(!(bool)Get(first[1], "Enabled") && (bool)Get(Commands("Detail")[1], "Enabled") &&
+                    Parts().Count(p => (int)Get(p, "Item") > 0) == 40, "one bad score keeps details alongside five complete groups");
+                var broken = worker.Current.Entries[1];
+                var labels = Parts().Select(p => Get(p, "Element")).SkipWhile(e => (string)Get(e, "Text") != broken.Name)
+                    .TakeWhile(e => Get(e, "Kind").ToString() == "Text").ToArray();
+                Require(labels.Select(e => (string)Get(e, "Text")).SequenceEqual(new[] {
+                        broken.Name, "无法演奏", "点「详情」查看和复制错误信息" }) &&
+                    !Text().Contains("第 3 行") && !Text().Contains(broken.Status.Split('\n')[0]),
+                    "the card directs players to details without exposing the first diagnostic or its line number");
+                float CenterY(object e) => (float)Get(Get(e, "Rect"), "Y") + (float)Get(Get(e, "TextSize"), "Height") / 2;
+                Require(Math.Abs(CenterY(labels[2]) - CenterY(labels[1]) - (float)Get(Get(labels[1], "Rect"), "Height")) < .01f,
+                    "the details hint follows the status without a blank row");
+                var firstIcons = Parts().Where(p => (int)Get(p, "Item") > 0).Take(8).ToArray();
+                Require(firstIcons.Select(p => (int)Get(p, "Item")).SequenceEqual(new[] { 508, 507, 494, 1305, 4372, 4715, 4057, 4673 }),
+                    "card icons are grouped by playable, slower, impossible and missing");
                 long builds = (long)Get(panel, "LayoutBuilds");
                 int measures = (int)Get(Get(state, "Layout"), "MeasurementCount");
+                var icons = Get(panel, "icons");
+                long loads = (long)Get(icons, "IconLoads");
+                foreach (var image in firstIcons)
+                {
+                    int type = (int)Get(image, "Item");
+                    Frame(At(image));
+                    Require(ReferenceEquals(image, Get(panel, "hovered")) &&
+                        (graphics == null || ((string)Get(((IDictionary)Get(panel, "names"))[type], "Text") == Lang.GetItemNameValue(type) &&
+                        Call(icons, "Get", type) != null)), "each prepared card image owns its hover and game name " + type);
+                }
+                Picture("hover");
+                Frame(Vector2.Zero);
                 for (int i = 0; i < 120; i++) Call(panel, "Prepare", Main.UIScaleMatrix, PlayerInput.OriginalScreenSize);
-                Require(builds == (long)Get(panel, "LayoutBuilds") && measures == (int)Get(Get(state, "Layout"), "MeasurementCount"),
-                    "steady library performs zero additional layouts and glyph measurements");
+                Require(builds == (long)Get(panel, "LayoutBuilds") && measures == (int)Get(Get(state, "Layout"), "MeasurementCount") &&
+                    loads == (long)Get(icons, "IconLoads") && loads <= 8,
+                    "hover and stable frames reuse the layout, glyphs and one texture per instrument");
                 Picture("library");
                 Frame(At(first[0]), true); Frame(Vector2.Zero);
                 Require(!(bool)Get(player, "Visible") && (bool)Get(panel, "Visible"), "dragging off play cannot start a song");
@@ -233,61 +277,84 @@ namespace NativeWorldTextProbe
                 Viewport(960, 760, 1);
                 Click("Detail");
                 var solo = Parts();
-                Require(Text().Contains("原曲 00:08") && Text().Contains(warning), "scan shows original duration and weapon warning");
-                foreach (int type in new[] { 4057, 4372, 4715, 508, 507 })
+                Require(Text().Contains("原谱 00:08") && Text().Contains(warning), "all-item example shows source duration and warning");
+                foreach (int type in new[] { 4057, 4372, 4715, 508, 507, 494, 1305, 4673 })
                 {
                     var row = DetailRow(solo, type);
-                    string label = type == 508 || type == 507 ? "长音补弹" : "和弦独奏";
-                    Require(row.Length >= 4 && row[1] == "已改编" && row.Last() == "00:08" &&
-                        string.Concat(row.Skip(2).Take(row.Length - 3)).Contains(label),
-                        "the scan displays the item-specific arrangement and unchanged time " + type);
+                    Require(row.Length >= 5 && row[1] == "可演奏" && row.Last() == "00:08" &&
+                        string.Concat(row).Contains("60 拍/分"), "all items play at source speed including trailing rests " + type);
                 }
                 var play = Commands("Play").Single();
                 Require((bool)Get(play, "Enabled") && ReferenceEquals(play, Call(panel, "Hit", At(play))) &&
                     (float)Get(Get(Get(play, "Element"), "Rect"), "Bottom") <= (float)Get(Get(panel, "frame"), "Bottom"),
                     "the scan Play button is fully visible and interactive");
-                Picture("solo");
+                Picture("all");
                 Click("Back");
                 Click("Previous"); Click("Help");
                 string help = Text();
-                Require(help.Contains(".mid / .midi") && help.Contains("Mutopia Project") && help.Contains(".mid file") &&
-                    help.Contains("MIDI file") && help.Contains("下载") && help.Contains("MuseScore Studio") &&
-                    help.Contains("「文件」→「导出」") && help.Contains("格式选 MIDI"),
-                    "MIDI help identifies the file types, download links and editor export command");
-                Picture("midi");
+                Require(help.Contains("乐谱说明") && help.Contains("UTF-8") && help.Contains(".txt") && help.Contains("多选") &&
+                    help.Contains("复制完整制谱说明") && help.Contains("曲名=") && help.Contains("乐器=吉他") && !help.Contains("MIDI"),
+                    "help explains local TXT files, the format and multi-select");
+                Picture("guide");
                 Viewport(800, 400, 1);
                 Require((float)Get(panel, "maxScroll") == 0 && (bool)Get(Commands("Import").Single(), "Enabled"),
-                    "both recommendations and Import fit the compact window without scrolling");
-                foreach (string site in new[] { "www.mutopiaproject.org", "musescore.org" })
-                {
-                    var label = Parts().Single(p => ((string)Get(Get(p, "Element"), "Text")).Contains(site));
-                    Require(Get(label, "Action").ToString() == "None" && Get(Get(label, "Element"), "Kind").ToString() == "Text",
-                        "the complete address stays together as plain text " + site);
-                }
-                Picture("midi-compact", 800, 400);
+                    "the example and actions fit the compact window without scrolling");
+                Picture("guide-compact", 800, 400);
                 Viewport(800, 320, 1);
-                ScrollToButton("Import", "midi-scrolled", 800, 320);
+                ScrollToButton("Import", "guide-scrolled", 800, 320);
                 Viewport(1280, 900, 1.5f);
                 Require(Text() == help, "rescaling preserves the complete help text and import action");
-                Require(Parts().All(p => !((string)Get(Get(p, "Element"), "Text")).StartsWith("」", StringComparison.Ordinal)),
-                    "the closing quote of an instruction stays with its menu label");
-                Picture("midi-scaled", 1280, 900);
+                Picture("guide-scaled", 1280, 900);
+                var copyAt = At(Commands("CopyGuide").Single());
+                Frame(copyAt, true); Frame(Vector2.Zero);
+                Require(copies == 0, "dragging off the guide button does not copy");
+                Frame(copyAt, true); Call(shell, "CancelForFocusLoss"); Frame(copyAt); Frame(Vector2.Zero);
+                Require(copies == 0 && Text().Contains("乐谱说明"), "lost focus cancels the copy gesture and retains the guide");
+                Click("CopyGuide");
+                Require(copies == 1 && Text().Contains("复制失败") && !Text().Contains("已复制"), "clipboard refusal is visible");
+                accept = true;
+                Click("CopyGuide");
+                var guide = panel.GetType().Assembly.GetType("JueMingR.TerrariaHost.F5.InstrumentScoreGuide");
+                Require(copies == 2 && Text().Contains("已复制") &&
+                    copied == (string)guide.GetProperty("Text", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null),
+                    "a successful retry delivers the complete guide, not the compact example");
+                CheckGuide(copied);
                 Click("Back"); Click("Detail");
                 Require(Parts().Count(p => (int)Get(p, "Item") > 0) == 8 && Text().Contains(warning) &&
                     !Text().Contains("手持") && !Text().Contains("时长已计入"), "detail shows all eight real versions without held-item decoration");
-                Require(Text().Contains("演奏内容") && Text().Contains("版本时长"),
-                    "detail identifies each part and its version time");
+                Require(Text().Contains("适配详情") && Text().Contains("版本时长") && Text().Contains("原谱 00:01 · 240 拍/分"),
+                    "detail identifies the source speed and time separately from each plan");
                 CheckVersions(Parts(), worker.Current.Entries[0].Song);
                 ScrollToButton("Play", "versions-scaled", 1280, 900);
                 Viewport(960, 760, 1);
-                Require((float)Get(Get(Get(Commands("Play").Single(), "Element"), "Rect"), "Bottom") <= (float)Get(Get(panel, "frame"), "Bottom"),
-                    "the standard pulse detail fits its entire Play button before scrolling");
+                var detailIcon = Parts().First(p => (int)Get(p, "Item") > 0);
+                Frame(At(detailIcon));
+                Require(ReferenceEquals(detailIcon, Get(panel, "hovered")), "detail icon uses its drawn hover rectangle");
                 Picture("versions");
                 Click("Back"); Click("Delete");
                 Require(Commands("Confirm").Length == 1 && worker.Current.Entries.Count == 7 &&
                     Text().Contains(worker.Current.Entries[0].Name) && Text().Contains("保留原文件"),
                     "confirmation names the full song and keeps the original file");
                 Click("Back");
+                Click("Detail", 1);
+                Require(broken.Song == null && broken.Status.Contains("第 3 行") && broken.Status.Contains("第 4 格") &&
+                    Text().Contains(broken.Status.Replace("\n", "")) && Text().Contains("重新导入") &&
+                    !Text().Contains("已复制") && Commands("Play").Length == 0, "bad score retains all error positions and cannot play");
+                Picture("errors");
+                Viewport(800, 320, 1);
+                ScrollToButton("CopyError", "errors-scrolled", 800, 320);
+                Viewport(960, 760, 1);
+                Click("CopyError");
+                Require(copies == 3 && copied == broken.Status && Text().Contains("已复制"), "copy preserves all error lines verbatim");
+                Click("Back"); Click("Delete", 1); Click("Confirm"); Wait(); Frame(Vector2.Zero);
+                Require(worker.Current.Find(broken.Id) == null && File.ReadAllText(brokenPath).Contains("8 9 10 11"),
+                    "explicit removal never touches the original");
+                Import(brokenPath, "曲名=已改正\n类型=旋律\n1 0 1 0 |");
+                Frame(Vector2.Zero);
+                Require((bool)Get(Commands("Play")[0], "Enabled") && Text().Contains("已改正") &&
+                    worker.Current.Find(broken.Id) == null, "manual reimport creates a fresh playable entry");
+                Click("Delete"); Click("Confirm"); Wait(); Frame(Vector2.Zero);
+                entries.RemoveAt(entries.Count - 1);
                 if (graphics == null)
                 {
                     using (new NativeBlueprintInputContinuityChecks.ImeScope(Get(panel, "input")))
@@ -319,6 +386,7 @@ namespace NativeWorldTextProbe
             }
             finally
             {
+                Set(panel, "copy", originalCopy);
                 Call(player, "Stop"); Call(shell, "CloseAndSubmitPosition");
                 Main.CurrentInputTextTakerOverride = owner; Main.blockInput = block; PlayerInput.WritingText = writing;
                 PlayerInput.MouseInfo = originalMouse; Main.playerInventory = inventory;

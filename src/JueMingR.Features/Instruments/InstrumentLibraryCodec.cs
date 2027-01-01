@@ -7,14 +7,14 @@ using System.Text;
 namespace JueMingR.Features.Instruments
 {
     // All lengths precede their values and are bounded before allocation.
-    // The checksum covers ids, user names and MIDI copies together. Adaptations
-    // are process-local and cannot go stale across algorithm updates.
+    // The checksum covers ids, user names and unmodified score copies together.
+    // Score validity belongs to the parser, never to the archive decoder.
     internal static class InstrumentLibraryCodec
     {
         internal const int MaximumEntries = 64;
         internal const int MaximumSources = 8 * 1024 * 1024;
         internal const int MaximumDocument = MaximumSources + 16384;
-        private const int Magic = 0x4C494D4A; // JMIL
+        private const int Magic = 0x53494D4A; // JMIS
         private const int Version = 1;
         private const int MaximumName = 40;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -39,10 +39,6 @@ namespace JueMingR.Features.Instruments
                 name = name.Substring(0, char.IsHighSurrogate(name[MaximumName - 1]) ? MaximumName - 1 : MaximumName).TrimEnd();
             return ValidName(name) ? name : "未命名曲目";
         }
-
-        internal static bool MidiHeader(byte[] bytes) =>
-            bytes != null && bytes.Length >= 14 && bytes.Length <= InstrumentSong.MaximumBytes &&
-            bytes[0] == 'M' && bytes[1] == 'T' && bytes[2] == 'h' && bytes[3] == 'd';
 
         internal static byte[] Encode(List<InstrumentEntry> entries)
         {
@@ -92,9 +88,11 @@ namespace JueMingR.Features.Instruments
                     string name = Utf8.GetString(reader.ReadBytes(size));
                     if (!ValidName(name)) throw new InvalidDataException();
                     size = reader.ReadInt32();
-                    if (size < 14 || size > remaining || size > InstrumentSong.MaximumBytes) throw new InvalidDataException();
+                    // Even an empty or malformed TXT must reopen as a removable
+                    // error entry without putting the other songs in read-only mode.
+                    if (size < 0 || size > remaining || size > InstrumentSong.MaximumBytes) throw new InvalidDataException();
                     var source = reader.ReadBytes(size);
-                    if (source.Length != size || !MidiHeader(source)) throw new InvalidDataException();
+                    if (source.Length != size) throw new InvalidDataException();
                     remaining -= size;
                     entries.Add(new InstrumentEntry(id.ToString("N"), name, source));
                 }

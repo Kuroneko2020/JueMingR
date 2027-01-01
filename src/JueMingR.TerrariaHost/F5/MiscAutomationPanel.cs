@@ -28,7 +28,7 @@ namespace JueMingR.TerrariaHost.F5
         private readonly List<F5Element> libraryRows=new List<F5Element>();
         private ItemUiControl libraryControl;
         private static readonly F5RowDescription libraryDescription=new F5RowDescription(Instruments.HostInstrumentLibrary.ActionId,
-            "导入 MIDI 曲目，选择曲目后用手持乐器自动演奏");
+            "导入本地 TXT 数字谱，选曲后用乐器自动演奏");
         internal Action<string,F5Rect> HotkeyClicked;
         private Action<F5Rect> companionOpen;
         private static readonly F5RowDescription companionDescription=new F5RowDescription("companions.manage","创建和管理自己的队友，查看背包、装备与行为设置");

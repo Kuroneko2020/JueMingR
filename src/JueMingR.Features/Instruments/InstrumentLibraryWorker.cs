@@ -10,12 +10,14 @@ namespace JueMingR.Features.Instruments
     public sealed class InstrumentLibraryWorker
     {
         public const int MaximumDocument = InstrumentLibraryCodec.MaximumDocument;
-        // Count shared backing arrays conservatively for the 32-bit host.
-        private const int MaximumEvents = 2 * 1024 * 1024;
-        private const string NoSpace = "演奏版本占用过多，请删除其他曲目后重试。";
+        public const int MaximumSelection = InstrumentLibraryCodec.MaximumEntries;
+        // Count each version conservatively, even when sharing events. Grid
+        // address + time + index + pitch occupy 24 bytes in this x86 host.
+        private const int MaximumEvents = 32 * 1024 * 1024 / 24;
+        private const string NoSpace = "曲库音符过多，请删除其他曲目后重试。";
         private sealed class Edit
         {
-            internal IMidiFile File;
+            internal IInstrumentFile[] Files;
             internal string Id;
             internal string Name;
             internal long Ticket;
@@ -27,6 +29,7 @@ namespace JueMingR.Features.Instruments
         private volatile InstrumentLibrarySnapshot current = InstrumentLibrarySnapshot.Empty;
         private Edit request;
         private bool stopping;
+        private volatile bool cancelImport;
         private CancellationTokenSource active;
         private string generating;
 
@@ -45,7 +48,15 @@ namespace JueMingR.Features.Instruments
         }
 
         public InstrumentLibrarySnapshot Current => current;
-        public long Import(IMidiFile file) => file == null ? 0 : Submit(new Edit { File = file });
+        public long Import(IReadOnlyList<IInstrumentFile> files)
+        {
+            if (files == null || files.Count == 0 || files.Count > MaximumSelection) return 0;
+            // One bounded request contains read capabilities only. Source
+            // bytes are read one file at a time by the storage owner.
+            var batch = new IInstrumentFile[files.Count];
+            for (int i = 0; i < batch.Length; i++) batch[i] = files[i];
+            return Submit(new Edit { Files = batch });
+        }
         public long Rename(string id, string name) => !InstrumentLibraryCodec.ValidName(name) ? 0 :
             Submit(new Edit { Id = id, Name = name });
         public long Delete(string id) => Submit(new Edit { Id = id });
@@ -56,7 +67,7 @@ namespace JueMingR.Features.Instruments
             {
                 var published = current;
                 if (stopping || request != null || !published.Writable ||
-                    edit.File == null && published.Find(edit.Id) == null) return 0;
+                    edit.Files == null && published.Find(edit.Id) == null) return 0;
                 edit.Ticket = published.Completed + 1;
                 request = edit;
                 if (edit.Id != null && edit.Name == null && generating == edit.Id) active.Cancel();
@@ -75,7 +86,11 @@ namespace JueMingR.Features.Instruments
             }
             // Never join from a frame callback. Process exit can grant a
             // bounded drain to a write already accepted from the player.
-            return milliseconds > 0 && thread.Join(milliseconds);
+            if (milliseconds > 0 && thread.Join(milliseconds)) return true;
+            // A running OS call retains its lease. Drop an unfinished batch
+            // between reads rather than committing a partial selection.
+            cancelImport = true;
+            return false;
         }
 
         private void Publish() =>
@@ -159,25 +174,59 @@ namespace JueMingR.Features.Instruments
             writable = true;
         }
 
+        private static bool Duplicate(List<InstrumentEntry> candidate, byte[] source)
+        {
+            // Compare equal-sized copies directly. Framework's enumerable
+            // SequenceEqual would walk each byte through an enumerator.
+            foreach (var entry in candidate)
+            {
+                if (entry.Source.Length != source.Length) continue;
+                int i = 0;
+                while (i < source.Length && entry.Source[i] == source[i]) i++;
+                if (i == source.Length) return true;
+            }
+            return false;
+        }
+
+        private static string AddSource(IInstrumentFile file, List<InstrumentEntry> candidate, int position, ref int remaining)
+        {
+            if (candidate.Count == InstrumentLibraryCodec.MaximumEntries) return "曲库最多保存 64 首。";
+            byte[] source;
+            string name;
+            try { source = file.Read(InstrumentSong.MaximumBytes, out name); }
+            catch (FormatException e) { return e.Message; }
+            catch (Exception) { return "未能读取文件，请重新选择。"; }
+            if (source == null || source.Length > InstrumentSong.MaximumBytes) return "未能读取所选乐谱。";
+            if (Duplicate(candidate, source)) return "曲库中已有相同乐谱。";
+            if (source.Length > remaining) return "曲库文件合计不能超过 8 MiB。";
+
+            // Only probe the title before committing. Full validation and all
+            // versions share Generate's cancellable parse after publication.
+            string title = InstrumentSong.ReadName(source) ?? InstrumentLibraryCodec.InitialName(name);
+            candidate.Insert(position, new InstrumentEntry(Guid.NewGuid().ToString("N"), title, source));
+            remaining -= source.Length;
+            return null;
+        }
+
         private void Apply(Edit edit)
         {
             var candidate = new List<InstrumentEntry>(entries);
-            if (edit.File != null)
+            string notice = null;
+            if (edit.Files != null)
             {
-                byte[] source;
-                string name;
-                try { source = edit.File.Read(InstrumentSong.MaximumBytes, out name); }
-                catch (FormatException e) { message = e.Message; return; }
-                catch (Exception) { message = "未能读取所选文件，请重新选择。"; return; }
-                if (!InstrumentLibraryCodec.MidiHeader(source))
-                { message = "未能识别 MIDI 文件，请检查文件是否完整。"; return; }
-                if (entries.Any(e => e.Source.SequenceEqual(source)))
-                { message = "曲库中已有这首曲目。"; return; }
-                if (entries.Count >= InstrumentLibraryCodec.MaximumEntries ||
-                    entries.Sum(e => e.Source.Length) + source.Length > InstrumentLibraryCodec.MaximumSources)
-                { message = "曲库最多保存 64 首，文件合计不能超过 8 MiB。"; return; }
-                candidate.Insert(0, new InstrumentEntry(Guid.NewGuid().ToString("N"),
-                    InstrumentLibraryCodec.InitialName(name), source));
+                int remaining = InstrumentLibraryCodec.MaximumSources - entries.Sum(e => e.Source.Length);
+                int added = 0;
+                for (int i = 0; i < edit.Files.Length && !cancelImport; i++)
+                {
+                    string reason = AddSource(edit.Files[i], candidate, added, ref remaining);
+                    if (reason == null) added++;
+                    else if (notice == null) notice = edit.Files.Length == 1 ? reason : "第 " + (i + 1) + " 份未导入，" + reason;
+                }
+                if (cancelImport) { message = "导入已取消。"; return; }
+                if (edit.Files.Length > 1)
+                    notice = "已导入 " + added + " 份乐谱" +
+                        (notice == null ? "。" : "，跳过 " + (edit.Files.Length - added) + " 份。" + notice);
+                if (added == 0) { message = notice; return; }
             }
             else
             {
@@ -210,7 +259,7 @@ namespace JueMingR.Features.Instruments
             }
             entries = candidate;
             identity = write.Identity;
-            message = null;
+            message = notice;
         }
 
         private void Generate(int index)

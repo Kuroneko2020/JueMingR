@@ -48,7 +48,7 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Platform.Llm.LlmPreset", "JueMingR.Platform.Llm.LlmProbeRecord", "JueMingR.Platform.Llm.LlmRequest",
                 "JueMingR.Platform.Llm.LlmStoredConfiguration", "JueMingR.Platform.Llm.LlmStoredConnection", "JueMingR.Platform.Llm.LlmToolCall",
                 "JueMingR.Platform.Llm.LlmToolDefinition", "JueMingR.Platform.Llm.LlmToolResult", "JueMingR.Platform.Llm.LlmTurn",
-                "JueMingR.Platform.Instruments.IInstrumentLibraryStorage", "JueMingR.Platform.Instruments.IMidiFile", "JueMingR.Platform.Instruments.IMidiFileDialog",
+                "JueMingR.Platform.Instruments.IInstrumentLibraryStorage", "JueMingR.Platform.Instruments.IInstrumentFile", "JueMingR.Platform.Instruments.IInstrumentFileDialog",
                 "JueMingR.Platform.Blueprint.IBlueprintImportSelection", "JueMingR.Platform.Blueprint.IBlueprintLibraryCatalog",
                 "JueMingR.Platform.Blueprint.IBlueprintLibraryFiles",
                 "JueMingR.Platform.Blueprint.IBlueprintLibraryLayoutSteps",

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using JueMingR.Features.Instruments;
 
@@ -8,37 +9,21 @@ namespace JueMingR.ArchitectureTests
 {
     internal static partial class InstrumentMusicChecks
     {
-        // Structural MIDI fixtures only. No song, audio or game process.
+        private const string Title = "曲名=练习\n";
+        private const string Tune = "类型=旋律\n";
+        private const string Chords = "类型=和弦\n";
+        private const string Guitar = "类型=指法\n乐器=吉他\n";
+        private const string Axe = "类型=指法\n乐器=吉他斧\n";
+        private const string Drums = "类型=指法\n乐器=鼓槌\n";
+
+        // In-memory format, arrangement and playback boundaries. No audio,
+        // shipped scores, library state or Terraria process.
         internal static void Check(List<string> failures)
         {
-            try
-            {
-                TimingAndHandoff();
-                Voices();
-                IsolatedParts();
-                DenseInput();
-                RejectInvalid();
-                MixedVoice();
-                RepeatedBass();
-                MovingCounterpart();
-                RepeatedContour();
-                LocalBurst();
-                FastAlternation();
-                StructuralPulse();
-                IsolatedPeak();
-                GuitarSolo();
-                ShortSemitones();
-                BrokenChords();
-                GuitarRegions();
-                IncompleteBacking();
-                TimedAttacks();
-                ArticulatedHolds();
-                LongHolds();
-                MeterAndPedal();
-                ChannelStops();
-                NoteLimit();
-            }
-            catch (Exception ex) { failures.Add("Instrument MIDI: " + ex); }
+            foreach (Action test in new Action[] { Syntax, InvalidFields, InvalidRows, Limits, AllInstruments,
+                Selection, Melody, GuitarChords, Timing, Handoff, FractionalHandoff, DenseInput })
+                try { test(); }
+                catch (Exception ex) { failures.Add("Instrument score " + test.Method.Name + ": " + ex); }
         }
 
         private static void Require(bool value, string message)
@@ -46,200 +31,127 @@ namespace JueMingR.ArchitectureTests
             if (!value) throw new InvalidOperationException(message);
         }
 
-        private static byte[] File(params byte[][] tracks)
-        {
-            var bytes = new List<byte> { 77,84,104,100, 0,0,0,6, 0,(byte)(tracks.Length == 1 ? 0 : 1),
-                0,(byte)tracks.Length, 0,100 };
-            foreach (byte[] track in tracks)
-            {
-                bytes.AddRange(new byte[] { 77,84,114,107, (byte)(track.Length >> 24), (byte)(track.Length >> 16),
-                    (byte)(track.Length >> 8), (byte)track.Length });
-                bytes.AddRange(track);
-            }
-            return bytes.ToArray();
-        }
+        private static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
+        private static InstrumentSong Parse(string body) => InstrumentSong.Parse(Bytes(Title + body));
 
-        private static void TimingAndHandoff()
-        {
-            // PPQ 100. At tick 100 change 500000 to 250000 us per quarter.
-            // The tempo track extends past the final release.
-            byte[] tempo = { 100,255,81,3,3,208,144, 129,72,255,47,0 };
-            byte[] repeated = { 50,144,60,90, 50,60,90, 25,60,0, 0,60,0, 75,60,90, 10,60,0, 0,255,47,0 };
-            var song = InstrumentSong.Parse(File(tempo, repeated));
-            var harp = song.Find(508);
-            var axe = song.Find(1305);
-            Require(song.DurationUs == 1000000 && harp.Events.Select(e => e.SourceUs).SequenceEqual(
-                new long[] { 250000, 500000, 750000 }), "shared tempo segments, running status and rests");
-            Require(harp.DurationUs == 1000000 && !harp.Adapted && axe.DurationUs == 1600000 && axe.Adapted,
-                "24-step axe budget must stretch quarter-second intervals without changing the source");
-            Require(!song.Find(4673).Playable && !song.Find(4715).Playable && song.Find(1) == null,
-                "a short unison has neither a guitar contour nor drum or chord evidence");
-            var cursor = new InstrumentTimeline(song);
-            cursor.Switch(harp);
-            for (int i = 0; i < 14; i++) cursor.Step();
-            Require(!cursor.TryPeek(out _), "respect the rest before the first attack");
-            cursor.Step();
-            for (int i = 0; i < 200; i++) cursor.Step();
-            Require(cursor.TryPeek(out var attack) && attack.SourceUs == 250000 && cursor.ElapsedUs == 250000,
-                "a blocked strike must hold its place without accumulating catch-up work");
-            cursor.Switch(axe);
-            Require(cursor.TryPeek(out var pending) && pending.SourceUs == 250000, "unconfirmed boundary survives switch");
-            cursor.Confirm();
-            cursor.Switch(harp);
-            Require(!cursor.TryPeek(out _), "confirmed boundary must not play twice");
-            cursor.Seek(.5);
-            cursor.Switch(axe);
-            Require(cursor.Progress == .5 && cursor.ElapsedUs == 800000 && cursor.TryPeek(out var midpoint) &&
-                midpoint.SourceUs == 500000, "seek and switch use one source position including the target");
-            cursor.Confirm();
-            cursor.Switch(null);
-            cursor.Switch(song.Find(4673));
-            Require(cursor.ElapsedUs == 800000 && cursor.DurationUs == 1600000, "unavailable hand preserves last version");
-            for (int i = 0; i < 23; i++) cursor.Step();
-            Require(!cursor.TryPeek(out _), "do not schedule the next swing early");
-            cursor.Step();
-            Require(cursor.TryPeek(out var final) && final.SourceUs == 750000, "next legal swing");
-            cursor.Confirm();
-            for (int i = 0; i < 24; i++) cursor.Step();
-            Require(cursor.Finished && !cursor.TryPeek(out _), "end at the original tail");
-            cursor.Seek(0);
-            Require(!cursor.Finished && cursor.ElapsedUs == 0 && !cursor.TryPeek(out _), "rewind restores initial rest");
-            cursor.Seek(1);
-            Require(cursor.Finished && !cursor.TryPeek(out _), "seeking to the end skips the backlog");
-
-            var offGrid = InstrumentSong.Parse(File(
-                new byte[] { 1,144,60,90, 100,255,47,0 },
-                new byte[] { 50,153,36,90, 51,255,47,0 }));
-            cursor = new InstrumentTimeline(offGrid);
-            cursor.Switch(offGrid.Find(508));
-            cursor.Step();
-            cursor.Switch(offGrid.Find(4673));
-            Require(!cursor.TryPeek(out _), "drum part still rests");
-            cursor.Switch(offGrid.Find(508));
-            Require(cursor.TryPeek(out var held) && held.SourceUs == 5000, "a silent handoff cannot erase a pending attack");
-        }
-
-        private static void Voices()
-        {
-            byte[] chord = { 0,144,60,100, 0,64,80, 0,67,75, 100,255,47,0 };
-            byte[] drums = { 0,153,42,90, 0,36,90, 100,255,47,0 };
-            var song = InstrumentSong.Parse(File(chord, drums));
-            Require(song.Versions.Count == 8 && song.Versions.All(v => v.Playable && v.Reason.Length > 0) &&
-                song.Versions.Select(v => v.ItemType).Distinct().Count() == 8, "eight independently usable versions");
-            foreach (int type in new[] { 4057, 4372, 4715 })
-                Require(song.Find(type).Events.Single().Index == 3, "native C region");
-            Require(song.Find(4673).Events.Single().Index == 0 && song.Find(4673).Adapted,
-                "simultaneous percussion retains the principal attack only");
-            Require(song.Find(494).Events.Single().Pitch == -1f && song.Find(508).Adapted,
-                "the sustained higher-velocity voice wins over a higher note; reduce polyphony explicitly");
-            var percussion = InstrumentSong.Parse(File(drums));
-            Require(percussion.Versions.Count(v => v.Playable) == 1 && percussion.Find(4673).Playable,
-                "no invented pitched part in drum-only material");
-            byte[] separate = { 0,144,60,90, 1,60,0, 0,64,90, 1,64,0, 0,67,90, 1,67,0, 60,255,47,0 };
-            Require(!InstrumentSong.Parse(File(separate)).Find(4057).Playable, "nearby non-overlapping notes are not a chord");
-        }
-
-        // Identical non-overlapping pulses only. A score's activity can be
-        // moved between channel 10 and a pitched track without adding music.
-        private static byte[] Pulses(bool drum, int count, int spacing)
-        {
-            var track = new List<byte>();
-            byte status = (byte)(drum ? 153 : 144), key = (byte)(drum ? 36 : 60);
-            for (int i = 0; i < count; i++)
-            {
-                int delta = i == 0 ? 0 : spacing - 10;
-                if (delta >= 128) track.Add((byte)(128 | (delta >> 7)));
-                track.AddRange(new byte[] { (byte)(delta & 127),status,key,90, 10,status,key,0 });
-            }
-            track.AddRange(new byte[] { 90,255,47,0 });
-            return track.ToArray();
-        }
-
-        private static void IsolatedParts()
-        {
-            byte[] chord = { 0,145,60,100, 0,64,80, 0,67,75, 10,60,0, 0,64,0, 0,67,0, 90,255,47,0 };
-            byte[] hit = Pulses(true, 1, 100);
-            var shortSample = InstrumentSong.Parse(File(chord, hit));
-            Require(shortSample.Versions.All(v => v.Playable && v.Events.Count == 1),
-                "one coherent short test event remains usable for every instrument");
-
-            byte[] line = Pulses(false, 360, 100);
-            var song = InstrumentSong.Parse(File(line, chord, hit));
-            Require(song.DurationUs == 180000000 && song.Find(508).Events.Count == 360,
-                "the continuous source line survives the isolated auxiliary parts");
-            foreach (int type in new[] { 4057, 4372, 4715, 4673 })
-            {
-                var version = song.Find(type);
-                Require(!version.Playable && version.Events.Count == 0 && version.DurationUs == 0 &&
-                    !String.IsNullOrEmpty(version.Reason), "a lone chord or drum cannot stand for a long active score");
-            }
-            var percussion = InstrumentSong.Parse(File(Pulses(true, 360, 100), chord));
-            Require(percussion.Versions.Single(v => v.Playable).ItemType == 4673,
-                "a sustained drum part does not turn an isolated chord into a melody");
-            Require(!InstrumentSong.Parse(File(line, Pulses(true, 12, 20))).Find(4673).Playable,
-                "many taps in one brief cluster do not establish an ongoing part");
-            Require(!InstrumentSong.Parse(File(line, Pulses(true, 3, 16000))).Find(4673).Playable,
-                "a few distant attacks cannot count the long rests as activity");
-            var sparse = InstrumentSong.Parse(File(line, Pulses(true, 18, 2000))).Find(4673);
-            Require(sparse.Playable && sparse.Events.Count == 18 && sparse.DurationUs == song.DurationUs,
-                "an independently recurring sparse part is usable despite a low attack ratio");
-        }
-
-        private static void DenseInput()
-        {
-            var dense = new List<byte> { 0,144,60,90 };
-            for (int i = 0; i < 4096; i++) dense.AddRange(new byte[] { 0,60,70 });
-            dense.AddRange(new byte[] { 100,255,47,0 });
-            var song = InstrumentSong.Parse(File(dense.ToArray()));
-            Require(song.Find(508).Events.Count == 1 && song.Find(508).DurationUs == 500000,
-                "same-tick density cannot multiply uses or extend the source");
-            var run = new List<byte> { 0,144,60,90 };
-            for (int i = 1; i < 2048; i++) run.AddRange(new byte[] { 100,60,90 });
-            run.AddRange(new byte[] { 100,255,47,0 });
-            var longSong = InstrumentSong.Parse(File(run.ToArray()));
-            var cursor = new InstrumentTimeline(longSong);
-            cursor.Switch(longSong.Find(508));
-            for (int i = 1023; i >= 0; i--)
-            {
-#if DEBUG
-                long reads = cursor.EventReads;
-#endif
-                cursor.Seek(i / 1024d);
-#if DEBUG
-                Require(cursor.EventReads - reads <= 12, "binary search bound for 2048 attacks");
-                reads = cursor.EventReads;
-                cursor.Step();
-                Require(cursor.EventReads - reads == 1, "waiting checks only the next event");
-#endif
-                Require(cursor.TryPeek(out var next) && next.SourceUs == i * 1000000L, "random access after large seeks");
-            }
-        }
-
-        private static void RejectInvalid()
-        {
-            byte[] one = File(new byte[] { 0,144,60,90, 100,255,47,0 });
-            for (int i = 0; i < one.Length; i++) Reject(one.Take(i).ToArray());
-            byte[] bad = (byte[])one.Clone();
-            bad[9] = 2; Reject(bad);
-            bad[9] = 0; bad[12] = 128; Reject(bad);
-            Reject(File(new byte[] { 0,60,100, 10,255,47,0 }));
-            Reject(File(new byte[] { 0,144,60,90, 0,255,1,0, 10,60,0, 10,255,47,0 }));
-            Reject(File(new byte[] { 0,144,60,90, 0,255,81,3,0,0,0, 100,255,47,0 }));
-            Reject(File(new byte[] { 0,144,60,90, 255,255,255,255,0,255,47,0 }));
-            Reject(File(new byte[] { 0,144,60,90, 255,255,255,127,255,47,0 }));
-            Reject(File(new byte[] { 0,144,60,90, 100,255,47,0, 0,0 }));
-            Reject(File(new byte[] { 0,144,60,90, 100,255,47,0 }, new byte[] { 0,60,0, 100,255,47,0 }));
-            Reject(new byte[InstrumentSong.MaximumBytes + 1]);
-            try { InstrumentSong.Parse(one, new CancellationToken(true)); }
-            catch (OperationCanceledException) { return; }
-            throw new InvalidOperationException("cancelled import returned a result");
-        }
-
-        private static void Reject(byte[] bytes)
+        private static void Reject(byte[] bytes, params string[] details)
         {
             try { InstrumentSong.Parse(bytes); }
-            catch (FormatException) { return; }
-            throw new InvalidOperationException("invalid or unsupported MIDI was accepted");
+            catch (FormatException ex)
+            {
+                Require(ex.Message.Length > 0 && ex.Message.Length <= 512 && details.All(d => ex.Message.Contains(d)),
+                    "expected " + string.Join(", ", details) + " in " + ex.Message);
+                return;
+            }
+            throw new InvalidOperationException("accepted invalid input, expected " + string.Join(", ", details));
+        }
+
+        private static void Syntax()
+        {
+            byte[] bytes = Bytes("\ufeff\r\n 版本\t= 1\r\n\t曲名 = 名=称 \t\r\n \t \n" +
+                "类型 = 指法\r\n 乐器=吉他\t\r\n1 0 5 -|1\t1 5 - |");
+            var song = InstrumentSong.Parse(bytes);
+            Require(song.Name == "名=称" && InstrumentSong.ReadName(bytes) == song.Name &&
+                song.Tempo == 90 && song.GridPerBeat == 1 && song.TotalGrids == 8 && song.DurationUs == 5333333,
+                "BOM, mixed line endings, first equals, last unterminated line and defaults");
+            var guitar = song.Find(4057);
+            Require(guitar.Events.Select(e => e.Grid).SequenceEqual(new[] { 0, 2, 4, 5, 6 }) &&
+                guitar.Events.Select(e => e.Index).SequenceEqual(new[] { 0, 4, 0, 0, 4 }) &&
+                guitar.Events.Select(e => e.SourceUs).SequenceEqual(new long[] { 0, 1333333, 2666667, 3333333, 4000000 }),
+                "first exercise, no invented attacks at rests or holds");
+            song = Parse("每拍格数=1\n拍号=6/8\n速度=180\n" + Tune + "0 0 0 0 0 1 |\n \n- - 1 0 0 0|");
+            Require(song.DurationUs == 4000000 && song.TotalGrids == 12 &&
+                song.Find(508).Events.Select(e => e.Grid).SequenceEqual(new[] { 5, 8 }), "6/8 and cross-row hold");
+            var corrupt = Bytes(Title + Tune).Concat(new byte[] { 0xc0, 0xaf }).ToArray();
+            Require(InstrumentSong.ReadName(corrupt) == "练习" && InstrumentSong.ReadName(Bytes(Tune + Title)) == null,
+                "header hint ignores malformed body and never uses section data");
+            Reject(corrupt, "第 3 行", "UTF-8");
+            Reject(Bytes("曲名=坏\r类型=旋律\n1 2 3 0|"), "第 1 行", "换行");
+            Reject(Bytes("\ufeff\ufeff" + Title + Tune + "1 2 3 0|"), "BOM");
+            Reject(Bytes("MThd\0\0\0\u0006"), "第 1 行");
+        }
+
+        private static void InvalidFields()
+        {
+            const string row = "1 0 0 0 |";
+            Reject(null, "为空");
+            Reject(new byte[0], "为空");
+            Reject(Bytes(Tune + row), "曲名");
+            Reject(Bytes(Title), "类型");
+            Reject(Bytes(Title + Tune), "第 2 行", "谱行");
+            Reject(Bytes(Title + "类型=指法\n" + row), "第 2 行", "乐器");
+            Reject(Bytes(Title + Tune + "乐器=吉他\n" + row), "第 3 行", "吉他");
+            Reject(Bytes(Title + Chords + "乐器=吉他斧\nG 0 0 0|"), "第 3 行", "吉他斧");
+            Reject(Bytes(Title + Guitar + "调号=1=C\n" + row), "调号");
+            Reject(Bytes(Title + Tune + row + "\n乐器=竖琴"), "第 4 行", "谱行之前");
+            Reject(Bytes(Title + Tune + "速度=110\n" + row), "第 3 行", "第一段之前");
+            Reject(Bytes(Title + "乐器=竖琴\n" + Tune + row), "第 2 行", "类型之后");
+            Reject(Bytes(Title + Title + Tune + row), "重复");
+            Reject(Bytes(Title + Guitar + "乐器=雨歌\n" + row), "重复");
+            Reject(Bytes(Title + Tune + "调号=1=C\n调号=1=G\n" + row), "重复");
+            foreach (string field in new[] { "版本=2", "版本=01", "拍号=1/1", "拍号=32/32", "拍号=33/4", "拍号=4/8/4",
+                "拍号=0/2", "拍号=3 /4", "每拍格数=0", "每拍格数=17", "速度=1.2", "速度=+1", "速度=０１", "速度=0",
+                "速度=1000", "速度=" + new string('9', 5000), "节拍=90", "类型=合奏", "速度= \t", "类型＝和弦" })
+                Reject(Bytes(Title + field + "\n" + Tune + row), "第 2 行");
+            foreach (string field in new[] { "调号=1=", "调号=1=c", "调号=2=C", "调号=1=C##", "调号=1=Cb#",
+                "调号=1= C", "调号=1=H", "乐器=吉它", "乐器=鼓槌" })
+                Reject(Bytes(Title + Tune + field + "\n" + row), "第 3 行");
+            foreach (string name in new[] { " ", "\u3000", "名\t称", "名\u2028称", "名\u2029称", "名\0称", new string('名', 41) })
+            {
+                var invalid = Bytes("曲名=" + name + "\n" + Tune + row);
+                Require(InstrumentSong.ReadName(invalid) == null, "invalid name used for import");
+                Reject(invalid, "曲名");
+            }
+        }
+
+        private static void InvalidRows()
+        {
+            Reject(Bytes(Title + "\n" + Guitar + "1 0 5 |"), "第 5 行", "第 1 小节", "3 格", "还差 1 格");
+            Reject(Bytes(Title + Guitar + "1 0 5 1 |\n\n1 0 - 5 |"), "第 6 行", "第 1 段", "第 2 小节", "第 3 格", "延音");
+            Reject(Bytes(Title + Guitar + "1 0 5 1 |\n" + Drums + "- - 5 0|"), "第 2 段", "第 1 格");
+            Reject(Bytes(Title + Guitar + "1 9 0 0 |"), "第 2 格", "1 到 6 档");
+            Reject(Bytes(Title + Guitar + "1 9 10 0 |"), "第 2 格", "第 3 格");
+            Reject(Bytes(Title + Tune + "1 2=3 3 0 |"), "第 3 行", "第 2 格", "2=3");
+            Reject(Bytes(Title + Tune + "1 2\n3 0 |"), "第 3 行", "还差 2 格", "|");
+            Reject(Bytes(Title + Tune + "曲名=错放|\n1 2 3 0|"), "曲名", "第一段之前");
+            Reject(Bytes(Title + Guitar + "1 0 5 0 |\n" + Drums + "1 0 0 0|1 0 0 0|"), "第 5 行", "小节");
+            Reject(Bytes(Title + Tune + "0 0 0 0 |"), "第 2 行", "起音");
+            foreach (string row in new[] { "|1 2 3 0|", "1 2 3 0||", "1 2 3 0", "1 2\n3 0 |", "1 2 3 0 0|",
+                "1 2 3 0｜", "1　2 3 0 0|", "1 2 3 0 | // 注释", "- 1 2 0 |" })
+                Reject(Bytes(Title + Tune + row), "第 3 行");
+            foreach (string symbol in new[] { "8", "11", "0'", "##4", "#", "bb7", "b", "1',", "1’", "1，", "♯4", "１", "C", "00" })
+                Reject(Bytes(Title + Tune + symbol + " 0 0 0|"), "第 1 格", "旋律");
+            foreach (string symbol in new[] { "G7", "G/B", "Am7", "am", "M", "m", "F##", "AbM", "Cmm", "Bm#", "A♭" })
+                Reject(Bytes(Title + Chords + symbol + " 0 0 0|"), "第 1 格", "和弦");
+        }
+
+        private static void Limits()
+        {
+            var row = Bytes(Title + Tune + "1 0 0 0 |");
+            var maximum = new byte[InstrumentSong.MaximumBytes];
+            Array.Copy(row, maximum, row.Length);
+            for (int i = row.Length; i < maximum.Length; i++) maximum[i] = 32;
+            Require(InstrumentSong.Parse(maximum).TotalGrids == 4, "exact byte bound");
+            Reject(new byte[InstrumentSong.MaximumBytes + 1], "4 MiB");
+            const string fast = "速度=999\n每拍格数=2\n";
+            string repeated = string.Concat(Enumerable.Repeat("1 1 1 1 1 1 1 1|", 8192));
+            Require(Parse(fast + Tune + repeated).Find(508).Events.Count == 65536, "exact attack bound");
+            Reject(Bytes(Title + fast + Tune + repeated + "1 0 0 0 0 0 0 0|"), "65536");
+            Reject(Bytes(Title + fast + Tune + repeated + "\n" + Drums + "1 0 0 0 0 0 0 0|"), "65536");
+            string hour = "速度=1\n" + Tune + string.Concat(Enumerable.Repeat("1 0 0 0|", 15));
+            Require(Parse(hour).DurationUs == 3600000000L, "one hour, wide microsecond arithmetic");
+            Reject(Bytes(Title + hour + "1 0 0 0|"), "60 分钟");
+            // 640,000 silent grids push 3600 * gap beyond Int32. There are
+            // still only two attacks, both playable at the original speed.
+            string quiet = string.Concat(Enumerable.Repeat("0 ", 16)) + "|";
+            string hit = "1" + quiet.Substring(1);
+            var sparse = Parse("拍号=1/16\n速度=999\n每拍格数=16\n" + Axe + hit +
+                string.Concat(Enumerable.Repeat(quiet, 40000)) + hit).Find(1305);
+            Require(sparse.Tempo == 999 && sparse.Events.Count == 2 && sparse.Events[1].Grid == 640016,
+                "long rests, wide gap arithmetic, no invented attacks");
+            try { InstrumentSong.Parse(row, new CancellationToken(true)); }
+            catch (OperationCanceledException) { return; }
+            throw new InvalidOperationException("cancelled import published a score");
         }
     }
 }

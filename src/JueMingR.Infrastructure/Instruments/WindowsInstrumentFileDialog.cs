@@ -1,38 +1,43 @@
 using System;
+using System.Collections.Generic;
 using JueMingR.Infrastructure.Blueprint;
 using JueMingR.Platform.Blueprint;
 using JueMingR.Platform.Instruments;
 
 namespace JueMingR.Infrastructure.Instruments
 {
-    public sealed class WindowsInstrumentFileDialog : IMidiFileDialog
+    public sealed class WindowsInstrumentFileDialog : IInstrumentFileDialog
     {
         private readonly WindowsBlueprintFileDialog dialog;
-        private IMidiFile selection;
+        private readonly int limit;
+        private IReadOnlyList<IInstrumentFile> selection;
 
-        public WindowsInstrumentFileDialog()
+        public WindowsInstrumentFileDialog(int maximumFiles)
         {
             // Reuse the process-wide native dialog slot and STA shutdown.
             // This path bypasses blueprint tickets and export handling.
-            dialog = new WindowsBlueprintFileDialog("导入曲目", "MIDI 文件 (*.mid;*.midi)", "*.mid;*.midi",
-                path => selection = new WindowsMidiFile(path));
+            limit = maximumFiles;
+            dialog = new WindowsBlueprintFileDialog("导入乐谱（可多选）", "数字谱 (*.txt)", "*.txt", limit,
+                paths => selection = Array.AsReadOnly(Array.ConvertAll(paths, path => new WindowsInstrumentFile(path))));
         }
 
         public bool TryShow(Guid request, IntPtr owner, long generation) =>
             dialog.TryShow(new BlueprintFileDialogRequest(request, BlueprintFileDialogKind.Import, owner,
                 generation, default(DateTime), 0, null));
 
-        public bool TryTake(out Guid request, out long generation, out IMidiFile file, out bool failed)
+        public bool TryTake(out Guid request, out long generation, out IReadOnlyList<IInstrumentFile> files, out string error)
         {
-            request = Guid.Empty; generation = 0; file = null; failed = false;
+            request = Guid.Empty; generation = 0; files = null; error = null;
             if (!dialog.TryTake(out var result)) return false;
             request = result.RequestId;
             generation = result.SessionGeneration;
             // TryTake acquires the STA publication lock before we inspect its selection.
-            if (result.Outcome == BlueprintFileDialogOutcome.Selected) file = selection;
+            if (result.Outcome == BlueprintFileDialogOutcome.Selected) files = selection;
             selection = null;
-            failed = result.Outcome == BlueprintFileDialogOutcome.Failed ||
-                result.Outcome == BlueprintFileDialogOutcome.Selected && file == null;
+            if (result.Outcome == BlueprintFileDialogOutcome.Failed ||
+                result.Outcome == BlueprintFileDialogOutcome.Selected && files == null)
+                error = result.ErrorCode == "dialog-selection-limit"
+                    ? "一次最多选择 " + limit + " 份乐谱，请分批导入。" : "未能打开或选择 TXT 文件。";
             return true;
         }
 

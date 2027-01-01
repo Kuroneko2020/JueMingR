@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using JueMingR.Platform.Hotkeys;
@@ -85,6 +86,9 @@ namespace NativeWorldTextProbe
                 var key = NativeToolsUiChecks.Controls(misc).Single(c => Get(c, "Command").ToString() == "Hotkey" &&
                     (string)Get(Get(c, "Element"), "HotkeyTarget") == id);
                 NativeQuickUiChecks.FinalHint(shell, Get(key, "Element"), "双击设置打开曲库的快捷键");
+                var title = ((IEnumerable)Get(misc, "elements")).Cast<object>().Single(e =>
+                    (string)GetOptional(e, "Text") == "自动演奏" && GetOptional(e, "Description") != null);
+                NativeQuickUiChecks.FinalHint(shell, title, "导入本地 TXT 数字谱，选曲后用乐器自动演奏");
                 int builds = (int)Get(misc, "LayoutBuildCount");
                 for (int i = 0; i < 120; i++) NativeProcessingUiChecks.Prepare(context, 960, 760, 1);
                 Require((int)Get(misc, "LayoutBuildCount") == builds && ReferenceEquals(entry, Get(misc, "libraryControl")),

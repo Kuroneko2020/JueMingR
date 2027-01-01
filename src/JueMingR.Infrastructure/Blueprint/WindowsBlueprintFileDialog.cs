@@ -11,14 +11,16 @@ namespace JueMingR.Infrastructure.Blueprint
     {
         private static int processSlot;
         private readonly string sourceTitle, sourceFilter, sourcePattern;
-        private readonly Action<string> sourceSelected;
+        private readonly Action<string[]> sourceSelected;
+        private readonly int sourceLimit;
         public WindowsBlueprintFileDialog() { }
 
         // The instrument adapter shares the HWND checks, STA and process slot.
         // Only its own infrastructure callback ever sees the selected path.
-        internal WindowsBlueprintFileDialog(string title, string filterName, string pattern, Action<string> selected)
+        internal WindowsBlueprintFileDialog(string title, string filterName, string pattern, int limit, Action<string[]> selected)
         {
             sourceTitle = title; sourceFilter = filterName; sourcePattern = pattern;
+            sourceLimit = limit;
             sourceSelected = selected ?? throw new ArgumentNullException(nameof(selected));
         }
         private readonly object gate = new object();
@@ -94,7 +96,7 @@ namespace JueMingR.Infrastructure.Blueprint
             options |= 0x40 | 0x800 | 0x8 | 0x02000000;
             options &= ~(AllowMultiSelect | 0x20u);
             if (kind == BlueprintFileDialogKind.Export) return options | 0x2u | 0x4u | 0x8000u;
-            return options | 0x1000u | (sourceSelected == null ? AllowMultiSelect : 0u);
+            return options | 0x1000u | AllowMultiSelect;
         }
 
         internal sealed class Selection : IBlueprintImportSelection
@@ -116,7 +118,7 @@ namespace JueMingR.Infrastructure.Blueprint
             public void Dispose() { paths = null; }
         }
 
-        private Selection ReadSelection(IFileOpenDialog dialog, Guid request)
+        private string[] ReadSelection(IFileOpenDialog dialog)
         {
             IShellItemArray items = null;
             try
@@ -124,6 +126,9 @@ namespace JueMingR.Infrastructure.Blueprint
                 dialog.GetResults(out items);
                 uint count; items.GetCount(out count);
                 if (count == 0) throw new IOException("dialog-empty");
+                // Reject an oversized score selection before retaining any
+                // paths. Blueprint import still uses its own streaming tickets.
+                if (sourceSelected != null && count > sourceLimit) return Array.Empty<string>();
                 var paths = new string[checked((int)count)];
                 for (uint i = 0; i < count; i++)
                 {
@@ -135,7 +140,7 @@ namespace JueMingR.Infrastructure.Blueprint
                     catch (Exception e) when (e is COMException || e is IOException || e is ArgumentException || e is NotSupportedException) { }
                     finally { Release(item); }
                 }
-                return new Selection(request, paths);
+                return paths;
             }
             finally { Release(items); }
         }
@@ -195,12 +200,21 @@ namespace JueMingR.Infrastructure.Blueprint
                     if (Closing || show == Cancelled) outcome = BlueprintFileDialogOutcome.Cancelled;
                     else if (show < 0) { error = "dialog-show-failed"; }
                     else if (events.HasFailed) error = "dialog-selection-failed";
-                    else if (sourceSelected == null && request.Kind == BlueprintFileDialogKind.Import)
+                    else if (request.Kind == BlueprintFileDialogKind.Import)
                     {
-                        batch = ReadSelection((IFileOpenDialog)dialog, request.RequestId);
-                        if (batch == null) outcome = BlueprintFileDialogOutcome.Cancelled;
+                        string[] paths = ReadSelection((IFileOpenDialog)dialog);
+                        if (paths == null) outcome = BlueprintFileDialogOutcome.Cancelled;
+                        else if (paths.Length == 0) error = "dialog-selection-limit";
+                        else if (sourceSelected != null)
+                        {
+                            // File validation belongs to each score read. A bad
+                            // extension or vanished item must not discard its peers.
+                            sourceSelected(paths);
+                            outcome = BlueprintFileDialogOutcome.Selected; error = null;
+                        }
                         else
                         {
+                            batch = new Selection(request.RequestId, paths);
                             if (batch.Count == 1)
                             {
                                 ticket = (WindowsBlueprintFileTicket)batch.TakeNext(out leaf);
@@ -215,18 +229,9 @@ namespace JueMingR.Infrastructure.Blueprint
                         dialog.GetResult(out selected);
                         string path = Path.GetFullPath(PathOf(selected));
                         string extension = Path.GetExtension(path);
-                        if (sourceSelected != null)
-                        {
-                            if (!Array.Exists(sourcePattern.Split(';'), pattern => String.Equals(pattern, "*" + extension, StringComparison.OrdinalIgnoreCase)))
-                                error = "dialog-extension";
-                            else { sourceSelected(path); outcome = BlueprintFileDialogOutcome.Selected; error = null; }
-                        }
-                        else
-                        {
-                            if (!string.Equals(extension, ".jmbp", StringComparison.OrdinalIgnoreCase)) throw new IOException("dialog-extension");
-                            ticket = events.Finish(path);
-                            outcome = BlueprintFileDialogOutcome.Selected; error = null;
-                        }
+                        if (!string.Equals(extension, ".jmbp", StringComparison.OrdinalIgnoreCase)) throw new IOException("dialog-extension");
+                        ticket = events.Finish(path);
+                        outcome = BlueprintFileDialogOutcome.Selected; error = null;
                     }
                 }
             }

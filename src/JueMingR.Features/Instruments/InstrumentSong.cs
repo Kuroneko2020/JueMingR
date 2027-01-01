@@ -4,17 +4,19 @@ using System.Threading;
 
 namespace JueMingR.Features.Instruments
 {
-    // SourceUs always addresses the imported timeline. Screen coordinates
-    // and the right to use an item are deliberately decided at the last hop.
+    // Grid is the exact shared position. SourceUs is its rounded time at the
+    // score's original tempo, never the clock used to schedule a strike.
     public readonly struct InstrumentEvent
     {
         public readonly long SourceUs;
+        public readonly int Grid;
         public readonly int Index;
         public readonly float Pitch;
 
-        internal InstrumentEvent(long sourceUs, int index, float pitch = 0f)
+        internal InstrumentEvent(long sourceUs, int grid, int index, float pitch)
         {
             SourceUs = sourceUs;
+            Grid = grid;
             Index = index;
             Pitch = pitch;
         }
@@ -23,8 +25,11 @@ namespace JueMingR.Features.Instruments
     public sealed class InstrumentVersion
     {
         public int ItemType { get; }
+        public bool HasScore { get; }
         public bool Playable => Events.Count != 0;
         public bool Adapted { get; }
+        public int Tempo { get; }
+        public int Transpose { get; }
         public string Reason { get; }
         public long DurationUs { get; }
 
@@ -32,26 +37,42 @@ namespace JueMingR.Features.Instruments
         // switching versions never modify the library's cached events.
         public IReadOnlyList<InstrumentEvent> Events { get; }
 
-        internal InstrumentVersion(int itemType, string reason, InstrumentEvent[] events = null,
-            long durationUs = 0, bool adapted = false)
+        internal InstrumentVersion(int itemType, string reason, bool hasScore)
         {
             ItemType = itemType;
             Reason = reason;
-            Events = Array.AsReadOnly(events ?? Array.Empty<InstrumentEvent>());
-            DurationUs = durationUs;
-            Adapted = adapted;
+            HasScore = hasScore;
+            Events = Array.Empty<InstrumentEvent>();
+        }
+
+        internal InstrumentVersion(int itemType, string reason, InstrumentEvent[] events,
+            InstrumentScore score, int tempo, int transpose) : this(itemType, reason, true)
+        {
+            Events = Array.AsReadOnly(events);
+            DurationUs = score.TimeUs(score.TotalGrids, tempo);
+            Tempo = tempo;
+            Transpose = transpose;
+            Adapted = tempo < score.Tempo;
         }
     }
 
     public sealed class InstrumentSong
     {
         public const int MaximumBytes = 4 * 1024 * 1024;
+        public string Name { get; }
+        public int Tempo { get; }
+        public int GridPerBeat { get; }
+        public int TotalGrids { get; }
         public long DurationUs { get; }
         public IReadOnlyList<InstrumentVersion> Versions { get; }
 
-        private InstrumentSong(long durationUs, InstrumentVersion[] versions)
+        private InstrumentSong(InstrumentScore score, InstrumentVersion[] versions)
         {
-            DurationUs = durationUs;
+            Name = score.Name;
+            Tempo = score.Tempo;
+            GridPerBeat = score.GridPerBeat;
+            TotalGrids = score.TotalGrids;
+            DurationUs = score.TimeUs(TotalGrids, Tempo);
             Versions = Array.AsReadOnly(versions);
         }
 
@@ -62,17 +83,24 @@ namespace JueMingR.Features.Instruments
             return null;
         }
 
-        // One bounded parse per source revision on the library worker. Nothing
-        // reaches the UI until all eight results describe that same revision.
+        // Import can name even a broken score before generation. The header
+        // hint confers no validity and never overwrites a later library rename.
+        public static string ReadName(byte[] source)
+        {
+            if (source == null || source.Length > MaximumBytes) return null;
+            try { return new InstrumentScoreReader(source, CancellationToken.None).ReadName(); }
+            catch (FormatException) { return null; }
+        }
+
         public static InstrumentSong Parse(byte[] source, CancellationToken cancellation = default(CancellationToken))
         {
             cancellation.ThrowIfCancellationRequested();
-            if (source == null || source.Length == 0) throw new FormatException("MIDI 文件为空。");
-            if (source.Length > MaximumBytes) throw new FormatException("MIDI 文件不能超过 4 MB。");
-            var score = MidiReader.Read(source, cancellation);
+            if (source == null || source.Length == 0) throw new FormatException("乐谱文件为空。");
+            if (source.Length > MaximumBytes) throw new FormatException("乐谱文件不能超过 4 MiB。");
+            var score = new InstrumentScoreReader(source, cancellation).Read();
             var versions = InstrumentArrangement.Create(score, cancellation);
             cancellation.ThrowIfCancellationRequested();
-            return new InstrumentSong(score.DurationUs, versions);
+            return new InstrumentSong(score, versions);
         }
     }
 }

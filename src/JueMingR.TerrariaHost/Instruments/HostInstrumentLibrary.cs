@@ -15,7 +15,7 @@ namespace JueMingR.TerrariaHost.Instruments
         internal readonly HostInstrumentPlayer Player;
         private readonly HostTools tools;
         private readonly string gameDirectory;
-        private IMidiFileDialog dialog;
+        private IInstrumentFileDialog dialog;
         private Guid selection;
         private long session;
         private InstrumentLibraryWorker worker;
@@ -37,7 +37,7 @@ namespace JueMingR.TerrariaHost.Instruments
         internal bool Available => !failed && !stopping && tools.Player != null;
         internal bool CanEdit => Available && snapshot.Writable && pending == 0 && selection == Guid.Empty;
         internal bool Saving => pending != 0;
-        internal bool CanImport => CanEdit && !tools.Input.ExternalModalBusy;
+        internal bool CanImport => CanEdit && !tools.Input.ExternalModalBusy && MatchesImportSession();
         internal long Revision { get; private set; }
         internal string Message => failed ? "曲库暂时不可用。" : playbackBlock ?? feedback ?? snapshot.Message;
         internal IReadOnlyList<InstrumentEntry> Entries => snapshot.Entries;
@@ -58,10 +58,19 @@ namespace JueMingR.TerrariaHost.Instruments
             Revision++;
         }
 
+        // PollOwners can collect a dialog result before Runtime notices a
+        // changed world or socket. Both ends must match the retained human
+        // session, even while its generation number is still unchanged.
+        private bool MatchesImportSession()
+        {
+            var player = tools.Player;
+            return tools.MatchesRetainedSession(player) && tools.Items.World.OwnsSessionPlayer(player);
+        }
+
         internal void Import()
         {
             if (!CanImport) return;
-            if (dialog == null) dialog = new WindowsInstrumentFileDialog();
+            if (dialog == null) dialog = new WindowsInstrumentFileDialog(InstrumentLibraryWorker.MaximumSelection);
             var id = Guid.NewGuid();
             if (!tools.Input.TryAcquireExternalModal(id)) return;
             selection = id;
@@ -70,7 +79,7 @@ namespace JueMingR.TerrariaHost.Instruments
                 var owner = tools.Input.CaptureGameWindow();
                 if (owner != IntPtr.Zero && dialog.TryShow(id, owner, session))
                 {
-                    Notify("请选择 MIDI 文件。");
+                    Notify("请选择 TXT 乐谱，可多选。");
                     return;
                 }
             }
@@ -82,22 +91,22 @@ namespace JueMingR.TerrariaHost.Instruments
 
         private void PumpSelection()
         {
-            if (!dialog.TryTake(out var id, out long generation, out var file, out bool error)) return;
+            if (!dialog.TryTake(out var id, out long generation, out var files, out string error)) return;
             tools.Input.ReturnExternalModal(id);
             if (id != selection) return;
             selection = Guid.Empty;
             Notify(null);
-            if (generation != session || !Available) return;
-            if (error) Notify("未能打开或选择 MIDI 文件。");
-            else if (file != null) ImportSelected(file);
+            if (generation != session || !Available || !MatchesImportSession()) return;
+            if (error != null) Notify(error);
+            else if (files != null) ImportSelected(files);
         }
 
-        private void ImportSelected(IMidiFile file)
+        private void ImportSelected(IReadOnlyList<IInstrumentFile> files)
         {
             // The input lease now waits for neutral controls. It need not
             // block a background read of an already accepted selection.
             if (!CanEdit) return;
-            pending = worker.Import(file);
+            pending = worker.Import(files);
             Notify(pending == 0 ? "未能开始导入，请重试。" : "正在导入曲目。");
         }
 

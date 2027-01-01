@@ -12,7 +12,7 @@ namespace JueMingR.TerrariaHost.F5
 {
     internal sealed partial class F5Shell
     {
-        private enum BarPart { None, Surface, Pause, Resume, Seek, Stop }
+        private enum BarPart { None, Surface, Pause, Resume, Seek, Loop, Stop }
         private InstrumentBar instrumentBar;
         private BarPart barPress, barClaim;
         private long barSample, barFocus;
@@ -95,6 +95,7 @@ namespace JueMingR.TerrariaHost.F5
             if (part != bar.Part(point, player)) return;
             if (part == BarPart.Pause) player.Pause();
             else if (part == BarPart.Resume && player.CanPlay) player.Resume();
+            else if (part == BarPart.Loop) player.ToggleLoop();
             else if (part == BarPart.Stop) player.Stop();
         }
 
@@ -112,12 +113,13 @@ namespace JueMingR.TerrariaHost.F5
 
         private sealed class InstrumentBar
         {
-            internal F5Rect Panel, Toggle, Track, Stop;
+            internal F5Rect Panel, Toggle, Track, Loop, Stop;
             private Vector2 screen;
             private Matrix matrix;
             private readonly UiTextMetrics metrics = new UiTextMetrics();
             private DynamicSpriteFont font;
-            private F5Element name, instrument, time, toggle, stop, reason;
+            private F5Element name, instrument, time, toggle, loop, stop, reason;
+            private bool looping;
             private string title, instrumentName, explanation, toggleText;
             private long elapsed = -1, duration = -1;
             internal bool Current => Panel.Width > 0 && screen == PlayerInput.OriginalScreenSize && matrix == Main.UIScaleMatrix;
@@ -134,10 +136,15 @@ namespace JueMingR.TerrariaHost.F5
                 if (!(matrix.M11 > 0 && matrix.M22 > 0)) return false;
                 Vector2 bottom = Vector2.Transform(screen, Matrix.Invert(matrix));
                 if (!(bottom.X >= 320 && bottom.Y >= 150)) return false;
-                Panel = new F5Rect(14, bottom.Y - 91, Math.Min(420, bottom.X - 28), 77);
-                Toggle = new F5Rect(Panel.X + 10, Panel.Y + 33, 62, 34);
-                Stop = new F5Rect(Panel.Right - 72, Toggle.Y, 62, Toggle.Height);
-                Track = new F5Rect(Toggle.Right + 14, Toggle.Y, Stop.X - Toggle.Right - 28, Toggle.Height);
+                Panel = new F5Rect(14, bottom.Y - 91, Math.Min(534, bottom.X - 28), 77);
+                // Keep the seek handles separate from both buttons, even
+                // at the minimum supported width and high UI scales.
+                bool compact = Panel.Width < 368;
+                float buttonWidth = compact ? 48 : 62, loopWidth = compact ? 72 : 108;
+                Toggle = new F5Rect(Panel.X + 10, Panel.Y + 33, buttonWidth, 34);
+                Stop = new F5Rect(Panel.Right - 10 - buttonWidth, Toggle.Y, buttonWidth, Toggle.Height);
+                Loop = new F5Rect(Stop.X - 6 - loopWidth, Toggle.Y, loopWidth, Toggle.Height);
+                Track = new F5Rect(Toggle.Right + 14, Toggle.Y, Loop.X - Toggle.Right - 28, Toggle.Height);
                 font = null;
                 return true;
             }
@@ -147,6 +154,7 @@ namespace JueMingR.TerrariaHost.F5
                 if (Toggle.Contains(p.X, p.Y))
                     return player.Playing ? BarPart.Pause : player.CanPlay ? BarPart.Resume : BarPart.Surface;
                 if (Stop.Contains(p.X, p.Y)) return BarPart.Stop;
+                if (Loop.Contains(p.X, p.Y)) return BarPart.Loop;
                 if (p.Y >= Track.Y && p.Y < Track.Bottom && p.X >= Track.X - 7 && p.X < Track.Right + 7) return BarPart.Seek;
                 return Surface(player).Contains(p.X, p.Y) ? BarPart.Surface : BarPart.None;
             }
@@ -200,7 +208,7 @@ namespace JueMingR.TerrariaHost.F5
                 if (!ReferenceEquals(font, current))
                 {
                     font = current;
-                    name = instrument = time = toggle = stop = reason = null;
+                    name = instrument = time = toggle = loop = stop = reason = null;
                 }
                 string next = player.InstrumentType > 0 ? Lang.GetItemNameValue(player.InstrumentType) : "";
                 long now = player.ElapsedUs / 1000000, total = (player.DurationUs + 999999) / 1000000;
@@ -222,6 +230,12 @@ namespace JueMingR.TerrariaHost.F5
                 }
                 string label = player.Playing ? "暂停" : player.Progress > 0 ? "继续" : "播放";
                 if (toggle == null || toggleText != label) { toggleText = label; toggle = Label(label, Toggle, true); }
+                if (loop == null || looping != player.Looping)
+                {
+                    looping = player.Looping;
+                    string caption = Loop.Width < 100 ? "循环 " : "单曲循环 ";
+                    loop = Label(caption + (looping ? "开" : "关"), Loop, true);
+                }
                 if (stop == null) stop = Label("结束", Stop, true);
                 string message = PauseReason(player);
                 if (message != explanation || message != null && reason == null)
@@ -248,6 +262,9 @@ namespace JueMingR.TerrariaHost.F5
                 bool hovered = Toggle.Contains(point.X, point.Y);
                 F5ControlRenderer.Button(batch, pixel, skin, font, toggle, hovered, player.Playing || player.CanPlay, null,
                     subduedWhenDisabled: true, pressed: hovered && (press == BarPart.Pause || press == BarPart.Resume), scaledOutline: true);
+                bool overLoop = Loop.Contains(point.X, point.Y);
+                F5ControlRenderer.Button(batch, pixel, skin, font, loop, overLoop, true, looping ? Color.Khaki : (Color?)null,
+                    pressed: press == BarPart.Loop && overLoop, scaledOutline: true);
                 F5ControlRenderer.Button(batch, pixel, skin, font, stop, Stop.Contains(point.X, point.Y), true, null,
                     pressed: press == BarPart.Stop && Stop.Contains(point.X, point.Y), scaledOutline: true);
                 float center = Track.Y + Track.Height / 2;

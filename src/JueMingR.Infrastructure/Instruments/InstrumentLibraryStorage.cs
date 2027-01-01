@@ -13,7 +13,9 @@ namespace JueMingR.Infrastructure.Instruments
 
         public InstrumentLibraryStorage(string gameDirectory, int maximumBytes)
         {
-            var path = Path.Combine(gameDirectory, "JueMingRData", "instruments", "library.jmil");
+            // The score library owns its own document, lease and recovery
+            // files. Never open or rotate the retired library's generations.
+            var path = Path.Combine(gameDirectory, "JueMingRData", "instruments", "scores.jmis");
             document = new AtomicFileDocument(path, maximumBytes, true, true, true);
         }
 
@@ -37,26 +39,38 @@ namespace JueMingR.Infrastructure.Instruments
         public void Dispose() => document.Dispose();
     }
 
-    public sealed class WindowsMidiFile : IMidiFile
+    public sealed class WindowsInstrumentFile : IInstrumentFile
     {
         private readonly string path;
-        public WindowsMidiFile(string path) { this.path = path; }
+        public WindowsInstrumentFile(string path) { this.path = path; }
 
         public byte[] Read(int maximumBytes, out string name)
         {
-            var extension = Path.GetExtension(path);
-            if (!string.Equals(extension, ".mid", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(extension, ".midi", StringComparison.OrdinalIgnoreCase))
-                throw new FormatException("请选择 .mid 或 .midi 文件。");
+            if (string.IsNullOrEmpty(path)) throw new IOException("score-missing");
             name = Path.GetFileNameWithoutExtension(path);
-            if (!Path.IsPathRooted(path) ||
-                (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
-                throw new IOException("midi-source-kind");
+            if (!string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase))
+                throw new FormatException("请选择 .txt 文件。");
 
-            using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan))
+            // A shell filter is not a local-file check. Reject UNC, device,
+            // drive-relative and alternate stream paths before probing the disk.
+            string root = Path.GetPathRoot(path);
+            if (root?.Length != 3 || root[1] != ':' || path.IndexOf(':', 2) >= 0 ||
+                new DriveInfo(root).DriveType == DriveType.Network)
+                throw new FormatException("请选择本地 TXT 文件。");
+            string fullPath = Path.GetFullPath(path);
+            for (int i = root.Length; i <= fullPath.Length; i++)
+            {
+                if (i < fullPath.Length && fullPath[i] != Path.DirectorySeparatorChar) continue;
+                var attributes = File.GetAttributes(fullPath.Substring(0, i));
+                if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0 ||
+                    i == fullPath.Length && (attributes & FileAttributes.Directory) != 0)
+                    throw new FormatException("请选择本地普通文件。");
+            }
+
+            using (var input = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan))
             {
                 long length = input.Length;
-                if (length > maximumBytes) throw new FormatException("每首 MIDI 文件不能超过 4 MiB。");
+                if (length > maximumBytes) throw new FormatException("每份乐谱不能超过 4 MiB。");
                 var bytes = new byte[(int)length];
                 for (int offset = 0; offset < bytes.Length;)
                 {

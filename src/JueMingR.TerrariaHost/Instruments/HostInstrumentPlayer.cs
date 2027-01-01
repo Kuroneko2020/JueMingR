@@ -24,6 +24,7 @@ namespace JueMingR.TerrariaHost.Instruments
         private InstrumentUse active, pendingNote, axeTail;
         internal bool Visible => song != null;
         internal bool Playing { get; private set; }
+        internal bool Looping { get; private set; }
         internal int InstrumentType => version?.Playable == true ? version.ItemType : 0;
         internal bool CanPlay => Visible && !Dragging && version != null && version.Playable && ReadyReason(owner) == null;
         internal bool Dragging { get; private set; }
@@ -65,7 +66,7 @@ namespace JueMingR.TerrariaHost.Instruments
             version = null;
             timeline = null;
             Name = SongId = Reason = null;
-            Playing = Dragging = resumeAfterSeek = sampled = barHeld = waitingForInstrument = false;
+            Playing = Dragging = resumeAfterSeek = sampled = barHeld = waitingForInstrument = Looping = false;
             // An already-started axe is still capable of cutting during its
             // animation. Its safety guard retires with the native hand.
             if (axeTail != null && !axeTail.Swinging(axeTail.Frame.Owner)) axeTail = null;
@@ -84,7 +85,14 @@ namespace JueMingR.TerrariaHost.Instruments
             if (!pressed) waitRelease = true;
         }
 
-        internal void Pause() { Suspend("已暂停"); }
+        // Manual pause also follows the current hand's eligibility. Poll
+        // may change the reason, but only an explicit resume starts play.
+        internal void Pause() { WaitForInstrument(ReadyReason(owner) ?? "已暂停"); }
+
+        internal void ToggleLoop()
+        {
+            if (Visible && !Dragging) Looping = !Looping;
+        }
 
         internal void Suspend(string reason)
         {
@@ -131,7 +139,8 @@ namespace JueMingR.TerrariaHost.Instruments
             {
                 CancelPending();
                 timeline.Seek(preview);
-                if (timeline.Finished) { Stop(); return; }
+                HandleEnd();
+                if (!Visible) return;
             }
             if (resumeAfterSeek) Resume();
         }
@@ -152,9 +161,14 @@ namespace JueMingR.TerrariaHost.Instruments
             {
                 version = next;
                 if (next?.Playable == true) timeline.Switch(next);
-                else WaitForInstrument(next == null ? "请手持乐器" : "这件乐器不适合本曲");
+                // A failed or unconfirmed use keeps its original warning
+                // across hand changes until the player elects to resume.
+                else if (Playing || resumeAfterSeek || waitingForInstrument) WaitForInstrument(InstrumentReason);
             }
         }
+
+        private string InstrumentReason => version == null ? "请手持乐器" :
+            !version.HasScore ? "本曲未提供这件乐器的乐谱" : "这件乐器无法演奏本曲";
 
         private string ReadyReason(Player p)
         {
@@ -164,8 +178,7 @@ namespace JueMingR.TerrariaHost.Instruments
             if (Drilling(p)) return "请先离开挖掘机坐骑";
             if (p.selectedItem >= 50) return "请从快捷栏手持乐器";
             if (Borrowed(p)) return "等待手持物可用";
-            if (version == null) return "请手持乐器";
-            if (!version.Playable) return "这件乐器不适合本曲";
+            if (version?.Playable != true) return InstrumentReason;
             if (p.HeldItem.type != version.ItemType) return "等待手持物可用";
             if (version.ItemType == 4673 && !InstrumentFrame.OnDrumSet(p)) return "请站在鼓组上";
             if ((version.ItemType == 494 || version.ItemType == 4715) &&
@@ -254,7 +267,17 @@ namespace JueMingR.TerrariaHost.Instruments
         private void Advance()
         {
             timeline.Step();
-            if (timeline.Finished) Stop();
+            HandleEnd();
+        }
+
+        private void HandleEnd()
+        {
+            if (!timeline.Finished) return;
+            // Rewind only the musical position. The next ItemCheck must
+            // still see a real release, a ready hand and sufficient mana,
+            // even if the last note and the first are only one grid apart.
+            if (Looping) timeline.Seek(0);
+            else Stop();
         }
 
         internal void Started(InstrumentUse use)
