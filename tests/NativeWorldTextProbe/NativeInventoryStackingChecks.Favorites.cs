@@ -88,6 +88,12 @@ namespace NativeWorldTextProbe
                 NativeChestFavoriteChecks.Enabled(context,false);
                 slots[2]=new Item();p.inventory[10]=Wood(2);
                 ChestUI.QuickStack();
+                // The hopper left a partial stack in slot 3. Vanilla fills
+                // that stack before it ever considers an empty position.
+                Require(slots[1].IsAir && slots[3].type==ItemID.Wood && slots[3].stack==4 && p.inventory[10].IsAir,
+                    "disabled first appends to the existing hopper output");
+                slots[3].stack=slots[3].maxStack;p.inventory[10]=Wood(2);
+                ChestUI.QuickStack();
                 Require(slots[1].type==ItemID.Wood && slots[1].stack==2 && p.inventory[10].IsAir,"disabled uses the native first empty slot");
             }
             finally

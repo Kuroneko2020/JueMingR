@@ -45,7 +45,11 @@ namespace NativeWorldTextProbe
                 NativeCoinMatrix.Reset(p, host); Main.tile[40, 40].type = 29;
                 bank[39] = Coin(73, 2); p.chest = -2;
                 ItemSlot.PickupItemIntoMouse(bank, 4, 39, p);
-                Require(intent.Protected && Main.mouseItem.type == 73 && Main.mouseItem.stack == 2, "real withdrawal from marked slot protects every bank");
+                Require(intent.Protected && Main.mouseItem.type == 73 && Main.mouseItem.stack == 1 &&
+                    bank[39].type == 73 && bank[39].stack == 1, "the first real one-coin withdrawal protects every bank");
+                ItemSlot.PickupItemIntoMouse(bank, 4, 39, p);
+                Require(intent.Protected && Main.mouseItem.type == 73 && Main.mouseItem.stack == 2 && bank[39].IsAir,
+                    "a second pickup empties the marked stack without retiring protection");
                 p.chest = -1; p.inventory[50] = Main.mouseItem; Main.mouseItem = new Item();
                 NativeChestFavoriteChecks.Enabled(context, false); NativeChestFavoriteChecks.Enabled(context, true);
                 NativeChestFavoriteChecks.Ready(context, p.bank);
