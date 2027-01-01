@@ -77,16 +77,31 @@ namespace NativeWorldTextProbe
             public void Open() { inner.Open(); }
             public IEnumerable<Guid> EnumerateAssets() { return inner.EnumerateAssets(); }
             private Guid current;
-            public PreferenceReadResult OpenMetadata(Guid id, bool ownedUnpublishedContent = false) { current = id; return inner.OpenMetadata(id, ownedUnpublishedContent); }
+            private bool creating;
+            public PreferenceReadResult OpenMetadata(Guid id, bool ownedUnpublishedContent = false)
+            {
+                current = id;
+                creating = ownedUnpublishedContent;
+                return inner.OpenMetadata(id, ownedUnpublishedContent);
+            }
+            private FileStream HoldBeforeCommit()
+            {
+                // A create moves the private candidate. Delete moves the
+                // published package instead. Allow the adapter to re-read
+                // that original for proof, but deny the rename itself.
+                if (creating)
+                    return File.Open(Path.Combine(path, ".templates-store", current.ToString("N") + ".candidate"),
+                        FileMode.Open, FileAccess.Read, FileShare.None);
+                string source = new NativeBlueprintPackageFixture(path, current).FileName;
+                return File.Open(source, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
             public PreferenceWriteResult WriteMetadata(string identity, byte[] bytes)
             {
-                // Deny the real publication handle after the immutable
-                // candidate exists and before the atomic rename can run.
                 PreferenceWriteResult result;
-                using (var held = Fault == "precommit" ? File.Open(Path.Combine(path, ".templates-store", current.ToString("N") + ".candidate"),
-                    FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                using (var held = Fault == "precommit" ? HoldBeforeCommit() : null)
                     result = inner.WriteMetadata(identity, bytes);
-                if (Fault == "precommit") Require(!result.CommitUnconfirmed && !result.IsProtected && result.Status == PreferenceWriteStatus.IoFailure, "real candidate lock failure is known precommit at the mechanical layer");
+                if (Fault == "precommit") Require(!result.CommitUnconfirmed && !result.IsProtected && result.Status == PreferenceWriteStatus.IoFailure,
+                    "real " + (creating ? "create" : "delete") + " lock failure is known precommit at the mechanical layer");
                 if (Fault == "unknown" && result.Status == PreferenceWriteStatus.Saved) return new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, null, "isolated-receipt-lost", true, true);
                 return result;
             }
