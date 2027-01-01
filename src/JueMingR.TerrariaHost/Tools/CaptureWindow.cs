@@ -125,10 +125,13 @@ namespace JueMingR.TerrariaHost.Tools
             {
                 if(!cells[i].Contains(x,y))continue;
                 rect=cells[i];
-                if(Extraction)return Processing.Error??Processing.Settings[1].Message??(
+                // Operational feedback may describe a previous bag, reforge
+                // or mining attempt. Only an unavailable owner or this
+                // setting's own warning may replace the category explanation.
+                if(Extraction)return (!Processing.Available?Processing.Error:null)??Processing.Settings[1].Message??(
                     i==3?"开启后允许自动提炼旧鞋、海草、锡罐":
                     i==4?"开启后允许自动提炼熔岩苔藓、氩苔藓、氪苔藓、氙苔藓、氖苔藓、氦苔藓":"开启后允许自动提炼"+Labels[i]);
-                return Tools.Error??Tools.Settings[0].Message??(i==7?"保留此分类，当前原版没有单独归入此类的捕捉目标。":"开启后允许主动捕捉"+Names[i]);
+                return (!Tools.Available?Tools.Error:null)??Tools.Settings[0].Message??(i==7?"保留此分类，当前原版没有单独归入此类的捕捉目标。":"开启后允许主动捕捉"+Names[i]);
             }
             return null;
         }

@@ -96,7 +96,7 @@ namespace NativeWorldTextProbe
             {
                 var cell=cells.GetValue(i);
                 int x=(int)((float)Get(cell,"X")+(float)Get(cell,"Width")/2);
-                int bottom=(int)Get(cell,"Bottom");
+                int bottom=(int)(float)Get(cell,"Bottom");
                 var expected=(mask&(1<<i))!=0?Color.LightGreen:Color.IndianRed;
                 Require(Enumerable.Range(bottom-8,8).Count(y=>pixels[y*960+x]==expected)==2,
                     "real category underline follows the committed mask, including while saving: "+i);
