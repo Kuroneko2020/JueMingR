@@ -186,6 +186,7 @@ namespace NativeWorldTextProbe
                     Require(resolutions == 32 * (slots + 3 * (columns - 1)) && grants == 32 * n * (social ? 2 : 1),
                         "equipment mask " + mask + ": source resolutions " + resolutions + ", prefix grants " + grants);
                 }
+                CheckTriggers(p);
                 SocialPlayer();
                 p.velocity.Y = 1f;
                 p.armor[13].SetDefaults(ItemID.FairyWings);

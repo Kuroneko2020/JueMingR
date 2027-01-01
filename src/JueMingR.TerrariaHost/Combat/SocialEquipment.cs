@@ -27,6 +27,31 @@ namespace JueMingR.TerrariaHost.Combat
         internal static bool ArmorEnabled(Player player) => current != null && current.Ready && current.armorEnabled() && ReferenceEquals(player, Main.LocalPlayer);
         internal static bool LoadoutsEnabled(Player player) => current != null && current.Ready && current.loadoutsEnabled() && ReferenceEquals(player, Main.LocalPlayer);
 
+        // These 1.4.6.2 handlers advance a timer, try a random spawn, modify
+        // tiles, refresh a buff or cast light. Claim the ability in priority
+        // order, before the reverse-order functional pass. A different item
+        // can own the same trigger without sharing its other effects.
+        [Flags]
+        private enum Trigger { None = 0, Shadow = 1, Flowers = 2, Spores = 4, Gelatin = 8, Ice = 16, Light = 32 }
+
+        private static Trigger Ability(int type)
+        {
+            switch (type)
+            {
+                case ItemID.BoneHelm: return Trigger.Shadow;
+                case ItemID.FlowerBoots:
+                case ItemID.FairyBoots: return Trigger.Flowers;
+                case ItemID.SporeSac: return Trigger.Spores;
+                case ItemID.VolatileGelatin: return Trigger.Gelatin;
+                case ItemID.FrozenTurtleShell:
+                case ItemID.FrozenShield: return Trigger.Ice;
+                case ItemID.Magiluminescence: return Trigger.Light;
+                default: return Trigger.None;
+            }
+        }
+
+        private Item iceSource;
+
         // Vanilla has already granted current functional pieces. Only the
         // remaining columns enter this bounded scratch list, and only for the
         // current player update. A shared favorite belongs to the first column
@@ -37,6 +62,7 @@ namespace JueMingR.TerrariaHost.Combat
             if (!Enabled(player) && !ArmorEnabled(player) && !LoadoutsEnabled(player)) return;
             var owner = current;
             int count = 0;
+            Trigger claimed = Trigger.None;
             int wings = player.wings, boots = player.vanityRocketBoots;
             bool wolf = false, merfolk = false, hideWolf = player.hideWolf, hideMerfolk = player.hideMerman;
             try
@@ -44,6 +70,9 @@ namespace JueMingR.TerrariaHost.Combat
                 foreach (var entry in Enumerate(player))
                 {
                     Item item = entry.Item;
+                    Trigger ability = Ability(item.type);
+                    bool duplicate = (claimed & ability) != 0;
+                    claimed |= ability;
                     if (entry.Rank == 0)
                     {
                         bool both = item.type == ItemID.MoonShell || item.type == ItemID.CelestialShell;
@@ -54,9 +83,22 @@ namespace JueMingR.TerrariaHost.Combat
                     if (item.accessory)
                     {
                         owner.prefix(player, item);
-                        owner.extras[count++] = entry;
+                        if (!duplicate && ability == Trigger.Ice) owner.iceSource = item;
+                        // These three items have only the named action and its
+                        // boolean in ApplyEquipFunctional. The shield and the
+                        // boots also have unrelated functionality; keep it.
+                        if (!duplicate || (ability != Trigger.Spores && ability != Trigger.Gelatin && ability != Trigger.Light))
+                            owner.extras[count++] = entry;
                     }
-                    owner.armor(player, item);
+                    if (duplicate && (ability == Trigger.Shadow || ability == Trigger.Flowers))
+                    {
+                        // For precisely these three item IDs the only other
+                        // GrantArmorBenefits writes are the two base stats.
+                        // Do not call SpawnHallucination or place flowers again.
+                        player.statDefense += item.defense;
+                        player.lifeRegen += item.lifeRegen;
+                    }
+                    else owner.armor(player, item);
                 }
                 // Single-valued functional effects (flight, dash) are written
                 // last by the winning column. Preserve native slot order within
@@ -83,6 +125,7 @@ namespace JueMingR.TerrariaHost.Combat
                 player.vanityRocketBoots = boots;
                 if (wolf) player.hideWolf = hideWolf;
                 if (merfolk) player.hideMerman = hideMerfolk;
+                owner.iceSource = null;
                 Array.Clear(owner.extras, 0, count);
             }
         }
