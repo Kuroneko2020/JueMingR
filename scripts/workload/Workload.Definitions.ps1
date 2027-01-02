@@ -381,6 +381,8 @@ function Get-WorkloadLeafChecks {
         'src/JueMingR.TerrariaHost/Combat/HostAttackWindow.cs'=$attackConsumers
         'src/JueMingR.TerrariaHost/Combat/HostYoyoNavigation.cs'=$attackConsumers
         'scripts/verify-existing-package.ps1'=@('workload-PackageVerification')
+        'scripts/Get-JmrDevelopmentInventory.ps1'=@('workload-PackageVerification')
+        'scripts/Invoke-JmrExperiment.ps1'=@('workload-PackageVerification')
         'scripts/phase0s/PackageVerification.Support.ps1'=@('workload-PackageVerification')
         'tests/Phase0S/Invoke-PackageVerificationChecks.ps1'=@('workload-PackageVerification')
         'tests/NativeWorldTextProbe/NativePageCompositionChecks.cs'=@('native-PageCompositionCpu')
@@ -1146,10 +1148,10 @@ function Get-WorkloadQualificationPolicy {
 $script:WorkloadBehaviorRecipeCache=@{}
 function Get-WorkloadBehaviorRecipeProjection {
     param([string] $Path,[string] $Text)
-    # Bind the complete three compile/launch owners, including control flow,
+    # Bind the complete compile/launch owners, including the SDK environment,
     # helpers and executable bookkeeping. Unknown executable changes require
     # current validation; this is a token boundary, not a script interpreter.
-    if($Path -inotin @('scripts/build.ps1','scripts/workload/Workload.Evidence.ps1','scripts/test-workload-regressions.ps1')){throw 'Unregistered behavior recipe.'}
+    if($Path -inotin @('scripts/build.ps1','scripts/workload/Workload.Evidence.ps1','scripts/test-workload-regressions.ps1','scripts/workload/DevelopmentEnvironment.ps1')){throw 'Unregistered behavior recipe.'}
     $tokens=$null;$errors=$null
     $ast=[Management.Automation.Language.Parser]::ParseInput($Text,[ref]$tokens,[ref]$errors)
     if($errors.Count){throw ('Unparseable behavior recipe: '+$Path)}
@@ -1227,7 +1229,7 @@ function Test-WorkloadBehaviorRecipes {
     param([string] $Root,$Evidence,$InputIdentity,[string] $Name)
     if($Name.StartsWith('workload-')){return $true}
     try {
-        foreach($path in @('scripts/build.ps1','scripts/workload/Workload.Evidence.ps1','scripts/test-workload-regressions.ps1')){
+        foreach($path in @('scripts/build.ps1','scripts/workload/Workload.Evidence.ps1','scripts/test-workload-regressions.ps1','scripts/workload/DevelopmentEnvironment.ps1')){
             $prefix=$path+':'
             $old=@($Evidence.inputs|Where-Object {$_.StartsWith($prefix,[StringComparison]::Ordinal)})
             $current=@($InputIdentity.inputs|Where-Object {$_.StartsWith($prefix,[StringComparison]::Ordinal)})
