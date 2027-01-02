@@ -18,7 +18,7 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeBlueprintBuildChecks
     {
-        private enum DefenseCase { Fishing, Idle, Stopped, Returned, AttackOff, Unknown, Reused, Blocked, ThroughWall, Paid, Cancel }
+        private enum DefenseCase { Fishing, Idle, Stopped, Returned, AttackOff, Unknown, Reused, Blocked, ThroughWall, Paid, Cancel, Demand }
 
         // The ordinary fishing defense check always has an angler. Here the same
         // builder must have the same opportunity even when the other actor stops.
@@ -102,7 +102,7 @@ namespace NativeWorldTextProbe
                     new CaptureCell{X=1,Layers=CaptureLayer.Tile,TileType=TileID.Stone});
                 foreach(DefenseCase sample in Enum.GetValues(typeof(DefenseCase)))
                 {
-                    Console.WriteLine("DEFENSE B enter="+sample);
+                    Console.WriteLine(sample==DefenseCase.Demand?"DEFENSE DEMAND enter":"DEFENSE B enter="+sample);
                     Main.rand=new UnifiedRandom(266);
                     Main.projectile=pools.projectile.Select(_=>new Projectile()).ToArray();
                     Main.npc[slot]=new NPC{whoAmI=slot};
@@ -111,17 +111,28 @@ namespace NativeWorldTextProbe
                     {
                         var owner=Reset(context,host,tools,input);
                         owner.Bottom=new Vector2(65*16,43*16);
-                        NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());
-                        Require((bool)Call(host,"Place",asset),"admit defense blueprint");
-                        Until(context,input,()=>Get(host,"ProjectionMode").ToString()=="Following");
-                        var candidate=Get(host,"ProjectionCandidate");
-                        foreach(bool click in new[]{false,true})
+                        void PlaceSite(int x)
                         {
-                            Call(host,"AcceptWorldPointer",true,click,false,67,42,Main.maxTilesX,Main.maxTilesY);
-                            Step(context,input);
+                            NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());
+                            Require((bool)Call(host,"Place",asset),"admit defense blueprint");
+                            Until(context,input,()=>Get(host,"ProjectionMode").ToString()=="Following");
+                            var candidate=Get(host,"ProjectionCandidate");
+                            foreach(bool click in new[]{false,true})
+                            {
+                                Call(host,"AcceptWorldPointer",true,click,false,x,42,Main.maxTilesX,Main.maxTilesY);
+                                Step(context,input);
+                            }
+                            Until(context,input,()=>Get(host,"ProjectionMode").ToString()=="Fixed" && Scene(host).Contains(candidate));
                         }
-                        Until(context,input,()=>Get(host,"ProjectionMode").ToString()=="Fixed" && Scene(host).Contains(candidate));
+                        PlaceSite(67);
+                        if(sample==DefenseCase.Demand) PlaceSite(62);
                         Until(context,input,()=>new[]{first,second}.All(id=>(bool)Call(profiles,"IsSaved",id)));
+                        if(sample==DefenseCase.Demand)
+                        {
+                            DefenseDemand(context,host,input,crew,owner,first,second,field,slot,hook);
+                            Console.WriteLine("PASS DEFENSE DEMAND");
+                            continue;
+                        }
                         Require((bool)Call(crew,"Join",first) && (bool)Call(crew,"Join",second),"join both defenders "+GetOptional(crew,"Feedback"));
                         DefenseEncounter(sample,context,host,input,crew,owner,(Player)Call(crew,"GetBody",first),
                             (Player)Call(crew,"GetBody",second),field,slot);
