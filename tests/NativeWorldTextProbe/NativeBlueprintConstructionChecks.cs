@@ -155,6 +155,10 @@ namespace NativeWorldTextProbe
                     }
                     if(preparationOnly && first==null)check("clean shell failure during real material return",()=>ShellFailureReturn(context,host,tools,input));
                     if(first==null)check("native inventory manual takeover",()=>ConstructionPreparationManualTakeover(context,host,tools,input));
+                    // Full construction only. Keep earlier failures and still run this
+                    // independent case after the last success-only inventory check.
+                    if(family==null && !preparationOnly)
+                        check("companion construction policy",()=>CompanionConstructionPolicy(context,host,tools,input));
                     if(first!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
                 }
                 Console.WriteLine(family!=null?"PASS Blueprint"+family+": declared construction consumer family plus finite native preparation and manual takeover; real full Draw/ordinary startup/multiplayer/FPS/owner acceptance NOT_RUN":

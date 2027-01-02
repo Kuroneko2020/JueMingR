@@ -741,6 +741,9 @@ function Get-WorkloadLeafChecks {
         $leaves[$path]=@($leaves[$path])+@('native-BlueprintHoikSubstitutionCpu')
     }
     $leaves['tests/NativeWorldTextProbe/NativeBlueprintCompletionV2Checks.cs']+=@($leaves['tests/NativeWorldTextProbe/NativeBlueprintWorldMatchChecks.cs'])
+    # The policy case reuses the substitution catalog in full construction.
+    $leaves['tests/NativeWorldTextProbe/NativeCompanionConstructionPolicyChecks.cs']=@('native-BlueprintConstructionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintSubstitutionChecks.cs']+=@('native-BlueprintConstructionCpu')
     $leaves['tests/NativeWorldTextProbe/NativeBlueprintLibraryWait.cs']+=@('native-BlueprintNearQueueCpu','native-BlueprintSupplyContinuationCpu','native-BlueprintBuildCadenceCpu','native-BlueprintConstructionCpu','native-BlueprintAppearanceCpu','native-BlueprintWiringCpu','native-BlueprintSpecialCpu','native-BlueprintSubstitutionCpu','native-BlueprintSubstitutionLifecycleCpu')
     $leaves['tests/NativeWorldTextProbe/NativeBlueprintLibraryWait.cs']+=@('native-BlueprintHoikSubstitutionCpu')
     foreach($helper in @('WorldMatch','HelperImport','Build')){
