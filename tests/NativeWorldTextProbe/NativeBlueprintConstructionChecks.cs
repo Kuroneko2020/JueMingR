@@ -153,6 +153,22 @@ namespace NativeWorldTextProbe
                     if(family==null || family=="Special")check("exact native object chosen before start",()=>ConstructionExactChoiceRepair(context,host,tools,input));
                     if(family==null)check("moving mixed lanes and paint recovery",()=>ConstructionMovingMixed(context,host,tools,input));
                     }
+                    // Defer this independent failure past the old takeover gate.
+                    // A broken defense case must not suppress ordinary inventory checks.
+                    Exception defenseFailure=null;
+                    if(family==null && !preparationOnly)
+                    {
+                        try
+                        {
+                            CompanionConstructionDefense(context,host,tools,input);
+                            Console.WriteLine("PASS BlueprintConstruction case=companion construction defense");
+                        }
+                        catch(Exception error)
+                        {
+                            defenseFailure=error;
+                            Console.Error.WriteLine("CONSTRUCTION CASE companion construction defense: "+error.GetType().Name+" "+error.Message);
+                        }
+                    }
                     if(preparationOnly && first==null)check("clean shell failure during real material return",()=>ShellFailureReturn(context,host,tools,input));
                     if(first==null)check("native inventory manual takeover",()=>ConstructionPreparationManualTakeover(context,host,tools,input));
                     // Full construction only. Keep earlier failures and still run this
@@ -160,6 +176,7 @@ namespace NativeWorldTextProbe
                     if(family==null && !preparationOnly)
                         check("companion construction policy",()=>CompanionConstructionPolicy(context,host,tools,input));
                     if(first!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+                    if(defenseFailure!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(defenseFailure).Throw();
                 }
                 Console.WriteLine(family!=null?"PASS Blueprint"+family+": declared construction consumer family plus finite native preparation and manual takeover; real full Draw/ordinary startup/multiplayer/FPS/owner acceptance NOT_RUN":
                     preparationOnly?"PASS BlueprintPreparation: finite native ItemSlot inputs across natural Player.Update and locked original UI tail; real full Draw/ordinary startup/multiplayer/FPS/owner acceptance NOT_RUN":
