@@ -195,7 +195,7 @@ namespace JueMingR.TerrariaHost.Companions
                 host.AttackProjectileChild(parentActor, parentShot, projectile);
             if (Main.netMode == 0 && projectile.type == ProjectileID.SlushBall && __0 is EntitySource_TileBreak source)
                 host.ObserveMineSlushBirth(projectile, source);
-            if (host.WantsFishingBackground) CompanionThreatField.RecordShotSource(projectile, __0);
+            if (host.NeedsShotSource) CompanionThreatField.RecordShotSource(projectile, __0);
         }
 
         private static class MineSlushLanding

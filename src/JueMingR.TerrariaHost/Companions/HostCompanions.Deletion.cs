@@ -50,6 +50,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // This activation is already fenced. Reuse native retirement
                 // and slot ownership cleanup without capturing a final body.
                 actor.Closing = true;
+                RetireConstructionObserver(actor);
                 actor.Body.controlUseItem = actor.Body.channel = false;
                 try
                 {

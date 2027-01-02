@@ -378,6 +378,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!a.RecallAfterItemReceipt)
                 {
                     a.RecallAfterItemReceipt = true;
+                    RetireConstructionObserver(a);
                     CancelItemGestureForActor(a);
                     a.FishingLine.Storage?.CancelQueued();
                     EndFishingActivity(a);
@@ -400,6 +401,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool firstClose = !a.Closing;
             if(failure!=null)a.TerminalFailure=failure;
             a.Closing=true;a.Body.controlUseItem=false;a.Body.channel=false;
+            RetireConstructionObserver(a);
             try
             {
                 RetireTaskCraftConnection(a);
@@ -589,6 +591,9 @@ namespace JueMingR.TerrariaHost.Companions
             // Hide current management immediately, without changing the old
             // session or body activation underneath its in-flight receipts.
             archiveRetiring=true;
+            // Drop the whole crew before any individual order can hand
+            // observation back to another actor of the retiring archive.
+            constructionShotObserver=null;
             lastConstruction.Clear();
             RetireChatIdentity();
             ownerTrail?.BreakSegment();

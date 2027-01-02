@@ -16,7 +16,8 @@ namespace JueMingR.TerrariaHost.Companions
     {
         private Guid fishingPageOwner, fishingPageId;
         private int fishingActors;
-        internal bool WantsFishingBackground => fishingActors != 0;
+        private bool HasFishingActors => fishingActors != 0;
+        internal bool WantsFishingBackground => HasFishingActors;
 
         internal readonly struct FishingAnchor
         {
