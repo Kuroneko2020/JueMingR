@@ -201,6 +201,10 @@ namespace JueMingR.TerrariaHost.Tools
         // Existing fishing owners retain selection through focus quarantine
         // and network locks; Admit still requires a real usable world step.
         internal bool CanRetainFishingUse(Player p,bool heldInventory)
+        {return CanRetainBackgroundUse(p,heldInventory);}
+        // Focus asks before the current pause decision. Retention alone
+        // cannot authorize use through a pause or an inventory lock.
+        internal bool CanRetainBackgroundUse(Player p,bool heldInventory)
         {return CanInterface?.Invoke()==true && CanRetainPlayer(p,heldInventory,false,true);}
         internal Func<bool> FishingBackgroundDemand;
         // Only capture and the return owed by its own rod loan share this

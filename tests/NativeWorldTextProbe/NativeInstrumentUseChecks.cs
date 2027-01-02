@@ -76,6 +76,7 @@ namespace NativeWorldTextProbe
                 Continuous(context, tools, input, player);
                 Handoff(context, tools, input, player);
                 ShortLoop(context, tools, input, player);
+                Background(context, tools, input, player, fixture);
                 var local = NativeToolExecutionChecks.Reset(context, tools, input, 494, 0, 0);
                 local.statMana = 0; local.manaFlower = true;
                 local.inventory[12].SetDefaults(110);
@@ -239,6 +240,68 @@ namespace NativeWorldTextProbe
             Require(starts == 2 && !(bool)Get(player, "Visible"), "turning repeat off finishes the current lap");
         }
 
+        private static void Background(object context, object tools, object input, object player, InstrumentSong fixture)
+        {
+            // The guitar's sound outlet is after vanilla's mouseInterface
+            // early return. A harp sounds before that gate and misses the bug.
+            var p = NativeToolExecutionChecks.Reset(context, tools, input, 4057, 0, 0);
+            p.delayUseItem = p.mouseInterface = Main.blockMouse = Main.playerInventory = false;
+            Main.mouseLeftRelease = true;
+            Step(context);
+            starts = 0;
+            Require((bool)Call(player, "Start", "loop", "测试", fixture), "prepare a 30-step loop");
+            Call(player, "ToggleLoop");
+            NativeAfkModeChecks.Unfocused(input, () =>
+            {
+                FocusHelper.UpdateFocus(out bool pause);
+                Require(pause, "focus loss cannot release a pending start gesture");
+            });
+            Step(context);
+            Require(starts == 0, "the first focused neutral sample only rearms input");
+            Step(context);
+            Require(starts == 1, "the first strike belongs to a focused world step");
+            NativeAfkModeChecks.Unfocused(input, () =>
+            {
+                // Draw stops refreshing mouseInterface. Never clear it or reset
+                // the native hand between the foreground and subsequent laps.
+                p.mouseInterface = true;
+                Main.gamePaused = true;
+                FocusHelper.UpdateFocus(out bool pause);
+                Require(!pause && Main.gamePaused, "remove only the focus reason, even after an earlier focus pause");
+                Main.gamePaused = false;
+                for (int i = 1; i < 90; i++)
+                {
+                    FocusHelper.UpdateFocus(out pause);
+                    Require(!pause && !FocusHelper.IsSelectedApplication && !Main.SettingPlayWhenUnfocused,
+                        "keep native focus and setting during playback " + i);
+                    attemptedUse = null;
+                    Step(context);
+                    Require(p.mouseInterface, "background guitar returns the stale Draw hover " + i);
+                    Require(!(bool)Get(input, "IsFocused") && !(bool)Get(input, "CanStartActions") &&
+                        (double)Get(player, "Progress") == (i + 1) % 30 / 30d && starts == 1 + i / 30 &&
+                        (i % 30 == 0 ? attemptedUse != null && (bool)Get(attemptedUse, "Confirmed") : attemptedUse == null) &&
+                        !p.controlUseItem && !Main.mouseLeft && !(bool)Get(Get(Get(tools, "Items"), "Ownership"), "HasUse"),
+                        "background guitar step " + i + " starts=" + starts + " " + GetOptional(player, "Reason"));
+                }
+            });
+            // A note is due. Neither the held refocus sample nor its neutral
+            // release owns it. Only the next real step can resume the clock.
+            NativeCombatCadenceChecks.Step(context, true, false, 0);
+            Step(context);
+            Require(starts == 3 && (double)Get(player, "Progress") == 0, "refocus waits for trusted neutral");
+            Step(context);
+            Require(starts == 4 && (double)Get(player, "Progress") == 1 / 30d, "resume one step without catch-up");
+            NativeAfkModeChecks.Unfocused(input, () =>
+            {
+                Call(player, "Pause");
+                FocusHelper.UpdateFocus(out bool pause);
+                Require(pause, "manual pause restores native focus pause");
+                Call(player, "Stop");
+                FocusHelper.UpdateFocus(out pause);
+                Require(pause, "stopped playback leaves no background demand");
+            });
+        }
+
         private static void VerifyCadence(object context, object tools, object input, object player,
             InstrumentSong song, int type, int[] due, int durationSteps)
         {
@@ -391,6 +454,24 @@ namespace NativeWorldTextProbe
                         !p.controlUseItem && !Main.clientPlayer.controlUseItem && (attempt == 0 || facing == p.direction),
                         "serialized press, note and release: " + pulse + " " + GetOptional(player, "Reason"));
                 }
+                // The last foreground strike has consumed 16 of 30 steps.
+                // A second serialized pulse must come from a background lap.
+                Call(player, "ToggleLoop");
+                NativeAfkModeChecks.Unfocused(input, () =>
+                {
+                    pulse = "";
+                    p.mouseInterface = true;
+                    int before = starts;
+                    for (int i = 16; i < 32; i++)
+                    {
+                        FocusHelper.UpdateFocus(out _);
+                        Step(context);
+                        tail.Invoke(null, null);
+                    }
+                    Require(!(bool)Get(input, "IsFocused") && starts == before + 1 && pulse.Contains("+N-") &&
+                        pulse.Count(c => c == 'N') == 1 && !p.controlUseItem && !Main.clientPlayer.controlUseItem,
+                        "background client sync follows the local strike: " + pulse);
+                });
             }
             finally
             {

@@ -170,7 +170,7 @@ namespace JueMingR.TerrariaHost.Instruments
         private string InstrumentReason => version == null ? "请手持乐器" :
             !version.HasScore ? "本曲未提供这件乐器的乐谱" : "这件乐器无法演奏本曲";
 
-        private string ReadyReason(Player p)
+        private string ReadyReason(Player p, bool checkMana = true)
         {
             if (p == null) return "请手持乐器";
             if (!InstrumentHooks.Available) return "暂时无法确认乐器发声";
@@ -181,7 +181,7 @@ namespace JueMingR.TerrariaHost.Instruments
             if (version?.Playable != true) return InstrumentReason;
             if (p.HeldItem.type != version.ItemType) return "等待手持物可用";
             if (version.ItemType == 4673 && !InstrumentFrame.OnDrumSet(p)) return "请站在鼓组上";
-            if ((version.ItemType == 494 || version.ItemType == 4715) &&
+            if (checkMana && (version.ItemType == 494 || version.ItemType == 4715) &&
                 p.statMana < (int)(p.HeldItem.mana * p.manaCost)) return "魔力不足";
             return null;
         }
@@ -202,13 +202,34 @@ namespace JueMingR.TerrariaHost.Instruments
         // and can start the drill even when ResetEffects has cleared noItems.
         private static bool Drilling(Player player) => player.mount.Active && player.mount.Type == MountID.Drill;
 
+        // Focus runs before HandleInput and the world step. A previous pause
+        // cannot veto an existing performance, nor can focus loss release a
+        // pending start, resume or bar gesture. Neither background gate
+        // charges the next note against a rest or tail: Begin checks mana
+        // when a strike is due and pauses there if it cannot be paid.
+        internal bool WantsBackground => Playing && !barHeld && !waitRelease && Current &&
+            !Tools.Input.ExternalModalBusy && !owner.isControlledByFilm &&
+            Tools.CanRetainBackgroundUse(owner, false) && ReadyReason(owner, checkMana: false) == null;
+
+        // A stale Draw hover may otherwise set delayUseItem again after
+        // vanilla mapped neutral controls. Never clear an existing delay.
+        internal bool IgnoreBackgroundDrawMouse(Player p) =>
+            !Tools.Input.IsFocused && ReferenceEquals(owner, p) && Playing && !barHeld && !waitRelease &&
+            Current && !Main.blockMouse && !p.controlUseItem && !p.controlUseTile && !p.isControlledByFilm &&
+            Tools.Admit(p, false) && ReadyReason(p, checkMana: false) == null;
+
+        // Background steps need no physical gesture. Foreground steps still
+        // require the shared input gate's trusted sample after reactivation.
+        private bool CanStep(Player p) => Tools.Input.CanRunAutomaticActions && !Main.blockMouse &&
+            !Main.playerInventory && (Tools.Input.IsFocused ? !p.mouseInterface : !waitRelease);
+
         // Defer the one existing multiplayer control diff only when a note
         // could start now. ItemCheck will dispatch it with the admitted pulse
         // (or with unmodified input if a later owner vetoes the operation).
         internal bool WantsSync(Player p)
         {
-            return Playing && !barHeld && ReferenceEquals(owner, p) && Current && !Drilling(p) && !Borrowed(p) && Tools.Input.CanStartActions &&
-                !p.controlUseItem && !p.controlUseTile && !Main.playerInventory && !p.mouseInterface &&
+            return Playing && !barHeld && ReferenceEquals(owner, p) && Current && !Drilling(p) && !Borrowed(p) &&
+                CanStep(p) && !p.controlUseItem && !p.controlUseTile &&
                 WeaponCatalog.Ready(p) && timeline.TryPeek(out _);
         }
 
@@ -232,8 +253,7 @@ namespace JueMingR.TerrariaHost.Instruments
             }
             if (!Playing || Dragging || barHeld) return null;
             if (Drilling(p)) { WaitForInstrument("请先离开挖掘机坐骑"); return null; }
-            if (!Tools.Input.CanStartActions || !Tools.Input.CanRunAutomaticActions ||
-                !Tools.Input.IsFocused || p.mouseInterface || Main.blockMouse || Main.playerInventory) return null;
+            if (!CanStep(p)) return null;
             if (waitRelease)
             {
                 if (Tools.Input.RawMouseLeft || Tools.Input.RawMouseRight || !Main.mouseLeftRelease) return null;

@@ -9,8 +9,8 @@ using Terraria.DataStructures;
 
 namespace JueMingR.TerrariaHost.Instruments
 {
-    // Only observe an actual local native outlet. A failed observer retires
-    // its own highlights without interrupting use, network or the preview.
+    // Observe actual local sound outlets. Only a started background note
+    // can disregard stale hover at the native instrument sound check.
     internal static class InstrumentHooks
     {
         private static HostInstrumentGuide guide;
@@ -34,10 +34,24 @@ namespace JueMingR.TerrariaHost.Instruments
         // counting packet 58 reception, UI previews and SparkleGuitar shots.
         private static IEnumerable<CodeInstruction> ObserveOutlets(IEnumerable<CodeInstruction> instructions)
         {
-            int sounds = 0, chords = 0, drums = 0;
+            int sounds = 0, chords = 0, drums = 0, hoverChecks = 0;
             var observer = AccessTools.Method(typeof(InstrumentHooks), nameof(Played));
+            var mouse = AccessTools.Field(typeof(Player), nameof(Player.mouseInterface));
+            var blocks = AccessTools.Method(typeof(InstrumentHooks), nameof(HoverBlocksSound));
             foreach (var instruction in instructions)
             {
+                // Vanilla tests hover again after starting the item, before
+                // axe, chords and drums. Keep the player on the stack and
+                // pass the native item without changing the player's flag.
+                if (instruction.LoadsField(mouse))
+                {
+                    ++hoverChecks;
+                    instruction.opcode = OpCodes.Ldarg_1;
+                    instruction.operand = null;
+                    yield return instruction;
+                    yield return new CodeInstruction(OpCodes.Call, blocks);
+                    continue;
+                }
                 yield return instruction;
                 if (!(instruction.operand is MethodInfo method) || !instruction.Calls(method)) continue;
                 if (method.DeclaringType == typeof(SoundEngine) && method.Name == "PlaySound") ++sounds;
@@ -48,9 +62,12 @@ namespace JueMingR.TerrariaHost.Instruments
                 yield return new CodeInstruction(OpCodes.Ldarg_1);
                 yield return new CodeInstruction(OpCodes.Call, observer);
             }
-            if (sounds != 2 || chords != 2 || drums != 1)
+            if (sounds != 2 || chords != 2 || drums != 1 || hoverChecks != 1)
                 throw new InvalidOperationException("Instrument sound outlets changed.");
         }
+
+        private static bool HoverBlocksSound(Player player, Item item) =>
+            player.mouseInterface && Playback?.Active?.AllowsBackgroundSound(player, item) != true;
 
         private static bool Listening => Available && guide.GuideEnabled;
 

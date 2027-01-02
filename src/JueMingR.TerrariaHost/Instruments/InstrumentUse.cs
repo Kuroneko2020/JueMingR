@@ -39,6 +39,12 @@ namespace JueMingR.TerrariaHost.Instruments
                 (ended || owner.Tools.Items.Ownership.OwnsUse(session, token));
         }
 
+        // Only this admitted ItemCheck may play through stale Draw hover.
+        // An axe animation tail or a pending projectile has no such right.
+        internal bool AllowsBackgroundSound(Player player, Item item) =>
+            admitted && Started && !ended && !Cancelled && !owner.Tools.Input.IsFocused &&
+            Owns(player, item) && ReferenceEquals(player.HeldItem, item);
+
         internal bool Swinging(Player player)
         {
             // At animation 1 vanilla auto-reuse ends the current axe before
