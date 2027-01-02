@@ -757,6 +757,10 @@ function Get-WorkloadLeafChecks {
                           'ConstructionRoute','ConstructionShortWing','ConstructionSupportRun','ConstructionWand','Hook','Track')){
         $leaves['tests/NativeWorldTextProbe/NativeCompanion'+$helper+'Checks.cs']=@('native-BlueprintConstructionCpu')
     }
+    # Defense uses the real bobber readers and the navigation target fixture.
+    $leaves['tests/NativeWorldTextProbe/NativeCompanionConstructionDefenseChecks.cs']=@('native-BlueprintConstructionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeCompanionFishingLineChecks.cs']+=@('native-BlueprintConstructionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeCompanionNavigationChecks.cs']+=@('native-BlueprintConstructionCpu')
     foreach($helper in @('Build','Construction','WorldMatch','LibraryWait','HelperImport')){
         $path='tests/NativeWorldTextProbe/NativeBlueprint'+$helper
         if($helper -cne 'LibraryWait'){$path+='Checks'}
