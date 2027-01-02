@@ -14,10 +14,12 @@ using Terraria.GameContent;
 namespace JueMingR.TerrariaHost.F5
 {
     // The shell owns the outer frame, navigation and native modal return.
-    // This page owns only its local scroll, gestures and unsubmitted text.
-    internal sealed class InstrumentLibraryPanel : ITextEditSession
+    // The panel retains the query, page and scroll position for this run
+    // and owns editing, gestures and transient notices while open. The
+    // library worker owns the entries and all changes to files.
+    internal sealed partial class InstrumentLibraryPanel : ITextEditSession
     {
-        private enum Command { None, Help, CopyGuide, CopyError, Import, Previous, Next, Back, Play, Detail, Rename, Delete, Confirm, Save }
+        private enum Command { None, Help, CopyGuide, CopyError, OpenFolder, Refresh, Import, Search, Clear, Previous, Next, Back, Play, Detail, Rename, Delete, Confirm, Save }
         private sealed class Part
         {
             internal F5Element Local, Element;
@@ -38,7 +40,7 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly string[] Grades = { "可演奏", "需降速", "无法演奏", "未提供乐谱" };
         private readonly HostInstrumentLibrary library;
         private readonly F5Interaction state;
-        private readonly Action onPlay, drawPage;
+        private readonly Action onPlay, drawPage, drawNotice;
         private readonly Func<string, bool> copy;
         private readonly TextEditInput input;
         private readonly ItemsRenderer renderer = new ItemsRenderer { ScaledTextOutline = true };
@@ -57,7 +59,7 @@ namespace JueMingR.TerrariaHost.F5
         private bool help, left, right, leftTail, rightTail, dragging, ready, resources, submitted, resumed;
         private bool seenImport, seenEdit, hasIcons;
         private bool? copied;
-        private string detail, deleting, renaming, submittedName, editError, composition;
+        private string detail, deleting, renaming, editError, composition;
         private int page, metricGeneration, skinGeneration;
         private long revision, editRevision, caretRevision;
         private F5Element editText;
@@ -79,7 +81,7 @@ namespace JueMingR.TerrariaHost.F5
             var clipboard = new NotesClipboard(() => Main.instance.Window.Handle);
             input = new TextEditInput(this, clipboard);
             copy = clipboard.TryCopy;
-            drawPage = DrawPage;
+            drawPage = DrawPage; drawNotice = DrawNotice;
         }
         internal void Open()
         {
@@ -88,12 +90,20 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal void Close()
         {
-            LoseFocus(); CancelEdit(); Visible = help = false; detail = null; scroll = parentScroll = 0; page = 0;
+            // Keep the listing's position across Play and F5, never the
+            // nested page's offset or its input lease.
+            LoseFocus();
+            if (!Listing) scroll = parentScroll;
+            if (Editing) CancelEdit();
+            Visible = help = false; detail = null; ShowNotice(null);
         }
         internal bool Contains(Vector2 point) => Visible && state.Layout.ContentPanel.Offset(state.X, state.Y).Contains(point.X, point.Y);
         internal void LoseFocus()
         {
-            input.Release(false); deleting = null;
+            input.Release(false);
+            if (Searching) CancelEdit();
+            if (deleting != null) { deleting = null; scroll = parentScroll; }
+            drawnNotice = default;
             resumed = true;
             ConsumeLeft = ConsumeRight = ConsumeWheel = OwnsPointer = ready = leftTail = rightTail = dragging = false;
             armed = hovered = editorPart = null; parts.Clear(); target = null;
@@ -101,6 +111,7 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal bool Back()
         {
+            if (Searching) { CancelEdit(); return true; }
             if (Editing) CancelEdit();
             else if (deleting != null) deleting = null;
             else if (help || detail != null) { help = false; detail = null; }
@@ -112,18 +123,22 @@ namespace JueMingR.TerrariaHost.F5
         public void PreserveUncommittedInput(TextEditBuffer value) { }
         public void CancelEdit()
         {
-            input.Release(true); Editor = null; renaming = submittedName = null; submitted = false;
-            scroll = parentScroll; ready = false; editText = null;
+            input.Release(true);
+            if (Searching) SetQuery(Editor.Text);
+            else scroll = parentScroll;
+            Editor = null; renaming = null; submitted = false;
+            ready = false; editText = null; armed = null;
         }
         public bool RequestFinish()
         {
             if (!Editing || submitted) return false;
             return input.Submit(() =>
             {
+                if (Searching) { CancelEdit(); return true; }
                 if (!library.Rename(renaming, Editor.Text)) return false;
-                // A queued write is not a save. Keep this draft until the
-                // worker publishes the same id and accepted name.
-                submittedName = Editor.Text.Trim(); submitted = true;
+                // Wait for this ID's successful rename. Resolving a name
+                // collision may add a suffix to the submitted filename.
+                submitted = true;
                 input.Release(false); ready = false; return true;
             });
         }
@@ -137,7 +152,7 @@ namespace JueMingR.TerrariaHost.F5
             if (submitted && !library.Saving)
             {
                 submitted = false;
-                if (library.Find(renaming)?.Name == submittedName) CancelEdit();
+                if (library.RenamedId == renaming) CancelEdit();
                 // After a rejected write the existing draft is reclaimed by
                 // BeforeInput, never by a draw-only Prepare.
                 ready = false;
@@ -151,11 +166,14 @@ namespace JueMingR.TerrariaHost.F5
             }
             transform = matrix; dimensions = screen; frame = next;
             track = state.Layout.ScrollTrack.Offset(state.X, state.Y);
+            RefreshListing(geometry);
             if (!ready || geometry || revision != library.Revision || library.CanImport != seenImport ||
-                library.CanEdit != seenEdit || (Editing ? input.Error ?? Editor.Error : null) != editError)
+                library.CanEdit != seenEdit || library.CanRefresh != seenRefresh || library.CanOpenFolder != seenFolder ||
+                (Editing ? input.Error ?? Editor.Error : null) != editError)
             {
+                seenRefresh = library.CanRefresh; seenFolder = library.CanOpenFolder;
                 seenImport = library.CanImport; seenEdit = library.CanEdit; revision = library.Revision; editError = Editing ? input.Error ?? Editor.Error : null;
-                Build(); LayoutBuilds++; Project(scroll);
+                Build(); LayoutBuilds++; Project(previousBottom ? maxScroll : scroll); previousBottom = false;
                 if (!parts.Contains(armed)) armed = null;
                 hovered = null;
                 ready = true;
@@ -187,7 +205,7 @@ namespace JueMingR.TerrariaHost.F5
         }
         private Part Hit(Vector2 point)
         {
-            if (!frame.Contains(point.X, point.Y)) return null;
+            if (!frame.Contains(point.X, point.Y) || drawnNotice.Contains(point.X, point.Y)) return null;
             for (int i = parts.Count - 1; i >= 0; i--)
                 if ((parts[i].Action != Command.None || parts[i].Item != 0) &&
                     parts[i].Element.Rect.Contains(point.X, point.Y)) return parts[i];
@@ -197,6 +215,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (!focused) { LoseFocus(); return; }
             input.AfterSampleForImportName(Editing && !submitted, keys, focused, library.Input);
+            if (Searching) SetQuery(Editor.Text);
             bool down = library.Input.RawMouseLeft, secondary = library.Input.RawMouseRight;
             if (resumed)
             {
@@ -211,16 +230,20 @@ namespace JueMingR.TerrariaHost.F5
             if (inside && secondary && !right) rightTail = true;
             OwnsPointer = inside || leftTail || rightTail;
             ConsumeLeft = leftTail; ConsumeRight = rightTail; ConsumeWheel = inside && wheel != 0;
-            if (ConsumeWheel && ready && !dragging) Project(scroll - Math.Sign(wheel) * 48);
+            pointer = point;
+            bool covered = drawnNotice.Contains(point.X, point.Y);
+            if (covered) armed = null;
+            if (ConsumeWheel && ready && !dragging && !covered && !input.HasComposition) Wheel(wheel);
             hovered = ready ? Hit(point) : null;
-            if (down && !left && inside && ready)
+            if (down && !left && !covered && ready)
             {
-                if (maxScroll > 0 && track.Contains(point.X, point.Y))
+                if (Searching && hovered == null) RequestFinish();
+                if (inside && maxScroll > 0 && track.Contains(point.X, point.Y))
                 {
                     dragging = true;
                     dragOffset = thumb.Contains(point.X, point.Y) ? point.Y - thumb.Y : thumb.Height / 2;
                 }
-                else armed = hovered?.Enabled == true ? hovered : null;
+                else { armed = hovered?.Enabled == true ? hovered : null; armedPoint = point; }
             }
             if (dragging && ready) Project((point.Y - track.Y - dragOffset) * maxScroll / Math.Max(1, track.Height - thumb.Height));
             var released = !down && left && !dragging && hovered == armed ? armed : null;
@@ -234,6 +257,28 @@ namespace JueMingR.TerrariaHost.F5
         {
             var entry = part.Entry;
             if (entry != null && !ReferenceEquals(entry, library.Find(entry.Id))) return;
+            if (Searching && part.Action != Command.Search && part.Action != Command.Clear)
+            {
+                // Finishing IME may synchronously publish a new result set.
+                // Never apply this release to a card from the old one.
+                string prior = query;
+                if (!RequestFinish() || query != prior) return;
+            }
+            // The host publishes operation eligibility separately. A transient
+            // failure (such as a blocked Play) needs no new listing geometry.
+            if (part.Action == Command.OpenFolder) { library.OpenFolder(); return; }
+            if (part.Action == Command.Refresh) { library.Refresh(); return; }
+            if (part.Action == Command.Import) { if (library.CanImport) library.Import(); return; }
+            if (part.Action == Command.Play)
+            {
+                if (entry.CanPlay && library.Start(entry.Id)) { onPlay(); ConsumeLeft = true; }
+                return;
+            }
+            if ((part.Action == Command.Rename || part.Action == Command.Delete) && !CanWrapName(entry.Name))
+            {
+                ShowNotice("文件名无法完整显示，请在曲库文件夹中处理。");
+                return;
+            }
             ready = false; copied = null;
             switch (part.Action)
             {
@@ -241,20 +286,17 @@ namespace JueMingR.TerrariaHost.F5
                 // Copy the worker's original diagnostic, never fitted glyphs.
                 case Command.CopyGuide: copied = copy(InstrumentScoreGuide.Text); break;
                 case Command.CopyError: copied = copy(entry.Status); break;
-                case Command.Import: if (library.CanImport) { help = false; page = 0; scroll = 0; library.Import(); } break;
+                case Command.Search: BeginSearch(false); break;
+                case Command.Clear: BeginSearch(true); break;
                 case Command.Previous: page--; scroll = 0; break;
                 case Command.Next: page++; scroll = 0; break;
                 case Command.Help: parentScroll = scroll; scroll = 0; help = true; break;
                 case Command.Back:
                     if (!Back()) { Close(); ConsumeLeft = true; }
                     break;
-                case Command.Play:
-                    if (entry.CanPlay && library.Start(entry.Id)) { onPlay(); ConsumeLeft = true; }
-                    else scroll = 0;
-                    break;
                 case Command.Detail: parentScroll = scroll; scroll = 0; detail = entry.Id; break;
                 case Command.Rename:
-                    if (!library.CanEdit) break;
+                    if (!library.CanEdit || !entry.CanEdit) break;
                     parentScroll = scroll; scroll = 0; renaming = entry.Id;
                     Editor = new TextEditBuffer(entry.Name, true, 40, 40, "曲名最多 40 个字符。");
                     Editor.SelectAll(); input.ActivateEditor(library.Input); break;
@@ -345,76 +387,33 @@ namespace JueMingR.TerrariaHost.F5
             icons.EndVisibleSet();
             maxScroll = Math.Max(0, bottom + 4 - frame.Height);
         }
-        private float Heading(string title, string subtitle, bool list)
+        private float Heading(string title, string subtitle)
         {
-            float width = frame.Width;
-            float height = Math.Max(43, 2 * line + 4);
-            float y = (height - buttonHeight) / 2;
-            float right = width - 8;
-            void Reserve(string caption, Command command, bool enabled)
-            {
-                float w = Math.Max(44, Measure(caption, .64f).Width + 16);
-                right -= w;
-                Button(caption, command, right, y, w, enabled);
-                right -= 6;
-            }
-            var panel = Add(F5ElementKind.Panel, new F5Rect(0, 0, width, height));
-            float buttonTotal = 0;
-            if (list)
-            {
-                foreach (string label in new[] { "乐谱说明", "导入曲目", "上一页", "下一页", "返回" })
-                    buttonTotal += Math.Max(44, Measure(label, .64f).Width + 16) + 6;
-                if (buttonTotal + Measure(subtitle, .64f).Width + 18 > width)
-                {
-                    y = height; height += buttonHeight + 6;
-                    panel.Local = new F5Element(F5ElementKind.Panel, new F5Rect(0, 0, width, height), "", default(F5Size), 1, F5Command.None);
-                }
-            }
-            Reserve(list ? "返回" : "返回曲库", Command.Back, true);
-            if (list)
-            {
-                Reserve("下一页", Command.Next, (page + 1) * 6 < library.Entries.Count);
-                Reserve("上一页", Command.Previous, page > 0);
-                Reserve("导入曲目", Command.Import, seenImport);
-                Reserve("乐谱说明", Command.Help, true);
-            }
-            float labelWidth = (y > line ? width - 8 : right) - 8;
-            Label(title, 8, 2, labelWidth, line, null, .72f);
+            float width = frame.Width, height = Math.Max(43, 2 * line + 4);
+            float backWidth = Measure("返回曲库", .64f).Width + 16;
+            float labelWidth = width - backWidth - 22;
+            Add(F5ElementKind.Panel, new F5Rect(0, 0, width, height));
+            bool fullName = detail != null && Measure(title, .72f).Width > labelWidth;
+            Label(fullName ? "曲目详情" : title, 8, 2, labelWidth, line, null, .72f);
             Label(subtitle, 8, 2 + line, labelWidth, line, Color.LightGray);
-            float top = height + 8;
-            // Both the shortcut and the Misc button arrive here. State the
-            // real side effects before either Start control can be used.
-            if (list || detail != null && library.Find(detail)?.Song != null)
-                top = Paragraph("星星吉他和魔法竖琴会攻击并消耗魔力。", 8, top, width - 16, Color.LightGoldenrodYellow);
-            if (!string.IsNullOrEmpty(library.Message)) top = Paragraph(library.Message, 8, top, width - 16, Color.LightGoldenrodYellow);
-            return top;
+            Button("返回曲库", Command.Back, width - backWidth - 8, (height - buttonHeight) / 2, backWidth);
+            if (!fullName) return height + 8;
+            return Paragraph(CanWrapName(title) ? title : "文件名无法完整显示，请在曲库文件夹中查看。",
+                12, height + 8, width - 24, Color.White);
         }
-        private float BuildLibrary()
+        private bool CanWrapName(string name)
         {
-            int count = library.Entries.Count, pages = Math.Max(1, (count + 5) / 6);
-            page = Math.Max(0, Math.Min(page, pages - 1));
-            if (count == 0) return Heading("曲库", string.IsNullOrEmpty(library.Message) ? "暂无曲目" : "", true);
-            float y = Heading("曲库", "共 " + count + " 首　" + (page + 1) + " / " + pages, true);
-            float w = (frame.Width - 8) / 2;
-            float h = line + 4 * Math.Max(22, line) + buttonHeight + 23;
-            int visible = Math.Min(6, count - page * 6);
-            // Entries are immutable. A worker publication for another song
-            // never remeasures this card or invalidates its stable press.
-            for (int i = 0; i < visible; i++)
+            // An external filename can contain a single joined sequence
+            // wider than the whole viewport. Never split it or confirm a
+            // destructive operation on an ambiguous, abbreviated name.
+            int[] boundaries = TextElements.Boundaries(name);
+            for (int i = 1; i < boundaries.Length; i++)
             {
-                var entry = library.Entries[page * 6 + i];
-                var card = cards[i];
-                if (card == null || card.Entry != entry || card.Writable != seenEdit || card.Top != y)
-                {
-                    cards[i] = card = new Card { Entry = entry, Writable = seenEdit, Top = y };
-                    target = card.Parts;
-                    BuildCard(entry, new F5Rect(i % 2 * (w + 8), y + i / 2 * (h + 8), w, h));
-                    target = parts; CardBuilds++;
-                }
-                parts.AddRange(card.Parts);
+                int start = boundaries[i - 1], length = boundaries[i] - start;
+                if (length > 1 && Measure(name.Substring(start, length), .64f).Width > frame.Width - 24)
+                    return false;
             }
-            for (int i = visible; i < 6; i++) cards[i] = null;
-            return y + (visible + 1) / 2 * (h + 8) - 8;
+            return true;
         }
         private void BuildCard(InstrumentEntry entry, F5Rect box)
         {
@@ -463,8 +462,8 @@ namespace JueMingR.TerrariaHost.F5
             Button(entry.Pending ? "检查中" : "开始演奏", Command.Play, x, by, unit * 1.5f, entry.CanPlay, entry);
             x += unit * 1.5f + 5;
             Button("详情", Command.Detail, x, by, unit, !entry.Pending, entry);
-            Button("改名", Command.Rename, x + unit + 5, by, unit, seenEdit, entry);
-            Button("删除", Command.Delete, x + 2 * unit + 10, by, unit, seenEdit, entry);
+            Button("改名", Command.Rename, x + unit + 5, by, unit, seenEdit && entry.CanEdit, entry);
+            Button("删除", Command.Delete, x + 2 * unit + 10, by, unit, seenEdit && entry.CanEdit, entry);
         }
 
         // Only the eight item types share these measured names. Their hit
@@ -487,15 +486,15 @@ namespace JueMingR.TerrariaHost.F5
             float width = frame.Width;
             if (entry.Song == null)
             {
-                float top = Heading(entry.Name, "无法演奏", false);
+                float top = Heading(entry.Name, "无法演奏");
                 // One bad row may report several cells. Keep each report on
                 // its own measured lines and let the page scroll as a whole.
                 foreach (var message in (entry.Status ?? "请检查乐谱文件。").Split('\n'))
                     top = Paragraph(message, 12, top, width - 24, Colors[2]);
-                top = Paragraph("如需修改乐谱，请先改好本地文件，再从曲库中删除这首曲目并重新导入。", 12, top + 4, width - 24, Color.LightGray);
+                top = Paragraph("在曲库文件夹中修改 TXT，保存后点「刷新」即可重新检查。", 12, top + 4, width - 24, Color.LightGray);
                 return CopyRow(top + 4, entry);
             }
-            float y = Heading(entry.Name, "原谱 " + Duration(entry.Song.DurationUs) + " · " + entry.Song.Tempo + " 拍/分", false);
+            float y = Heading(entry.Name, "原谱 " + Duration(entry.Song.DurationUs) + " · " + entry.Song.Tempo + " 拍/分");
             float grade = 135, reason = grade + Math.Max(81, Measure(Grades[3], .64f).Width + 8);
             const string durationTitle = "版本时长";
             float timeWidth = Math.Max(62, Measure(durationTitle, .64f).Width);
@@ -555,12 +554,12 @@ namespace JueMingR.TerrariaHost.F5
         }
         private float BuildHelp()
         {
-            float y = Heading("乐谱说明", "TXT 数字谱 · 版本 1", false);
+            float y = Heading("乐谱说明", "TXT 数字谱 · 版本 1");
             float sampleWidth = Math.Max(140, Measure("曲名=指法练习", .64f).Width + 24);
             float x = sampleWidth + 20, width = frame.Width - x - 12;
             float text = Paragraph("每首曲子保存为一个 UTF-8 纯文本文件（.txt）。", x, y, width, Color.White);
             text = Paragraph("可写指法、旋律或和弦。左边是吉他指法，数字表示档位，0 表示空拍。", x, text, width, Color.White);
-            text = Paragraph("点「导入曲目」选取本地文件，可多选。", x, text, width, Color.White);
+            text = Paragraph("点「导入曲目」选取本地文件，可多选。也可以把 TXT 放入曲库文件夹，再点「刷新」。", x, text, width, Color.White);
             Add(F5ElementKind.Panel, new F5Rect(8, y, sampleWidth, line * 4 + 12));
             y += 6;
             foreach (string sample in new[] { "曲名=指法练习", "类型=指法", "乐器=吉他", "1 0 1 0 |" })
@@ -572,7 +571,7 @@ namespace JueMingR.TerrariaHost.F5
         }
         private float BuildChange(InstrumentEntry entry)
         {
-            float y = Heading(Editing ? "修改曲名" : "删除曲目", Editing ? entry.Name : "保留原文件", false);
+            float y = Heading(Editing ? "修改曲名" : "删除曲目", Editing ? entry.Name : "移至曲库旁的 recycle 文件夹，可从中找回");
             float width = frame.Width - 24;
             if (Editing)
             {
@@ -580,12 +579,12 @@ namespace JueMingR.TerrariaHost.F5
                 y += buttonHeight + 14;
                 if (!string.IsNullOrEmpty(editError ?? Editor.Error))
                     y = Paragraph(editError ?? Editor.Error, 12, y, width, Colors[2]);
-                Button("保存", Command.Save, 12, y, 78, library.CanEdit && !submitted);
+                Button("保存", Command.Save, 12, y, 78, library.CanEdit && entry.CanEdit && !submitted);
             }
             else
             {
                 y = Paragraph("确定删除《" + entry.Name + "》？", 12, y, width, Color.White);
-                Button("确认删除", Command.Confirm, 12, y, 78, library.CanEdit, entry);
+                Button("确认删除", Command.Confirm, 12, y, 78, library.CanEdit && entry.CanEdit, entry);
             }
             Button("取消", Command.Back, 98, y, 78);
             return y + buttonHeight + 6;
@@ -593,7 +592,13 @@ namespace JueMingR.TerrariaHost.F5
         internal void Draw()
         {
             if (Visible && ready && resources && renderer.ResourcesCurrent && transform == Main.UIScaleMatrix)
+            {
                 renderer.Pass(transform, new F5Rect(frame.X, frame.Y, track.Right - frame.X, frame.Height), drawPage);
+                if (notice != null)
+                    renderer.Pass(transform, state.Layout.Window.Offset(state.X, state.Y), drawNotice);
+                drawnNotice = notice == null ? default : noticeBounds;
+                CancelCoveredPress();
+            }
         }
         private void DrawPage()
         {

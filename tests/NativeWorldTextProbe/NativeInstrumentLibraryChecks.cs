@@ -18,10 +18,15 @@ namespace NativeWorldTextProbe
     {
         // One isolated event. No external music or note dispatch.
         internal static readonly byte[] Sample = Encoding.UTF8.GetBytes("曲名=测试\n类型=旋律\n1 - 0 0 |");
-        private static IInstrumentFile[] Files(params string[] paths) =>
+        internal static IInstrumentFile[] Files(params string[] paths) =>
             Array.ConvertAll(paths, path => (IInstrumentFile)new WindowsInstrumentFile(path));
         private static ManualResetEvent parsed, release;
-        private static int parses;
+        private static int parses, scans;
+        private static void CountScan() => Interlocked.Increment(ref scans);
+        // Count the worker's single dispatch into real storage. Patching
+        // the native handle cleanup blocks would rewrite exception regions.
+        internal static MethodInfo ScanDispatch => typeof(InstrumentLibraryWorker)
+            .GetMethod("Scan", BindingFlags.Instance | BindingFlags.NonPublic);
 
         // Delay only publication, after the real parser has returned, to test
         // deletion past the parser's last cooperative cancellation check.
@@ -35,12 +40,16 @@ namespace NativeWorldTextProbe
         internal static void Run(object context)
         {
             var library = Get(context, "InstrumentLibrary");
-            var root = Path.Combine(Terraria.Program.SavePath, "instrument-library-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Combine(Terraria.Program.SavePath, "lib-" + Path.GetRandomFileName());
             Directory.CreateDirectory(root);
             string path = Path.Combine(root, "文件名.TXT");
             File.WriteAllBytes(path, Sample);
             for (int i = 0; i < 120; i++) Call(library, "Poll");
             Require(GetOptional(library, "worker") == null, "cold instrument library does not open storage or create a worker");
+            var hook = new Harmony("JueMingR.Tests.InstrumentResult");
+            var scan = ScanDispatch;
+            scans = 0;
+            hook.Patch(scan, prefix: new HarmonyMethod(typeof(NativeInstrumentLibraryChecks), nameof(CountScan)));
             Call(library, "Open");
             Action wait = () => NativeQuickItemChecks.Until(() =>
             {
@@ -50,7 +59,6 @@ namespace NativeWorldTextProbe
             wait();
             var worker = (InstrumentLibraryWorker)Get(library, "worker");
             Require(worker.Current.Entries.Count == 0, "isolated library starts empty");
-            var hook = new Harmony("JueMingR.Tests.InstrumentResult");
             var target = typeof(InstrumentSong).GetMethod("Parse");
             var barrier = typeof(NativeInstrumentLibraryChecks).GetMethod(nameof(HoldResult), BindingFlags.NonPublic | BindingFlags.Static);
             parses = 0;
@@ -64,7 +72,7 @@ namespace NativeWorldTextProbe
                     Require(parsed.WaitOne(8000), "the real parser finishes before delayed publication");
                     wait();
                     var pending = worker.Current.Entries.Single();
-                    Require(pending.Name == "测试" && pending.Song == null && !(bool)Call(library, "Start", pending.Id),
+                    Require(pending.Name == "文件名" && pending.Song == null && !(bool)Call(library, "Start", pending.Id),
                         "the unpublished song cannot start");
                     Require((bool)Call(library, "Delete", pending.Id), "delete an in-flight song");
                     release.Set();
@@ -86,8 +94,8 @@ namespace NativeWorldTextProbe
                     Require(published.Name == "改名" && published.Song?.Name == "测试" && published.Song.Versions.Count == 8,
                         "rename and background generation both survive");
                     for (int i = 0; i < 120; i++) { Call(library, "Open"); Call(library, "Poll"); }
-                    Require(parses == 2 && ReferenceEquals(published, worker.Current.Entries.Single()),
-                        "stable reopen reuses the immutable result, one real parse per import");
+                    Require(scans == 3 && parses == 2 && ReferenceEquals(published, worker.Current.Entries.Single()),
+                        "one first scan, one scan and parse per import, none on 120 stable reopens");
                     bool inventory = Terraria.Main.playerInventory;
                     try
                     {
@@ -99,25 +107,78 @@ namespace NativeWorldTextProbe
                         Call(library, "Poll");
                         Require(!((string)GetOptional(library, "Message") ?? "").Contains("关闭背包"),
                             "the start refusal retires with the native overlay");
+                        CheckPlayingRefresh(library, worker, published, wait);
                     }
                     finally { Terraria.Main.playerInventory = inventory; }
-                    Require((bool)Call(library, "Delete", published.Id), "delete the ready song");
+                    Require((bool)Call(library, "Delete", worker.Current.Entries.Single().Id), "delete the ready song");
                     wait();
                 }
                 finally
                 {
                     release.Set();
+                    hook.Unpatch(scan, HarmonyPatchType.All, hook.Id);
                     hook.Unpatch(target, HarmonyPatchType.All, hook.Id);
                 }
             }
             Require(File.ReadAllBytes(path).SequenceEqual(Sample), "rename and delete never modify the selected original");
             CheckLateSelection(library, path);
+            NativeInstrumentCapacityChecks.Run(root, path, full => CheckFullPicker(library, full));
             NativeInstrumentRoutingChecks.Run(context);
             NativeInstrumentPanelChecks.Run(context);
-            CheckRecovery(root, path);
-            CheckCapacity(Path.Combine(root, "capacity"), path);
-            CheckEventCapacity(Path.Combine(root, "events"));
+            NativeInstrumentDirectoryChecks.Run(root, path);
             CheckStop(Path.Combine(root, "stop"), path);
+        }
+
+        private static void CheckPlayingRefresh(object library, InstrumentLibraryWorker worker, InstrumentEntry entry, Action wait)
+        {
+            // NativeQuickItemChecks constructs this host under its isolated
+            // SavePath. Only touch the copy installed by this test.
+            string installed = Path.Combine(Terraria.Program.SavePath, "composition");
+            Require(Path.GetFullPath((string)Get(library, "gameDirectory")) == Path.GetFullPath(installed),
+                "playback fixture is the isolated host");
+            var player = Get(library, "Player");
+            var file = Path.Combine(Scores(installed), "改名.txt");
+            Require(File.ReadAllBytes(file).SequenceEqual(Sample) && (bool)Call(library, "Start", entry.Id),
+                "confirmed filename and original text start a local player");
+            try
+            {
+                // No ItemCheck is dispatched. Check the session and timeline,
+                // including the case of an empty hand waiting for an instrument.
+                var timeline = Get(player, "timeline");
+                long imports = (long)Get(library, "ImportRevision");
+                Call(library, "Refresh");
+                wait();
+                Require(scans == 4 && parses == 2 && ReferenceEquals(entry, worker.Current.Find(entry.Id)) &&
+                    ReferenceEquals(timeline, Get(player, "timeline")), "refresh of unchanged content retains playback and work");
+                File.WriteAllText(file, "曲名=新版\n类型=旋律\n2 - 0 0 |");
+                Call(library, "Refresh");
+                wait();
+                NativeQuickItemChecks.Until(() => { Call(library, "Poll"); return worker.Current.Entries.Single().CanPlay; });
+                Require(scans == 5 && parses == 3 && worker.Current.Find(entry.Id) == null &&
+                    worker.Current.Entries.Single().Song.Name == "新版" && !(bool)Get(player, "Visible") &&
+                    !(bool)Call(library, "Start", entry.Id) && (long)Get(library, "ImportRevision") == imports,
+                    "refresh replaces edited content and retires its player without claiming an import");
+            }
+            finally { Call(player, "Stop"); }
+        }
+
+        // Exercise the host gate with the real full directory snapshot but
+        // without an extra copy of all 512 files in the UI fixture.
+        private static void CheckFullPicker(object library, InstrumentLibrarySnapshot full)
+        {
+            var prior = Get(library, "snapshot");
+            var dialog = GetOptional(library, "dialog");
+            var probe = new LateDialog();
+            try
+            {
+                Set(library, "snapshot", full);
+                Set(library, "dialog", probe);
+                Require((bool)Get(library, "CanImport"), "the full-library action is reachable");
+                Call(library, "Import");
+                Require(probe.Id == Guid.Empty && (Guid)Get(library, "selection") == Guid.Empty &&
+                    ((string)Get(library, "Message")).Contains("512"), "full library explains the limit without showing the picker");
+            }
+            finally { Set(library, "snapshot", prior); Set(library, "dialog", dialog); }
         }
 
         // Stand in for the native dialog only. A late selected result can
@@ -145,6 +206,7 @@ namespace NativeWorldTextProbe
             var world = Terraria.Main.ActiveWorldFileData;
             var player = Terraria.Main.LocalPlayer;
             long completed = worker.Current.Completed;
+            long imports = (long)Get(library, "ImportRevision");
             void Neutral()
             {
                 NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
@@ -179,15 +241,27 @@ namespace NativeWorldTextProbe
                 Call(library, "OnSessionStarted");
                 Call(library, "Poll");
                 Require(late.CloseRequested && (Guid)Get(library, "selection") == Guid.Empty &&
-                    !(bool)Get(library, "Saving") && worker.Current.Completed == completed,
+                    !(bool)Get(library, "Saving") && worker.Current.Completed == completed &&
+                    (long)Get(library, "ImportRevision") == imports,
                     "session exit closes a live selection and its late receipt cannot enqueue an import");
-                Show();
+                using (var reading = new ManualResetEvent(false))
+                using (var releaseRead = new ManualResetEvent(false))
+                {
+                    late.Files = new IInstrumentFile[] { new SlowSource { Reading = reading, Release = releaseRead, Path = path } };
+                    Show();
+                    try
+                    {
+                        Call(library, "Poll");
+                        Require(reading.WaitOne(8000), "accepted import spans the session change");
+                        Call(library, "OnSessionEnded");
+                        Call(library, "OnSessionStarted");
+                    }
+                    finally { releaseRead.Set(); }
+                    NativeQuickItemChecks.Until(() => { Call(library, "Poll"); return !(bool)Get(library, "Saving"); });
+                }
                 Call(library, "Poll");
-                // Once accepted, a batch is owned by the installed library.
-                Call(library, "OnSessionEnded");
-                Call(library, "OnSessionStarted");
-                NativeQuickItemChecks.Until(() => { Call(library, "Poll"); return !(bool)Get(library, "Saving"); });
                 Require(worker.Current.Completed == completed + 1 && worker.Current.Entries.Count == 1 &&
+                    (long)Get(library, "ImportRevision") == imports + 1 && GetOptional(library, "Message") == null &&
                     (bool)Call(library, "Delete", worker.Current.Entries[0].Id), "a confirmed selection survives later turnover");
                 NativeQuickItemChecks.Until(() => { Call(library, "Poll"); return !(bool)Get(library, "Saving"); });
             }
@@ -201,108 +275,51 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static InstrumentLibraryWorker Open(string root)
+        internal static InstrumentLibraryWorker Open(string root)
         {
-            var worker = new InstrumentLibraryWorker(new InstrumentLibraryStorage(root, InstrumentLibraryWorker.MaximumDocument));
-            NativeQuickItemChecks.Until(() => worker.Current != InstrumentLibrarySnapshot.Empty);
+            var worker = new InstrumentLibraryWorker(new InstrumentLibraryStorage(root));
+            try { WaitFor(worker, 0); }
+            catch { worker.Stop(8000); throw; }
             return worker;
         }
 
-        private static void CheckBatch(string root, string path, string archive, string id, InstrumentLibraryWorker worker)
-        {
-            string bad = Path.Combine(root, "损坏.txt"), empty = Path.Combine(root, "空.txt"),
-                invalid = Path.Combine(root, "乱码.txt"), wrong = Path.Combine(root, "无效.mid"),
-                good = Path.Combine(root, "最后.txt"), missing = Path.Combine(root, "缺失.txt");
-            File.WriteAllText(bad, "曲名=坏谱\n类型=旋律\n1 0 0 |");
-            File.WriteAllBytes(empty, Array.Empty<byte>());
-            File.WriteAllBytes(invalid, new byte[] { 0xff });
-            File.WriteAllBytes(wrong, Sample.Concat(new byte[] { 10 }).ToArray());
-            File.WriteAllText(good, "曲名=末尾\n类型=指法\n乐器=竖琴\n2 - 0 0 |");
-            var before = File.ReadAllBytes(archive);
-            long ticket = worker.Import(Files(bad, wrong, empty, missing, invalid, path, good, good));
-            NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket && worker.Current.Entries.All(e => !e.Pending));
-            var list = worker.Current.Entries;
-            Require(list.Count == 5 && list[0].Name == "坏谱" && list[0].Status.Contains("3") && !list[0].CanPlay &&
-                list[1].Name == "空" && list[1].Song == null && list[2].Name == "乱码" && list[2].Song == null &&
-                list[3].Name == "末尾" && list[3].CanPlay && list[4].Id == id && list[4].CanPlay &&
-                worker.Current.Message.Contains("导入 4") && worker.Current.Message.Contains("跳过 4") &&
-                worker.Current.Message.Contains("第 2") && worker.Current.Message.Contains(".txt"),
-                "ordered mixed batch preserves each parse error, skips non-TXT, missing and duplicate inputs, reaches the valid tail");
-            Require(File.ReadAllBytes(archive + ".bak").SequenceEqual(before),
-                "one mixed import rotates exactly one previously committed generation");
+        internal static string Scores(string root) => Path.Combine(root, "JueMingRData", "instruments", "scores");
 
-            ticket = worker.Import(Files(path));
-            NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket);
-            Require(worker.Current.Message.Contains("相同") && File.ReadAllBytes(archive + ".bak").SequenceEqual(before),
-                "an entirely rejected selection does not write or rotate a backup");
+        internal static InstrumentLibrarySnapshot Settled(InstrumentLibraryWorker worker, long ticket)
+        {
+            Require(ticket > 0, "library operation was accepted");
+            return WaitFor(worker, ticket);
         }
 
-        private static void CheckCapacity(string root, string path)
+        private static InstrumentLibrarySnapshot WaitFor(InstrumentLibraryWorker worker, long ticket)
         {
-            var worker = Open(root);
-            try
+            NativeQuickItemChecks.Until(() =>
             {
-                var paths = new string[64];
-                for (int i = 0; i < paths.Length; i++)
-                {
-                    paths[i] = Path.Combine(root, i + ".txt");
-                    File.WriteAllText(paths[i], "曲名=样本" + i + "\n类型=旋律\n1 - 0 0 |");
-                }
-                Require(worker.Import(Files(paths.Concat(new[] { path }).ToArray())) == 0,
-                    "excess selection is rejected as a whole before queuing any work");
-                long ticket = worker.Import(Files(paths));
-                NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket && worker.Current.Entries.All(e => !e.Pending));
-                Require(worker.Current.Entries.Count == 64 && worker.Current.Entries.All(e => e.CanPlay),
-                    "one maximum-size selection publishes all 64 valid small scores");
-                ticket = worker.Import(Files(path));
-                NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket);
-                Require(worker.Current.Message.Contains("64") && worker.Current.Entries.Count == 64 &&
-                    !File.Exists(Path.Combine(root, "JueMingRData", "instruments", "scores.jmis.bak")),
-                    "a full library does not rotate the single batch write or lose a song");
-            }
-            finally { Require(worker.Stop(8000), "capacity fixture closes"); }
+                var snapshot = worker.Current;
+                return snapshot != InstrumentLibrarySnapshot.Empty && snapshot.Completed == ticket &&
+                    snapshot.Entries.All(e => !e.Pending);
+            });
+            return worker.Current;
         }
 
-        private static void CheckEventCapacity(string root)
+        internal static void WithWorker(string root, Action<InstrumentLibraryWorker> check)
         {
             var worker = Open(root);
-            try
-            {
-                // Seven generic scores yield 7 * 3 * 65,536 events. A solo
-                // adds 21,845 to fill exactly floor(32 MiB / 24 bytes).
-                var paths = new string[9];
-                string bar = "1 1 1 1 |";
-                string repeated = string.Concat(Enumerable.Repeat(bar, 65536 / 4));
-                for (int i = 0; i < paths.Length; i++)
-                {
-                    paths[i] = Path.Combine(root, i + ".txt");
-                    string body = i < 7 ? "类型=旋律\n" + repeated :
-                        "类型=指法\n乐器=竖琴\n" + (i == 7 ? repeated.Substring(0, bar.Length * 5461) : "") + "1 0 0 0 |";
-                    File.WriteAllText(paths[i], "曲名=计数" + i + "\n速度=400\n每拍格数=4\n拍号=1/4\n" + body);
-                }
-                long ticket = worker.Import(Files(paths));
-                NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket && worker.Current.Entries.All(e => !e.Pending));
-                var entries = worker.Current.Entries;
-                Require(entries.Count == 9 && entries.Take(8).All(e => e.CanPlay) &&
-                    entries.Take(8).SelectMany(e => e.Song.Versions).Sum(v => v.Events.Count) == 1398101 &&
-                    !entries[8].CanPlay && entries[8].Status.Contains("删除"), "one event past the budget blocks only that score");
-                ticket = worker.Delete(entries[7].Id);
-                NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket && worker.Current.Entries.All(e => !e.Pending));
-                Require(worker.Current.Find(entries[7].Id) == null && worker.Current.Find(entries[8].Id).CanPlay &&
-                    ReferenceEquals(entries[0], worker.Current.Entries[0]), "deletion retries the blocked score without rebuilding ready songs");
-            }
-            finally { Require(worker.Stop(8000), "event capacity fixture closes"); }
+            try { check(worker); }
+            finally { Require(worker.Stop(8000), "isolated library worker releases its lease"); }
         }
 
         private sealed class SlowSource : IInstrumentFile
         {
             internal ManualResetEvent Reading, Release;
+            internal string Path;
             internal int Reads;
             public byte[] Read(int maximumBytes, out string name)
             {
                 Reads++;
                 Reading.Set();
                 if (!Release.WaitOne(8000)) throw new TimeoutException();
+                if (Path != null) return new WindowsInstrumentFile(Path).Read(maximumBytes, out name);
                 name = "等待";
                 return Array.Empty<byte>();
             }
@@ -326,79 +343,9 @@ namespace NativeWorldTextProbe
                 }
                 finally { releaseRead.Set(); Require(worker.Stop(8000), "interrupted import worker returns its lease"); }
                 Require(slow.Reads == 1 && worker.Current.Entries.Count == 0 && worker.Import(Files(path)) == 0 &&
-                    !File.Exists(Path.Combine(root, "JueMingRData", "instruments", "scores.jmis")),
+                    Directory.GetFiles(Scores(root)).Length == 0,
                     "stop cancels later reads and never commits an import prefix");
             }
-        }
-
-        private static void CheckRecovery(string root, string path)
-        {
-            string folder = Path.Combine(root, "JueMingRData", "instruments");
-            Directory.CreateDirectory(folder);
-            string archive = Path.Combine(folder, "scores.jmis");
-            string old = Path.Combine(folder, "library.jmil");
-            var untouched = new byte[] { 1, 2, 3 };
-            File.WriteAllBytes(old, untouched);
-            File.WriteAllBytes(old + ".tmp", untouched);
-            var worker = Open(root);
-            string id;
-            try
-            {
-                Require(worker.Current.Writable && worker.Current.Entries.Count == 0 && !File.Exists(old + ".lock"),
-                    "retired library and its recovery files do not participate in score startup");
-                long ticket = worker.Import(Files(path));
-                NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket && worker.Current.Entries.Single().Song != null);
-                id = worker.Current.Entries.Single().Id;
-                var last = File.ReadAllBytes(archive);
-                ticket = worker.Rename(id, "保留");
-                NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket);
-                Require(File.ReadAllBytes(archive + ".bak").SequenceEqual(last), "previous committed generation retained byte for byte");
-            }
-            finally { Require(worker.Stop(8000), "initial storage owner closes"); }
-
-            worker = Open(root);
-            try
-            {
-                NativeQuickItemChecks.Until(() => worker.Current.Find(id)?.Song != null);
-                Require(worker.Current.Find(id).Name == "保留", "source, id and display name survive a cold reopen");
-                CheckBatch(root, path, archive, id, worker);
-            }
-            finally { Require(worker.Stop(8000), "mixed batch storage owner closes"); }
-
-            worker = Open(root);
-            try
-            {
-                NativeQuickItemChecks.Until(() => worker.Current.Entries.All(e => !e.Pending));
-                var batch = worker.Current.Entries;
-                Require(worker.Current.Writable && batch.Count == 5 && batch[0].Status.Contains("3") &&
-                    batch[1].Song == null && batch[2].Song == null && batch[3].CanPlay && worker.Current.Find(id).Name == "保留",
-                    "invalid, empty and non-UTF8 scores survive cold reopen as individual errors");
-                long ticket = worker.Delete(batch[0].Id);
-                NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket);
-                string fixedPath = Path.Combine(root, "损坏.txt");
-                File.WriteAllText(fixedPath, "曲名=修好\n类型=旋律\n1 0 0 0 |");
-                ticket = worker.Import(Files(fixedPath));
-                NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket && worker.Current.Entries[0].CanPlay);
-                Require(worker.Current.Find(batch[0].Id) == null && worker.Current.Entries[0].Name == "修好",
-                    "manual deletion and reimport of the corrected file gives a new identity");
-                var changed = new byte[] { 1, 2, 3 };
-                File.WriteAllBytes(archive, changed);
-                ticket = worker.Delete(id);
-                NativeQuickItemChecks.Until(() => worker.Current.Completed == ticket);
-                Require(!worker.Current.Writable && worker.Current.Find(id) != null && File.ReadAllBytes(archive).SequenceEqual(changed),
-                    "external change protects storage and leaves the last complete list available");
-            }
-            finally { Require(worker.Stop(8000), "reopened storage owner closes"); }
-
-            worker = Open(root);
-            try
-            {
-                Require(!worker.Current.Writable && worker.Import(Files(path)) == 0,
-                    "a corrupt archive cannot be replaced by defaults");
-            }
-            finally { Require(worker.Stop(8000), "protected storage owner closes"); }
-            Require(File.ReadAllBytes(old).SequenceEqual(untouched) && File.ReadAllBytes(old + ".tmp").SequenceEqual(untouched) &&
-                !File.Exists(old + ".lock") && !File.Exists(old + ".bak"), "retired generations stay untouched");
         }
     }
 }

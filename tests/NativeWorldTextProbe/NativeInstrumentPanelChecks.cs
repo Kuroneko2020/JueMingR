@@ -18,7 +18,7 @@ namespace NativeWorldTextProbe
 {
     // Isolated timing probes. The selection dialog, desktop clipboard and
     // OS IME are outside this test. Worker, shell, page and input are real.
-    internal static class NativeInstrumentPanelChecks
+    internal static partial class NativeInstrumentPanelChecks
     {
         internal static void Run(object context) => Check(context, null, null);
         internal static void Visual(object context, ProbeGraphics graphics, string output) => Check(context, graphics, output);
@@ -90,6 +90,8 @@ namespace NativeWorldTextProbe
             string root = Path.Combine(Terraria.Program.SavePath, "panel-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             var originalMouse = PlayerInput.MouseInfo;
+            var oldKeys = Main.keyState;
+            bool oldInterface = Main.LocalPlayer.mouseInterface, oldLeft = Main.mouseLeft;
             int oldWidth = Main.screenWidth, oldHeight = Main.screenHeight;
             var oldScreen = PlayerInput.OriginalScreenSize; var oldMatrix = Main.UIScaleMatrix;
             float oldScale = Main.UIScale;
@@ -137,7 +139,9 @@ namespace NativeWorldTextProbe
                 Call(input, "AfterNativeMouse", tokens);
                 Main.mouseLeft = PlayerInput.Triggers.Current.MouseLeft = tokens.Contains("Mouse1");
                 PlayerInput.Triggers.Update(); Call(input, "AfterMapping");
-                Main.keyState = chars.Contains("\r") ? new KeyboardState(Keys.Enter) : default;
+                Main.keyState = chars.Contains("\r") ? new KeyboardState(Keys.Enter) :
+                    chars.Contains("\u001b") ? new KeyboardState(Keys.Escape) :
+                    chars == "1" ? new KeyboardState(Keys.D1) : default;
                 Call(input, "AfterKeyboardRefresh");
                 Main.keyCount = chars.Length;
                 for (int i = 0; i < chars.Length; i++) { Main.keyInt[i] = chars[i]; Main.keyString[i] = chars[i].ToString(); }
@@ -172,6 +176,7 @@ namespace NativeWorldTextProbe
                 var frame = Get(panel, "frame");
                 var point = new Vector2((float)Get(frame, "X") + 20, (float)Get(frame, "Y") + 30);
                 var button = Commands(action).Single();
+                int page = (int)Get(panel, "page");
                 long before = (long)Get(panel, "LayoutBuilds");
                 int measures = (int)Get(Get(state, "Layout"), "MeasurementCount");
                 float max = (float)Get(panel, "maxScroll");
@@ -191,7 +196,7 @@ namespace NativeWorldTextProbe
                     "the scrolled " + action + " is fully visible and hit-tested at the drawn position");
                 Picture(picture, width, height);
                 for (int i = 0; i < steps; i++) Wheel(120);
-                Require((float)Get(panel, "scroll") == 0 && before == (long)Get(panel, "LayoutBuilds") &&
+                Require((int)Get(panel, "page") == page && (float)Get(panel, "scroll") == 0 && before == (long)Get(panel, "LayoutBuilds") &&
                     measures == (int)Get(Get(state, "Layout"), "MeasurementCount"), "scrolling reuses the prepared page and glyphs");
             }
             try
@@ -202,7 +207,7 @@ namespace NativeWorldTextProbe
                 Main.CurrentInputTextTakerOverride = null;
                 Call(library, "Open"); Wait();
                 var worker = (InstrumentLibraryWorker)Get(library, "worker");
-                string brokenPath = Path.Combine(root, "5.txt");
+                string brokenPath = Path.Combine(root, "练习 6.txt");
                 void Import(string path, string text)
                 {
                     int count = worker.Current.Entries.Count;
@@ -215,12 +220,16 @@ namespace NativeWorldTextProbe
                     });
                     entries.Add(worker.Current.Entries[0].Id);
                 }
+                // Two full pages and one trailing card. Keep the filenames
+                // independent from the score headers, including the bad file.
+                for (int i = 1; i <= 6; i++)
+                    Import(Path.Combine(root, "曲集 " + i + ".txt"), "曲名=附加 " + i + "\n" + All);
                 for (int i = 0; i < 7; i++)
                 {
-                    string name = i == 6 ? new string('曲', 40) : i == 0 ? "全乐器" : "测试 " + (i + 1);
+                    string name = i == 6 ? new string('曲', 40) : i == 0 ? "全乐器" : "练习 " + (i + 1);
                     string data = i == 6 ? Mixed : i == 5 ? "类型=旋律\n8 9 10 11 |" :
                         i == 0 ? All : "类型=指法\n乐器=鼓槌\n" + i + " 0 0 0 |";
-                    Import(Path.Combine(root, i + ".txt"), "曲名=" + name + "\n" + data);
+                    Import(Path.Combine(root, name + ".txt"), "曲名=谱内 " + i + "\n" + data);
                 }
                 if (graphics != null)
                 {
@@ -231,12 +240,11 @@ namespace NativeWorldTextProbe
                 Call(painter, "RefreshResources");
                 Frame(Vector2.Zero); Frame(Vector2.Zero);
                 Require((bool)Call(shell, "OpenInstrumentLibrary"), "open isolated library via shell");
-                Call(painter, "Prepare", state, 960f, 760f, 1f);
-                Frame(Vector2.Zero); Frame(Vector2.Zero);
-                const string warning = "星星吉他和魔法竖琴会攻击并消耗魔力";
+                Viewport(960, 760, 1); Frame(Vector2.Zero);
+                bool NoWarnings() => !Text().Contains("攻击") && !Text().Contains("消耗魔力") && !Text().Contains("破坏");
                 var first = Commands("Play");
                 Require(first.Length == 6 && At(first[1]).X > At(first[0]).X && At(first[2]).Y > At(first[0]).Y &&
-                    Text().Contains(warning) && !Text().Contains("手持"), "double column six-card page exposes attack and mana before play");
+                    NoWarnings() && !Text().Contains("手持"), "double column six-card page without permanent weapon reminders");
                 Require(!(bool)Get(first[1], "Enabled") && (bool)Get(Commands("Detail")[1], "Enabled") &&
                     Parts().Count(p => (int)Get(p, "Item") > 0) == 40, "one bad score keeps details alongside five complete groups");
                 var broken = worker.Current.Entries[1];
@@ -273,11 +281,13 @@ namespace NativeWorldTextProbe
                 Picture("library");
                 Frame(At(first[0]), true); Frame(Vector2.Zero);
                 Require(!(bool)Get(player, "Visible") && (bool)Get(panel, "Visible"), "dragging off play cannot start a song");
-                Click("Next"); Require(Commands("Play").Length == 1, "last page has only the remaining entry");
+                CheckBrowsing(context, Frame, Click, Commands, Text, Viewport, Picture, Wait, graphics != null);
+                Click("Next"); Require(Commands("Play").Length == 6 && Text().Contains("全乐器"),
+                    "the second page resumes at the expected filename");
                 Viewport(960, 760, 1);
                 Click("Detail");
                 var solo = Parts();
-                Require(Text().Contains("原谱 00:08") && Text().Contains(warning), "all-item example shows source duration and warning");
+                Require(Text().Contains("原谱 00:08") && NoWarnings(), "all-item example shows duration without weapon reminders");
                 foreach (int type in new[] { 4057, 4372, 4715, 508, 507, 494, 1305, 4673 })
                 {
                     var row = DetailRow(solo, type);
@@ -293,7 +303,8 @@ namespace NativeWorldTextProbe
                 Click("Previous"); Click("Help");
                 string help = Text();
                 Require(help.Contains("乐谱说明") && help.Contains("UTF-8") && help.Contains(".txt") && help.Contains("多选") &&
-                    help.Contains("复制完整制谱说明") && help.Contains("曲名=") && help.Contains("乐器=吉他") && !help.Contains("MIDI"),
+                    help.Contains("复制完整制谱说明") && help.Contains("曲名=") && help.Contains("乐器=吉他") && !help.Contains("MIDI") &&
+                    help.Contains("曲库文件夹") && help.Contains("刷新"),
                     "help explains local TXT files, the format and multi-select");
                 Picture("guide");
                 Viewport(800, 400, 1);
@@ -320,7 +331,7 @@ namespace NativeWorldTextProbe
                     "a successful retry delivers the complete guide, not the compact example");
                 CheckGuide(copied);
                 Click("Back"); Click("Detail");
-                Require(Parts().Count(p => (int)Get(p, "Item") > 0) == 8 && Text().Contains(warning) &&
+                Require(Parts().Count(p => (int)Get(p, "Item") > 0) == 8 && NoWarnings() &&
                     !Text().Contains("手持") && !Text().Contains("时长已计入"), "detail shows all eight real versions without held-item decoration");
                 Require(Text().Contains("适配详情") && Text().Contains("版本时长") && Text().Contains("原谱 00:01 · 240 拍/分"),
                     "detail identifies the source speed and time separately from each plan");
@@ -332,13 +343,13 @@ namespace NativeWorldTextProbe
                 Require(ReferenceEquals(detailIcon, Get(panel, "hovered")), "detail icon uses its drawn hover rectangle");
                 Picture("versions");
                 Click("Back"); Click("Delete");
-                Require(Commands("Confirm").Length == 1 && worker.Current.Entries.Count == 7 &&
-                    Text().Contains(worker.Current.Entries[0].Name) && Text().Contains("保留原文件"),
-                    "confirmation names the full song and keeps the original file");
+                Require(Commands("Confirm").Length == 1 && worker.Current.Entries.Count == 13 &&
+                    Text().Contains(worker.Current.Entries[0].Name) && Text().Contains("recycle") && Text().Contains("找回"),
+                    "confirmation identifies the full filename and explains how to recover a deletion");
                 Click("Back");
                 Click("Detail", 1);
                 Require(broken.Song == null && broken.Status.Contains("第 3 行") && broken.Status.Contains("第 4 格") &&
-                    Text().Contains(broken.Status.Replace("\n", "")) && Text().Contains("重新导入") &&
+                    Text().Contains(broken.Status.Replace("\n", "")) && Text().Contains("修改 TXT") && Text().Contains("刷新") &&
                     !Text().Contains("已复制") && Commands("Play").Length == 0, "bad score retains all error positions and cannot play");
                 Picture("errors");
                 Viewport(800, 320, 1);
@@ -349,11 +360,25 @@ namespace NativeWorldTextProbe
                 Click("Back"); Click("Delete", 1); Click("Confirm"); Wait(); Frame(Vector2.Zero);
                 Require(worker.Current.Find(broken.Id) == null && File.ReadAllText(brokenPath).Contains("8 9 10 11"),
                     "explicit removal never touches the original");
+                Click("Next");
+                Require((int)Get(panel, "page") == 1, "reimport starts away from the first page");
                 Import(brokenPath, "曲名=已改正\n类型=旋律\n1 0 1 0 |");
                 Frame(Vector2.Zero);
-                Require((bool)Get(Commands("Play")[0], "Enabled") && Text().Contains("已改正") &&
-                    worker.Current.Find(broken.Id) == null, "manual reimport creates a fresh playable entry");
+                Require((int)Get(panel, "page") == 0 && (float)Get(panel, "scroll") == 0 &&
+                    (bool)Get(Commands("Play")[0], "Enabled") && Text().Contains("练习 6") && !Text().Contains("已改正") &&
+                    worker.Current.Entries[0].Song.Name == "已改正" && worker.Current.Find(broken.Id) == null,
+                    "successful reimport returns to page one, displaying the filename while retaining the new score title");
+                // NTFS can reuse the old creation time when a name is
+                // recreated. Exercise the new ID before any compensating
+                // refresh, while a same-name copy is already in recycle.
+                var corrected = worker.Current.Entries[0];
+                long beforeDelete = worker.Current.Completed;
                 Click("Delete"); Click("Confirm"); Wait(); Frame(Vector2.Zero);
+                Require(worker.Current.Completed > beforeDelete && worker.Current.Find(corrected.Id) == null &&
+                    worker.Current.Entries.Count == 12 && worker.Current.Entries[0].Id == entries[entries.Count - 2] &&
+                    File.ReadAllText(brokenPath).Contains("曲名=已改正"),
+                    "reimporting the same filename stays deletable without refreshing and preserves the original: " +
+                    worker.Current.Message);
                 entries.RemoveAt(entries.Count - 1);
                 if (graphics == null)
                 {
@@ -376,7 +401,7 @@ namespace NativeWorldTextProbe
                     }
                 }
                 Main.playerInventory = true; Click("Play");
-                Require((bool)Get(panel, "Visible") && Text().Contains("请先关闭背包") && !(bool)Get(player, "Visible"),
+                Require((bool)Get(panel, "Visible") && ((string)Get(panel, "notice")).Contains("请先关闭背包") && !(bool)Get(player, "Visible"),
                     "blocked play explains the inventory restriction and leaves the library open");
                 Main.playerInventory = false;
                 Click("Play");
@@ -390,6 +415,7 @@ namespace NativeWorldTextProbe
                 Call(player, "Stop"); Call(shell, "CloseAndSubmitPosition");
                 Main.CurrentInputTextTakerOverride = owner; Main.blockInput = block; PlayerInput.WritingText = writing;
                 PlayerInput.MouseInfo = originalMouse; Main.playerInventory = inventory;
+                Main.keyState = oldKeys; Main.LocalPlayer.mouseInterface = oldInterface; Main.mouseLeft = oldLeft;
                 Main.screenWidth = (int)oldScreen.X; Main.screenHeight = (int)oldScreen.Y; PlayerInput.CacheOriginalScreenDimensions();
                 Main.screenWidth = oldWidth; Main.screenHeight = oldHeight;
                 NativeBlueprintUiChecks.SetScale(oldScale);

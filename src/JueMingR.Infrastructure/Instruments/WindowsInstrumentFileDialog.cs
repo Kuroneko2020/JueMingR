@@ -37,7 +37,7 @@ namespace JueMingR.Infrastructure.Instruments
             if (result.Outcome == BlueprintFileDialogOutcome.Failed ||
                 result.Outcome == BlueprintFileDialogOutcome.Selected && files == null)
                 error = result.ErrorCode == "dialog-selection-limit"
-                    ? "一次最多选择 " + limit + " 份乐谱，请分批导入。" : "未能打开或选择 TXT 文件。";
+                    ? "一次最多导入 " + limit + " 首，请分批选择" : "未能打开或选择 TXT 文件。";
             return true;
         }
 

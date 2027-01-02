@@ -83,8 +83,8 @@ namespace JueMingR.Features.Instruments
             return null;
         }
 
-        // Import can name even a broken score before generation. The header
-        // hint confers no validity and never overwrites a later library rename.
+        // This header hint may survive an invalid body. It does not validate
+        // the score or determine the filename shown in the library.
         public static string ReadName(byte[] source)
         {
             if (source == null || source.Length > MaximumBytes) return null;

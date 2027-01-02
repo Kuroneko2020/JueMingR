@@ -1,25 +1,27 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Diagnostics;
 using System.Threading;
 using JueMingR.Platform.Instruments;
-using JueMingR.Platform.Settings;
 
 namespace JueMingR.Features.Instruments
 {
-    public sealed class InstrumentLibraryWorker
+    public sealed partial class InstrumentLibraryWorker
     {
-        public const int MaximumDocument = InstrumentLibraryCodec.MaximumDocument;
-        public const int MaximumSelection = InstrumentLibraryCodec.MaximumEntries;
-        // Count each version conservatively, even when sharing events. Grid
-        // address + time + index + pitch occupy 24 bytes in this x86 host.
+        public const int MaximumEntries = 512;
+        public const int MaximumSelection = 128;
+        private const int MaximumSources = 8 * 1024 * 1024;
+        // All eight versions of a parsed source share a 32 MiB event pool.
+        // Each event's grid, time, index and pitch occupy 24 bytes on x86.
         private const int MaximumEvents = 32 * 1024 * 1024 / 24;
         private const string NoSpace = "曲库音符过多，请删除其他曲目后重试。";
+
+        private enum Command { Refresh, OpenFolder, Import, Rename, Delete }
         private sealed class Edit
         {
+            internal Command Action;
             internal IInstrumentFile[] Files;
-            internal string Id;
-            internal string Name;
+            internal string Id, Name;
             internal long Ticket;
         }
 
@@ -28,17 +30,18 @@ namespace JueMingR.Features.Instruments
         private readonly Thread thread;
         private volatile InstrumentLibrarySnapshot current = InstrumentLibrarySnapshot.Empty;
         private Edit request;
-        private bool stopping;
-        private volatile bool cancelImport;
+        private volatile bool stopping, cancelImport;
         private CancellationTokenSource active;
         private string generating;
 
-        // Worker-only data. A single pending write can interrupt generation of
-        // the deleted id, but never mutates the published entries on the caller.
+        // Only the worker changes the list. Each pending group shares the
+        // same bytes, but keeps independent file identities and display names.
         private List<InstrumentEntry> entries = new List<InstrumentEntry>();
+        private readonly Queue<List<int>> pending = new Queue<List<int>>();
+        private int events, imported;
         private long completed;
         private bool writable;
-        private string identity, message;
+        private string message, renamedId;
 
         public InstrumentLibraryWorker(IInstrumentLibraryStorage storage)
         {
@@ -48,29 +51,32 @@ namespace JueMingR.Features.Instruments
         }
 
         public InstrumentLibrarySnapshot Current => current;
+        public long Refresh() => Submit(new Edit { Action = Command.Refresh });
+        public long OpenFolder() => Submit(new Edit { Action = Command.OpenFolder });
         public long Import(IReadOnlyList<IInstrumentFile> files)
         {
             if (files == null || files.Count == 0 || files.Count > MaximumSelection) return 0;
-            // One bounded request contains read capabilities only. Source
-            // bytes are read one file at a time by the storage owner.
             var batch = new IInstrumentFile[files.Count];
             for (int i = 0; i < batch.Length; i++) batch[i] = files[i];
-            return Submit(new Edit { Files = batch });
+            return Submit(new Edit { Action = Command.Import, Files = batch });
         }
-        public long Rename(string id, string name) => !InstrumentLibraryCodec.ValidName(name) ? 0 :
-            Submit(new Edit { Id = id, Name = name });
-        public long Delete(string id) => Submit(new Edit { Id = id });
+
+        public long Rename(string id, string name) => !InstrumentScoreReader.ValidName(name) ? 0 :
+            Submit(new Edit { Action = Command.Rename, Id = id, Name = name });
+        public long Delete(string id) => Submit(new Edit { Action = Command.Delete, Id = id });
 
         private long Submit(Edit edit)
         {
             lock (gate)
             {
                 var published = current;
-                if (stopping || request != null || !published.Writable ||
-                    edit.Files == null && published.Find(edit.Id) == null) return 0;
+                if (stopping || request != null || published == InstrumentLibrarySnapshot.Empty) return 0;
+                if (edit.Action != Command.Refresh && edit.Action != Command.OpenFolder && !published.Writable) return 0;
+                if ((edit.Action == Command.Delete || edit.Action == Command.Rename) &&
+                    published.Find(edit.Id)?.CanEdit != true) return 0;
                 edit.Ticket = published.Completed + 1;
                 request = edit;
-                if (edit.Id != null && edit.Name == null && generating == edit.Id) active.Cancel();
+                if (edit.Action == Command.Delete && generating == edit.Id) active.Cancel();
                 Monitor.Pulse(gate);
                 return edit.Ticket;
             }
@@ -81,61 +87,70 @@ namespace JueMingR.Features.Instruments
             lock (gate)
             {
                 stopping = true;
+                if (milliseconds <= 0) cancelImport = true;
                 active?.Cancel();
                 Monitor.Pulse(gate);
             }
-            // Never join from a frame callback. Process exit can grant a
-            // bounded drain to a write already accepted from the player.
+            // Never join on the frame thread. Accepted writes can finish
+            // during process exit. The worker alone releases a busy lease.
             if (milliseconds > 0 && thread.Join(milliseconds)) return true;
-            // A running OS call retains its lease. Drop an unfinished batch
-            // between reads rather than committing a partial selection.
             cancelImport = true;
             return false;
         }
 
-        private void Publish() =>
-            current = new InstrumentLibrarySnapshot(entries.ToArray(), writable, message, completed);
+        private void Publish() => current = new InstrumentLibrarySnapshot(
+            entries.ToArray(), writable, message, completed, imported, renamedId);
 
         private void Run()
         {
             try
             {
-                Load();
-                Publish();
+                Execute(new Edit { Action = Command.Refresh });
+                var progress = new Stopwatch();
                 while (true)
                 {
                     Edit edit;
-                    int index = entries.FindIndex(e => e.Pending);
                     lock (gate)
                     {
-                        while (request == null && !stopping && index < 0) Monitor.Wait(gate);
+                        while (request == null && !stopping && pending.Count == 0) Monitor.Wait(gate);
                         edit = request;
                         if (edit == null)
                         {
                             if (stopping) return;
-                            generating = entries[index].Id;
+                            generating = entries[pending.Peek()[0]].Id;
                             active = new CancellationTokenSource();
                         }
                     }
+
                     if (edit != null)
                     {
-                        Apply(edit);
-                        lock (gate)
+                        Execute(edit);
+                        progress.Reset();
+                    }
+                    else
+                    {
+                        Generate(pending.Dequeue());
+                        // Show the first result promptly. Coalesce further
+                        // snapshots so a batch of short scores cannot force a
+                        // UI rebuild per file. A command publishes its own rows.
+                        if (!progress.IsRunning || progress.ElapsedMilliseconds >= 100 || pending.Count == 0)
                         {
-                            completed = edit.Ticket;
-                            request = null;
-                            Publish();
+                            lock (gate)
+                            {
+                                if (!stopping && request == null) Publish();
+                            }
+                            progress.Restart();
                         }
                     }
-                    else Generate(index);
                 }
             }
             catch (Exception)
             {
                 lock (gate)
                 {
+                    stopping = true;
                     writable = false;
-                    message = "曲库处理失败，已停止写入。请退出游戏后检查曲库文件。";
+                    message = "曲库处理已中断，请退出游戏后检查曲库文件。";
                     if (request != null) completed = request.Ticket;
                     for (int i = 0; i < entries.Count; i++)
                         if (entries[i].Pending) entries[i] = entries[i].Complete(null, "生成已中断。");
@@ -145,160 +160,96 @@ namespace JueMingR.Features.Instruments
             finally { storage.Dispose(); }
         }
 
-        private void Load()
+        private void Execute(Edit edit)
         {
-            var primary = storage.Read();
-            if (primary.Status == PreferenceReadStatus.Busy)
-            { message = "曲库正被其他程序使用。"; return; }
+            imported = 0;
+            message = renamedId = null;
             try
             {
-                if (primary.Status == PreferenceReadStatus.Loaded) entries = InstrumentLibraryCodec.Decode(primary.Contents);
-                else if (primary.Status != PreferenceReadStatus.Missing)
-                { message = "无法读取曲库，请退出游戏后检查曲库文件。"; return; }
+                switch (edit.Action)
+                {
+                    case Command.Refresh: Load(edit.Ticket != 0); break;
+                    case Command.OpenFolder: if (!stopping) storage.OpenFolder(); break;
+                    case Command.Import: ImportFiles(edit.Files); break;
+                    default: ChangeFile(edit); break;
+                }
             }
-            catch (FormatException e) { message = e.Message; return; }
-            catch (Exception) { message = "曲库文件已损坏，已保留原文件。"; return; }
+            catch (Exception error)
+            {
+                // Keep the last confirmed rows. Unconfirmed changes are
+                // reconciled by an explicit refresh, never by a blind retry.
+                if (edit.Action == Command.Refresh || edit.Action == Command.Import) writable = false;
+                message = error is FormatException ? error.Message :
+                    edit.Action == Command.OpenFolder ? "无法打开曲库文件夹。" :
+                    edit.Action == Command.Refresh || edit.Action == Command.Import ? "无法读取曲库，请检查文件后刷新。" :
+                    "无法确认文件是否已更改，请刷新曲库。";
+            }
+            if (edit.Action != Command.OpenFolder) PreparePending();
+            lock (gate)
+            {
+                completed = edit.Ticket;
+                request = null;
+                Publish();
+            }
+        }
 
-            // Never promote a backup implicitly, or rotate a damaged backup
-            // away. A good primary can still be played while protected.
+        // Rebuild only after a list operation. Each parse then charges the
+        // actual immutable event arrays once, without rescanning all songs.
+        private void PreparePending()
+        {
+            events = 0;
+            pending.Clear();
+            var retained = new HashSet<InstrumentSong>();
+            foreach (var entry in entries)
+                if (entry.Song != null && retained.Add(entry.Song)) events += entry.RequiredEvents;
+
+            var groups = new Dictionary<InstrumentSource, List<int>>();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                // Remember the actual cost of an excluded score. A no-op
+                // refresh or a rename cannot launch another oversized parse.
+                if (entry.Song == null && entry.RequiredEvents > 0 && entry.RequiredEvents <= MaximumEvents - events)
+                    entries[i] = entry = entry.Queue();
+                if (!entry.Pending) continue;
+                if (!groups.TryGetValue(entry.Source, out var group))
+                {
+                    groups.Add(entry.Source, group = new List<int>());
+                    pending.Enqueue(group);
+                }
+                group.Add(i);
+            }
+        }
+
+        private void Generate(List<int> group)
+        {
+            var source = entries[group[0]];
+            InstrumentSong song = null;
+            int count = 0;
+            string reason = null;
             try
             {
-                var backup = storage.ReadBackup();
-                if (backup.Status == PreferenceReadStatus.Loaded && primary.Status == PreferenceReadStatus.Loaded)
-                    InstrumentLibraryCodec.Decode(backup.Contents);
-                else if (backup.Status != PreferenceReadStatus.Missing)
-                { message = "无法读取曲库备份，已停止写入。"; return; }
+                song = InstrumentSong.Parse(source.Source.Bytes, active.Token);
+                foreach (var version in song.Versions) count += version.Events.Count;
+                if (count > MaximumEvents - events) { song = null; reason = NoSpace; }
             }
-            catch (Exception) { message = "无法识别曲库备份，已停止写入。"; return; }
-            identity = primary.Identity;
-            writable = true;
-        }
-
-        private static bool Duplicate(List<InstrumentEntry> candidate, byte[] source)
-        {
-            // Compare equal-sized copies directly. Framework's enumerable
-            // SequenceEqual would walk each byte through an enumerator.
-            foreach (var entry in candidate)
-            {
-                if (entry.Source.Length != source.Length) continue;
-                int i = 0;
-                while (i < source.Length && entry.Source[i] == source[i]) i++;
-                if (i == source.Length) return true;
-            }
-            return false;
-        }
-
-        private static string AddSource(IInstrumentFile file, List<InstrumentEntry> candidate, int position, ref int remaining)
-        {
-            if (candidate.Count == InstrumentLibraryCodec.MaximumEntries) return "曲库最多保存 64 首。";
-            byte[] source;
-            string name;
-            try { source = file.Read(InstrumentSong.MaximumBytes, out name); }
-            catch (FormatException e) { return e.Message; }
-            catch (Exception) { return "未能读取文件，请重新选择。"; }
-            if (source == null || source.Length > InstrumentSong.MaximumBytes) return "未能读取所选乐谱。";
-            if (Duplicate(candidate, source)) return "曲库中已有相同乐谱。";
-            if (source.Length > remaining) return "曲库文件合计不能超过 8 MiB。";
-
-            // Only probe the title before committing. Full validation and all
-            // versions share Generate's cancellable parse after publication.
-            string title = InstrumentSong.ReadName(source) ?? InstrumentLibraryCodec.InitialName(name);
-            candidate.Insert(position, new InstrumentEntry(Guid.NewGuid().ToString("N"), title, source));
-            remaining -= source.Length;
-            return null;
-        }
-
-        private void Apply(Edit edit)
-        {
-            var candidate = new List<InstrumentEntry>(entries);
-            string notice = null;
-            if (edit.Files != null)
-            {
-                int remaining = InstrumentLibraryCodec.MaximumSources - entries.Sum(e => e.Source.Length);
-                int added = 0;
-                for (int i = 0; i < edit.Files.Length && !cancelImport; i++)
-                {
-                    string reason = AddSource(edit.Files[i], candidate, added, ref remaining);
-                    if (reason == null) added++;
-                    else if (notice == null) notice = edit.Files.Length == 1 ? reason : "第 " + (i + 1) + " 份未导入，" + reason;
-                }
-                if (cancelImport) { message = "导入已取消。"; return; }
-                if (edit.Files.Length > 1)
-                    notice = "已导入 " + added + " 份乐谱" +
-                        (notice == null ? "。" : "，跳过 " + (edit.Files.Length - added) + " 份。" + notice);
-                if (added == 0) { message = notice; return; }
-            }
-            else
-            {
-                int index = candidate.FindIndex(e => e.Id == edit.Id);
-                if (index < 0) { message = "曲目已不存在。"; return; }
-                if (edit.Name != null)
-                {
-                    if (candidate[index].Name == edit.Name) { message = null; return; }
-                    candidate[index] = candidate[index].Rename(edit.Name);
-                }
-                else
-                {
-                    candidate.RemoveAt(index);
-                    for (int i = 0; i < candidate.Count; i++)
-                    {
-                        var e = candidate[i];
-                        if (e.Status == NoSpace) candidate[i] = new InstrumentEntry(e.Id, e.Name, e.Source);
-                    }
-                }
-            }
-
-            var write = storage.Write(identity, InstrumentLibraryCodec.Encode(candidate));
-            if (write.Status != PreferenceWriteStatus.Saved)
-            {
-                writable = false;
-                message = write.CommitUnconfirmed ? "无法确认曲库是否已保存，已停止写入。" :
-                    write.Status == PreferenceWriteStatus.Conflict ? "曲库文件已在外部更改，已停止写入。" :
-                    "曲库保存失败，本次修改未生效。";
-                return;
-            }
-            entries = candidate;
-            identity = write.Identity;
-            message = notice;
-        }
-
-        private void Generate(int index)
-        {
-            var source = entries[index];
-            entries[index] = new InstrumentEntry(source.Id, source.Name, source.Source, "正在生成");
-            Publish();
-            InstrumentEntry result;
-            try
-            {
-                var song = InstrumentSong.Parse(source.Source, active.Token);
-                int total = EventCount(song);
-                foreach (var entry in entries) total += EventCount(entry.Song);
-                result = total > MaximumEvents ? source.Complete(null, NoSpace) : source.Complete(song, null);
-            }
-            catch (OperationCanceledException) { result = source; }
-            catch (FormatException e) { result = source.Complete(null, e.Message); }
-            catch (Exception) { result = source.Complete(null, "无法生成演奏版本。"); }
+            catch (OperationCanceledException) { }
+            catch (FormatException e) { reason = e.Message; }
+            catch (Exception) { reason = "无法生成演奏版本。"; }
 
             lock (gate)
             {
-                // A successful parse may have raced cancellation after its last
-                // token check. A cancelled publication must not resurrect the
-                // entry, even if the delete subsequently fails to commit.
+                // A deletion can race a completed parse. Never publish a
+                // cancelled result. Rebuilding the queue after the command
+                // restores any remaining copies, even if recycling failed.
                 bool cancelled = active.IsCancellationRequested;
                 active.Dispose();
                 active = null;
                 generating = null;
-                entries[index] = cancelled ? source : result;
-                if (!cancelled) Publish();
+                if (cancelled) return;
+                if (song != null) events += count;
+                foreach (int i in group) entries[i] = entries[i].Complete(song, reason, count);
             }
-        }
-
-        private static int EventCount(InstrumentSong song)
-        {
-            int count = 0;
-            if (song != null)
-                foreach (var version in song.Versions) count += version.Events.Count;
-            return count;
         }
     }
 }

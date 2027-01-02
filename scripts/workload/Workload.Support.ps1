@@ -68,9 +68,10 @@ function Get-WorkloadRoute {
     foreach ($path in $Paths) {
         $path=$path.Replace('\','/')
         if (Test-WorkloadNonExecutableInput $path) { continue }
-        # The shared dialog checks exercise TXT selection and the resulting
-        # file adapters too. Keep the normal instrument routes for these files.
-        if($path -cin @('src/JueMingR.Infrastructure/Instruments/WindowsInstrumentFileDialog.cs',
+        # TXT selection uses the worker's batch limit and the file adapters.
+        # Keep their instrument routes as well as the shared picker checks.
+        if($path -cin @('src/JueMingR.Features/Instruments/InstrumentLibraryWorker.cs',
+                        'src/JueMingR.Infrastructure/Instruments/WindowsInstrumentFileDialog.cs',
                         'src/JueMingR.Infrastructure/Instruments/InstrumentLibraryStorage.cs',
                         'src/JueMingR.Platform/Instruments/IInstrumentFileDialog.cs')){
             [void]$groups.Add('check:BlueprintDialogChecks')

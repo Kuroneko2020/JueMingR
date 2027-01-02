@@ -51,6 +51,21 @@ namespace JueMingR.Features.Instruments
             return null;
         }
 
+        // Score headers and in-game rename drafts share the single-line
+        // limit. Existing filenames are validated by the storage owner.
+        internal static bool ValidName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || name.Length > 40 || name.Trim() != name) return false;
+            for (int i = 0; i < name.Length; i++)
+            {
+                if (char.IsControl(name[i]) || name[i] == '\u2028' || name[i] == '\u2029') return false;
+                if (!char.IsSurrogate(name[i])) continue;
+                if (!char.IsSurrogatePair(name, i)) return false;
+                i++;
+            }
+            return true;
+        }
+
         internal string ReadName()
         {
             string text;
@@ -62,7 +77,7 @@ namespace JueMingR.Features.Instruments
                 if (field == "类型") break;
                 if (field != "曲名") continue;
                 string name = text.Substring(split + 1).TrimStart(Padding);
-                return InstrumentLibraryCodec.ValidName(name) ? name : null;
+                return ValidName(name) ? name : null;
             }
             return null;
         }
@@ -125,7 +140,7 @@ namespace JueMingR.Features.Instruments
             switch (field)
             {
                 case "曲名":
-                    if (!InstrumentLibraryCodec.ValidName(value))
+                    if (!ValidName(value))
                         throw Error("曲名最多 40 个 UTF-16 单元，请去掉首尾空白和控制字符。");
                     score.Name = value;
                     break;

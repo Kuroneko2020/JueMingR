@@ -835,11 +835,15 @@ function Get-WorkloadLeafChecks {
     $leaves['tests/NativeWorldTextProbe/NativeInstrumentGuideChecks.cs']=@('native-AfkModeCompletionCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInstrumentGuideVisualChecks.cs']=@('native-AfkModeVisual')
     $leaves['tests/NativeWorldTextProbe/NativeInstrumentLibraryChecks.cs']=@('native-AfkModeCompletionCpu','native-AfkModeVisual')
+    # Only the CPU entry imports the directory and capacity fixtures.
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentDirectoryChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentCapacityChecks.cs']=@('native-AfkModeCompletionCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInstrumentUseChecks.cs']=@('native-AfkModeCompletionCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInstrumentAxeChecks.cs']=@('native-AfkModeCompletionCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInstrumentBarChecks.cs']=@('native-AfkModeCompletionCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInstrumentRoutingChecks.cs']=@('native-AfkModeCompletionCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInstrumentPanelChecks.cs']=@('native-AfkModeCompletionCpu','native-AfkModeVisual')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentBrowseChecks.cs']=$leaves['tests/NativeWorldTextProbe/NativeInstrumentPanelChecks.cs']
     # Actual shared native cadence helpers and composition remain inputs to
     # the new leaf; sibling assertion bodies do not become AFK obligations.
     # Reset/Sample and Tile/Frame already reach these consumers via tools-host.

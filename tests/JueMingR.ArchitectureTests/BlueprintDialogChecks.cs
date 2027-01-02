@@ -4,6 +4,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using JueMingR.Features.Instruments;
 using JueMingR.Infrastructure.Blueprint;
 using JueMingR.Infrastructure.Instruments;
 using JueMingR.Platform.Blueprint;
@@ -149,12 +150,13 @@ namespace JueMingR.ArchitectureTests
         }
         private static void ScoreSelection()
         {
-            IInstrumentFileDialog scores = new WindowsInstrumentFileDialog(64);
+            // The picker limits one request independently of library capacity.
+            IInstrumentFileDialog scores = new WindowsInstrumentFileDialog(InstrumentLibraryWorker.MaximumSelection);
             var dialog = (WindowsBlueprintFileDialog)scores.GetType().GetField("dialog", F).GetValue(scores);
             var type = dialog.GetType();
             Require(((uint)Call(dialog, "DialogOptions", 0u, BlueprintFileDialogKind.Import) & 0x200u) != 0 &&
                 (string)type.GetField("sourcePattern", F).GetValue(dialog) == "*.txt" &&
-                (int)type.GetField("sourceLimit", F).GetValue(dialog) == 64,
+                (int)type.GetField("sourceLimit", F).GetValue(dialog) == 128,
                 "TXT selection uses bounded multi-select on the shared native slot");
 
             // Drive the actual adapter at the STA publication boundary. This
@@ -163,14 +165,18 @@ namespace JueMingR.ArchitectureTests
                 new IntPtr(1), 37, default(DateTime), 0, null);
             var publish = (Action<string[]>)type.GetField("sourceSelected", F).GetValue(dialog);
             var receipt = type.GetField("result", F);
-            publish(new[] { "first.txt", null, "last.txt" });
+            var paths = new string[128];
+            for (int i = 0; i < paths.Length; i++) paths[i] = "score" + i + ".txt";
+            paths[64] = null;
+            publish(paths);
             receipt.SetValue(dialog, new BlueprintFileDialogResult(request, BlueprintFileDialogOutcome.Selected, null, 0, null));
+            var path = typeof(WindowsInstrumentFile).GetField("path", F);
             Require(scores.TryTake(out var id, out var generation, out var files, out var error) &&
-                id == request.RequestId && generation == 37 && error == null && files.Count == 3 &&
-                (string)typeof(WindowsInstrumentFile).GetField("path", F).GetValue(files[2]) == "last.txt",
+                id == request.RequestId && generation == 37 && error == null && files.Count == 128 &&
+                path.GetValue(files[64]) == null && (string)path.GetValue(files[127]) == "score127.txt",
                 "the full score receipt survives a missing middle path without creating a blueprint ticket");
             receipt.SetValue(dialog, new BlueprintFileDialogResult(request, BlueprintFileDialogOutcome.Failed, null, 0, "dialog-selection-limit"));
-            Require(scores.TryTake(out id, out generation, out files, out error) && files == null && error.Contains("64"),
+            Require(scores.TryTake(out id, out generation, out files, out error) && files == null && error.Contains("128"),
                 "an over-limit selection gives a split-batch hint and cannot replay an earlier batch");
             publish(new[] { "cancelled.txt" });
             receipt.SetValue(dialog, new BlueprintFileDialogResult(request, BlueprintFileDialogOutcome.Cancelled, null, 0, null));
