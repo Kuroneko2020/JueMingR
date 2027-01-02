@@ -741,6 +741,9 @@ function Get-WorkloadLeafChecks {
         $leaves[$path]=@($leaves[$path])+@('native-BlueprintHoikSubstitutionCpu')
     }
     $leaves['tests/NativeWorldTextProbe/NativeBlueprintCompletionV2Checks.cs']+=@($leaves['tests/NativeWorldTextProbe/NativeBlueprintWorldMatchChecks.cs'])
+    # The policy case reuses the substitution catalog in full construction.
+    $leaves['tests/NativeWorldTextProbe/NativeCompanionConstructionPolicyChecks.cs']=@('native-BlueprintConstructionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintSubstitutionChecks.cs']+=@('native-BlueprintConstructionCpu')
     $leaves['tests/NativeWorldTextProbe/NativeBlueprintLibraryWait.cs']+=@('native-BlueprintNearQueueCpu','native-BlueprintSupplyContinuationCpu','native-BlueprintBuildCadenceCpu','native-BlueprintConstructionCpu','native-BlueprintAppearanceCpu','native-BlueprintWiringCpu','native-BlueprintSpecialCpu','native-BlueprintSubstitutionCpu','native-BlueprintSubstitutionLifecycleCpu')
     $leaves['tests/NativeWorldTextProbe/NativeBlueprintLibraryWait.cs']+=@('native-BlueprintHoikSubstitutionCpu')
     foreach($helper in @('WorldMatch','HelperImport','Build')){
@@ -757,6 +760,10 @@ function Get-WorkloadLeafChecks {
                           'ConstructionRoute','ConstructionShortWing','ConstructionSupportRun','ConstructionWand','Hook','Track')){
         $leaves['tests/NativeWorldTextProbe/NativeCompanion'+$helper+'Checks.cs']=@('native-BlueprintConstructionCpu')
     }
+    # Defense uses the real bobber readers and the navigation target fixture.
+    $leaves['tests/NativeWorldTextProbe/NativeCompanionConstructionDefenseChecks.cs']=@('native-BlueprintConstructionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeCompanionFishingLineChecks.cs']+=@('native-BlueprintConstructionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeCompanionNavigationChecks.cs']+=@('native-BlueprintConstructionCpu')
     foreach($helper in @('Build','Construction','WorldMatch','LibraryWait','HelperImport')){
         $path='tests/NativeWorldTextProbe/NativeBlueprint'+$helper
         if($helper -cne 'LibraryWait'){$path+='Checks'}
