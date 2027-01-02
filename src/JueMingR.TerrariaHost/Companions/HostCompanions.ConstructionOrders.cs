@@ -14,6 +14,39 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool Constructing(Actor actor) => OrderOf(actor) != null;
         internal bool Constructing(Guid id) => actors.TryGetValue(id, out var actor) && Constructing(actor);
 
+        // One live order proves demand for the whole team. Keep the native
+        // parent at birth, even between tactical turns or while a hand is
+        // busy. This neither enables background play nor authorizes an attack.
+        private Actor constructionShotObserver;
+        internal bool NeedsShotSource
+        {
+            get
+            {
+                if (HasFishingActors) return true;
+                var observer = constructionShotObserver;
+                if (observer == null || System.Threading.Thread.CurrentThread.ManagedThreadId != itemThread ||
+                    !ReferenceEquals(world, Main.ActiveWorldFileData) || !ReferenceEquals(owner, Main.ActivePlayerFileData?.Player))
+                    return false;
+                // Transport EOF can precede the game thread's next receipt
+                // pump. Replace a lost observer once, never scan per shot.
+                if (observer.DrainingActions) RetireConstructionObserver(observer);
+                return constructionShotObserver != null;
+            }
+        }
+
+        private void RetireConstructionObserver(Actor actor)
+        {
+            if (constructionShotObserver != actor) return;
+            constructionShotObserver = null;
+            foreach (var other in actors.Values)
+                if (other != actor && Constructing(other) && other.TaskWork.Identity.WorldSession == session &&
+                    !other.Closing && !other.Faulted && !other.DrainingActions)
+                {
+                    constructionShotObserver = other;
+                    break;
+                }
+        }
+
         // One nearby-site preference per profile in this owner's world. A
         // respawn or rejoin may reuse it, never the old activation or hand.
         // A retired region or projection view must not stay alive for this.
@@ -135,6 +168,7 @@ namespace JueMingR.TerrariaHost.Companions
             ClearTaskControl(actor);
             actor.TaskCeaseFire = null;
             actor.TaskWork = job;
+            constructionShotObserver = actor;
             // Even an explicit continuation is a fresh order. Re-read the
             // current world and supplies instead of replaying pending strokes.
             lastConstruction[choice.Identity.ProfileId] = (choice.Identity.DataEpoch,job.Id,
@@ -189,6 +223,7 @@ namespace JueMingR.TerrariaHost.Companions
             job.State = state;
             job.Current = null;
             actor.TaskWork = null;
+            RetireConstructionObserver(actor);
             CancelBlueprintWork(step);
             ClearTaskControl(actor);
             if (!TaskActor(job.Identity,out var current) || current != actor) return;
